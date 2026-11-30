@@ -5,6 +5,24 @@ interface PocketNimChatroomNative {
   send(text: string, customJson: string): Promise<string>;
   disconnect(): void;
   status(): Promise<{ state: string; detail: string; connected: boolean }>;
+  connectChannel?(
+    channelKey: string,
+    appKey: string,
+    account: string,
+    token: string,
+    roomId: string,
+  ): Promise<boolean>;
+  switchChannelRoom?(
+    channelKey: string,
+    appKey: string,
+    account: string,
+    token: string,
+    nextRoomId: string,
+  ): Promise<boolean>;
+  disconnectChannel?(channelKey: string): void;
+  channelStatus?(
+    channelKey: string,
+  ): Promise<{ state: string; detail: string; connected: boolean }>;
 }
 
 const native: PocketNimChatroomNative | undefined = (NativeModules as any)?.PocketNimChatroom;
@@ -60,6 +78,91 @@ export async function chatroomStatus(): Promise<{
 }> {
   if (!native) return { state: 'unavailable', detail: '', connected: false };
   return native.status();
+}
+
+export interface ChatroomChannelNativeMessage extends ChatroomNativeMessage {
+  channelKey: string;
+  roomId: string;
+  customRaw: string;
+}
+
+export interface ChatroomChannelNativeStatus extends ChatroomNativeStatus {
+  channelKey: string;
+  roomId: string;
+}
+
+export async function chatroomConnectChannel(
+  channelKey: string,
+  appKey: string,
+  account: string,
+  token: string,
+  roomId: string,
+): Promise<void> {
+  if (!native?.connectChannel) throw new Error('当前平台不支持原生多通道聊天室');
+  await native.connectChannel(channelKey, appKey, account, token, roomId);
+}
+
+export async function chatroomSwitchChannelRoom(
+  channelKey: string,
+  appKey: string,
+  account: string,
+  token: string,
+  nextRoomId: string,
+): Promise<void> {
+  if (!native?.switchChannelRoom) throw new Error('当前平台不支持原子切换聊天室');
+  await native.switchChannelRoom(channelKey, appKey, account, token, nextRoomId);
+}
+
+export function chatroomDisconnectChannel(channelKey: string): void {
+  native?.disconnectChannel?.(channelKey);
+}
+
+export async function chatroomChannelStatus(channelKey: string): Promise<{
+  state: string;
+  detail: string;
+  connected: boolean;
+}> {
+  if (!native?.channelStatus) return { state: 'unavailable', detail: '', connected: false };
+  return native.channelStatus(channelKey);
+}
+
+export function onChatroomChannelStatus(
+  channelKey: string,
+  listener: (status: ChatroomChannelNativeStatus) => void,
+): () => void {
+  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:channelStatus', (e: any) => {
+    if (String(e?.channelKey || '') !== channelKey) return;
+    listener({
+      channelKey: String(e?.channelKey || ''),
+      roomId: String(e?.roomId || ''),
+      state: String(e?.state || 'idle') as ChatroomNativeState,
+      detail: String(e?.detail || ''),
+    });
+  });
+  return () => sub.remove();
+}
+
+export function onChatroomChannelMessage(
+  channelKey: string,
+  listener: (message: ChatroomChannelNativeMessage) => void,
+): () => void {
+  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:channelMessage', (e: any) => {
+    if (String(e?.channelKey || '') !== channelKey) return;
+    listener({
+      channelKey: String(e?.channelKey || ''),
+      roomId: String(e?.roomId || ''),
+      uuid: String(e?.uuid || ''),
+      msgType: Number(e?.msgType ?? -1),
+      text: String(e?.text || ''),
+      fromNick: String(e?.fromNick || ''),
+      fromAvatar: String(e?.fromAvatar || ''),
+      fromAccount: String(e?.fromAccount || ''),
+      time: Number(e?.time) || Date.now(),
+      ext: String(e?.ext || '{}'),
+      customRaw: String(e?.customRaw || ''),
+    });
+  });
+  return () => sub.remove();
 }
 
 export function onChatroomStatus(listener: (status: ChatroomNativeStatus) => void): () => void {

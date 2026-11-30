@@ -39,6 +39,28 @@ assert.equal(info.answerId, '12345678901234568');
 assert.equal(info.answerText, '回答');
 assert.equal(getRoomFlipInfo({}, 'TEXT'), null);
 
+const objectAnswerFlip = getRoomFlipInfo(
+  {
+    flipCardInfo: {
+      question: '房间提问',
+      answer: { text: '对象形式回答' },
+      questionId: 123,
+      answerId: 456,
+    },
+  },
+  'FLIPCARD',
+);
+assert.equal(objectAnswerFlip.answerText, '对象形式回答');
+
+const answerContentFlip = getRoomFlipInfo(
+  {
+    question: '另一个提问',
+    answerContent: '{"content":"answerContent里的回答"}',
+  },
+  'FLIPCARD',
+);
+assert.equal(answerContentFlip.answerText, 'answerContent里的回答');
+
 let token = 'account-a';
 let response = {};
 const { getRoomFlipUser } = load('../src/services/roomFlipUser.ts', {

@@ -13,6 +13,17 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <!-- 应用内更新：下载 APK 后拉起系统安装器（Android 8+ 还需用户在系统里授权「安装未知应用」） -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+  <!-- 云握手音视频通话：摄像头、麦克风、音频模式路由、蓝牙耳机（不强求相机硬件以确保平板可装） -->
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+  <!-- ZEGO 网络质量统计需要读取 WiFi 状态；Android 11 及以下的蓝牙耳机路由仍走旧蓝牙权限（12+ 用 BLUETOOTH_CONNECT） -->
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+  <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+  <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+  <uses-feature android:name="android.hardware.camera" android:required="false"/>
+  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
   <queries>
     <intent>
       <action android:name="android.intent.action.VIEW"/>
@@ -34,6 +45,8 @@
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="0"/>
     <!-- 电台前台保活服务：纯音频模式下后台/锁屏续播 + 通知栏停止按钮 -->
     <service android:name=".RadioForegroundService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="mediaPlayback"/>
+    <!-- 上麦音频录制后台服务：独立流分路写盘，划掉最近任务卡片仍可保活完成录制 -->
+    <service android:name=".OnMicRecorderService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaPlayback"/>
     <receiver android:name=".RadioMediaReceiver" android:exported="false"/>
     <!-- 音乐：真实 ExoPlayer + 单一 framework MediaSession（OPPO 命令全通 + 每秒通知助推刷新） -->
     <service android:name=".YayaExoService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="mediaPlayback"/>

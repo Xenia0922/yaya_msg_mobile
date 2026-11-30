@@ -11,6 +11,12 @@ interface PocketNimQChatNative {
     attachment: string,
     extJson: string,
   ): Promise<string>;
+  status?(): Promise<{
+    state: string;
+    nimState: string;
+    connected: boolean;
+    nimConnected: boolean;
+  }>;
   disconnect(): void;
 }
 
@@ -91,11 +97,57 @@ export async function qchatSendCustom(
   return native.sendCustom(serverId, channelId, attachment, extJson);
 }
 
+export interface QChatCustomNotification {
+  type: number;
+  fromAccount: string;
+  toAccount: string;
+  content: string;
+  idServer: string;
+  receivedAt: number;
+}
+
+export async function qchatStatus(): Promise<{
+  state: string;
+  nimState: string;
+  connected: boolean;
+  nimConnected: boolean;
+}> {
+  if (!native?.status) {
+    return { state: 'unavailable', nimState: 'unavailable', connected: false, nimConnected: false };
+  }
+  return native.status();
+}
+
 export function onQChatStatus(
   listener: (status: { state: string; detail: string }) => void,
 ): () => void {
   const sub = DeviceEventEmitter.addListener('PocketNimQChat:status', (e: any) => {
     listener({ state: String(e?.state || 'idle'), detail: String(e?.detail || '') });
+  });
+  return () => sub.remove();
+}
+
+export function onQChatNimStatus(
+  listener: (status: { state: string; detail: string }) => void,
+): () => void {
+  const sub = DeviceEventEmitter.addListener('PocketNimQChat:nimStatus', (e: any) => {
+    listener({ state: String(e?.state || 'idle'), detail: String(e?.detail || '') });
+  });
+  return () => sub.remove();
+}
+
+export function onQChatCustomNotification(
+  listener: (notification: QChatCustomNotification) => void,
+): () => void {
+  const sub = DeviceEventEmitter.addListener('PocketNimQChat:customNotification', (e: any) => {
+    listener({
+      type: Number(e?.type ?? 0),
+      fromAccount: String(e?.fromAccount || ''),
+      toAccount: String(e?.toAccount || ''),
+      content: String(e?.content || ''),
+      idServer: String(e?.idServer || ''),
+      receivedAt: Number(e?.receivedAt) || Date.now(),
+    });
   });
   return () => sub.remove();
 }
@@ -121,12 +173,7 @@ export function onQChatMessage(listener: (message: QChatNativeMessage) => void):
   const subOld = DeviceEventEmitter.addListener('PocketNimQChat:message', (e: any) => {
     listener(mapOne(e));
   });
-  const subIm = DeviceEventEmitter.addListener('PocketIm:message', (arr: any) => {
-    const list: any[] = Array.isArray(arr) ? arr : [arr];
-    for (const e of list) listener(mapOne(e));
-  });
   return () => {
     subOld.remove();
-    subIm.remove();
   };
 }

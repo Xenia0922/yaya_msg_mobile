@@ -4,6 +4,7 @@ import {
   Animated,
   Easing,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -12,7 +13,8 @@ import {
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { usePalette, makeShadows } from '../theme';
-import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { useSystemInsets } from '../hooks/useSafeAreaInsets';
+import { getMiniPlayerBottomOffset } from '../utils/safeAreaLayout';
 import { typography } from '../theme/typography';
 import { normalizeImageHost } from '../utils/imageThumb';
 import { MusicEngine } from '../services/musicPlayer';
@@ -80,14 +82,12 @@ interface Props {
 export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffset }: Props) {
   const palette = usePalette();
   const shadows = makeShadows(palette.name === 'dark');
-  const insets = useSafeAreaInsets();
+  const { navMode, ...insets } = useSystemInsets();
   const { t } = useI18n();
-  const currentIndex = useMusicPlayerStore((s) => s.currentIndex);
-  const queue = useMusicPlayerStore((s) => s.queue);
+  const track = useMusicPlayerStore((s) => s.queue[s.currentIndex] ?? null);
   const playbackState = useMusicPlayerStore((s) => s.playbackState);
   const buffering = useMusicPlayerStore((s) => s.buffering);
 
-  const track = queue[currentIndex] || null;
   const isLoading = playbackState === 'loading' || (playbackState === 'playing' && buffering);
   const isError = playbackState === 'error';
   const showPause = playbackState === 'playing' || playbackState === 'loading';
@@ -151,7 +151,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
   if (!track || playbackState === 'idle') return null;
 
   const computedBottom =
-    bottomOffset ?? Math.max(12, insets.bottom > 0 ? Math.min(insets.bottom, 28) + 6 : 12);
+    bottomOffset ?? getMiniPlayerBottomOffset(insets, navMode, false, Platform.OS);
 
   return (
     <GlassSurface

@@ -3,6 +3,7 @@ import pocketApi from '../api/pocket48';
 import { getLiveUserAvatar, normalizeLiveAvatar } from '../services/liveAvatarCache';
 
 export interface PocketAccountSummary {
+  userId?: string;
   name: string;
   avatar: string;
 }
@@ -26,7 +27,7 @@ async function fetchAccountSummary(token: string): Promise<PocketAccountSummary 
   if (existing) return existing;
 
   const task = pocketApi
-    .loginCheckToken()
+    .loginCheckToken(token)
     .then(async (res: any) => {
       const c: any = res?.content || res?.data || res || {};
       const u: any = c.userInfo || c.user || c.baseUserInfo || c.userList?.[0] || c;
@@ -54,8 +55,12 @@ async function fetchAccountSummary(token: string): Promise<PocketAccountSummary 
           '',
       );
       if (!avatar && userId) avatar = await getLiveUserAvatar(userId).catch(() => '');
-      if (!name && !avatar) return null;
-      const summary = { name, avatar };
+      if (!name && !avatar && !userId) return null;
+      const summary: PocketAccountSummary = {
+        userId: userId || undefined,
+        name,
+        avatar,
+      };
       accountCache.set(token, summary);
       return summary;
     })
@@ -70,28 +75,37 @@ async function fetchAccountSummary(token: string): Promise<PocketAccountSummary 
 
 export function usePocketAccountSummary(token?: string): PocketAccountSummary | null {
   const trimmed = String(token || '').trim();
-  const [account, setAccount] = useState<PocketAccountSummary | null>(() =>
-    trimmed ? (accountCache.get(trimmed) ?? null) : null,
+  const [state, setState] = useState<{ token: string; summary: PocketAccountSummary | null }>(
+    () => ({
+      token: trimmed,
+      summary: trimmed ? (accountCache.get(trimmed) ?? null) : null,
+    }),
   );
 
   useEffect(() => {
     if (!trimmed) {
-      setAccount(null);
+      setState({ token: '', summary: null });
       return;
     }
     const cached = accountCache.get(trimmed);
     if (cached) {
-      setAccount(cached);
+      setState({ token: trimmed, summary: cached });
       return;
     }
+    // 切换账号后先同步清空旧账号状态，防止在新凭证返回前短暂返回上一个账号的 userId/name。
+    setState((prev) =>
+      prev.token === trimmed && prev.summary === null ? prev : { token: trimmed, summary: null },
+    );
     let alive = true;
     fetchAccountSummary(trimmed).then((summary) => {
-      if (alive && summary) setAccount(summary);
+      if (alive) setState({ token: trimmed, summary });
     });
     return () => {
       alive = false;
     };
   }, [trimmed]);
 
-  return account;
+  if (!trimmed) return null;
+  if (state.token === trimmed) return state.summary;
+  return accountCache.get(trimmed) ?? null;
 }

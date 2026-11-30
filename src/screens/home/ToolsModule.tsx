@@ -15,7 +15,11 @@ export interface ToolsModuleProps {
   onPressItem: (item: NavItem) => void;
 }
 
-export default function ToolsModule({ toolChips, quickCellW, onPressItem }: ToolsModuleProps) {
+export default React.memo(function ToolsModule({
+  toolChips,
+  quickCellW,
+  onPressItem,
+}: ToolsModuleProps) {
   const { t } = useI18n();
   const palette = usePalette();
 
@@ -66,4 +70,4 @@ export default function ToolsModule({ toolChips, quickCellW, onPressItem }: Tool
       </FadeInView>
     </View>
   );
-}
+});

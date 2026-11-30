@@ -62,7 +62,7 @@ function LevelChip({ level, size }: { level?: number | string; size: number }) {
   );
 }
 
-export function TeamLogoImage({
+export const TeamLogoImage = React.memo(function TeamLogoImage({
   uri,
   size,
   widthRatio = 1.6,
@@ -89,31 +89,47 @@ export function TeamLogoImage({
       onError={() => setFailed(true)}
     />
   );
-}
+});
 
-export function UserDecorRow({ decor, size = 14 }: { decor?: UserDecor | null; size?: number }) {
-  if (!decor) return null;
-  const isMember = !!decor.isStar || [2, 3, 4, 5].includes(Number(decor.roleId));
-  const teamLogo = absDecorUrl(String(decor.teamLogo || ''));
-
-  if (teamLogo) {
-    return (
-      <View style={styles.row}>
-        <TeamLogoImage uri={teamLogo} size={size} />
-      </View>
-    );
-  }
-  if (isMember) return null;
-  const n = levelBadgeNumber(decor.level);
-  if (!n) return null;
+function userDecorEqual(a?: UserDecor | null, b?: UserDecor | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
   return (
-    <View style={styles.row}>
-      <LevelChip level={n} size={size} />
-    </View>
+    !!a.isStar === !!b.isStar &&
+    a.roleId === b.roleId &&
+    (a.teamLogo || '') === (b.teamLogo || '') &&
+    (a.pfUrl || '') === (b.pfUrl || '') &&
+    !!a.vip === !!b.vip &&
+    a.level === b.level
   );
 }
 
-export function AvatarWithFrame({
+export const UserDecorRow = React.memo(
+  function UserDecorRow({ decor, size = 14 }: { decor?: UserDecor | null; size?: number }) {
+    if (!decor) return null;
+    const isMember = !!decor.isStar || [2, 3, 4, 5].includes(Number(decor.roleId));
+    const teamLogo = absDecorUrl(String(decor.teamLogo || ''));
+
+    if (teamLogo) {
+      return (
+        <View style={styles.row}>
+          <TeamLogoImage uri={teamLogo} size={size} />
+        </View>
+      );
+    }
+    if (isMember) return null;
+    const n = levelBadgeNumber(decor.level);
+    if (!n) return null;
+    return (
+      <View style={styles.row}>
+        <LevelChip level={n} size={size} />
+      </View>
+    );
+  },
+  (prev, next) => prev.size === next.size && userDecorEqual(prev.decor, next.decor),
+);
+
+export const AvatarWithFrame = React.memo(function AvatarWithFrame({
   avatarUri,
   frameUri,
   size = 40,
@@ -179,7 +195,7 @@ export function AvatarWithFrame({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },

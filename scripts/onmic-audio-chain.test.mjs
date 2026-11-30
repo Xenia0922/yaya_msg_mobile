@@ -358,12 +358,42 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
     assert.equal(entry.channelId, '102', 'keeps big channelId from roomMap');
     assert.equal(entry.smallChannelId, '202');
     assert.equal(entry.smallVoice, true);
+    assert.equal(entry.smallStreamUrl, 'rtmp://ev-small');
     assert.equal(entry.onMicCount, 2);
     assert.equal(
       mod.useOnMicStore.getState().lastScan,
       beforeScan,
       'event must not reset scan cooldown',
     );
+
+    // Big room opens while small room stays active -> preserves both streamUrl and smallStreamUrl
+    mod.useOnMicStore.getState().applyVoiceEvent({
+      kind: 'member',
+      serverId: '2',
+      channelId: '102',
+      operateType: 'openVoice',
+      streamUrl: 'rtmp://ev-big',
+      users: [{ userId: 'm2', nickname: 'B', avatar: '', micState: true }],
+    });
+    const bothEntry = mod.useOnMicStore.getState().onMic.m2;
+    assert.equal(bothEntry.bigVoice, true);
+    assert.equal(bothEntry.smallVoice, true);
+    assert.equal(bothEntry.streamUrl, 'rtmp://ev-big');
+    assert.equal(bothEntry.smallStreamUrl, 'rtmp://ev-small');
+
+    // Closing big room promotes smallStreamUrl to primary streamUrl
+    mod.useOnMicStore.getState().applyVoiceEvent({
+      kind: 'room',
+      serverId: '2',
+      channelId: '102',
+      active: false,
+      users: [],
+    });
+    const afterBigClose = mod.useOnMicStore.getState().onMic.m2;
+    assert.equal(afterBigClose.bigVoice, false);
+    assert.equal(afterBigClose.smallVoice, true);
+    assert.equal(afterBigClose.streamUrl, 'rtmp://ev-small');
+    assert.equal(afterBigClose.smallStreamUrl, 'rtmp://ev-small');
 
     // Duplicate within 800ms ignored even if we manually deleted to observe
     mod.useOnMicStore.setState({ onMic: {} });

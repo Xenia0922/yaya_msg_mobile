@@ -1,42 +1,78 @@
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NetworkImage } from '../components/NetworkImage';
 import {
   ActivityIndicator,
   AppState,
-  InteractionManager,
-  View,
-  Text,
+  RefreshControl,
   StyleSheet,
+  Text,
   TouchableOpacity,
+  View,
 } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { usePalette, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
-import { useMemberStore, useSettingsStore } from '../store';
+import { useMemberStore, useSettingsStore, useUiStore } from '../store';
+import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import { EmptyState } from '../components/StateViews';
+import { Skeleton } from '../components/Skeleton';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
+import { GlassSegmented } from '../components/GlassSegmented';
+import { GlassSurface } from '../components/GlassSurface';
+import { useDockInset } from '../hooks/useDockInset';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { isOnMicStreamFresh, useOnMicStore, type OnMicEntry } from '../store/onMicStore';
+import { isRecordingForMember, useOnMicRecordStore } from '../store/onMicRecordStore';
+import { stopOnMicRecordingSession } from '../services/onMicRecorder';
+import { formatVoiceTime } from '../utils/voiceBar';
 import {
   fetchFollowedIdsShared,
   hydrateFollowedIdsShared,
   peekFollowedIdsShared,
   subscribeFollowedIds,
 } from '../services/pocketSharedData';
-import { GlassSurface } from '../components/GlassSurface';
+import { updateMemberData } from '../services/memberData';
 import type { Palette } from '../theme/colors';
 import type { Member } from '../types';
+
+type OnMicFilter = 'all' | 'followed';
 
 interface OnMicRowProps {
   item: OnMicEntry;
   index: number;
   member?: Member;
   isFollowed: boolean;
+  listeningMode?: 'big' | 'small' | null;
+  recordingMode?: 'big' | 'small' | null;
+  recordingElapsedMs?: number;
   palette: Palette;
   t: (key: string, params?: Record<string, string | number>) => string;
-  onPress: (item: OnMicEntry, member?: Member) => void;
+  onPress: (item: OnMicEntry, member?: Member, modeOverride?: 'big' | 'small') => void;
+}
+
+function buildFallbackMember(item: OnMicEntry): Member {
+  return {
+    id: item.memberId,
+    userId: item.memberId,
+    memberId: item.memberId,
+    ownerName: item.name || item.memberId,
+    serverId: item.serverId || '',
+    channelId: item.channelId || '',
+    yklzId: item.smallChannelId || '',
+    team: '',
+    pinyin: '',
+    isInGroup: true,
+    avatar: '',
+    groupName: '',
+    teamId: '',
+  };
+}
+
+function avatarInitial(name: string): string {
+  const clean = name.replace(/^(SNH48|GNZ48|BEJ48|CKG48|CGT48)-/i, '').trim();
+  return clean ? clean.slice(0, 1).toUpperCase() : '?';
 }
 
 const OnMicRow = memo(function OnMicRow({
@@ -44,19 +80,21 @@ const OnMicRow = memo(function OnMicRow({
   index,
   member,
   isFollowed,
+  listeningMode,
+  recordingMode,
+  recordingElapsedMs = 0,
   palette,
   t,
   onPress,
 }: OnMicRowProps) {
-  const roomLabel =
-    item.smallVoice && item.bigVoice
-      ? `${t('大房间')} / ${t('小房间')}`
-      : item.smallVoice
-        ? t('小房间')
-        : t('大房间');
+  const bothRooms = Boolean(item.bigVoice && item.smallVoice);
+  const singleRoomLabel = item.smallVoice ? t('小房间') : t('大房间');
+  const displayTeam = String(member?.team || member?.groupName || '').trim();
+  const isListening = Boolean(listeningMode);
+  const isRecording = Boolean(recordingMode);
 
   return (
-    <View style={{ marginHorizontal: 16, marginTop: index === 0 ? 12 : 8 }}>
+    <View style={{ marginHorizontal: 16, marginTop: index === 0 ? 10 : 8 }}>
       <TouchableOpacity
         onPress={() => onPress(item, member)}
         activeOpacity={0.9}
@@ -71,21 +109,40 @@ const OnMicRow = memo(function OnMicRow({
             styles.row,
             {
               backgroundColor: 'transparent',
-              borderColor: palette.innerStroke,
-              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: isRecording
+                ? palette.danger
+                : isListening
+                  ? palette.tint
+                  : palette.innerStroke,
+              borderWidth: isRecording || isListening ? 1.25 : StyleSheet.hairlineWidth,
             },
           ]}
         >
           {member?.avatar ? (
             <NetworkImage source={{ uri: member.avatar }} style={styles.avatar} thumbnail={96} />
           ) : (
-            <View style={[styles.avatar, { backgroundColor: palette.tintSoft }]} />
+            <View
+              style={[
+                styles.avatar,
+                styles.avatarFallback,
+                { backgroundColor: palette.tintSoft, borderColor: palette.hairline },
+              ]}
+            >
+              <Text style={[styles.avatarInitialText, { color: palette.tint }]}>
+                {avatarInitial(item.name)}
+              </Text>
+            </View>
           )}
           <View style={styles.info}>
             <View style={styles.nameRow}>
               <Text style={[styles.name, { color: palette.label }]} numberOfLines={1}>
                 {item.name}
               </Text>
+              {displayTeam ? (
+                <Text style={[styles.teamText, { color: palette.labelTertiary }]} numberOfLines={1}>
+                  {displayTeam}
+                </Text>
+              ) : null}
               {isFollowed ? (
                 <View style={[styles.followBadge, { backgroundColor: palette.tintSoft }]}>
                   <Text style={[styles.followBadgeText, { color: palette.tint }]}>
@@ -96,12 +153,84 @@ const OnMicRow = memo(function OnMicRow({
             </View>
             <View style={styles.tagRow}>
               <View style={[styles.tag, { backgroundColor: palette.tint }]}>
-                <MaterialCommunityIcons name="microphone" size={11} color={palette.onTint} />
-                <Text style={styles.tagText}>{t('上麦中')}</Text>
+                <MaterialCommunityIcons
+                  name={isListening ? 'headphones' : 'microphone'}
+                  size={11}
+                  color={palette.onTint}
+                />
+                <Text style={[styles.tagText, { color: palette.onTint }]}>
+                  {isListening ? t('正在收听') : t('上麦中')}
+                </Text>
               </View>
-              <View style={[styles.tag, { backgroundColor: palette.fill2 }]}>
-                <Text style={[styles.tagText, { color: palette.labelSecondary }]}>{roomLabel}</Text>
-              </View>
+              {isRecording ? (
+                <View style={[styles.tag, { backgroundColor: 'rgba(255,59,48,0.14)' }]}>
+                  <MaterialCommunityIcons name="record-circle" size={11} color={palette.danger} />
+                  <Text style={[styles.tagText, { color: palette.danger }]}>
+                    {t('录制中 {time}', { time: formatVoiceTime(recordingElapsedMs / 1000) })}
+                  </Text>
+                </View>
+              ) : null}
+              {bothRooms ? (
+                <>
+                  <TouchableOpacity
+                    onPress={() => onPress(item, member, 'big')}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                    style={[
+                      styles.tag,
+                      {
+                        backgroundColor: listeningMode === 'big' ? palette.tintSoft : palette.fill2,
+                        borderColor: listeningMode === 'big' ? palette.tint : 'transparent',
+                        borderWidth: listeningMode === 'big' ? StyleSheet.hairlineWidth : 0,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.name} ${t('大房间')}`}
+                  >
+                    <Text
+                      style={[
+                        styles.tagText,
+                        { color: listeningMode === 'big' ? palette.tint : palette.labelSecondary },
+                      ]}
+                    >
+                      {t('大房间')}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => onPress(item, member, 'small')}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                    style={[
+                      styles.tag,
+                      {
+                        backgroundColor:
+                          listeningMode === 'small' ? palette.tintSoft : palette.fill2,
+                        borderColor: listeningMode === 'small' ? palette.tint : 'transparent',
+                        borderWidth: listeningMode === 'small' ? StyleSheet.hairlineWidth : 0,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.name} ${t('小房间')}`}
+                  >
+                    <Text
+                      style={[
+                        styles.tagText,
+                        {
+                          color: listeningMode === 'small' ? palette.tint : palette.labelSecondary,
+                        },
+                      ]}
+                    >
+                      {t('小房间')}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <View style={[styles.tag, { backgroundColor: palette.fill2 }]}>
+                  <Text style={[styles.tagText, { color: palette.labelSecondary }]}>
+                    {singleRoomLabel}
+                  </Text>
+                </View>
+              )}
               {item.hasRadio ? (
                 <View style={[styles.tag, { backgroundColor: palette.tintSoft }]}>
                   <MaterialCommunityIcons name="radio" size={11} color={palette.tint} />
@@ -115,17 +244,42 @@ const OnMicRow = memo(function OnMicRow({
               ) : null}
             </View>
           </View>
-          <MaterialCommunityIcons name="chevron-right" size={20} color={palette.labelTertiary} />
+          <MaterialCommunityIcons
+            name="chevron-right"
+            size={20}
+            color={isListening ? palette.tint : palette.labelTertiary}
+          />
         </GlassSurface>
       </TouchableOpacity>
     </View>
   );
 });
 
+function OnMicSkeletonList() {
+  return (
+    <View style={styles.skeletonWrap}>
+      {[0, 1, 2, 3].map((i) => (
+        <View key={i} style={styles.skeletonCard}>
+          <Skeleton width={44} height={44} radius={22} />
+          <View style={styles.skeletonInfo}>
+            <Skeleton width="42%" height={14} radius={7} />
+            <View style={styles.skeletonTagRow}>
+              <Skeleton width={56} height={20} radius={10} />
+              <Skeleton width={48} height={20} radius={10} />
+            </View>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 export default function OnMicScreen() {
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(24, false, 'OnMicScreen');
   const navigation = useNavigation<any>();
+  const showToast = useUiStore((s) => s.showToast);
   const members = useMemberStore((state) => state.members);
   const token = useSettingsStore((state) => state.settings.p48Token);
   const onMic = useOnMicStore((state) => state.onMic);
@@ -133,8 +287,26 @@ export default function OnMicScreen() {
   const scanTotal = useOnMicStore((state) => state.total);
   const scanMemberTotal = useOnMicStore((state) => state.memberTotal);
   const scanDone = useOnMicStore((state) => state.done);
+  const lastScan = useOnMicStore((state) => state.lastScan);
+  const snapshotAgeMs = useOnMicStore((state) => state.snapshotAgeMs);
+  const activeRadioMemberId = useMiniPlayerStore((s) =>
+    s.visible ? String(s.info?.backTo?.radioMember?.id || '') : '',
+  );
+  const activeRadioMode = useMiniPlayerStore((s) =>
+    s.visible ? s.info?.backTo?.radioMode : undefined,
+  );
+  const recStatus = useOnMicRecordStore((s) => s.status);
+  const recMember = useOnMicRecordStore((s) => s.member);
+  const recMode = useOnMicRecordStore((s) => s.mode);
+  const recElapsedMs = useOnMicRecordStore((s) => s.elapsedMs);
+  const recMemberId = recMember ? String(recMember.id || recMember.userId || '') : '';
+
   const [error, setError] = useState('');
+  const [syncingMembers, setSyncingMembers] = useState(false);
+  const [filter, setFilter] = useState<OnMicFilter>('all');
   const [followedIds, setFollowedIds] = useState<Set<string>>(() => peekFollowedIdsShared(token));
+  const followedIdsRef = useRef(followedIds);
+  followedIdsRef.current = followedIds;
 
   const hasMembers = members.length > 0;
 
@@ -167,11 +339,32 @@ export default function OnMicScreen() {
       void useOnMicStore.getState().scan(inputs, {
         source: 'onMic',
         force: opts?.force,
-        priorityIds: opts?.priorityIds ?? followedIds,
+        priorityIds: opts?.priorityIds ?? followedIdsRef.current,
       });
     },
-    [buildInputs, followedIds],
+    [buildInputs],
   );
+
+  const handleSyncMembers = useCallback(async () => {
+    if (syncingMembers) return;
+    setSyncingMembers(true);
+    setError('');
+    try {
+      const res = await updateMemberData();
+      if (res.count > 0) {
+        showToast(t('成员库同步成功（{count} 位）', { count: res.count }));
+        startScan({ force: true });
+      } else {
+        setError(t('暂无成员数据，请先刷新成员库'));
+        showToast(t('成员库同步失败，请到设置页重试'));
+      }
+    } catch {
+      setError(t('暂无成员数据，请先刷新成员库'));
+      showToast(t('成员库同步失败，请到设置页重试'));
+    } finally {
+      setSyncingMembers(false);
+    }
+  }, [showToast, startScan, syncingMembers, t]);
 
   useEffect(() => {
     setError('');
@@ -196,38 +389,43 @@ export default function OnMicScreen() {
     useCallback(() => {
       if (!hasMembers) return undefined;
       let active = true;
-      const task = InteractionManager.runAfterInteractions(() => {
-        if (!active || AppState.currentState !== 'active') return;
-        const runWithPriority = async () => {
-          let priorityIds = peekFollowedIdsShared(token);
-          if (token && !priorityIds.size) {
-            const cached = await hydrateFollowedIdsShared(token).catch(() => ({
-              ids: [] as string[],
-              cached: false,
-            }));
-            if (cached.ids.length) priorityIds = new Set(cached.ids);
-          }
-          if (!active) return;
-          if (token) {
-            void fetchFollowedIdsShared(token).catch(() => {});
-          }
-          const st = useOnMicStore.getState();
-          const hasScannedOnMic = (st.lastScanBySource?.onMic || 0) > 0;
-          const inputs = buildInputs();
-          if (inputs.length) {
-            void st.scan(inputs, {
-              source: 'onMic',
-              force: !hasScannedOnMic && !st.scanning,
-              priorityIds,
-            });
-          }
-        };
+      const runWithPriority = async () => {
+        let priorityIds = peekFollowedIdsShared(token);
+        if (token && !priorityIds.size) {
+          const cached = await hydrateFollowedIdsShared(token).catch(() => ({
+            ids: [] as string[],
+            cached: false,
+          }));
+          if (cached.ids.length) priorityIds = new Set(cached.ids);
+        }
+        if (!active) return;
+        if (token) {
+          void fetchFollowedIdsShared(token).catch(() => {});
+        }
+        const st = useOnMicStore.getState();
+        const hasScannedOnMic = (st.lastScanBySource?.onMic || 0) > 0;
+        const inputs = buildInputs();
+        if (inputs.length) {
+          void st.scan(inputs, {
+            source: 'onMic',
+            force: !hasScannedOnMic && !st.scanning,
+            priorityIds,
+          });
+        }
+      };
+
+      if (AppState.currentState === 'active') {
         void runWithPriority();
+      }
+      const appSub = AppState.addEventListener('change', (nextState) => {
+        if (nextState === 'active' && active) {
+          void runWithPriority();
+        }
       });
 
       return () => {
         active = false;
-        task.cancel();
+        appSub.remove();
       };
     }, [buildInputs, hasMembers, token]),
   );
@@ -255,31 +453,99 @@ export default function OnMicScreen() {
     return list;
   }, [onMic, followedIds]);
 
+  const followedCount = useMemo(
+    () => entries.filter((e) => followedIds.has(e.memberId)).length,
+    [entries, followedIds],
+  );
+
+  const visibleEntries = useMemo(
+    () => (filter === 'followed' ? entries.filter((e) => followedIds.has(e.memberId)) : entries),
+    [entries, filter, followedIds],
+  );
+
+  const freshnessLabel = useMemo(() => {
+    if (snapshotAgeMs !== undefined && Number.isFinite(snapshotAgeMs)) {
+      const mins = Math.max(0, Math.round(snapshotAgeMs / 60000));
+      return mins < 1 ? t('上次更新 · 刚刚') : t('上次更新 · {n} 分钟前', { n: mins });
+    }
+    if (lastScan > 0) {
+      const mins = Math.max(0, Math.floor((Date.now() - lastScan) / 60000));
+      return mins < 1 ? t('上次更新 · 刚刚') : t('上次更新 · {n} 分钟前', { n: mins });
+    }
+    return '';
+  }, [lastScan, snapshotAgeMs, t]);
+
   const handleOpenRadio = useCallback(
-    (item: OnMicEntry, member?: Member) => {
-      if (!member) return;
+    (item: OnMicEntry, member?: Member, modeOverride?: 'big' | 'small') => {
+      const targetMember = member || buildFallbackMember(item);
+      const initialMode = modeOverride ?? (item.smallVoice && !item.bigVoice ? 'small' : 'big');
+      const rawUrl =
+        initialMode === 'small'
+          ? item.smallStreamUrl || (!item.bigVoice ? item.streamUrl : '')
+          : item.streamUrl || '';
       navigation.navigate('RoomRadioScreen', {
-        member,
-        initialMode: item.smallVoice && !item.bigVoice ? 'small' : 'big',
-        streamUrl: isOnMicStreamFresh(item) ? item.streamUrl || '' : '',
+        member: targetMember,
+        initialMode,
+        streamUrl: isOnMicStreamFresh(item) ? rawUrl || '' : '',
       });
     },
     [navigation],
   );
 
   const renderItem = useCallback(
-    ({ item, index }: { item: OnMicEntry; index: number }) => (
-      <OnMicRow
-        item={item}
-        index={index}
-        member={membersById.get(item.memberId)}
-        isFollowed={followedIds.has(item.memberId)}
-        palette={palette}
-        t={t}
-        onPress={handleOpenRadio}
-      />
-    ),
-    [followedIds, handleOpenRadio, membersById, palette, t],
+    ({ item, index }: { item: OnMicEntry; index: number }) => {
+      const listeningMode =
+        activeRadioMemberId && activeRadioMemberId === item.memberId
+          ? activeRadioMode === 'small'
+            ? 'small'
+            : 'big'
+          : null;
+      const isRowRecording = isRecordingForMember(
+        { status: recStatus, member: recMember, mode: recMode },
+        item.memberId,
+      );
+      return (
+        <OnMicRow
+          item={item}
+          index={index}
+          member={membersById.get(item.memberId)}
+          isFollowed={followedIds.has(item.memberId)}
+          listeningMode={listeningMode}
+          recordingMode={isRowRecording ? recMode : null}
+          recordingElapsedMs={isRowRecording ? recElapsedMs : 0}
+          palette={palette}
+          t={t}
+          onPress={handleOpenRadio}
+        />
+      );
+    },
+    [
+      activeRadioMemberId,
+      activeRadioMode,
+      followedIds,
+      handleOpenRadio,
+      membersById,
+      palette,
+      recElapsedMs,
+      recMember,
+      recMode,
+      recStatus,
+      t,
+    ],
+  );
+
+  const filterOptions = useMemo(
+    () => [
+      { key: 'all' as const, label: t('全部 ({n})', { n: entries.length }) },
+      { key: 'followed' as const, label: t('已关注 ({n})', { n: followedCount }) },
+    ],
+    [entries.length, followedCount, t],
+  );
+
+  const progressTotal = scanTotal || scanMemberTotal;
+  const hasDualRoom = useMemo(
+    () => visibleEntries.some((e) => e.bigVoice && e.smallVoice),
+    [visibleEntries],
   );
 
   return (
@@ -291,10 +557,48 @@ export default function OnMicScreen() {
             label={t('刷新')}
             onPress={() => startScan({ force: true })}
             loading={scanning}
-            disabled={scanning}
+            disabled={scanning || !hasMembers}
           />
         }
       />
+
+      {recStatus !== 'idle' && recMember ? (
+        <GlassSurface
+          radius={18}
+          role="card"
+          style={[styles.scanBar, { backgroundColor: 'transparent', borderColor: palette.danger }]}
+        >
+          <MaterialCommunityIcons
+            name="record-circle"
+            size={16}
+            color={palette.danger}
+            style={{ marginRight: 8 }}
+          />
+          <Text style={[styles.scanBarText, { color: palette.label }]} numberOfLines={1}>
+            {t('正在后台录制 {name} · {time}', {
+              name: recMember.ownerName || recMemberId,
+              time: formatVoiceTime(recElapsedMs / 1000),
+            })}
+          </Text>
+          <TouchableOpacity
+            onPress={() =>
+              navigation.navigate('RoomRadioScreen', {
+                member: membersById.get(recMemberId) || recMember,
+                initialMode: recMode,
+              })
+            }
+            style={[styles.recBarBtn, { backgroundColor: palette.tintSoft }]}
+          >
+            <Text style={[styles.recBarBtnText, { color: palette.tint }]}>{t('查看')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => void stopOnMicRecordingSession('user')}
+            style={[styles.recBarBtn, { backgroundColor: 'rgba(255,59,48,0.14)' }]}
+          >
+            <Text style={[styles.recBarBtnText, { color: palette.danger }]}>{t('停止')}</Text>
+          </TouchableOpacity>
+        </GlassSurface>
+      ) : null}
       {scanning ? (
         <GlassSurface
           radius={22}
@@ -305,22 +609,67 @@ export default function OnMicScreen() {
           ]}
         >
           <ActivityIndicator size="small" color={palette.tint} style={{ marginRight: 8 }} />
-          <Text style={[styles.scanBarText, { color: palette.labelSecondary }]}>
-            {t('正在扫描全部成员上麦状态 {done}/{total}...', {
-              done: Math.min(scanDone, scanTotal),
-              total: scanTotal || scanMemberTotal,
-            })}
+          <Text style={[styles.scanBarText, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {scanTotal > 0
+              ? t('正在检测成员上麦状态 {done}/{total}...', {
+                  done: Math.min(scanDone, scanTotal),
+                  total: progressTotal,
+                })
+              : t('正在扫描全部成员上麦状态 {done}/{total}...', {
+                  done: 0,
+                  total: progressTotal,
+                })}
           </Text>
         </GlassSurface>
       ) : null}
+
+      {entries.length > 0 ? (
+        <View style={styles.summaryWrap}>
+          <View style={styles.summaryTopRow}>
+            <View style={styles.summaryLeft}>
+              <Text style={[styles.summaryText, { color: palette.labelSecondary }]}>
+                {t('当前 {n} 位在麦', { n: entries.length })}
+              </Text>
+              {freshnessLabel ? (
+                <Text
+                  style={[styles.freshText, { color: palette.labelTertiary }]}
+                  numberOfLines={1}
+                >
+                  {` · ${freshnessLabel}`}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+          {followedIds.size > 0 ? (
+            <GlassSegmented
+              options={filterOptions}
+              value={filter}
+              onChange={(next) => setFilter(next)}
+              height={34}
+              labelFontSize={13}
+              frostedOnly
+              style={styles.filterSeg}
+            />
+          ) : null}
+          {hasDualRoom ? (
+            <Text style={[styles.hintText, { color: palette.labelTertiary }]}>
+              {t('点击「大房间」或「小房间」标签可直达对应语音')}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
       {error && entries.length === 0 ? (
         <EmptyState
           icon="alert-circle-outline"
           title={t('加载失败')}
           hint={error}
-          onAction={() => startScan({ force: true })}
+          onAction={() => void handleSyncMembers()}
+          actionLabel={syncingMembers ? t('正在同步成员库…') : t('同步成员库')}
         />
-      ) : entries.length === 0 && scanning ? null : entries.length === 0 ? (
+      ) : entries.length === 0 && scanning ? (
+        <OnMicSkeletonList />
+      ) : entries.length === 0 ? (
         <EmptyState
           icon="microphone-off"
           title={t('暂无成员上麦')}
@@ -328,13 +677,29 @@ export default function OnMicScreen() {
           onAction={() => startScan({ force: true })}
           actionLabel={t('重新扫描')}
         />
+      ) : visibleEntries.length === 0 && filter === 'followed' ? (
+        <EmptyState
+          icon="account-heart-outline"
+          title={t('暂未关注任何在麦成员')}
+          hint={t('切换到「全部」查看当前所有上麦成员')}
+          onAction={() => setFilter('all')}
+          actionLabel={t('查看全部在麦')}
+        />
       ) : (
         <PerfFlatList
-          data={entries}
+          data={visibleEntries}
           keyExtractor={(item) => item.memberId}
           renderItem={renderItem}
-          contentContainerStyle={{ paddingBottom: 24 }}
+          contentContainerStyle={{ paddingBottom: bottomInset }}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={scanning}
+              onRefresh={() => startScan({ force: true })}
+              tintColor={palette.tint}
+              colors={[palette.tint]}
+            />
+          }
         />
       )}
     </View>
@@ -350,10 +715,75 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 999,
+    borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  scanBarText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
+  scanBarText: { flex: 1, fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
+  recBarBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    marginLeft: 6,
+  },
+  recBarBtnText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  summaryWrap: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    gap: 8,
+  },
+  summaryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  summaryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+  },
+  summaryText: {
+    fontSize: 12.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  freshText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    flexShrink: 1,
+  },
+  filterSeg: {
+    alignSelf: 'stretch',
+  },
+  hintText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+  },
+  skeletonWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    gap: 8,
+  },
+  skeletonCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    gap: 12,
+  },
+  skeletonInfo: {
+    flex: 1,
+    gap: 8,
+  },
+  skeletonTagRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -366,6 +796,16 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     backgroundColor: '#ccc',
+  },
+  avatarFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  avatarInitialText: {
+    fontSize: 17,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
   },
   info: {
     flex: 1,
@@ -380,6 +820,11 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+    flexShrink: 1,
+  },
+  teamText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
     flexShrink: 1,
   },
   followBadge: {
@@ -411,7 +856,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
-    color: '#fff',
   },
   count: {
     fontSize: 11,

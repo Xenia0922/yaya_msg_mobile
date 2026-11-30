@@ -1,5 +1,45 @@
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|heic|avif)$/i;
+const AUDIO_EXT_RE = /\.(mp3|m4a|aac|amr|wav|ogg)(\?|$)/i;
+const VIDEO_EXT_RE = /\.(mp4|mov|m4v|3gp|webm)(\?|$)/i;
 const LEGACY_IMAGE_HOST_RE = /^https?:\/\/source[23]\.48\.cn(?=\/)/i;
+
+export const AUDIO_VIDEO_URL_KEYS = [
+  'videoUrl',
+  'mp4Url',
+  'playUrl',
+  'audioUrl',
+  'voiceUrl',
+  'mediaUrl',
+  'url',
+  'path',
+  'message.url',
+  'msg.url',
+];
+
+export const IMAGE_URL_KEYS = [
+  'imgUrl',
+  'imageUrl',
+  'pictureUrl',
+  'picUrl',
+  'photoUrl',
+  'imgPath',
+  'picPath',
+  'imagePath',
+  'url',
+  'path',
+  'mediaUrl',
+  'message.url',
+  'msg.url',
+];
+
+export const COVER_URL_KEYS = [
+  'previewImg',
+  'cover',
+  'coverUrl',
+  'poster',
+  'videoCover',
+  'thumbUrl',
+];
 
 export const MEDIA_URL_KEYS = [
   'imgUrl',
@@ -7,21 +47,21 @@ export const MEDIA_URL_KEYS = [
   'pictureUrl',
   'picUrl',
   'photoUrl',
-  'cover',
-  'coverUrl',
-  'url',
-  'path',
-  'mediaUrl',
   'imgPath',
   'picPath',
   'imagePath',
-  'audioUrl',
-  'voiceUrl',
   'videoUrl',
   'mp4Url',
   'playUrl',
+  'audioUrl',
+  'voiceUrl',
+  'mediaUrl',
+  'url',
+  'path',
   'message.url',
   'msg.url',
+  'cover',
+  'coverUrl',
 ];
 
 export const MEDIA_INFO_KEYS = [
@@ -91,6 +131,33 @@ export function normalizePrivateMediaUrl(
   return `${base}${value.startsWith('/') ? '' : '/'}${value}`;
 }
 
+function looksLikeAudioOrVideoRecord(record: Record<string, unknown>): boolean {
+  const typeMarker = String(
+    record.messageType ?? record.msgType ?? record.contentType ?? record.type ?? '',
+  ).toUpperCase();
+  if (
+    typeMarker.includes('VIDEO') ||
+    typeMarker.includes('MOVIE') ||
+    typeMarker.includes('AUDIO') ||
+    typeMarker.includes('VOICE')
+  ) {
+    return true;
+  }
+  const ansType = Number(record.answerType ?? record.answerTypeConfig ?? 0);
+  if (ansType === 2 || ansType === 3) return true;
+  for (const key of ['videoUrl', 'mp4Url', 'playUrl', 'audioUrl', 'voiceUrl']) {
+    if (typeof record[key] === 'string' && String(record[key]).trim()) return true;
+  }
+  for (const key of ['url', 'path', 'mediaUrl']) {
+    const v = typeof record[key] === 'string' ? String(record[key]).trim().toLowerCase() : '';
+    if (!v) continue;
+    if (VIDEO_EXT_RE.test(v) || AUDIO_EXT_RE.test(v) || v.includes('.m3u8') || v.includes('.flv')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function deepFindImageUrl(source: unknown, depth = 3): string {
   if (source == null || depth < 0) return '';
   if (typeof source === 'string') {
@@ -105,12 +172,28 @@ export function deepFindImageUrl(source: unknown, depth = 3): string {
   }
   if (typeof source !== 'object') return '';
   const record = source as Record<string, unknown>;
-  for (const key of MEDIA_URL_KEYS) {
+  if (looksLikeAudioOrVideoRecord(record)) return '';
+  for (const key of IMAGE_URL_KEYS) {
     const value = record[key.includes('.') ? (key.split('.').pop() as string) : key];
     if (typeof value === 'string' && isImageLikeUrl(value)) return value;
   }
   for (const [key, value] of Object.entries(record)) {
     if (!value || NON_MEDIA_KEYS.has(key)) continue;
+    if (
+      key === 'cover' ||
+      key === 'coverUrl' ||
+      key === 'previewImg' ||
+      key === 'poster' ||
+      key === 'videoInfo' ||
+      key === 'audioInfo' ||
+      key === 'voiceInfo' ||
+      key === 'flipCardVideoInfo' ||
+      key === 'filpCardVideoInfo' ||
+      key === 'flipCardAudioInfo' ||
+      key === 'filpCardAudioInfo'
+    ) {
+      continue;
+    }
     const found = deepFindImageUrl(value, depth - 1);
     if (found) return found;
   }

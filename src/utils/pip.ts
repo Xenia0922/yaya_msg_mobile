@@ -46,6 +46,13 @@ export function setPipEnabled(enabled: boolean) {
   } catch {}
 }
 
+export function setNetfacePipSuppressed(active: boolean) {
+  if (Platform.OS !== 'android' || !Pip?.setNetfaceActive) return;
+  try {
+    Pip.setNetfaceActive(!!active);
+  } catch {}
+}
+
 export function enterPipMode() {
   if (Platform.OS !== 'android' || !Pip?.enterPip) return;
   try {
@@ -87,4 +94,11 @@ export function setPipAspect(w: number | string, h: number | string) {
 export function setPipAspectLive(landscape: boolean) {
   if (landscape) setPipAspect(16, 9);
   else setPipAspect(9, 16);
+}
+
+export function dismissNativeSplash() {
+  if (Platform.OS !== 'android' || !Pip?.dismissSplash) return;
+  try {
+    Pip.dismissSplash();
+  } catch {}
 }

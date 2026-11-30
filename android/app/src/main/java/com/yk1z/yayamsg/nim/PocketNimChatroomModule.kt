@@ -1,5 +1,7 @@
 package com.yk1z.yayamsg.nim
 
+import android.os.Handler
+import android.os.Looper
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -8,22 +10,147 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.Executors
 
 class PocketNimChatroomModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
 
-  private var client: NimChatroomClient? = null
+  private class ChannelSlot(val key: String) {
+    @Volatile var client: NimChatroomClient? = null
+    @Volatile var roomId: String = ""
+    @Volatile var lastStatus: String = "idle"
+    @Volatile var lastStatusDetail: String? = null
+    @Volatile var connectPromise: Promise? = null
 
-  private val connectPromise = AtomicReference<Promise?>(null)
+    @Volatile var pendingClient: NimChatroomClient? = null
+    @Volatile var pendingRoomId: String = ""
+    @Volatile var switchPromise: Promise? = null
+    @Volatile var switchTimeout: Runnable? = null
 
-  private val sendPromises = mutableMapOf<String, Promise>()
+    val sendPromises = mutableMapOf<String, Promise>()
+    val sendLock = Any()
+  }
 
-  private val sendLock = Any()
-  private var lastStatus: String = "idle"
-  private var lastStatusDetail: String? = null
+  private inner class SlotListener(private val slot: ChannelSlot) : NimChatroomClient.Listener {
+    @Volatile var owner: NimChatroomClient? = null
+
+    override fun onStatus(state: String, detail: String?) {
+      val currentOwner = owner ?: return
+      if (currentOwner === slot.pendingClient) {
+        handlePendingStatus(currentOwner, state, detail)
+        return
+      }
+      if (currentOwner !== slot.client) return
+
+      when (state) {
+        "connected" -> {
+          val p = synchronized(channelsLock) {
+            if (slot.client !== currentOwner) null
+            else slot.connectPromise.also { slot.connectPromise = null }
+          }
+          p?.resolve(true)
+        }
+        "error" -> {
+          val p = synchronized(channelsLock) {
+            if (slot.client !== currentOwner) null
+            else slot.connectPromise.also { slot.connectPromise = null }
+          }
+          p?.reject("E_CONNECT", detail ?: "聊天室连接失败")
+        }
+        "disconnected" -> {
+          val p = synchronized(channelsLock) {
+            if (slot.client !== currentOwner) null
+            else slot.connectPromise.also { slot.connectPromise = null }
+          }
+          p?.reject("E_CONNECT", detail ?: "聊天室已断开")
+        }
+      }
+      emitSlotStatus(slot, state, detail)
+    }
+
+    override fun onMessage(message: NimChatroomMessage) {
+      if (owner !== slot.client) return
+      if (slot.key == DEFAULT_CHANNEL) {
+        val payload: WritableMap = Arguments.createMap().apply {
+          putString("uuid", message.uuid)
+          putInt("msgType", message.msgType)
+          putString("text", message.text)
+          putString("fromNick", message.fromNick)
+          putString("fromAvatar", message.fromAvatar)
+          putString("fromAccount", message.fromAccount)
+          putDouble("time", message.time.toDouble())
+          putString("ext", message.remoteExtension.toString())
+        }
+        emit("PocketNimChatroom:message", payload)
+      } else {
+        val payload: WritableMap = Arguments.createMap().apply {
+          putString("channelKey", slot.key)
+          putString("roomId", slot.roomId)
+          putString("uuid", message.uuid)
+          putInt("msgType", message.msgType)
+          putString("text", message.text)
+          putString("fromNick", message.fromNick)
+          putString("fromAvatar", message.fromAvatar)
+          putString("fromAccount", message.fromAccount)
+          putDouble("time", message.time.toDouble())
+          putString("ext", message.remoteExtension.toString())
+          putString("customRaw", message.customRaw)
+        }
+        emit("PocketNimChatroom:channelMessage", payload)
+      }
+    }
+
+    override fun onOnlineCount(count: Int) {
+      if (owner !== slot.client || slot.key != DEFAULT_CHANNEL) return
+      emit("PocketNimChatroom:online", Arguments.createMap().apply { putInt("count", count) })
+    }
+
+    override fun onSendResult(idClient: String, ok: Boolean, detail: String?) {
+      val promise = synchronized(slot.sendLock) { slot.sendPromises.remove(idClient) }
+      if (ok) promise?.resolve(idClient) else promise?.reject("E_SEND", detail ?: "发送弹幕失败")
+      if (slot.key == DEFAULT_CHANNEL) {
+        emit("PocketNimChatroom:sendResult", Arguments.createMap().apply {
+          putString("idClient", idClient)
+          putBoolean("ok", ok)
+          putString("detail", detail ?: "")
+        })
+      }
+    }
+  }
+
+  private val channels = mutableMapOf<String, ChannelSlot>()
+  private val channelsLock = Any()
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  // NimChatroomClient.stop() 会 join 连接线程（最长 2 秒），绝不能在 mainHandler / RN 主队列上直接调用。
+  // 所有 stop 都串行投递到这条守护线程，既避免 ANR，也避免多个客户端同时收尾互相拖慢。
+  private val teardownExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "nim-chatroom-teardown").also { it.isDaemon = true }
+  }
+
+  private fun stopClientAsync(client: NimChatroomClient?) {
+    val target = client ?: return
+    try {
+      teardownExecutor.execute {
+        try {
+          target.stop()
+        } catch (_: Throwable) {
+        }
+      }
+    } catch (_: Throwable) {
+      // executor 已 shutdown（模块销毁后）时兜底，绝不在调用线程同步 stop。
+      try { target.stopAsync() } catch (_: Throwable) {}
+    }
+  }
 
   override fun getName(): String = "PocketNimChatroom"
+
+  private fun getOrCreateSlot(rawKey: String): ChannelSlot {
+    val key = rawKey.trim().ifEmpty { DEFAULT_CHANNEL }
+    return synchronized(channelsLock) {
+      channels.getOrPut(key) { ChannelSlot(key) }
+    }
+  }
 
   private fun emit(event: String, payload: Any?) {
     try {
@@ -33,80 +160,246 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     }
   }
 
-  private fun emitStatus(state: String, detail: String?) {
-    lastStatus = state
-    lastStatusDetail = detail
-    emit("PocketNimChatroom:status", Arguments.createMap().apply {
-      putString("state", state)
-      putString("detail", detail ?: "")
-    })
+  private fun emitSlotStatus(slot: ChannelSlot, state: String, detail: String?) {
+    slot.lastStatus = state
+    slot.lastStatusDetail = detail
+    emitSlotStatusEvent(slot, state, detail)
   }
 
-  private val listener = object : NimChatroomClient.Listener {
-    override fun onStatus(state: String, detail: String?) {
-      when (state) {
-        "connected" -> {
-          connectPromise.getAndSet(null)?.resolve(true)
-        }
-        "error" -> {
-          connectPromise.getAndSet(null)?.reject("E_CONNECT", detail ?: "聊天室连接失败")
-        }
-        else -> {}
-      }
-      emitStatus(state, detail)
-    }
-
-    override fun onMessage(message: NimChatroomMessage) {
-      val payload: WritableMap = Arguments.createMap().apply {
-        putString("uuid", message.uuid)
-        putInt("msgType", message.msgType)
-        putString("text", message.text)
-        putString("fromNick", message.fromNick)
-        putString("fromAvatar", message.fromAvatar)
-        putString("fromAccount", message.fromAccount)
-        putDouble("time", message.time.toDouble())
-        putString("ext", message.remoteExtension.toString())
-      }
-      emit("PocketNimChatroom:message", payload)
-    }
-
-    override fun onOnlineCount(count: Int) {
-      emit("PocketNimChatroom:online", Arguments.createMap().apply { putInt("count", count) })
-    }
-
-    override fun onSendResult(idClient: String, ok: Boolean, detail: String?) {
-      val promise = synchronized(sendLock) { sendPromises.remove(idClient) }
-      if (ok) promise?.resolve(idClient) else promise?.reject("E_SEND", detail ?: "发送弹幕失败")
-      emit("PocketNimChatroom:sendResult", Arguments.createMap().apply {
-        putString("idClient", idClient)
-        putBoolean("ok", ok)
+  private fun emitSlotStatusEvent(slot: ChannelSlot, state: String, detail: String?) {
+    if (slot.key == DEFAULT_CHANNEL) {
+      emit("PocketNimChatroom:status", Arguments.createMap().apply {
+        putString("state", state)
+        putString("detail", detail ?: "")
+      })
+    } else {
+      emit("PocketNimChatroom:channelStatus", Arguments.createMap().apply {
+        putString("channelKey", slot.key)
+        putString("roomId", slot.roomId)
+        putString("state", state)
         putString("detail", detail ?: "")
       })
     }
   }
 
+  private fun handlePendingStatus(pendingOwner: NimChatroomClient, state: String, detail: String?) {
+    when (state) {
+      "connected" -> {
+        var targetSlot: ChannelSlot? = null
+        var previousClient: NimChatroomClient? = null
+        var switchPromise: Promise? = null
+        var timeoutRunnable: Runnable? = null
+        synchronized(channelsLock) {
+          val slot = channels.values.firstOrNull { it.pendingClient === pendingOwner } ?: return
+          targetSlot = slot
+          previousClient = slot.client
+          switchPromise = slot.switchPromise
+          timeoutRunnable = slot.switchTimeout
+          slot.pendingClient = null
+          slot.switchPromise = null
+          slot.switchTimeout = null
+          slot.client = pendingOwner
+          slot.roomId = slot.pendingRoomId
+          slot.pendingRoomId = ""
+          slot.lastStatus = "connected"
+          slot.lastStatusDetail = ""
+        }
+        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        // 旧 client 的 stop() 会 join 线程，必须丢到 teardown 线程，不能在 mainHandler 上阻塞。
+        stopClientAsync(previousClient)
+        val activeSlot = targetSlot
+        if (activeSlot != null) {
+          val shouldEmit = synchronized(channelsLock) { activeSlot.client === pendingOwner }
+          if (shouldEmit) emitSlotStatusEvent(activeSlot, "connected", "")
+        }
+        switchPromise?.resolve(true)
+      }
+      "error", "disconnected" -> {
+        var targetSlot: ChannelSlot? = null
+        var switchPromise: Promise? = null
+        var timeoutRunnable: Runnable? = null
+        val fallbackMsg = if (state == "error") "切换成员聊天室失败" else "成员聊天室连接中断"
+        val resolvedDetail = detail?.takeIf { it.isNotBlank() } ?: fallbackMsg
+        val nextState = if (state == "error") "error" else "disconnected"
+        synchronized(channelsLock) {
+          val slot = channels.values.firstOrNull { it.pendingClient === pendingOwner } ?: return
+          targetSlot = slot
+          switchPromise = slot.switchPromise
+          timeoutRunnable = slot.switchTimeout
+          slot.pendingClient = null
+          slot.switchPromise = null
+          slot.switchTimeout = null
+          slot.pendingRoomId = ""
+          // 切换失败不能把旧房间的 connected 假状态继续留在 slot 上。
+          slot.lastStatus = nextState
+          slot.lastStatusDetail = resolvedDetail
+        }
+        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopClientAsync(pendingOwner)
+        targetSlot?.let { emitSlotStatusEvent(it, nextState, resolvedDetail) }
+        switchPromise?.reject("E_SWITCH", resolvedDetail)
+      }
+      else -> {}
+    }
+  }
+
   @ReactMethod
   fun connect(appKey: String, account: String, token: String, roomId: String, promise: Promise) {
+    connectInternal(DEFAULT_CHANNEL, appKey, account, token, roomId, autoReconnect = true, promise = promise)
+  }
+
+  @ReactMethod
+  fun connectChannel(
+    channelKey: String,
+    appKey: String,
+    account: String,
+    token: String,
+    roomId: String,
+    promise: Promise,
+  ) {
+    val key = channelKey.trim()
+    if (key.isEmpty() || key == DEFAULT_CHANNEL) {
+      promise.reject("E_PARAM", "无效的聊天室通道标识")
+      return
+    }
+    connectInternal(key, appKey, account, token, roomId, autoReconnect = false, promise = promise)
+  }
+
+  private fun connectInternal(
+    channelKey: String,
+    appKey: String,
+    account: String,
+    token: String,
+    roomId: String,
+    autoReconnect: Boolean,
+    promise: Promise,
+  ) {
+    val slot = getOrCreateSlot(channelKey)
+    var created: NimChatroomClient? = null
     try {
-      disconnectInternal()
+      disconnectSlot(slot, emitDisconnected = false)
       if (appKey.isBlank() || account.isBlank() || token.isBlank() || !roomId.matches(Regex("^\\d{1,32}$"))) {
         promise.reject("E_PARAM", "缺少有效的 appKey/account/token/roomId")
         return
       }
-      val next = NimChatroomClient(appKey, account, token, roomId, listener)
-      client = next
-      connectPromise.getAndSet(promise)?.reject("E_CANCELLED", "已重连")
+      val listener = SlotListener(slot)
+      val next = NimChatroomClient(appKey, account, token, roomId, listener, autoReconnect = autoReconnect)
+      created = next
+      listener.owner = next
+      synchronized(channelsLock) {
+        slot.client = next
+        slot.roomId = roomId
+        slot.connectPromise?.reject("E_CANCELLED", "已重连")
+        slot.connectPromise = promise
+      }
       next.start()
     } catch (t: Throwable) {
-      connectPromise.compareAndSet(promise, null)
+      val failed = created
+      var rolledBack = false
+      synchronized(channelsLock) {
+        // start() 失败时必须把刚写入 slot 的 client/roomId 回滚，避免留下“已连接”的空壳。
+        if (failed != null && slot.client === failed) {
+          slot.client = null
+          slot.roomId = ""
+          rolledBack = true
+        }
+        if (slot.connectPromise === promise) slot.connectPromise = null
+        if (rolledBack) {
+          slot.lastStatus = "error"
+          slot.lastStatusDetail = t.message ?: t.javaClass.simpleName
+        }
+      }
+      stopClientAsync(failed)
+      if (rolledBack) emitSlotStatusEvent(slot, "error", t.message ?: t.javaClass.simpleName)
       promise.reject("E_CONNECT", t)
     }
   }
 
   @ReactMethod
+  fun switchChannelRoom(
+    channelKey: String,
+    appKey: String,
+    account: String,
+    token: String,
+    nextRoomId: String,
+    promise: Promise,
+  ) {
+    val key = channelKey.trim()
+    if (key.isEmpty() || key == DEFAULT_CHANNEL) {
+      promise.reject("E_PARAM", "无效的聊天室通道标识")
+      return
+    }
+    if (appKey.isBlank() || account.isBlank() || token.isBlank() || !nextRoomId.matches(Regex("^\\d{1,32}$"))) {
+      promise.reject("E_PARAM", "口袋入场响应没有返回有效的成员聊天室")
+      return
+    }
+    val slot = getOrCreateSlot(key)
+    val listener = SlotListener(slot)
+    val nextClient = NimChatroomClient(appKey, account, token, nextRoomId, listener, autoReconnect = false)
+    listener.owner = nextClient
+
+    val timeoutRunnable = Runnable {
+      var rejectPromise: Promise? = null
+      var targetSlot: ChannelSlot? = null
+      synchronized(channelsLock) {
+        if (slot.pendingClient === nextClient) {
+          rejectPromise = slot.switchPromise
+          targetSlot = slot
+          slot.pendingClient = null
+          slot.switchPromise = null
+          slot.switchTimeout = null
+          slot.pendingRoomId = ""
+          // 超时不能残留切换前的 connected 状态。
+          slot.lastStatus = "error"
+          slot.lastStatusDetail = SWITCH_TIMEOUT_MESSAGE
+        }
+      }
+      targetSlot?.let { activeSlot ->
+        stopClientAsync(nextClient)
+        emitSlotStatusEvent(activeSlot, "error", SWITCH_TIMEOUT_MESSAGE)
+      }
+      rejectPromise?.reject("E_TIMEOUT", SWITCH_TIMEOUT_MESSAGE)
+    }
+
+    synchronized(channelsLock) {
+      if (slot.pendingClient != null) {
+        promise.reject("E_BUSY", "正在连接成员聊天室，请稍候")
+        return
+      }
+      slot.pendingClient = nextClient
+      slot.pendingRoomId = nextRoomId
+      slot.switchPromise = promise
+      slot.switchTimeout = timeoutRunnable
+    }
+    mainHandler.postDelayed(timeoutRunnable, SWITCH_ROOM_TIMEOUT_MS)
+    try {
+      nextClient.start()
+    } catch (t: Throwable) {
+      mainHandler.removeCallbacks(timeoutRunnable)
+      val detail = t.message ?: t.javaClass.simpleName
+      var targetSlot: ChannelSlot? = null
+      synchronized(channelsLock) {
+        if (slot.pendingClient === nextClient) {
+          targetSlot = slot
+          slot.pendingClient = null
+          slot.switchPromise = null
+          slot.switchTimeout = null
+          slot.pendingRoomId = ""
+          slot.lastStatus = "error"
+          slot.lastStatusDetail = detail
+        }
+      }
+      stopClientAsync(nextClient)
+      targetSlot?.let { emitSlotStatusEvent(it, "error", detail) }
+      promise.reject("E_SWITCH", t)
+    }
+  }
+
+  @ReactMethod
   fun send(text: String, customJson: String, promise: Promise) {
-    val active = client
-    if (active == null) {
+    val slot = synchronized(channelsLock) { channels[DEFAULT_CHANNEL] }
+    val active = slot?.client
+    if (slot == null || active == null) {
       promise.reject("E_STATE", "聊天室尚未连接")
       return
     }
@@ -120,43 +413,104 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
 
       active.sendText(text, custom) { id ->
         registeredId = id
-        synchronized(sendLock) { sendPromises[id] = promise }
+        synchronized(slot.sendLock) { slot.sendPromises[id] = promise }
       }
     } catch (t: Throwable) {
-      registeredId?.let { id -> synchronized(sendLock) { sendPromises.remove(id) } }
+      registeredId?.let { id -> synchronized(slot.sendLock) { slot.sendPromises.remove(id) } }
       promise.reject("E_SEND", t)
     }
   }
 
   @ReactMethod
   fun disconnect() {
-    disconnectInternal()
-    emitStatus("disconnected", null)
+    val slot = synchronized(channelsLock) { channels[DEFAULT_CHANNEL] } ?: return
+    disconnectSlot(slot, emitDisconnected = true)
+  }
+
+  @ReactMethod
+  fun disconnectChannel(channelKey: String) {
+    val key = channelKey.trim()
+    if (key.isEmpty() || key == DEFAULT_CHANNEL) return
+    val slot = synchronized(channelsLock) { channels[key] } ?: return
+    disconnectSlot(slot, emitDisconnected = true)
   }
 
   @ReactMethod
   fun status(promise: Promise) {
+    val slot = synchronized(channelsLock) { channels[DEFAULT_CHANNEL] }
     promise.resolve(Arguments.createMap().apply {
-      putString("state", lastStatus)
-      putString("detail", lastStatusDetail ?: "")
-      putBoolean("connected", lastStatus == "connected")
+      putString("state", slot?.lastStatus ?: "idle")
+      putString("detail", slot?.lastStatusDetail ?: "")
+      putBoolean("connected", slot?.lastStatus == "connected")
     })
   }
 
-  private fun disconnectInternal() {
-    client?.stop()
-    client = null
-    connectPromise.getAndSet(null)?.reject("E_CANCELLED", "已断开")
-    val pending = synchronized(sendLock) {
-      val list = sendPromises.values.toList()
-      sendPromises.clear()
+  @ReactMethod
+  fun channelStatus(channelKey: String, promise: Promise) {
+    val key = channelKey.trim().ifEmpty { DEFAULT_CHANNEL }
+    val slot = synchronized(channelsLock) { channels[key] }
+    promise.resolve(Arguments.createMap().apply {
+      putString("state", slot?.lastStatus ?: "idle")
+      putString("detail", slot?.lastStatusDetail ?: "")
+      putBoolean("connected", slot?.lastStatus == "connected")
+    })
+  }
+
+  private fun disconnectSlot(slot: ChannelSlot, emitDisconnected: Boolean) {
+    val oldClient: NimChatroomClient?
+    val pendingClient: NimChatroomClient?
+    val oldConnect: Promise?
+    val oldSwitch: Promise?
+    val timeout: Runnable?
+    var shouldEmitDisconnected = false
+    synchronized(channelsLock) {
+      oldClient = slot.client
+      pendingClient = slot.pendingClient
+      oldConnect = slot.connectPromise
+      oldSwitch = slot.switchPromise
+      timeout = slot.switchTimeout
+      slot.client = null
+      slot.pendingClient = null
+      slot.roomId = ""
+      slot.pendingRoomId = ""
+      slot.connectPromise = null
+      slot.switchPromise = null
+      slot.switchTimeout = null
+      // 状态与 client/room 在同一把锁内一起更新，避免 disconnect 后还残留 connected。
+      slot.lastStatus = "disconnected"
+      slot.lastStatusDetail = null
+      shouldEmitDisconnected = emitDisconnected
+    }
+    timeout?.let { mainHandler.removeCallbacks(it) }
+    // stop() 会 join 连接线程（最长 2 秒），必须放到 teardown 线程，不能阻塞 RN 主队列。
+    stopClientAsync(pendingClient)
+    stopClientAsync(oldClient)
+    oldConnect?.reject("E_CANCELLED", "已断开")
+    oldSwitch?.reject("E_CANCELLED", "已断开")
+    val pendingSends = synchronized(slot.sendLock) {
+      val list = slot.sendPromises.values.toList()
+      slot.sendPromises.clear()
       list
     }
-    for (promise in pending) promise.reject("E_CANCELLED", "已断开")
+    for (promise in pendingSends) promise.reject("E_CANCELLED", "已断开")
+    if (shouldEmitDisconnected) {
+      emitSlotStatusEvent(slot, "disconnected", null)
+    }
   }
 
   override fun invalidate() {
-    disconnectInternal()
+    val snapshot = synchronized(channelsLock) { channels.values.toList() }
+    for (slot in snapshot) {
+      disconnectSlot(slot, emitDisconnected = false)
+    }
+    // 不阻塞等待队列跑完；守护线程会继续把已排队的 stop 执行完，随后自行退出。
+    try { teardownExecutor.shutdown() } catch (_: Throwable) {}
     super.invalidate()
+  }
+
+  companion object {
+    private const val DEFAULT_CHANNEL = "live"
+    private const val SWITCH_ROOM_TIMEOUT_MS = 15_000L
+    private const val SWITCH_TIMEOUT_MESSAGE = "连接成员聊天室超时"
   }
 }

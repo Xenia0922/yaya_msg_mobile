@@ -2,6 +2,6 @@
   <style name="Theme.App.SplashScreen" parent="AppTheme">
     <item name="android:windowSplashScreenBackground">@color/splashscreen_background</item>
     <item name="android:windowSplashScreenAnimatedIcon">@drawable/splashscreen_v31_icon</item>
-    <item name="android:windowBackground">@drawable/ic_launcher_background</item>
+    <item name="android:windowBackground">@color/splashscreen_background</item>
   </style>
 </resources>

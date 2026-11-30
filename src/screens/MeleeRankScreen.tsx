@@ -2,14 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PerfFlatList } from '../components/PerfFlatList';
 import { NetworkImage } from '../components/NetworkImage';
 
-import {
-  InteractionManager,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useNavigation } from '@react-navigation/native';
 import ScreenHeader from '../components/ScreenHeader';
@@ -25,6 +18,7 @@ import { typography } from '../theme/typography';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { Skeleton } from '../components/Skeleton';
 import { GlassSurface } from '../components/GlassSurface';
+import { useDockInset } from '../hooks/useDockInset';
 
 type ViewMode = 'week' | 'person';
 
@@ -65,6 +59,7 @@ export default function MeleeRankScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(24, false, 'MeleeRankScreen');
   const [mode, setMode] = useState<ViewMode>('week');
   const [member, setMember] = useState<Member | null>(null);
   const [weeks, setWeeks] = useState<WeekItem[]>([]);
@@ -236,10 +231,7 @@ export default function MeleeRankScreen() {
 
   useEffect(() => {
     if (mode !== 'week') return;
-    const task = InteractionManager.runAfterInteractions(() => {
-      void loadRank();
-    });
-    return () => task.cancel();
+    void loadRank();
   }, [mode, selectedWeek, loadRank]);
 
   useEffect(() => {
@@ -371,7 +363,7 @@ export default function MeleeRankScreen() {
             keyExtractor={(item: any, index: number) =>
               String(item.userId || item.id || item.uid || item.resId || `p${index}`)
             }
-            contentContainerStyle={styles.list}
+            contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
             initialNumToRender={12}
             maxToRenderPerBatch={12}
             windowSize={7}
@@ -405,7 +397,7 @@ export default function MeleeRankScreen() {
           keyExtractor={(item: any, index: number) =>
             String(item.userId || item.rankNum || item.resId || item.id || `r${index}`)
           }
-          contentContainerStyle={styles.list}
+          contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
@@ -825,7 +817,7 @@ const styles = StyleSheet.create({
     height: WEEK_CHIP_H,
     borderRadius: WEEK_CHIP_H / 2,
   },
-  list: { padding: 14, paddingBottom: 40 },
+  list: { padding: 14 },
   podiumCard: {
     borderRadius: radiiAlias.card,
     padding: 14,

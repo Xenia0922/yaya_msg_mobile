@@ -1,9 +1,20 @@
+import { Platform } from 'react-native';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
+import { computeDockInset } from '../utils/safeAreaLayout';
+import { useSystemInsets } from './useSafeAreaInsets';
+import { useMusicMiniBarVisible } from './useMusicMiniBarVisible';
 
-const TAB_BAR_SPACE = 96;
-const MINI_PLAYER_SPACE = 78;
-
-export function useDockInset(base = 24, hasDock = true): number {
-  const miniVisible = useMiniPlayerStore((s) => s.visible);
-  return base + (hasDock ? TAB_BAR_SPACE : 0) + (miniVisible ? MINI_PLAYER_SPACE : 0);
+export function useDockInset(base = 24, hasDock = true, routeName?: string): number {
+  const { navMode, ...insets } = useSystemInsets();
+  const videoMiniVisible = useMiniPlayerStore((s) => s.visible);
+  const musicMiniVisible = useMusicMiniBarVisible({ routeName });
+  return computeDockInset({
+    insets,
+    navMode,
+    platform: Platform.OS,
+    base,
+    hasDock,
+    videoMiniVisible,
+    musicMiniVisible,
+  });
 }

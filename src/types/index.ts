@@ -455,6 +455,7 @@ export interface AppSettings {
   yaya_auto_checkin_last_user: string;
   customBackgroundFile: string;
   customBackgroundUpdatedAt: number;
+  customAppName?: string;
 
   donateQrImage?: string;
   yaya_trip_show_all: boolean;

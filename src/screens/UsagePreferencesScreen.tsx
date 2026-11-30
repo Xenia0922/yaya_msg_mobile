@@ -5,7 +5,7 @@ import { CompositeNavigationProp, useFocusEffect, useNavigation } from '@react-n
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList, TabParamList } from '../navigation/types';
-import { useSettingsStore, useUiStore, useUpdateStore } from '../store';
+import { useSettingsStore, useUiStore } from '../store';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { saveSettings } from '../services/settings';
 import { setPipEnabled } from '../utils/pip';
@@ -13,13 +13,13 @@ import { exoClearCache, exoGetCacheStats, exoSetCacheLimitMb } from '../native/R
 import ScreenHeader from '../components/ScreenHeader';
 import { ScalePressable } from '../components/Motion';
 import RuntimeLogViewer from '../components/RuntimeLogViewer';
-import UpdateInstaller from '../components/UpdateInstaller';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import { orderHomeModules, type HomeModuleKey } from './home/modules';
+import { useDockInset } from '../hooks/useDockInset';
 
 type SettingsNavProp = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList, 'Settings'>,
@@ -106,10 +106,9 @@ export default function UsagePreferencesScreen() {
   const showToast = useUiStore((state) => state.showToast);
   const { t } = useI18n();
   const [logVisible, setLogVisible] = useState(false);
-  const [updateVisible, setUpdateVisible] = useState(false);
-  const latestVersion = useUpdateStore((s) => s.latestVersion);
   const [cacheUsedBytes, setCacheUsedBytes] = useState(0);
   const [clearingCache, setClearingCache] = useState(false);
+  const bottomInset = useDockInset(24, false, 'UsagePreferences');
 
   const refreshCacheStats = useCallback(async () => {
     const stats = await exoGetCacheStats();
@@ -163,7 +162,7 @@ export default function UsagePreferencesScreen() {
         <ScreenHeader title={t('使用偏好')} onBack={() => navigation.goBack()} />
         <ScrollView
           style={{ flex: 1 }}
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
           showsVerticalScrollIndicator={false}
         >
           <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>
@@ -431,18 +430,13 @@ export default function UsagePreferencesScreen() {
         </ScrollView>
       </View>
       <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
-      <UpdateInstaller
-        visible={updateVisible}
-        version={latestVersion}
-        onClose={() => setUpdateVisible(false)}
-      />
     </>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingBottom: 112, paddingHorizontal: 16, paddingTop: 0 },
+  content: { paddingHorizontal: 16, paddingTop: 0 },
   sectionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',

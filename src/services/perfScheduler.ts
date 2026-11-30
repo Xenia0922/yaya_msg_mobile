@@ -81,8 +81,14 @@ export function subscribeActiveRouteName(listener: () => void): () => void {
   };
 }
 
-export function useActiveRouteName(): string {
-  return useSyncExternalStore(subscribeActiveRouteName, getActiveRouteName, getActiveRouteName);
+const noopUnsub = () => {};
+
+export function useActiveRouteName(enabled = true): string {
+  return useSyncExternalStore(
+    enabled ? subscribeActiveRouteName : () => noopUnsub,
+    getActiveRouteName,
+    getActiveRouteName,
+  );
 }
 
 export function notifyTransitionStart(_tag?: string, durationMs = 340): void {

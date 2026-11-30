@@ -7,6 +7,14 @@ project.ext.vectoricons = [
     iconFontNames: [ 'MaterialCommunityIcons.ttf' ]
 ]
 apply from: file("../../node_modules/react-native-vector-icons/fonts.gradle")
+tasks.matching { it.name == 'copyReactNativeVectorIconFonts' }.configureEach { t ->
+    t.doFirst {
+        delete fileTree(
+            dir: new File(project.buildDir, 'intermediates/ReactNativeVectorIcons/fonts'),
+            exclude: 'MaterialCommunityIcons.ttf'
+        )
+    }
+}
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
@@ -125,10 +133,11 @@ android {
         // minSdk 26（Android 8）：兜底兼容 HarmonyOS 2/3/4 全系（基座 Android 8-10）及更老 Android 机型
         minSdkVersion Math.max(rootProject.ext.minSdkVersion as int, 26)
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3000018
-        versionName "2.10.0"
+        versionCode 3000019
+        versionName "2.11"
 
-        // ABI 统一由下方 splits.abi 控制（真机 armeabi-v7a/arm64-v8a + 模拟器 x86_64）。
+        // ABI 统一由下方 splits.abi 控制（默认 64 位：arm64-v8a + x86_64；可用
+        // -Pyaya.abis=... 显式覆盖，例如 armeabi-v7a）。
         // 不要同时设置 ndk.abiFilters：与 splits 冲突时 AGP 会直接报
         // "Conflicting configuration ... cannot be present when splits abi filters are set"。
 
@@ -189,6 +198,20 @@ android {
         jniLibs {
             def enableLegacyPackaging = findProperty('expo.useLegacyPackaging') ?: 'false'
             useLegacyPackaging enableLegacyPackaging.toBoolean()
+            // 32 位 ABI 已废弃：armeabi / x86 无条件剔除；
+            // 仅由官方 packagingOptions.jniLibs.excludes 按 yayaAbis 过滤未选 ABI，
+            // 绝不在 stripReleaseDebugSymbols.doLast 中删目录，避免污染增量缓存导致下次打全量包缺 .so 闪退。
+            def abiExcludes = ['lib/armeabi/**', 'lib/x86/**']
+            if (!yayaAbis.contains('armeabi-v7a')) {
+                abiExcludes += 'lib/armeabi-v7a/**'
+            }
+            if (!yayaAbis.contains('arm64-v8a')) {
+                abiExcludes += 'lib/arm64-v8a/**'
+            }
+            if (!yayaAbis.contains('x86_64')) {
+                abiExcludes += 'lib/x86_64/**'
+            }
+            excludes += abiExcludes
         }
     }
     androidResources {
@@ -253,7 +276,7 @@ tasks.matching { it.name == 'stripReleaseDebugSymbols' }.configureEach { t ->
         def stripped = 0
         outRoot.eachDir { abiDir ->
             abiDir.eachFile { f ->
-                if (f.name.endsWith('.so') && f.length() > 4 * 1024 * 1024) {
+                if (f.name.endsWith('.so') && !f.name.startsWith('libZego') && f.length() > 4 * 1024 * 1024) {
                     try {
                         exec { commandLine stripExe.absolutePath, '--strip-unneeded', f.absolutePath }
                         stripped++
@@ -274,11 +297,8 @@ dependencies {
     implementation project(':react-native-safe-area-context')
     // 与 react-android 同版 okhttp：MainApplication 用其 Interceptor 覆写 bilibili 请求的桌面 UA
     implementation("com.squareup.okhttp3:okhttp:4.9.2")
-    // 口袋48 消息通道：云信官方 Android SDK（basesdk 负责登录/基础消息，qchat 负责圈组房间消息）。
-    // 官方 App 用的就是同一套（appKey 632feff1f4c838541ab75195d1ceb3fa）。
-    // 圈组只有 Android/iOS 官方 SDK 支持，Web/RN 版 SDK 没有收发命令 → 房间消息必须走原生。
-    implementation("com.netease.nimlib:basesdk:10.9.11")
-    implementation("com.netease.nimlib:qchat:10.9.11")
+    // 口袋48 消息通道：直播弹幕与圈组房间消息已 100% 走自研纯 Kotlin commonlink
+    // （PocketNimChatroom / PocketNimQChat），不再打入官方 nimlib AAR 及其底层原生库。
     // iOS 26 液态玻璃：由 react-native-liquid-glassmorphism 自带 AGSL 实现（无第三方 AAR）
     implementation("com.google.android.exoplayer:exoplayer-core:2.19.1")
     implementation("com.google.android.exoplayer:exoplayer-ui:2.19.1")
@@ -289,8 +309,11 @@ dependencies {
     implementation("androidx.media3:media3-datasource:1.8.0")
     implementation("androidx.media3:media3-database:1.8.0")
     implementation("androidx.media3:media3-session:1.8.0")
+    implementation("androidx.media3:media3-muxer:1.8.0")
     // 礼物全屏特效：腾讯 libpag（服务端下发 giftpag.pag）
     implementation("com.tencent.tav:libpag:4.5.98")
+    // 云握手 1v1 音视频通话：ZEGO Express Engine 3.25.0（通过 Maven 引入，原生薄封装对接 RN）
+    implementation("im.zego:express-video:3.25.0")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";
@@ -315,4 +338,7 @@ dependencies {
     } else {
         implementation jscFlavor
     }
+
+    // 纯 Kotlin 单元测试（AacAdts ADTS 解析），不依赖 Android 设备
+    testImplementation 'junit:junit:4.13.2'
 }

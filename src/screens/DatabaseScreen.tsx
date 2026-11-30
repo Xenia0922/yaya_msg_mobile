@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import ScreenHeader from '../components/ScreenHeader';
+import { useDockInset } from '../hooks/useDockInset';
 import { useI18n } from '../i18n';
 import { usePalette, fontFamily } from '../theme';
 
@@ -17,7 +18,7 @@ const DB_URL = 'https://gnz.hk/database';
 export default function DatabaseScreen() {
   const { t } = useI18n();
   const palette = usePalette();
-  const [, setLoading] = useState(true);
+  const bottomInset = useDockInset(0, false, 'DatabaseScreen');
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [webReady, setWebReady] = useState(false);
@@ -30,7 +31,7 @@ export default function DatabaseScreen() {
   return (
     <View style={styles.container}>
       <ScreenHeader title={t('数据库')} />
-      <View style={styles.body}>
+      <View style={[styles.body, bottomInset > 0 ? { paddingBottom: bottomInset } : null]}>
         {webReady ? (
           <WebView
             key={reloadKey}
@@ -42,12 +43,9 @@ export default function DatabaseScreen() {
             originWhitelist={['*']}
             mixedContentMode="always"
             onLoadStart={() => {
-              setLoading(true);
               setFailed(false);
             }}
-            onLoadEnd={() => setLoading(false)}
             onError={() => {
-              setLoading(false);
               setFailed(true);
             }}
             renderLoading={() => (
@@ -71,7 +69,6 @@ export default function DatabaseScreen() {
               activeOpacity={0.85}
               onPress={() => {
                 setFailed(false);
-                setLoading(true);
                 setReloadKey((k) => k + 1);
               }}
             >

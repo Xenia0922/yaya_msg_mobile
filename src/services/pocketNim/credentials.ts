@@ -14,7 +14,9 @@ let generation = 0;
 let cachedToken = '';
 
 let selfProfileCache: NimSelfProfile | null = null;
+let selfProfileCacheToken = '';
 let selfProfileInflight: Promise<NimSelfProfile | null> | null = null;
+let selfProfileInflightToken = '';
 
 function currentPocketToken(): string {
   try {
@@ -29,7 +31,12 @@ export function peekNimCredentials(): NimCredentials | null {
 }
 
 function invalidateChangedAccount(tokenNow: string): void {
-  if ((cached && cachedToken !== tokenNow) || (inflight && inflightToken !== tokenNow)) {
+  if (
+    (cached && cachedToken !== tokenNow) ||
+    (inflight && inflightToken !== tokenNow) ||
+    (selfProfileCache && selfProfileCacheToken !== tokenNow) ||
+    (selfProfileInflight && selfProfileInflightToken !== tokenNow)
+  ) {
     logInfo('[nim] 检测到口袋 token 变化，云信凭证缓存作废并重取', 'nim');
     clearNimCredentials();
   }
@@ -159,12 +166,12 @@ async function resolveSelfProfile(force: boolean): Promise<NimSelfProfile | null
   const requestToken = currentPocketToken();
   const base = await loadNimCredentials(force).then((c) => (c ? credentialsToProfile(c) : null));
   if (requestGeneration !== generation || requestToken !== currentPocketToken()) return null;
-  if (!force && selfProfileCache) return selfProfileCache;
-  if (!selfProfileInflight) {
+  if (!force && selfProfileCache && selfProfileCacheToken === requestToken) return selfProfileCache;
+  if (!selfProfileInflight || selfProfileInflightToken !== requestToken) {
     const requestRef: { current: Promise<NimSelfProfile | null> | null } = { current: null };
     const request = (async () => {
       try {
-        const res = await pocketApi.loginCheckToken();
+        const res = await pocketApi.loginCheckToken(requestToken || undefined);
         if (requestGeneration !== generation || requestToken !== currentPocketToken()) return null;
         const content = (res && (res.content || res.data)) || {};
         const u = (content.userInfo || content.user || content) as Record<string, any>;
@@ -183,18 +190,25 @@ async function resolveSelfProfile(force: boolean): Promise<NimSelfProfile | null
           const badge = Array.isArray(u.badge) && u.badge.length ? u.badge : u.seineBadge;
           if (Array.isArray(badge)) base.badge = badge;
         }
-        selfProfileCache = base;
+        if (requestGeneration === generation && requestToken === currentPocketToken()) {
+          selfProfileCache = base;
+          selfProfileCacheToken = requestToken;
+        }
         return base;
       } catch {
         return requestGeneration === generation && requestToken === currentPocketToken()
           ? base
           : null;
       } finally {
-        if (selfProfileInflight === requestRef.current) selfProfileInflight = null;
+        if (selfProfileInflight === requestRef.current) {
+          selfProfileInflight = null;
+          selfProfileInflightToken = '';
+        }
       }
     })();
     requestRef.current = request;
     selfProfileInflight = request;
+    selfProfileInflightToken = requestToken;
   }
   return selfProfileInflight;
 }
@@ -204,7 +218,9 @@ export function clearNimCredentials(): void {
   cached = null;
   cachedToken = '';
   selfProfileCache = null;
+  selfProfileCacheToken = '';
   selfProfileInflight = null;
+  selfProfileInflightToken = '';
   inflight = null;
   inflightToken = '';
 }

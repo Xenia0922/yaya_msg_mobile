@@ -55,7 +55,9 @@ vm.runInNewContext(compiled, {
         createJSONStorage: () => asyncStorageMock,
       };
     }
-    if (name === '@react-native-async-storage/async-storage') return asyncStorageMock;
+    if (name === '@react-native-async-storage/async-storage') {
+      return { __esModule: true, default: asyncStorageMock };
+    }
     throw new Error(`Unexpected require: ${name}`);
   },
 });
@@ -129,6 +131,17 @@ assert.equal(
   JSON.stringify(st.getState().queue.map(trackIdentityKey)),
   JSON.stringify(['A', 'D', 'B', 'C']),
 );
+st.getState().setPlaybackState('playing');
+st.getState().updateProgress({ duration: 240, position: 12.5, buffered: 45, buffering: true });
+assert.equal(st.getState().duration, 240);
+assert.equal(st.getState().position, 12.5);
+assert.equal(st.getState().buffered, 45);
+assert.equal(st.getState().buffering, true);
+st.getState().updateProgress({ position: 5, buffered: 45.2, buffering: false });
+assert.equal(st.getState().position, 12.5, '播放中不得接受回跳超过 0.5s 的旧进度');
+assert.equal(st.getState().buffered, 45, '0.5s 内缓冲抖动应被节流忽略');
+assert.equal(st.getState().buffering, false);
+moduleObj.exports.flushMusicPlayerStorage();
 
 // 8. r2Music & musicCatalog long-TTL cache, startup zero-network hydration & cooldowns
 /**

@@ -31,6 +31,7 @@ let values = new Map([
 ]);
 let responses = [];
 let requests = [];
+let requestHeaders = [];
 let shown = [];
 let blockNextRead;
 const storage = {
@@ -65,8 +66,9 @@ const imports = {
   },
   '../constants': { MEMBERS_URL: 'upstream', MEMBERS_URL_SELF_LIST: ['mirror1', 'mirror2'] },
   '../utils/network': {
-    fetchWithTimeout: async (url) => {
+    fetchWithTimeout: async (url, init) => {
       requests.push(url.split('?')[0]);
+      requestHeaders.push(init?.headers || {});
       const value = responses.shift();
       if (value instanceof Error) throw value;
       return { ok: true, text: async () => JSON.stringify(value) };
@@ -105,12 +107,15 @@ const api = moduleObject.exports;
 const oldResponse = { updatedAt: new Date(oldTime).toISOString(), members: members(9) };
 const newResponse = { updatedAt: new Date(newTime).toISOString(), members: members(10) };
 
-// 1. 实时 yk1z 上游成功：直连上游优先（不带 updatedAt 也能立即同步，不卡死在旧镜像）
+// 1. 实时 yk1z 上游成功：直连上游优先（不带 updatedAt 也能立即同步，且携带 WAF 所需 Referer/UA）
 requests = [];
+requestHeaders = [];
 responses = [{ members: members(11) }];
 const liveRes = await api.updateMemberData();
 assert.equal(liveRes.updated, true);
 assert.equal(requests.join(','), 'upstream', '应优先请求实时上游 yk1z');
+assert.equal(requestHeaders[0]?.Referer, 'https://gnz.hk/database');
+assert.ok(String(requestHeaders[0]?.['User-Agent'] || '').includes('Mozilla/5.0'));
 assert.equal(JSON.parse(values.get(cacheKey)).count, 11);
 
 // 2. 上游失败时回退自建镜像 CDN，并跳过版本早于缓存的旧节点

@@ -10,16 +10,16 @@ import com.facebook.react.uimanager.ViewManager;
 import java.util.Collections;
 import java.util.List;
 
-public class PocketImPackage implements ReactPackage {
+public class HlsDownloaderPackage implements ReactPackage {
   @NonNull
   @Override
-  public List<NativeModule> createNativeModules(@NonNull ReactApplicationContext reactContext) {
-    return Collections.singletonList(new PocketImModule(reactContext));
+  public List<NativeModule> createNativeModules(@NonNull ReactApplicationContext context) {
+    return Collections.singletonList(new HlsDownloaderModule(context));
   }
 
   @NonNull
   @Override
-  public List<ViewManager> createViewManagers(@NonNull ReactApplicationContext reactContext) {
+  public List<ViewManager> createViewManagers(@NonNull ReactApplicationContext context) {
     return Collections.emptyList();
   }
 }

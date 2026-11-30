@@ -28,6 +28,7 @@ assert.equal(formatVoiceTime(0), '0:00');
 assert.equal(formatVoiceTime(-3), '0:00');
 assert.equal(formatVoiceTime(3.8), '0:03');
 assert.equal(formatVoiceTime(75), '1:15');
+assert.equal(formatVoiceTime(3665), '1:01:05');
 
 assert.equal(computeVoiceBarWidth(1), 156);
 assert.equal(computeVoiceBarWidth(20), 196);

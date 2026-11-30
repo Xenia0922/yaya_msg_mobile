@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 data class NimChatroomMessage(
@@ -24,6 +25,7 @@ data class NimChatroomMessage(
   val remoteExtension: JSONObject,
 
   val raw: Map<Int, String>,
+  val customRaw: String = "",
 )
 
 class NimChatroomClient(
@@ -34,6 +36,7 @@ class NimChatroomClient(
   private val listener: Listener,
 
   private val lbsUrl: String = "https://lbs.netease.im/lbs/chat.jsp",
+  private val autoReconnect: Boolean = true,
 ) {
 
   interface Listener {
@@ -50,13 +53,18 @@ class NimChatroomClient(
 
   @Volatile private var stopped = true
   @Volatile private var connected = false
-  private var serial = 1
+
+  // sendText() 可能从任意线程调用，心跳/在线人数刷新/收消息 ACK 来自 worker 线程，
+  // 因此 serial 必须原子自增，避免多个并发发送拿到同一个 serial 导致回包错配。
+  private val serial = AtomicInteger(1)
   private var reconnectAttempt = 0
   private var reconnectAt = 0L
   private var socket: Socket? = null
   private var output: OutputStream? = null
   private var encryptor: NimProtocol.Rc4Stream? = null
   private var decryptor: NimProtocol.Rc4Stream? = null
+
+  // pending 的所有读写都必须持有 lock；sendText / 心跳超时清理 / 回包匹配 / stop 都遵守这一约定。
   private val pending = mutableMapOf<Int, PendingSend>()
   private var worker: Thread? = null
 
@@ -69,9 +77,11 @@ class NimChatroomClient(
   }
 
   private fun nextSerial(): Int {
-    val value = serial
-    serial = if (value >= 32767) 1 else value + 1
-    return value
+    while (true) {
+      val value = serial.get()
+      val next = if (value >= 32767) 1 else value + 1
+      if (serial.compareAndSet(value, next)) return value
+    }
   }
 
   fun start() {
@@ -112,13 +122,29 @@ class NimChatroomClient(
     post { listener.onStatus("disconnected", null) }
   }
 
+  /**
+   * 非阻塞停止：在后台守护线程里执行 [stop]（stop 内部会 join worker，最长 2 秒）。
+   * 主线程 / React Native 主队列上应使用这个版本，避免 ANR。
+   */
+  fun stopAsync() {
+    Thread({ stop() }, "nim-chatroom-stop").also {
+      it.isDaemon = true
+      it.start()
+    }
+  }
+
   fun sendText(text: String, custom: JSONObject, beforeWrite: ((String) -> Unit)? = null): String {
-    val out = output ?: throw IllegalStateException("聊天室尚未连接")
-    val enc = encryptor ?: throw IllegalStateException("聊天室尚未连接")
     if (!connected) throw IllegalStateException("聊天室尚未连接")
     val content = text.trim()
     require(content.isNotEmpty()) { "弹幕内容不能为空" }
     require(content.length <= 100) { "弹幕最多 100 个字符" }
+
+    // output/encryptor 都在 lock 内读取：stop() 可能从其它线程把连接置空。
+    val (out, enc) = synchronized(lock) {
+      val o = output ?: throw IllegalStateException("聊天室尚未连接")
+      val e = encryptor ?: throw IllegalStateException("聊天室尚未连接")
+      o to e
+    }
 
     val idClient = UUID.randomUUID().toString().replace("-", "")
     val body = NimProtocol.encodeProperties(
@@ -136,17 +162,17 @@ class NimChatroomClient(
       )
     )
     val packet = NimProtocol.makePacket(13, 6, nextSerial(), body)
-    val serial = serialOf(packet)
+    val packetSerial = serialOf(packet)
     synchronized(lock) {
-      pending[serial] = PendingSend(idClient, System.currentTimeMillis() + 12_000)
+      pending[packetSerial] = PendingSend(idClient, System.currentTimeMillis() + 12_000)
       try {
         beforeWrite?.invoke(idClient)
+        out.write(enc.apply(packet))
+        out.flush()
       } catch (t: Throwable) {
-        pending.remove(serial)
+        pending.remove(packetSerial)
         throw t
       }
-      out.write(enc.apply(packet))
-      out.flush()
     }
     return idClient
   }
@@ -167,8 +193,8 @@ class NimChatroomClient(
       } catch (t: Throwable) {
         if (!stopped && generation == workerGeneration) post { listener.onStatus("error", t.message ?: t.javaClass.simpleName) }
       }
-      if (stopped || generation != workerGeneration) break
       connected = false
+      if (!autoReconnect || stopped || generation != workerGeneration) break
       post { listener.onStatus("reconnecting", null) }
       val delay = min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
       reconnectAttempt += 1
@@ -359,6 +385,7 @@ class NimChatroomClient(
       time = (properties[20] ?: "").toLongOrNull() ?: System.currentTimeMillis(),
       remoteExtension = ext,
       raw = properties,
+      customRaw = custom,
     )
     post { listener.onMessage(message) }
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useRoute } from '@react-navigation/native';
 import { toMs } from '../utils/format';
-import { InteractionManager, View, Text, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScalePressable } from '../components/Motion';
 import { NetworkImage } from '../components/NetworkImage';
@@ -19,6 +19,7 @@ import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { GlassSurface } from '../components/GlassSurface';
 import { hydrateFollowedIdsShared, mutateFollowedIdShared } from '../services/pocketSharedData';
 import { errorMessage } from '../utils/data';
+import { useDockInset } from '../hooks/useDockInset';
 
 type ArchiveState = {
   data: any;
@@ -65,6 +66,7 @@ function formatDateValue(value: any) {
 export default function ProfileScreen() {
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(28, false, 'ProfileScreen');
   const token = useSettingsStore((s) => s.settings.p48Token);
   const showToast = useUiStore((s) => s.showToast);
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
@@ -168,12 +170,13 @@ export default function ProfileScreen() {
         avatar: String(routeParams.memberAvatar || ''),
       }) as Member;
 
-    const task = InteractionManager.runAfterInteractions(() => {
-      void loadProfile(target).then((ok) => {
-        if (ok) autoLoadedRef.current = key;
-      });
+    let active = true;
+    void loadProfile(target).then((ok) => {
+      if (active && ok) autoLoadedRef.current = key;
     });
-    return () => task.cancel();
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeMemberId, routeNonce, members]);
 
@@ -193,7 +196,7 @@ export default function ProfileScreen() {
   return (
     <ScrollView
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={{ paddingBottom: bottomInset }}
       keyboardShouldPersistTaps="handled"
     >
       <ScreenHeader title={t('成员档案')} />
@@ -510,7 +513,6 @@ function InfoItem({ label, value }: { label: string; value: string }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
-  content: { paddingBottom: 36 },
   pickerWrap: { paddingHorizontal: 16, marginBottom: 10 },
   card: {
     marginHorizontal: 16,

@@ -8,12 +8,14 @@ import { CenterSpinner } from '../components/Loaders';
 import { ErrorState } from '../components/StateViews';
 import { usePalette, radii } from '../theme';
 import { useI18n } from '../i18n';
+import { useDockInset } from '../hooks/useDockInset';
 
 const RECHARGE_URL = 'https://live.48.cn/Recharge/';
 
 export default function RechargeScreen() {
   const palette = usePalette();
   const { t } = useI18n();
+  const webBottomMargin = useDockInset(12, false, 'RechargeScreen');
   const [webError, setWebError] = useState('');
 
   const [selfPocketId, setSelfPocketId] = useState('');
@@ -81,7 +83,12 @@ export default function RechargeScreen() {
         right={<HeaderAction label={t('刷新')} onPress={reloadWeb} />}
       />
 
-      <View style={[styles.webCard, { borderColor: palette.hairline, overflow: 'hidden' }]}>
+      <View
+        style={[
+          styles.webCard,
+          { borderColor: palette.hairline, overflow: 'hidden', marginBottom: webBottomMargin },
+        ]}
+      >
         {webReady ? (
           <WebView
             ref={webViewRef}
@@ -151,7 +158,6 @@ const styles = StyleSheet.create({
     flex: 1,
     marginHorizontal: 12,
     marginTop: 8,
-    marginBottom: 12,
     borderRadius: radii.md,
     borderWidth: StyleSheet.hairlineWidth,
   },

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Keyboard, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Keyboard, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { PerfFlatList } from './PerfFlatList';
 import { CenterSpinner } from './Loaders';
@@ -16,6 +16,20 @@ import { typography } from '../theme/typography';
 import { Pill } from './Pill';
 import { SearchBar } from './SearchBar';
 
+export interface MemberQuickItem {
+  member: Member;
+  subtitle?: string;
+  accentSubtitle?: boolean;
+}
+
+export interface MemberQuickSection {
+  key: string;
+  title: string;
+  loading?: boolean;
+  loadingText?: string;
+  items: MemberQuickItem[];
+}
+
 interface MemberPickerProps {
   selectedMember: Member | null;
   onSelect: (_member: Member) => void;
@@ -26,6 +40,8 @@ interface MemberPickerProps {
   compact?: boolean;
 
   quickMembers?: Member[];
+
+  quickSections?: MemberQuickSection[];
 
   showTeams?: boolean;
 
@@ -44,6 +60,7 @@ export default function MemberPicker({
   activeOnly = true,
   compact = false,
   quickMembers,
+  quickSections,
   showTeams = false,
   collapsible = false,
 }: MemberPickerProps) {
@@ -98,13 +115,87 @@ export default function MemberPicker({
     return list.slice(0, maxItems);
   }, [members, query, limit, activeOnly, showTeams, selectedTeam]);
 
-  const showQuick =
-    !query.trim() &&
-    (!showTeams || selectedTeam === '全部') &&
-    Array.isArray(quickMembers) &&
-    quickMembers.length > 0;
-  const visibleList = showQuick ? quickMembers! : filtered;
+  const resolvedSections = useMemo<MemberQuickSection[]>(() => {
+    if (Array.isArray(quickSections)) {
+      return quickSections.filter((s) => s.items.length > 0 || s.loading);
+    }
+    if (Array.isArray(quickMembers) && quickMembers.length > 0) {
+      return [
+        {
+          key: 'frequent',
+          title: t('常用成员'),
+          items: quickMembers.map((member) => ({
+            member,
+            subtitle: member.groupName || undefined,
+          })),
+        },
+      ];
+    }
+    return [];
+  }, [quickMembers, quickSections, t]);
+
+  const isFiltering = Boolean(query.trim()) || (showTeams && selectedTeam !== '全部');
+  const showQuick = !isFiltering && resolvedSections.length > 0;
   const sidePad = compact ? 0 : spacing.md;
+
+  const renderMemberCardChip = (
+    member: Member,
+    subtitle?: string,
+    accentSubtitle = false,
+    keySuffix = '',
+  ) => {
+    const active = selectedMember?.id === member.id;
+    const avatarUri = normalizeUrl(member.avatar || '');
+    const subText = subtitle ?? member.groupName;
+    const subColor = active ? palette.tint : accentSubtitle ? palette.tint : palette.labelTertiary;
+    return (
+      <ScalePressable
+        key={`${keySuffix}${member.id}`}
+        pressedScale={0.96}
+        activeOpacity={0.85}
+        onPress={() => {
+          Keyboard.dismiss();
+          onSelect(normalizeMember(member));
+          if (collapsible) setExpanded(false);
+        }}
+        style={[
+          styles.memberCardChip,
+          {
+            backgroundColor: active ? palette.tintSoft : palette.fill2,
+            borderColor: active ? palette.tint : palette.hairline,
+          },
+        ]}
+      >
+        {avatarUri ? (
+          <NetworkImage
+            source={{ uri: avatarUri }}
+            style={[styles.chipAvatar, { backgroundColor: palette.fill3 }]}
+            fallbackIcon="account"
+            thumbnail={96}
+          />
+        ) : (
+          <View
+            style={[styles.chipAvatar, styles.avatarFallback, { backgroundColor: palette.fill3 }]}
+          >
+            <MaterialCommunityIcons name="account" size={14} color={palette.labelTertiary} />
+          </View>
+        )}
+        <View style={styles.chipTextCol}>
+          <Text
+            style={[styles.chipName, { color: active ? palette.tint : palette.label }]}
+            numberOfLines={1}
+          >
+            {memberShortName(member)}
+          </Text>
+          {subText ? (
+            <Text style={[styles.chipTeam, { color: subColor }]} numberOfLines={1}>
+              {subText}
+            </Text>
+          ) : null}
+        </View>
+      </ScalePressable>
+    );
+  };
 
   if (collapsible && selectedMember && !expanded) {
     const avatarUri = normalizeUrl(selectedMember.avatar || '');
@@ -183,88 +274,65 @@ export default function MemberPicker({
       ) : null}
 
       {showQuick ? (
-        <View style={[styles.quickHead, { paddingHorizontal: sidePad }]}>
-          <Text style={[styles.sectionHint, { color: palette.labelSecondary }]}>
-            {t('常用成员')}
-          </Text>
+        <View style={styles.quickWrap}>
+          {resolvedSections.map((section) => (
+            <View key={section.key} style={styles.quickSection}>
+              <View style={[styles.quickHead, { paddingHorizontal: sidePad }]}>
+                <View style={styles.quickHeadTitleRow}>
+                  <Text style={[styles.sectionHint, { color: palette.labelSecondary }]}>
+                    {section.title}
+                  </Text>
+                  {section.loading ? <ActivityIndicator size="small" color={palette.tint} /> : null}
+                </View>
+                {section.items.length > 0 ? (
+                  <Text style={[styles.sectionCount, { color: palette.labelTertiary }]}>
+                    {section.items.length}
+                  </Text>
+                ) : null}
+              </View>
+              {section.items.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={[styles.chipList, { paddingHorizontal: sidePad }]}
+                >
+                  {section.items.map((item) =>
+                    renderMemberCardChip(
+                      item.member,
+                      item.subtitle,
+                      Boolean(item.accentSubtitle),
+                      `${section.key}-`,
+                    ),
+                  )}
+                </ScrollView>
+              ) : section.loading && section.loadingText ? (
+                <Text
+                  style={[
+                    styles.quickLoadingText,
+                    { color: palette.labelTertiary, paddingHorizontal: sidePad },
+                  ]}
+                >
+                  {section.loadingText}
+                </Text>
+              ) : null}
+            </View>
+          ))}
         </View>
-      ) : null}
-
-      {visibleList.length > 0 ? (
-        showTeams || showQuick ? (
+      ) : isFiltering && filtered.length > 0 ? (
+        showTeams ? (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={[styles.chipList, { paddingHorizontal: sidePad }]}
           >
-            {visibleList.map((item) => {
-              const active = selectedMember?.id === item.id;
-              const avatarUri = normalizeUrl(item.avatar || '');
-              return (
-                <ScalePressable
-                  key={item.id}
-                  pressedScale={0.96}
-                  activeOpacity={0.85}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    onSelect(normalizeMember(item));
-                    if (collapsible) setExpanded(false);
-                  }}
-                  style={[
-                    styles.memberCardChip,
-                    {
-                      backgroundColor: active ? palette.tintSoft : palette.fill2,
-                      borderColor: active ? palette.tint : palette.hairline,
-                    },
-                  ]}
-                >
-                  {avatarUri ? (
-                    <NetworkImage
-                      source={{ uri: avatarUri }}
-                      style={[styles.chipAvatar, { backgroundColor: palette.fill3 }]}
-                      fallbackIcon="account"
-                      thumbnail={96}
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.chipAvatar,
-                        styles.avatarFallback,
-                        { backgroundColor: palette.fill3 },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="account"
-                        size={14}
-                        color={palette.labelTertiary}
-                      />
-                    </View>
-                  )}
-                  <View style={styles.chipTextCol}>
-                    <Text
-                      style={[styles.chipName, { color: active ? palette.tint : palette.label }]}
-                      numberOfLines={1}
-                    >
-                      {memberShortName(item)}
-                    </Text>
-                    {item.groupName ? (
-                      <Text
-                        style={[styles.chipTeam, { color: palette.labelTertiary }]}
-                        numberOfLines={1}
-                      >
-                        {item.groupName}
-                      </Text>
-                    ) : null}
-                  </View>
-                </ScalePressable>
-              );
-            })}
+            {filtered.map((item) => renderMemberCardChip(item, item.groupName || undefined))}
           </ScrollView>
         ) : (
           <PerfFlatList
             horizontal
-            data={visibleList}
+            data={filtered}
             keyExtractor={(item) => item.id}
             keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
@@ -282,7 +350,7 @@ export default function MemberPicker({
             )}
           />
         )
-      ) : membersLoaded && (query.trim() || (showTeams && selectedTeam !== '全部')) ? (
+      ) : membersLoaded && isFiltering ? (
         <Text
           style={[
             typography.footnote,
@@ -326,8 +394,20 @@ const styles = StyleSheet.create({
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   searchBar: { flex: 1, marginBottom: 4 },
   teamBar: { marginTop: 6, marginBottom: 4 },
-  quickHead: { marginTop: 6, marginBottom: 2 },
+  quickWrap: { gap: 4, marginTop: 4 },
+  quickSection: { marginTop: 2 },
+  quickHead: {
+    marginTop: 4,
+    marginBottom: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  quickHeadTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   sectionHint: { fontSize: 12, fontWeight: '600' },
+  sectionCount: { fontSize: 11, fontWeight: '600' },
+  quickLoadingText: { fontSize: 12, paddingVertical: 6 },
   loading: { paddingVertical: 8 },
   chipList: { paddingVertical: 8, gap: 8, alignItems: 'center' },
   memberCardChip: {
@@ -342,7 +422,7 @@ const styles = StyleSheet.create({
   },
   chipAvatar: { width: 28, height: 28, borderRadius: 14 },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
-  chipTextCol: { maxWidth: 96 },
+  chipTextCol: { maxWidth: 116 },
   chipName: { fontSize: 13, fontWeight: '700' },
   chipTeam: { fontSize: 10, marginTop: 1 },
   emptyText: { marginTop: 6 },

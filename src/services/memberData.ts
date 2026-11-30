@@ -24,6 +24,14 @@ const MEMBER_CACHE_TTL = 10 * 60 * 1000;
 
 const BACKUP_KEY = 'yaya_member_data_cache_bak';
 
+const UPSTREAM_DB_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  Referer: 'https://gnz.hk/database',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+};
+
 function countMapping(list: Member[]): { channel: number; yklz: number; server: number } {
   let channel = 0,
     yklz = 0,
@@ -134,7 +142,7 @@ async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> 
         `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`,
         {
           method: 'GET',
-          headers: { Accept: 'application/json' },
+          headers: isMirror ? { Accept: 'application/json' } : UPSTREAM_DB_HEADERS,
         },
         isMirror ? 12000 : 7000,
       );

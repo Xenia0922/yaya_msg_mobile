@@ -35,6 +35,11 @@ public class LiveExoViewManager extends SimpleViewManager<LiveExoView> {
     view.setPaused(paused);
   }
 
+  @ReactProp(name = "muted", defaultBoolean = false)
+  public void setMuted(LiveExoView view, boolean muted) {
+    view.setMuted(muted);
+  }
+
   @ReactProp(name = "audioOnly")
   public void setAudioOnly(LiveExoView view, boolean audioOnly) {
     view.setAudioOnly(audioOnly);

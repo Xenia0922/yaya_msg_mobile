@@ -33,6 +33,7 @@ import { DanmakuItem } from '../utils/danmaku';
 import { errorMessage, normalizeUrl } from '../utils/data';
 import { NetworkImage } from '../components/NetworkImage';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
+import { useDockInset } from '../hooks/useDockInset';
 import { getPageBackground, usePalette, radii, fontFamily } from '../theme';
 import type { Palette } from '../theme/colors';
 import { GlassSurface } from '../components/GlassSurface';
@@ -108,6 +109,7 @@ export default function BilibiliLiveScreen() {
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(24, false, 'BilibiliLiveScreen');
   const [rooms, setRooms] = useState<BilibiliLiveRoom[]>([]);
   const [candidates, setCandidates] = useState<any[]>([]);
   const [candidateIndex, setCandidateIndex] = useState(0);
@@ -593,7 +595,7 @@ export default function BilibiliLiveScreen() {
       <PerfFlatList
         data={rooms}
         keyExtractor={(item, index) => item.roomId || String(index)}
-        contentContainerStyle={styles.list}
+        contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
         refreshControl={
           <RefreshControl
             refreshing={loading}
@@ -781,5 +783,5 @@ const styles = StyleSheet.create({
   },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
   statusLabel: { fontSize: 10, fontFamily: fontFamily.system, fontWeight: '700' },
-  list: { padding: 8, paddingBottom: 40 },
+  list: { padding: 8 },
 });

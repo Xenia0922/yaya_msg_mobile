@@ -211,28 +211,51 @@ export class LiveChatroom {
         if (!this.disposed) this.options.onOnlineCount?.(count);
       }),
     );
-    this.nativeUnsubs.push(
-      onChatroomMessage((message) => {
-        if (this.disposed) return;
+    let msgBatch: NonNullable<ReturnType<typeof parseChatroomMessage>>[] = [];
+    let msgBatchTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushMessages = () => {
+      msgBatchTimer = null;
+      if (this.disposed || !msgBatch.length) {
+        msgBatch = [];
+        return;
+      }
+      const next = msgBatch;
+      msgBatch = [];
+      this.options.onMessages(next);
+    };
+    const offNativeMessage = onChatroomMessage((message) => {
+      if (this.disposed) return;
 
-        const shaped = {
-          type: message.msgType === 0 ? 'text' : 'custom',
-          text: message.text,
-          fromNick: message.fromNick,
-          fromAvatar: message.fromAvatar,
-          from: message.fromAccount,
-          time: message.time,
-          idClient: message.uuid,
-          custom: message.ext,
-        };
-        const info = parseLiveUpdate(shaped);
-        if (info) this.options.onLiveInfo?.(info);
-        const pkEvent = parseLivePkEvent(shaped);
-        if (pkEvent) this.options.onPkEvent?.(pkEvent);
-        const item = parseChatroomMessage(shaped);
-        if (item) this.options.onMessages([item]);
-      }),
-    );
+      const shaped = {
+        type: message.msgType === 0 ? 'text' : 'custom',
+        text: message.text,
+        fromNick: message.fromNick,
+        fromAvatar: message.fromAvatar,
+        from: message.fromAccount,
+        time: message.time,
+        idClient: message.uuid,
+        custom: message.ext,
+      };
+      const info = parseLiveUpdate(shaped);
+      if (info) this.options.onLiveInfo?.(info);
+      const pkEvent = parseLivePkEvent(shaped);
+      if (pkEvent) this.options.onPkEvent?.(pkEvent);
+      const item = parseChatroomMessage(shaped);
+      if (item) {
+        msgBatch.push(item);
+        if (!msgBatchTimer) {
+          msgBatchTimer = setTimeout(flushMessages, 48);
+        }
+      }
+    });
+    this.nativeUnsubs.push(() => {
+      if (msgBatchTimer) {
+        clearTimeout(msgBatchTimer);
+        msgBatchTimer = null;
+      }
+      msgBatch = [];
+      offNativeMessage();
+    });
     try {
       // eslint-disable-next-line no-console
       console.log('[nim] native chatroom connecting');

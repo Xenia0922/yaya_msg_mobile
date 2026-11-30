@@ -18,6 +18,7 @@ allprojects {
   repositories {
     google()
     mavenCentral()
+    maven { url 'https://maven.zego.im' }
     maven { url 'https://artifactory.appodeal.com/appodeal-public/' }
     jcenter()
     maven { url 'https://www.jitpack.io' }

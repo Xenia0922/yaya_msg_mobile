@@ -20,6 +20,8 @@ import { useI18n } from '../i18n';
 import { shareRemoteImage } from '../services/shareImage';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { GlassSurface } from '../components/GlassSurface';
+import { useDockInset } from '../hooks/useDockInset';
+import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 
 function normalizeImageUrl(value: any): string {
   const direct = normalizeUrl(value);
@@ -102,6 +104,7 @@ function deepFindImageUrl(value: any, depth = 0): string {
 export default function PhotosScreen() {
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(24, false, 'PhotosScreen');
   const showToast = useUiStore((state) => state.showToast);
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const [photos, setPhotos] = useState<any[]>([]);
@@ -212,8 +215,8 @@ export default function PhotosScreen() {
   }, [photoUrls]);
 
   const renderPhotoItem = useCallback(
-    ({ item, index }: { item: any; index: number }) => {
-      const url = photoUrls[index] || deepFindImageUrl(item);
+    ({ index }: { item: any; index: number }) => {
+      const url = photoUrls[index] || '';
       const galleryIdx = galleryEntries.indexMap.get(index);
       return (
         <View style={styles.gridCell}>
@@ -231,7 +234,7 @@ export default function PhotosScreen() {
                 source={{ uri: url }}
                 style={[styles.photo, { backgroundColor: palette.fill3 }]}
                 resizeMode="cover"
-                thumbnail={600}
+                thumbnail={400}
               />
             ) : (
               <View
@@ -300,6 +303,7 @@ export default function PhotosScreen() {
                   source={{ uri: selectedMember.avatar }}
                   style={styles.avatarImg}
                   resizeMode="cover"
+                  thumbnail={AVATAR_THUMB_WIDTH}
                 />
               ) : (
                 <MaterialCommunityIcons name="account" size={22} color={palette.tint} />
@@ -372,7 +376,7 @@ export default function PhotosScreen() {
             data={photos}
             numColumns={3}
             keyExtractor={(item, index) => String(item.id || item.nftId || index)}
-            contentContainerStyle={styles.list}
+            contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
             renderItem={renderPhotoItem}
             initialNumToRender={12}
             maxToRenderPerBatch={12}
@@ -417,7 +421,7 @@ const styles = StyleSheet.create({
   pickerSub: { fontSize: 12, marginTop: 2 },
   pickerBody: { marginTop: 10 },
   status: { marginTop: 10, fontSize: 12, textAlign: 'center' },
-  list: { paddingHorizontal: 6, paddingTop: 6, paddingBottom: 96 },
+  list: { paddingHorizontal: 6, paddingTop: 6 },
   gridCell: { width: `${100 / 3}%` as any },
   photoCell: { flex: 1, margin: 3, borderRadius: radii.md, overflow: 'hidden', aspectRatio: 1 },
   photo: { width: '100%', height: '100%' },

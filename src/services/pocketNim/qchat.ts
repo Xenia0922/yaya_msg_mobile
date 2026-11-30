@@ -1,21 +1,12 @@
 import pocketApi from '../../api/pocket48';
 import { ALLOW_VIP_STICKERS } from '../../constants/identityFeatures';
 import {
-  addPocketImMessageListener,
-  isPocketImAvailable,
-  pocketImInit,
-  pocketImJoinChannel,
-  pocketImLogin,
-  pocketImObserveMessages,
-  pocketImSendChannelText,
-  type PocketImMessage,
-} from '../../native/PocketIm';
-import {
   isPocketNimQChatAvailable,
   qchatConnect,
   qchatDisconnect,
   qchatSend,
   qchatSendCustom,
+  qchatStatus,
   qchatSubscribe,
   qchatSubscribeBatch,
   onQChatMessage,
@@ -24,7 +15,7 @@ import {
 import { loadSelfProfile } from './credentials';
 import { loadNimCredentials } from './credentials';
 import { logInfo, logWarn } from '../../utils/runtimeLog';
-import { NimModule, NimMsgType } from './types';
+import { NimModule } from './types';
 import type { NimSelfProfile } from './types';
 
 export interface RoomMessageTarget {
@@ -36,21 +27,8 @@ export interface RoomMessageTarget {
   bubbleId?: string;
 }
 
-export { isPocketImAvailable };
-
-let loginInFlight: Promise<void> | null = null;
-
-let loginInFlightAccid = '';
-
-let loginInFlightToken = '';
-let loggedInAccid = '';
-
-let loggedInToken = '';
-
-let loginGeneration = 0;
-
 let qchatNativeLogins = new Map<string, Promise<void>>();
-let qchatNativeAccid = '';
+let qchatLastRequestedAccid = '';
 
 let qchatLiveState = 'idle';
 let qchatStatusWatched = false;
@@ -58,11 +36,6 @@ let qchatStatusWatched = false;
 let observeRefCount = 0;
 
 let observeRefGeneration = -1;
-
-let pocketImObserveRefCount = 0;
-
-let pocketImObserveActive = false;
-let pocketImObserveStart: Promise<void> | null = null;
 
 const pendingSubscribeServerIds = new Set<string>();
 
@@ -100,31 +73,6 @@ function maskAccid(accid: string): string {
   return s.length <= 4 ? '****' : `***${s.slice(-4)}`;
 }
 
-async function ensurePocketImObserve(): Promise<void> {
-  if (pocketImObserveActive) return;
-  if (!pocketImObserveStart) {
-    pocketImObserveStart = pocketImObserveMessages(true)
-      .then(() => {
-        if (pocketImObserveRefCount > 0) {
-          pocketImObserveActive = true;
-        } else {
-          pocketImObserveActive = false;
-          pocketImObserveMessages(false).catch(() => undefined);
-        }
-      })
-      .finally(() => {
-        pocketImObserveStart = null;
-      });
-  }
-  await pocketImObserveStart;
-}
-
-function releasePocketImObserve(): void {
-  if (!pocketImObserveActive) return;
-  pocketImObserveActive = false;
-  pocketImObserveMessages(false).catch(() => undefined);
-}
-
 let qchatGeneration = 0;
 
 let qchatLoginCooldownUntil = 0;
@@ -154,18 +102,19 @@ function watchQChatStatus(): void {
       const prevState = qchatLiveState;
       qchatLiveState = nextState;
       if (qchatLiveState === 'disconnected' || qchatLiveState === 'error') {
-        qchatNativeAccid = '';
         subscribedInSession.clear();
-      } else if (nextState === 'connected' && prevState !== 'connected') {
-        subscribedInSession.clear();
-        if (pendingSubscribeServerIds.size > 0) {
-          void flushPendingSubscriptions();
+      } else if (nextState === 'connected') {
+        if (prevState !== 'connected') {
+          subscribedInSession.clear();
+          if (pendingSubscribeServerIds.size > 0) {
+            void flushPendingSubscriptions();
+          }
+          qchatConnectListeners.forEach((fn) => {
+            try {
+              fn();
+            } catch {}
+          });
         }
-        qchatConnectListeners.forEach((fn) => {
-          try {
-            fn();
-          } catch {}
-        });
       }
     });
   } catch {}
@@ -173,13 +122,7 @@ function watchQChatStatus(): void {
 
 export function resetQChatSession(reason = ''): void {
   qchatGeneration += 1;
-  loginGeneration += 1;
-  loggedInAccid = '';
-  loggedInToken = '';
-  loginInFlight = null;
-  loginInFlightAccid = '';
-  loginInFlightToken = '';
-  qchatNativeAccid = '';
+  qchatLastRequestedAccid = '';
   qchatLiveState = 'idle';
   qchatNativeLogins = new Map();
 
@@ -190,30 +133,116 @@ export function resetQChatSession(reason = ''): void {
   pendingSubscribeServerIds.clear();
   subscribedInSession.clear();
   flushPendingPromise = null;
+  qchatKeepAliveOwners.clear();
   try {
     qchatDisconnect();
   } catch {}
   logInfo(`[nim] qchat session reset${reason ? ` (${reason})` : ''}`, 'nim');
 }
 
-async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Promise<void> {
-  if (!force && !bypassCooldown && Date.now() < qchatLoginCooldownUntil) {
-    throw new Error('QChat 登录冷却中');
+const qchatKeepAliveOwners = new Set<string>();
+
+export function acquireQChatKeepAlive(owner: string): () => void {
+  const key = String(owner || '').trim();
+  if (key) qchatKeepAliveOwners.add(key);
+  return () => {
+    if (key) qchatKeepAliveOwners.delete(key);
+  };
+}
+
+export function releaseQChatKeepAlive(owner: string): void {
+  const key = String(owner || '').trim();
+  if (key) qchatKeepAliveOwners.delete(key);
+}
+
+export async function ensureQChatNimConnected(): Promise<boolean> {
+  if (!isPocketNimQChatAvailable()) return false;
+  try {
+    const st0 = await qchatStatus();
+    if (st0.nimConnected) return true;
+  } catch {}
+  const ok = await ensureGlobalQChatConnection(true);
+  if (!ok) {
+    try {
+      const st = await qchatStatus();
+      return !!st.nimConnected;
+    } catch {
+      return false;
+    }
   }
+  try {
+    const st = await qchatStatus();
+    return !!st.nimConnected || !!st.connected;
+  } catch {
+    return ok;
+  }
+}
+
+async function waitForNativeQChatReady(timeoutMs = 5_000): Promise<boolean> {
+  if (!isPocketNimQChatAvailable()) return false;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let off: (() => void) | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (off) off();
+      resolve(ok);
+    };
+    try {
+      off = onQChatStatus((st) => {
+        if (st.state === 'connected') finish(true);
+        else if (st.state === 'disconnected' || st.state === 'error') finish(false);
+      });
+    } catch {}
+    timer = setTimeout(() => finish(false), timeoutMs);
+    void qchatStatus()
+      .then((st) => {
+        if (st.connected) finish(true);
+        else if (st.state === 'disconnected' || st.state === 'error') finish(false);
+      })
+      .catch(() => {});
+  });
+}
+
+async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Promise<void> {
   watchQChatStatus();
   const creds = await loadNimCredentials();
   if (!creds) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
 
-  if (
-    !force &&
-    qchatNativeAccid === creds.accid &&
-    qchatLiveState !== 'disconnected' &&
-    qchatLiveState !== 'error'
-  ) {
-    return;
+  if (!force) {
+    const existing = qchatNativeLogins.get(creds.accid);
+    if (existing) return existing;
+
+    // 每次复用前以原生实际会话为准，避免 JS qchatLiveState 滞后或遗留「连接已断开」误判。
+    const nativeSt = await qchatStatus().catch(() => null);
+    if (nativeSt && qchatLastRequestedAccid === creds.accid) {
+      if (nativeSt.connected) {
+        qchatLiveState = 'connected';
+        qchatLoginCooldownUntil = 0;
+        return;
+      }
+      if (nativeSt.state === 'connecting' || nativeSt.state === 'reconnecting') {
+        const waited = await waitForNativeQChatReady(5_000);
+        if (waited) {
+          const confirmSt = await qchatStatus().catch(() => null);
+          if (confirmSt?.connected) {
+            qchatLiveState = 'connected';
+            qchatLoginCooldownUntil = 0;
+            return;
+          }
+        }
+      }
+    }
   }
+
+  if (!force && !bypassCooldown && Date.now() < qchatLoginCooldownUntil) {
+    throw new Error('QChat 登录冷却中');
+  }
+
   if (force) {
-    qchatNativeAccid = '';
     qchatNativeLogins.delete(creds.accid);
     try {
       qchatDisconnect();
@@ -222,7 +251,9 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
     const existing = qchatNativeLogins.get(creds.accid);
     if (existing) return existing;
   }
+
   const generation = qchatGeneration;
+  qchatLastRequestedAccid = creds.accid;
   const task: Promise<void> = (async () => {
     logInfo(`[nim] native qchat connect account = ${maskAccid(creds.accid)}`, 'nim');
 
@@ -252,7 +283,6 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
       } catch {}
       return;
     }
-    qchatNativeAccid = creds.accid;
     qchatLiveState = 'connected';
     logInfo('[nim] native qchat CONNECTED', 'nim');
   })();
@@ -266,7 +296,9 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
     }
     throw e;
   } finally {
-    qchatNativeLogins.delete(creds.accid);
+    if (qchatNativeLogins.get(creds.accid) === task) {
+      qchatNativeLogins.delete(creds.accid);
+    }
   }
   return task;
 }
@@ -288,8 +320,15 @@ export async function ensureGlobalQChatConnection(bypassCooldown = false): Promi
 }
 
 export function pauseQChatSession(reason = '切到后台'): void {
+  if (qchatKeepAliveOwners.size > 0) {
+    logInfo(
+      `[nim] qchat pause skipped (${reason}) -> keepAlive=${Array.from(qchatKeepAliveOwners).join(',')}`,
+      'nim',
+    );
+    return;
+  }
   qchatGeneration += 1;
-  qchatNativeAccid = '';
+  qchatLastRequestedAccid = '';
   qchatLiveState = 'idle';
   qchatNativeLogins = new Map();
   subscribedInSession.clear();
@@ -303,47 +342,6 @@ export function pauseQChatSession(reason = '切到后台'): void {
 
 function pocketImAppKeyCompat(): string {
   return '632feff1f4c838541ab75195d1ceb3fa';
-}
-
-async function ensureLogin(): Promise<void> {
-  if (!isPocketImAvailable()) {
-    throw new Error('房间发言需要云信圈组通道，当前构建未包含该原生模块');
-  }
-  const creds = await loadNimCredentials();
-  if (!creds) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
-  if (loggedInAccid === creds.accid && loggedInToken === creds.token) return;
-
-  if (loginInFlight && loginInFlightAccid === creds.accid && loginInFlightToken === creds.token)
-    return loginInFlight;
-  const generation = ++loginGeneration;
-  loginInFlightAccid = creds.accid;
-  loginInFlightToken = creds.token;
-  const task = (async () => {
-    try {
-      logInfo(
-        `[nim] qchat ensureLogin accid = ${maskAccid(creds.accid)} tokenLen = ${creds.token.length}`,
-        'nim',
-      );
-      await pocketImInit();
-      await pocketImLogin(creds.accid, creds.token);
-
-      if (generation !== loginGeneration) return;
-      loggedInAccid = creds.accid;
-      loggedInToken = creds.token;
-      logInfo('[nim] qchat login ok', 'nim');
-    } catch (err: any) {
-      logWarn(`[nim] qchat login FAILED: ${String(err?.message || err)}`, 'nim');
-      throw err;
-    } finally {
-      if (generation === loginGeneration) {
-        loginInFlight = null;
-        loginInFlightAccid = '';
-        loginInFlightToken = '';
-      }
-    }
-  })();
-  loginInFlight = task;
-  return task;
 }
 
 export function buildChannelExt(target: RoomMessageTarget, self: NimSelfProfile): string {
@@ -382,6 +380,38 @@ export interface RoomSticker {
   vip: boolean;
 }
 
+async function runQChatSendWithRetry(
+  actionLabel: string,
+  performSend: () => Promise<void>,
+): Promise<void> {
+  try {
+    await ensureQChatNativeLogin(false, true);
+  } catch (loginError: any) {
+    const msg = String(loginError?.message || loginError || '');
+    if (/未取到云信登录凭证|当前设备不支持|不支持原生|消息内容不能为空/.test(msg)) {
+      throw loginError;
+    }
+    logWarn(`[nim] qchat ${actionLabel}前建连受阻，强制重连一次：${msg}`, 'nim');
+    await ensureQChatNativeLogin(true, true);
+  }
+
+  try {
+    await performSend();
+    return;
+  } catch (error: any) {
+    const detail = String(error?.message || error || '');
+    logWarn(`[nim] qchat ${actionLabel}失败，重连后重试：${detail}`, 'nim');
+    await ensureQChatNativeLogin(true, true);
+    try {
+      await performSend();
+    } catch (retryError: any) {
+      throw new Error(
+        `${actionLabel}失败（已重连重试）：${String(retryError?.message || retryError || detail)}`,
+      );
+    }
+  }
+}
+
 export async function sendRoomSticker(
   target: RoomMessageTarget,
   sticker: RoomSticker,
@@ -411,37 +441,27 @@ export async function sendRoomSticker(
     },
   });
   const ext = buildChannelExt(target, self);
-  await ensureQChatNativeLogin(false, true);
-  try {
-    await qchatSendCustom(serverId, channelId, attachment, ext);
-  } catch (error: any) {
-    const detail = String(error?.message || error || '');
-    logWarn(`[nim] qchat 表情包发送失败，重连后重试：${detail}`, 'nim');
-    await ensureQChatNativeLogin(true);
-    try {
-      await qchatSendCustom(serverId, channelId, attachment, ext);
-    } catch (retryError: any) {
-      throw new Error(
-        `表情包发送失败（已重连重试）：${String(retryError?.message || retryError || detail)}`,
-      );
-    }
-  }
+  await runQChatSendWithRetry('表情包发送', () =>
+    qchatSendCustom(serverId, channelId, attachment, ext).then(() => undefined),
+  );
 }
 
 export async function subscribeRoomChannel(
   serverId: string | number,
-  channelId: string | number,
+  _channelId: string | number,
 ): Promise<boolean> {
   const sid = String(serverId ?? '').trim();
-  const cid = String(channelId ?? '').trim();
   if (!/^\d+$/.test(sid) || sid === '0') return false;
   if (isPocketNimQChatAvailable()) {
     pendingSubscribeServerIds.add(sid);
-    return qchatSubscribe(sid);
-  }
-  if (isPocketImAvailable()) {
-    if (!/^\d+$/.test(cid) || cid === '0') return false;
-    return pocketImJoinChannel(Number(sid), Number(cid));
+    const ok = await qchatSubscribe(sid);
+    if (!ok) {
+      // 进入/刷新具体成员房间时主动唤醒断开的 QChat 会话，不受首屏后台失败冷却限制。
+      void ensureGlobalQChatConnection(true);
+    } else if (qchatLiveState === 'connected') {
+      subscribedInSession.add(sid);
+    }
+    return ok;
   }
   return false;
 }
@@ -463,7 +483,11 @@ export async function subscribeRoomChannelsBatch(
   }
   const hasUnsent = valid.some((sid) => !subscribedInSession.has(sid));
   if (!added && !hasUnsent) return true;
-  if (qchatLiveState !== 'connected') return false;
+  const st = await qchatStatus().catch(() => null);
+  if (st ? !st.connected : qchatLiveState !== 'connected') {
+    void ensureGlobalQChatConnection(false);
+    return false;
+  }
   return flushPendingSubscriptions();
 }
 
@@ -502,26 +526,12 @@ export async function sendRoomTextMessage(
   const self = await loadSelfProfile();
   if (!self) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
   const ext = buildChannelExt(target, self);
-  if (isPocketNimQChatAvailable()) {
-    await ensureQChatNativeLogin(false, true);
-    try {
-      await qchatSend(serverId, channelId, content, ext);
-    } catch (error: any) {
-      const detail = String(error?.message || error || '');
-      logWarn(`[nim] qchat 发送失败，重连后重试：${detail}`, 'nim');
-      await ensureQChatNativeLogin(true);
-      try {
-        await qchatSend(serverId, channelId, content, ext);
-      } catch (retryError: any) {
-        throw new Error(
-          `房间消息发送失败（已重连重试）：${String(retryError?.message || retryError || detail)}`,
-        );
-      }
-    }
-    return;
+  if (!isPocketNimQChatAvailable()) {
+    throw new Error('房间发言需要云信圈组通道，当前构建未包含该原生模块');
   }
-  await ensureLogin();
-  await pocketImSendChannelText(Number(serverId), Number(channelId), content, ext);
+  await runQChatSendWithRetry('房间消息发送', () =>
+    qchatSend(serverId, channelId, content, ext).then(() => undefined),
+  );
 }
 
 export async function deleteRoomMessage(params: {
@@ -555,143 +565,101 @@ export interface RoomLiveMessage {
   ext: Record<string, any>;
 }
 
-function normalizeLiveMessage(msg: PocketImMessage): RoomLiveMessage | null {
-  if (!msg || !msg.uuid) return null;
-  let ext: Record<string, any> = {};
-  try {
-    ext = msg.extension ? JSON.parse(msg.extension) : {};
-  } catch {
-    ext = {};
-  }
-  const user = (ext.user && typeof ext.user === 'object' ? ext.user : {}) as Record<string, any>;
-  let attachment: Record<string, any> = {};
-  try {
-    attachment = msg.attachment ? JSON.parse(msg.attachment) : {};
-  } catch {
-    attachment = {};
-  }
-  return {
-    uuid: String(msg.uuid),
-    serverId: Number(msg.serverId) || 0,
-    channelId: Number(msg.channelId) || 0,
-    fromAccount: String(msg.fromAccount || user.accid || ''),
-    fromNick: String(msg.fromNick || user.nickName || ''),
-    time: Number(msg.time) || Date.now(),
-    text: String(msg.content || ext.text || ''),
-    messageType: String(
-      attachment.messageType || ext.messageType || msg.msgType || NimMsgType.TEXT,
-    ),
-    attachment,
-    ext,
-  };
-}
-
 export async function observeRoomMessages(
   handler: (messages: RoomLiveMessage[]) => void,
 ): Promise<() => void> {
-  if (isPocketNimQChatAvailable()) {
-    const generation = qchatGeneration;
-    let disposed = false;
-    let off: (() => void) | null = null;
-    let observerAttached = false;
+  if (!isPocketNimQChatAvailable()) return () => undefined;
+  const generation = qchatGeneration;
+  let disposed = false;
+  let observerAttached = false;
+  let pendingBatch: RoomLiveMessage[] = [];
+  let batchTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const attach = async () => {
-      try {
-        await ensureQChatNativeLogin();
-      } catch (e) {
-        if (disposed) return;
-        if (isQChatCancellation(e)) {
-          logInfo('[qchat] 登录被房间切换取消，走轮询', 'nim');
-        } else if (/超时|冷却中/.test(String((e as any)?.message || e))) {
-          logInfo(`[qchat] 实时通道暂不可用，继续轮询：${String((e as any)?.message || e)}`, 'nim');
-        } else {
-          logWarn(
-            `[qchat] 实时消息通道登录失败，降级为轮询：${String((e as any)?.message || e)}`,
-            'nim',
-          );
-        }
-        return;
-      }
-      if (disposed || generation !== qchatGeneration) return;
-      if (observeRefGeneration !== generation) {
-        observeRefCount = 0;
-        observeRefGeneration = generation;
-      }
-      observeRefCount += 1;
-      observerAttached = true;
-      if (pendingSubscribeServerIds.size > 0) {
-        void qchatSubscribeBatch(Array.from(pendingSubscribeServerIds));
-      }
-      if (disposed) return;
-      off = onQChatMessage((message) => {
-        let ext: Record<string, any> = {};
-        try {
-          ext = message.ext ? JSON.parse(message.ext) : {};
-        } catch {
-          ext = {};
-        }
-        const user = (ext.user && typeof ext.user === 'object' ? ext.user : {}) as Record<
-          string,
-          any
-        >;
-        let attachment: Record<string, any> = {};
-        try {
-          attachment = message.attachment ? JSON.parse(message.attachment) : {};
-        } catch {}
-        handler([
-          {
-            uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
-            serverId: Number(message.serverId) || 0,
-            channelId: Number(message.channelId) || 0,
-            fromAccount: message.fromAccount,
-            fromNick: message.fromNick || String(user.nickName || ''),
-            time: message.time || Date.now(),
-            text: message.body || String(ext.text || ''),
-            messageType: String(attachment.messageType || ext.messageType || 'TEXT'),
-            attachment,
-            ext,
-          },
-        ]);
-      });
-    };
-    void attach();
+  const flushBatch = () => {
+    batchTimer = null;
+    if (disposed || !pendingBatch.length) {
+      pendingBatch = [];
+      return;
+    }
+    const next = pendingBatch;
+    pendingBatch = [];
+    handler(next);
+  };
 
-    return () => {
-      if (disposed) return;
-      disposed = true;
-      if (off) {
-        off();
-        off = null;
-      }
-      if (!observerAttached) return;
-
-      if (generation !== qchatGeneration) return;
-
-      observeRefCount = Math.max(0, observeRefCount - 1);
-    };
-  }
-  if (!isPocketImAvailable()) return () => undefined;
-  pocketImObserveRefCount += 1;
-  try {
-    await ensureLogin();
-
-    await ensurePocketImObserve();
-  } catch {
-    pocketImObserveRefCount = Math.max(0, pocketImObserveRefCount - 1);
-    return () => undefined;
-  }
-  const sub = addPocketImMessageListener((raw) => {
-    const items = (raw || [])
-      .map((item) => normalizeLiveMessage(item))
-      .filter((item): item is RoomLiveMessage => !!item);
-    if (items.length) handler(items);
+  // 先挂载消息监听，即使首轮登录受挫走轮询，后续发消息或切房间重连恢复后仍可实时收消息。
+  const rawOff = onQChatMessage((message) => {
+    if (disposed) return;
+    let ext: Record<string, any> = {};
+    try {
+      ext = message.ext ? JSON.parse(message.ext) : {};
+    } catch {
+      ext = {};
+    }
+    const user = (ext.user && typeof ext.user === 'object' ? ext.user : {}) as Record<string, any>;
+    let attachment: Record<string, any> = {};
+    try {
+      attachment = message.attachment ? JSON.parse(message.attachment) : {};
+    } catch {}
+    pendingBatch.push({
+      uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
+      serverId: Number(message.serverId) || 0,
+      channelId: Number(message.channelId) || 0,
+      fromAccount: message.fromAccount,
+      fromNick: message.fromNick || String(user.nickName || ''),
+      time: message.time || Date.now(),
+      text: message.body || String(ext.text || ''),
+      messageType: String(attachment.messageType || ext.messageType || 'TEXT'),
+      attachment,
+      ext,
+    });
+    if (!batchTimer) {
+      batchTimer = setTimeout(flushBatch, 48);
+    }
   });
-  let active = true;
+
+  const attach = async () => {
+    try {
+      await ensureQChatNativeLogin();
+    } catch (e) {
+      if (disposed) return;
+      if (isQChatCancellation(e)) {
+        logInfo('[qchat] 登录被房间切换取消，走轮询', 'nim');
+      } else if (/超时|冷却中/.test(String((e as any)?.message || e))) {
+        logInfo(`[qchat] 实时通道暂不可用，继续轮询：${String((e as any)?.message || e)}`, 'nim');
+      } else {
+        logWarn(
+          `[qchat] 实时消息通道登录失败，降级为轮询：${String((e as any)?.message || e)}`,
+          'nim',
+        );
+      }
+      return;
+    }
+    if (disposed || generation !== qchatGeneration) return;
+    if (observeRefGeneration !== generation) {
+      observeRefCount = 0;
+      observeRefGeneration = generation;
+    }
+    observeRefCount += 1;
+    observerAttached = true;
+    if (pendingSubscribeServerIds.size > 0) {
+      void flushPendingSubscriptions();
+    }
+  };
+  void attach();
+
   return () => {
-    if (!active) return;
-    active = false;
-    sub.remove();
-    pocketImObserveRefCount = Math.max(0, pocketImObserveRefCount - 1);
-    if (pocketImObserveRefCount === 0) releasePocketImObserve();
+    if (disposed) return;
+    disposed = true;
+    if (batchTimer) {
+      clearTimeout(batchTimer);
+      batchTimer = null;
+    }
+    pendingBatch = [];
+    rawOff();
+    if (!observerAttached) return;
+
+    if (generation !== qchatGeneration) return;
+
+    observeRefCount = Math.max(0, observeRefCount - 1);
   };
 }

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Animated,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +18,13 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { GlassSurface } from './GlassSurface';
+import {
+  computeScrollSegmentRects,
+  computeSegmentedScrollTarget,
+  resolveScrollPillTransition,
+  type ScrollSegmentLayout,
+  type SegmentRect,
+} from '../utils/segmentedScrollLayout';
 import { fontFamily, usePalette } from '../theme';
 
 export interface GlassSegmentOption<T extends string> {
@@ -76,10 +82,16 @@ interface Props<T extends string> {
 
   labelFontSize?: number;
 
+  cellPaddingHorizontal?: number;
+
   frostedOnly?: boolean;
 
   role?: 'chip' | 'bar';
+
+  bare?: boolean;
 }
+
+const SEGMENT_SPRING = { damping: 28, stiffness: 340, mass: 0.78 } as const;
 
 export function GlassSegmented<T extends string>({
   options,
@@ -90,22 +102,30 @@ export function GlassSegmented<T extends string>({
   labelFontSize = 14,
   frostedOnly = false,
   role = 'chip',
+  bare = false,
 }: Props<T>) {
   const palette = usePalette();
-  const [trackW, setTrackW] = useState(0);
+  const explicitTrackW = useMemo(() => {
+    const flat = style ? (StyleSheet.flatten(style) as ViewStyle | undefined) : undefined;
+    return typeof flat?.width === 'number' && flat.width > 0 ? flat.width : 0;
+  }, [style]);
+  const [trackW, setTrackW] = useState(explicitTrackW);
   const idx = Math.max(
     0,
     options.findIndex((o) => o.key === value),
   );
   const pad = 3;
-  const cellW = trackW > 0 && options.length > 0 ? (trackW - pad * 2) / options.length : 0;
+  const effectiveW = trackW > 0 ? trackW : explicitTrackW;
+  const cellW = effectiveW > 0 && options.length > 0 ? (effectiveW - pad * 2) / options.length : 0;
+  const initialCellW =
+    explicitTrackW > 0 && options.length > 0 ? (explicitTrackW - pad * 2) / options.length : 0;
 
-  const posSV = useSharedValue(0);
+  const posSV = useSharedValue(idx * initialCellW);
   const dragStartSV = useSharedValue(0);
   const dragScaleSV = useSharedValue(1);
   const draggingSV = useSharedValue(false);
   const followFingerSV = useSharedValue(false);
-  const cellWSV = useSharedValue(cellW);
+  const cellWSV = useSharedValue(initialCellW);
   const countSV = useSharedValue(options.length);
   const idxSV = useSharedValue(idx);
 
@@ -130,17 +150,14 @@ export function GlassSegmented<T extends string>({
       rollbackTimerRef.current = setTimeout(() => {
         rollbackTimerRef.current = null;
         if (!draggingSV.value && cellWRef.current > 0) {
-          posSV.value = withSpring(idxRef.current * cellWRef.current, {
-            damping: 22,
-            stiffness: 300,
-          });
+          posSV.value = withSpring(idxRef.current * cellWRef.current, SEGMENT_SPRING);
         }
       }, 1000);
     },
     [draggingSV, posSV],
   );
 
-  const prevCellWRef = useRef(0);
+  const prevCellWRef = useRef(initialCellW);
   const prevIdxRef = useRef(idx);
   useLayoutEffect(() => {
     cellWSV.value = cellW;
@@ -158,7 +175,7 @@ export function GlassSegmented<T extends string>({
       prevIdxRef.current = idx;
       const target = idx * cellW;
       if (layoutReady && idxChanged) {
-        posSV.value = withSpring(target, { damping: 22, stiffness: 300 });
+        posSV.value = withSpring(target, SEGMENT_SPRING);
       } else {
         posSV.value = target;
       }
@@ -186,7 +203,7 @@ export function GlassSegmented<T extends string>({
         const pillLeft = pad + curIdx * cw;
         const pillRight = pillLeft + cw;
         draggingSV.value = true;
-        dragScaleSV.value = withSpring(1.04, { damping: 20, stiffness: 320 });
+        dragScaleSV.value = withSpring(1.018, { damping: 28, stiffness: 360 });
 
         if (e.x >= pillLeft - 6 && e.x <= pillRight + 6) {
           followFingerSV.value = false;
@@ -195,7 +212,7 @@ export function GlassSegmented<T extends string>({
           followFingerSV.value = true;
           const next = Math.min(limit, Math.max(0, e.x - pad - cw / 2));
           dragStartSV.value = next;
-          posSV.value = withSpring(next, { damping: 24, stiffness: 360 });
+          posSV.value = withSpring(next, { damping: 28, stiffness: 360 });
         }
       })
       .onUpdate((e) => {
@@ -215,11 +232,11 @@ export function GlassSegmented<T extends string>({
         const cw = cellWSV.value;
         const n = countSV.value;
         draggingSV.value = false;
-        dragScaleSV.value = withSpring(1, { damping: 20, stiffness: 300 });
+        dragScaleSV.value = withSpring(1, SEGMENT_SPRING);
         if (cw <= 0 || n <= 0) return;
         const curIdx = idxSV.value;
         if (!success) {
-          posSV.value = withSpring(curIdx * cw, { damping: 22, stiffness: 300 });
+          posSV.value = withSpring(curIdx * cw, SEGMENT_SPRING);
           return;
         }
         let h = Math.min(n - 1, Math.max(0, Math.round(posSV.value / cw)));
@@ -231,7 +248,7 @@ export function GlassSegmented<T extends string>({
         ) {
           h = Math.min(n - 1, Math.max(0, curIdx + (e.translationX > 0 ? 1 : -1)));
         }
-        posSV.value = withSpring(h * cw, { damping: 22, stiffness: 300 });
+        posSV.value = withSpring(h * cw, SEGMENT_SPRING);
         if (h !== curIdx) {
           runOnJS(commitIndex)(h);
         }
@@ -246,7 +263,7 @@ export function GlassSegmented<T extends string>({
         const n = countSV.value;
         if (cw <= 0 || n <= 0) return;
         const h = Math.min(n - 1, Math.max(0, Math.floor((e.x - pad) / cw)));
-        posSV.value = withSpring(h * cw, { damping: 22, stiffness: 300 });
+        posSV.value = withSpring(h * cw, SEGMENT_SPRING);
         if (h !== idxSV.value) {
           runOnJS(commitIndex)(h);
         }
@@ -271,6 +288,88 @@ export function GlassSegmented<T extends string>({
 
   if (!options.length) return null;
 
+  const segmentedContent = (
+    <GestureDetector gesture={composedGesture}>
+      <View
+        style={[styles.row, bare ? { height } : null]}
+        onLayout={(e) => {
+          const w = e.nativeEvent.layout.width;
+          if (w > 0 && options.length > 0 && prevCellWRef.current === 0) {
+            const cw = (w - pad * 2) / options.length;
+            posSV.value = idx * cw;
+            cellWSV.value = cw;
+            countSV.value = options.length;
+            idxSV.value = idx;
+            prevCellWRef.current = cw;
+            prevIdxRef.current = idx;
+          }
+          setTrackW((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
+        }}
+      >
+        {cellW > 0 ? (
+          <Reanimated.View
+            pointerEvents="none"
+            style={[
+              styles.pillPos,
+              {
+                left: pad,
+                width: cellW,
+                height: height - pad * 2,
+              },
+              pillAnimatedStyle,
+            ]}
+          >
+            <SelectorCapsule
+              radius={(height - pad * 2) / 2}
+              dark={palette.name === 'dark'}
+              transparentTrack={role === 'bar'}
+            />
+          </Reanimated.View>
+        ) : null}
+        {options.map((o) => {
+          const active = o.key === value;
+          return (
+            <View
+              key={o.key}
+              style={styles.cell}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel={o.label}
+              accessibilityState={{ selected: active }}
+            >
+              <View style={styles.labelWrap}>
+                {o.dot ? <View style={[styles.optDot, { backgroundColor: palette.tint }]} /> : null}
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.label,
+                    {
+                      fontSize: labelFontSize,
+                      color: active
+                        ? palette.tint
+                        : role === 'bar'
+                          ? palette.name === 'light'
+                            ? palette.label
+                            : 'rgba(255,255,255,0.78)'
+                          : palette.labelSecondary,
+                    },
+                    active && styles.labelActive,
+                  ]}
+                >
+                  {o.label}
+                </Text>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    </GestureDetector>
+  );
+
+  if (bare) {
+    return segmentedContent;
+  }
+
   return (
     <GlassSurface
       role={role}
@@ -291,91 +390,17 @@ export function GlassSegmented<T extends string>({
         style,
       ]}
     >
-      <GestureDetector gesture={composedGesture}>
-        <View
-          style={styles.row}
-          onLayout={(e) => {
-            const w = e.nativeEvent.layout.width;
-            if (w > 0 && options.length > 0 && prevCellWRef.current === 0) {
-              const cw = (w - pad * 2) / options.length;
-              posSV.value = idx * cw;
-              cellWSV.value = cw;
-              countSV.value = options.length;
-              idxSV.value = idx;
-              prevCellWRef.current = cw;
-              prevIdxRef.current = idx;
-            }
-            setTrackW((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
-          }}
-        >
-          {cellW > 0 ? (
-            <Reanimated.View
-              pointerEvents="none"
-              style={[
-                styles.pillPos,
-                {
-                  left: pad,
-                  width: cellW,
-                  height: height - pad * 2,
-                },
-                pillAnimatedStyle,
-              ]}
-            >
-              <SelectorCapsule
-                radius={(height - pad * 2) / 2}
-                dark={palette.name === 'dark'}
-                transparentTrack={role === 'bar'}
-              />
-            </Reanimated.View>
-          ) : null}
-          {options.map((o) => {
-            const active = o.key === value;
-            return (
-              <View
-                key={o.key}
-                style={styles.cell}
-                accessible
-                accessibilityRole="button"
-                accessibilityLabel={o.label}
-                accessibilityState={{ selected: active }}
-              >
-                <View style={styles.labelWrap}>
-                  {o.dot ? (
-                    <View style={[styles.optDot, { backgroundColor: palette.tint }]} />
-                  ) : null}
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.label,
-                      {
-                        fontSize: labelFontSize,
-                        color: active
-                          ? palette.tint
-                          : role === 'bar'
-                            ? palette.name === 'light'
-                              ? palette.label
-                              : 'rgba(255,255,255,0.78)'
-                            : palette.labelSecondary,
-                      },
-                      active && styles.labelActive,
-                    ]}
-                  >
-                    {o.label}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </GestureDetector>
+      {segmentedContent}
     </GlassSurface>
   );
 }
 
-const styles = StyleSheet.create({
-  scrollRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 3 },
+const SCROLL_PAD = 3;
 
-  scrollPill: { position: 'absolute', left: 0, top: 3, borderRadius: 999, overflow: 'hidden' },
+const styles = StyleSheet.create({
+  scrollRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SCROLL_PAD },
+
+  scrollPill: { position: 'absolute', left: 0, top: SCROLL_PAD },
   scrollCell: { paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
 
   track: { overflow: 'hidden', alignSelf: 'stretch' },
@@ -396,6 +421,19 @@ const styles = StyleSheet.create({
   labelActive: { fontWeight: Platform.OS === 'android' ? '600' : '800' },
 });
 
+function sameScrollLayout(a: ScrollSegmentLayout, b: ScrollSegmentLayout): boolean {
+  if (a.ready !== b.ready || Math.abs(a.contentW - b.contentW) >= 0.5) return false;
+  const aKeys = Object.keys(a.rects);
+  const bKeys = Object.keys(b.rects);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    const ra = a.rects[k];
+    const rb = b.rects[k];
+    if (!rb || Math.abs(ra.x - rb.x) >= 0.5 || Math.abs(ra.w - rb.w) >= 0.5) return false;
+  }
+  return true;
+}
+
 export function GlassSegmentedScroll<T extends string>({
   options,
   value,
@@ -403,19 +441,37 @@ export function GlassSegmentedScroll<T extends string>({
   style,
   height = 38,
   labelFontSize = 14,
+  cellPaddingHorizontal = 16,
   frostedOnly = false,
   role = 'chip',
 }: Props<T>) {
   const palette = usePalette();
-  const [layouts, setLayouts] = useState<{ x: number; w: number }[]>([]);
-  const layoutsRef = useRef<{ x: number; w: number }[]>([]);
+  const scrollRef = useRef<ScrollView>(null);
+  const widthsRef = useRef<Record<string, number>>({});
   const layoutRafRef = useRef<number | null>(null);
-  const idx = Math.max(
-    0,
-    options.findIndex((o) => o.key === value),
+  const optionKeysRef = useRef<string[]>([]);
+  optionKeysRef.current = options.map((o) => o.key);
+
+  const [viewportW, setViewportW] = useState(0);
+  const [scrollX, setScrollX] = useState(0);
+  const [layoutState, setLayoutState] = useState<ScrollSegmentLayout>(() =>
+    computeScrollSegmentRects([], {}, SCROLL_PAD),
   );
-  const x = useRef(new Animated.Value(0)).current;
-  const target = layouts[idx];
+
+  const keysSig = options.map((o) => o.key).join('\u0001');
+
+  const syncLayout = useCallback(() => {
+    const next = computeScrollSegmentRects(optionKeysRef.current, widthsRef.current, SCROLL_PAD);
+    setLayoutState((prev) => (sameScrollLayout(prev, next) ? prev : next));
+  }, []);
+
+  useEffect(() => {
+    const valid = new Set(optionKeysRef.current);
+    for (const k of Object.keys(widthsRef.current)) {
+      if (!valid.has(k)) delete widthsRef.current[k];
+    }
+    syncLayout();
+  }, [keysSig, syncLayout]);
 
   useEffect(
     () => () => {
@@ -427,29 +483,76 @@ export function GlassSegmentedScroll<T extends string>({
     [],
   );
 
-  const lastXRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!target) return;
+  const pillXSV = useSharedValue(0);
+  const pillWSV = useSharedValue(0);
+  const pillOpacitySV = useSharedValue(0);
+  const pillAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: pillOpacitySV.value,
+    width: pillWSV.value,
+    transform: [{ translateX: pillXSV.value }],
+  }));
 
-    if (lastXRef.current === null) {
-      lastXRef.current = target.x;
-      x.setValue(target.x);
+  const activeRect = layoutState.ready
+    ? (layoutState.rects[value] ?? (options[0] ? layoutState.rects[options[0].key] : undefined))
+    : undefined;
+
+  const pillInitializedRef = useRef(false);
+  const lastAnimatedRectRef = useRef<SegmentRect | null>(null);
+
+  useLayoutEffect(() => {
+    if (!activeRect) {
+      if (!options.length) {
+        pillInitializedRef.current = false;
+        lastAnimatedRectRef.current = null;
+        pillOpacitySV.value = 0;
+      }
       return;
     }
-    if (Math.abs(lastXRef.current - target.x) < 0.5) {
-      lastXRef.current = target.x;
+    const mode = resolveScrollPillTransition(
+      pillInitializedRef.current,
+      lastAnimatedRectRef.current,
+      activeRect,
+    );
+    if (mode === 'noop') return;
+    lastAnimatedRectRef.current = activeRect;
+    if (mode === 'snap') {
+      pillInitializedRef.current = true;
+      pillXSV.value = activeRect.x;
+      pillWSV.value = activeRect.w;
+      pillOpacitySV.value = 1;
       return;
     }
-    lastXRef.current = target.x;
-    Animated.spring(x, {
-      toValue: target.x,
-      tension: 220,
-      friction: 30,
-      useNativeDriver: true,
-    }).start();
-  }, [target, x]);
+    pillXSV.value = withSpring(activeRect.x, SEGMENT_SPRING);
+    pillWSV.value = withSpring(activeRect.w, SEGMENT_SPRING);
+    pillOpacitySV.value = 1;
+  }, [activeRect, options.length, pillOpacitySV, pillWSV, pillXSV]);
+
+  const scrollTrackingRef = useRef<{ value: T; scrolled: boolean }>({ value, scrolled: false });
+  useEffect(() => {
+    if (!activeRect || viewportW <= 0 || layoutState.contentW <= 0) return;
+    const desired = computeSegmentedScrollTarget(activeRect, viewportW, layoutState.contentW);
+    if (!scrollTrackingRef.current.scrolled) {
+      scrollTrackingRef.current = { value, scrolled: true };
+      scrollRef.current?.scrollTo({ x: desired, animated: false });
+      return;
+    }
+    if (scrollTrackingRef.current.value !== value) {
+      scrollTrackingRef.current = { value, scrolled: true };
+      scrollRef.current?.scrollTo({ x: desired, animated: true });
+      return;
+    }
+    const maxScroll = Math.max(0, layoutState.contentW - viewportW);
+    if (scrollX > maxScroll + 1) {
+      scrollRef.current?.scrollTo({ x: maxScroll, animated: false });
+    }
+  }, [activeRect, layoutState.contentW, scrollX, value, viewportW]);
 
   if (!options.length) return null;
+
+  const canScrollRight =
+    viewportW > 0 &&
+    layoutState.contentW > viewportW + 4 &&
+    layoutState.contentW - viewportW - scrollX > 4;
 
   return (
     <GlassSurface
@@ -471,97 +574,107 @@ export function GlassSegmentedScroll<T extends string>({
         style,
       ]}
     >
-      <View style={{ flex: 1, position: 'relative' }}>
+      <View
+        style={{ flex: 1, position: 'relative' }}
+        onLayout={(e) => {
+          const w = e.nativeEvent.layout.width;
+          setViewportW((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
+        }}
+      >
         <ScrollView
+          ref={scrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[styles.scrollRow, { paddingRight: 26 }]}
+          scrollEventThrottle={32}
+          onScroll={(e) => {
+            const sx = e.nativeEvent.contentOffset.x;
+            setScrollX((prev) => (Math.abs(prev - sx) < 1 ? prev : sx));
+          }}
         >
-          {target ? (
-            <Animated.View
+          <View style={styles.scrollRow}>
+            <Reanimated.View
               pointerEvents="none"
-              style={[
-                styles.scrollPill,
-                { height: height - 6, width: target.w, transform: [{ translateX: x }] },
-              ]}
+              style={[styles.scrollPill, { height: height - SCROLL_PAD * 2 }, pillAnimatedStyle]}
             >
               <SelectorCapsule
-                radius={(height - 6) / 2}
+                radius={(height - SCROLL_PAD * 2) / 2}
                 dark={palette.name === 'dark'}
                 transparentTrack={role === 'bar'}
               />
-            </Animated.View>
-          ) : null}
-          {options.map((o, i) => {
-            const active = o.key === value;
-            return (
-              <Pressable
-                key={o.key}
-                onPress={() => onChange(o.key)}
-                onLayout={(e) => {
-                  const { x: lx, width: lw } = e.nativeEvent.layout;
-                  const cur = layoutsRef.current[i];
-                  if (cur && Math.abs(cur.x - lx) < 0.5 && Math.abs(cur.w - lw) < 0.5) return;
-                  layoutsRef.current[i] = { x: lx, w: lw };
-                  if (layoutRafRef.current === null) {
-                    layoutRafRef.current = requestAnimationFrame(() => {
-                      layoutRafRef.current = null;
-                      setLayouts([...layoutsRef.current]);
-                    });
-                  }
-                }}
-                style={[styles.scrollCell, { height }]}
-                accessibilityRole="button"
-                accessibilityLabel={o.label}
-                accessibilityState={{ selected: active }}
-              >
-                <View style={styles.labelWrap}>
-                  {o.dot ? (
-                    <View style={[styles.optDot, { backgroundColor: palette.tint }]} />
-                  ) : null}
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.label,
-                      {
-                        fontSize: labelFontSize,
-                        color: active
-                          ? palette.tint
-                          : role === 'bar'
-                            ? palette.name === 'light'
-                              ? palette.label
-                              : 'rgba(255,255,255,0.78)'
-                            : palette.labelSecondary,
-                      },
-                      active && styles.labelActive,
-                    ]}
-                  >
-                    {o.label}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })}
+            </Reanimated.View>
+            {options.map((o) => {
+              const active = o.key === value;
+              return (
+                <Pressable
+                  key={o.key}
+                  onPress={() => onChange(o.key)}
+                  onLayout={(e) => {
+                    const lw = e.nativeEvent.layout.width;
+                    const cur = widthsRef.current[o.key];
+                    if (cur !== undefined && Math.abs(cur - lw) < 0.5) return;
+                    widthsRef.current[o.key] = lw;
+                    if (layoutRafRef.current === null) {
+                      layoutRafRef.current = requestAnimationFrame(() => {
+                        layoutRafRef.current = null;
+                        syncLayout();
+                      });
+                    }
+                  }}
+                  style={[styles.scrollCell, { height, paddingHorizontal: cellPaddingHorizontal }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={o.label}
+                  accessibilityState={{ selected: active }}
+                >
+                  <View style={styles.labelWrap}>
+                    {o.dot ? (
+                      <View style={[styles.optDot, { backgroundColor: palette.tint }]} />
+                    ) : null}
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.label,
+                        {
+                          fontSize: labelFontSize,
+                          color: active
+                            ? palette.tint
+                            : role === 'bar'
+                              ? palette.name === 'light'
+                                ? palette.label
+                                : 'rgba(255,255,255,0.78)'
+                              : palette.labelSecondary,
+                        },
+                        active && styles.labelActive,
+                      ]}
+                    >
+                      {o.label}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
         </ScrollView>
-        <LinearGradient
-          pointerEvents="none"
-          start={{ x: 0, y: 0.5 }}
-          end={{ x: 1, y: 0.5 }}
-          colors={
-            palette.name === 'dark'
-              ? ['rgba(28,28,31,0)', 'rgba(28,28,31,0.45)']
-              : ['rgba(255,255,255,0)', 'rgba(255,255,255,0.42)']
-          }
-          style={{
-            position: 'absolute',
-            right: 0,
-            top: 0,
-            bottom: 0,
-            width: 22,
-            borderTopRightRadius: height / 2,
-            borderBottomRightRadius: height / 2,
-          }}
-        />
+        {canScrollRight ? (
+          <LinearGradient
+            pointerEvents="none"
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            colors={
+              palette.name === 'dark'
+                ? ['rgba(28,28,31,0)', 'rgba(28,28,31,0.45)']
+                : ['rgba(255,255,255,0)', 'rgba(255,255,255,0.42)']
+            }
+            style={{
+              position: 'absolute',
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: 22,
+              borderTopRightRadius: height / 2,
+              borderBottomRightRadius: height / 2,
+            }}
+          />
+        ) : null}
       </View>
     </GlassSurface>
   );

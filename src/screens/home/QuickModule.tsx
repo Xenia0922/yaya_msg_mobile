@@ -17,7 +17,7 @@ export interface QuickModuleProps {
   onPressItem: (item: NavItem) => void;
 }
 
-export default function QuickModule({
+export default React.memo(function QuickModule({
   quick,
   quickCellW,
   pmUnread,
@@ -99,4 +99,4 @@ export default function QuickModule({
       </View>
     </View>
   );
-}
+});

@@ -1,5 +1,6 @@
-import React, { Fragment, useSyncExternalStore } from 'react';
+import React, { useSyncExternalStore } from 'react';
 import { AppTabBar, type TabBarItem } from './AppTabBar';
+import { FloatingTopDockBar, type TopDockEntry } from './FloatingTopDockBar';
 
 export interface BottomDockState {
   items: TabBarItem[];
@@ -52,22 +53,17 @@ export const BottomDockHost = React.memo(function BottomDockHost() {
   ) : null;
 });
 
-interface TopDockEntry {
-  id: string;
-  node: React.ReactNode;
-}
-
-const topDockMap = new Map<string, React.ReactNode>();
+const topDockMap = new Map<string, TopDockEntry>();
 let topDockSnapshot: TopDockEntry[] = [];
 const topListeners = new Set<() => void>();
 
 function emitTopDock() {
-  topDockSnapshot = Array.from(topDockMap, ([id, node]) => ({ id, node }));
+  topDockSnapshot = Array.from(topDockMap.values());
   for (const listener of topListeners) listener();
 }
 
-export function setTopDockEntry(id: string, node: React.ReactNode) {
-  topDockMap.set(id, node);
+export function setTopDockEntry(id: string, entry: TopDockEntry) {
+  topDockMap.set(id, entry);
   emitTopDock();
 }
 
@@ -88,12 +84,6 @@ function getTopDockSnapshot() {
 
 export const TopDockHost = React.memo(function TopDockHost() {
   const entries = useSyncExternalStore(subscribeTopDock, getTopDockSnapshot, getTopDockSnapshot);
-  if (entries.length === 0) return null;
-  return (
-    <>
-      {entries.map((entry) => (
-        <Fragment key={entry.id}>{entry.node}</Fragment>
-      ))}
-    </>
-  );
+  const active = entries[entries.length - 1] ?? null;
+  return active ? <FloatingTopDockBar entry={active} /> : null;
 });

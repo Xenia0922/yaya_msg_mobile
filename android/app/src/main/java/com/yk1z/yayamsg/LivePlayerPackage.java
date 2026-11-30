@@ -19,6 +19,7 @@ public class LivePlayerPackage implements ReactPackage {
         new LivePlayerModule(reactContext),
         new RadioServiceModule(reactContext),
         new RadioExoModule(reactContext),
+        new OnMicRecorderModule(reactContext),
         new BiliLoginModule(reactContext));
   }
 

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,6 +10,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
@@ -27,12 +29,12 @@ export interface LiveModuleProps {
   lives: LiveCardItem[];
   livesOk: boolean;
   livesError: string;
-  bannerCount: number;
-  safeBannerIndex: number;
+  bannerCount?: number;
+  safeBannerIndex?: number;
   onRetry: () => void;
   onPressAll: () => void;
   onPressLive: (_item: LiveCardItem) => void;
-  onSelectBanner: (_index: number) => void;
+  onSelectBanner?: (_index: number) => void;
   onBannerDragChange?: (_dragging: boolean) => void;
 }
 
@@ -133,13 +135,14 @@ function AnimatedDots({
   onPress?: () => void;
   label?: string;
 }) {
-  const w = useRef(new Animated.Value(active ? 16 : 6)).current;
-  const c = useRef(new Animated.Value(active ? 1 : 0)).current;
+  const sx = useRef(new Animated.Value(active ? 1 : 0.375)).current;
   React.useEffect(() => {
-    Animated.timing(w, { toValue: active ? 16 : 6, duration: 220, useNativeDriver: false }).start();
-
-    c.setValue(active ? 1 : 0);
-  }, [active, w, c]);
+    Animated.timing(sx, {
+      toValue: active ? 1 : 0.375,
+      duration: 220,
+      useNativeDriver: true,
+    }).start();
+  }, [active, sx]);
   return (
     <ScalePressable
       style={styles.dotSlot}
@@ -154,40 +157,94 @@ function AnimatedDots({
       <Animated.View
         style={{
           height: 6,
+          width: 16,
           borderRadius: 3,
-          width: w,
-          backgroundColor: c.interpolate({
-            inputRange: [0, 1],
-            outputRange: [idle, color],
-          }),
+          backgroundColor: active ? color : idle,
+          transform: [{ scaleX: sx }],
         }}
       />
     </ScalePressable>
   );
 }
 
-export default function LiveModule({
+export default React.memo(function LiveModule({
   lives,
   livesOk,
   livesError,
-  bannerCount,
-  safeBannerIndex,
+  bannerCount: bannerCountProp,
+  safeBannerIndex: safeBannerIndexProp,
   onRetry,
   onPressAll,
   onPressLive,
   onSelectBanner,
   onBannerDragChange,
 }: LiveModuleProps) {
+  const navigation = useNavigation<any>();
   const { width: screenWidth } = useWindowDimensions();
   const bannerW = Math.max(200, Math.round(screenWidth - spacing.md * 2));
   const bannerSkeletonH = Math.round((bannerW * 9) / 16);
   const { t } = useI18n();
   const palette = usePalette();
+  const bannerCount = bannerCountProp ?? Math.min(4, lives.length);
+  const controlled =
+    typeof safeBannerIndexProp === 'number' && typeof onSelectBanner === 'function';
+  const [localBannerIdx, setLocalBannerIdx] = useState(0);
+  const safeBannerIndex = controlled
+    ? Math.min(safeBannerIndexProp, Math.max(0, bannerCount - 1))
+    : bannerCount > 0
+      ? Math.min(localBannerIdx, bannerCount - 1)
+      : 0;
+
   const bannerItems = lives.slice(0, bannerCount);
   const pagerRef = useRef<ScrollView | null>(null);
   const draggingRef = useRef(false);
+  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusedRef = useRef(navigation.isFocused ? navigation.isFocused() : true);
   const prevBannerWRef = useRef(bannerW);
   const prevScrollIdxRef = useRef(safeBannerIndex);
+
+  useEffect(() => {
+    if (controlled || bannerCount <= 1) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const isForeground = () => !AppState.currentState || AppState.currentState === 'active';
+    const startLoop = () => {
+      if (timer || !focusedRef.current || !isForeground()) return;
+      timer = setInterval(() => {
+        if (!focusedRef.current || !isForeground() || draggingRef.current) return;
+        setLocalBannerIdx((i) => ((i < 0 ? 0 : Math.min(i, bannerCount - 1)) + 1) % bannerCount);
+      }, 3200);
+    };
+    const stopLoop = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (resumeTimerRef.current) {
+        clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
+      draggingRef.current = false;
+    };
+    if (focusedRef.current && isForeground()) startLoop();
+    const offFocus = navigation.addListener?.('focus', () => {
+      focusedRef.current = true;
+      startLoop();
+    });
+    const offBlur = navigation.addListener?.('blur', () => {
+      focusedRef.current = false;
+      stopLoop();
+    });
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') startLoop();
+      else stopLoop();
+    });
+    return () => {
+      offFocus?.();
+      offBlur?.();
+      sub.remove();
+      stopLoop();
+    };
+  }, [controlled, bannerCount, navigation]);
 
   useEffect(() => {
     if (bannerCount <= 1) return;
@@ -203,19 +260,38 @@ export default function LiveModule({
     }
   }, [bannerCount, bannerW, safeBannerIndex]);
 
+  const selectBanner = useCallback(
+    (idx: number) => {
+      if (controlled) {
+        onSelectBanner(idx);
+      } else {
+        setLocalBannerIdx(idx);
+      }
+    },
+    [controlled, onSelectBanner],
+  );
+
   const handleSettle = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       draggingRef.current = false;
+      if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+      if (!controlled) {
+        draggingRef.current = true;
+        resumeTimerRef.current = setTimeout(() => {
+          resumeTimerRef.current = null;
+          draggingRef.current = false;
+        }, 1500);
+      }
       onBannerDragChange?.(false);
       if (bannerCount <= 1 || bannerW <= 0) return;
       const offsetX = e.nativeEvent?.contentOffset?.x ?? 0;
       const nextIdx = Math.min(bannerCount - 1, Math.max(0, Math.round(offsetX / bannerW)));
       prevScrollIdxRef.current = nextIdx;
       if (nextIdx !== safeBannerIndex) {
-        onSelectBanner(nextIdx);
+        selectBanner(nextIdx);
       }
     },
-    [bannerCount, bannerW, onBannerDragChange, onSelectBanner, safeBannerIndex],
+    [bannerCount, bannerW, controlled, onBannerDragChange, safeBannerIndex, selectBanner],
   );
 
   return (
@@ -281,6 +357,10 @@ export default function LiveModule({
                 accessibilityHint={t('左右滑动切换直播')}
                 onScrollBeginDrag={() => {
                   draggingRef.current = true;
+                  if (resumeTimerRef.current) {
+                    clearTimeout(resumeTimerRef.current);
+                    resumeTimerRef.current = null;
+                  }
                   onBannerDragChange?.(true);
                 }}
                 onScrollEndDrag={(e) => {
@@ -303,7 +383,7 @@ export default function LiveModule({
                       active={i === safeBannerIndex}
                       color={palette.tint}
                       idle={palette.fill3}
-                      onPress={() => onSelectBanner(i)}
+                      onPress={() => selectBanner(i)}
                       label={`${t('成员直播')} ${i + 1}`}
                     />
                   ))}
@@ -315,4 +395,4 @@ export default function LiveModule({
       ) : null}
     </View>
   );
-}
+});

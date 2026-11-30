@@ -31,10 +31,11 @@ class NimCommonlinkSession(
 
   @Volatile private var stopped = true
   @Volatile private var loggedIn = false
+  @Volatile private var attemptHadSession = false
   private var serial = 1
   private var socket: Socket? = null
-  private var output: OutputStream? = null
-  private var encryptor: NimProtocol.Rc4Stream? = null
+  @Volatile private var output: OutputStream? = null
+  @Volatile private var encryptor: NimProtocol.Rc4Stream? = null
   private var decryptor: NimProtocol.Rc4Stream? = null
   private val pending = mutableMapOf<Int, Pending>()
   private var worker: Thread? = null
@@ -48,7 +49,8 @@ class NimCommonlinkSession(
     return value
   }
 
-  val connected: Boolean get() = loggedIn
+  val connected: Boolean
+    get() = !stopped && loggedIn && output != null && encryptor != null && socket?.isClosed != true
 
   fun connect() {
     if (!stopped) return
@@ -72,12 +74,14 @@ class NimCommonlinkSession(
   }
 
   fun request(serviceId: Int, commandId: Int, body: ByteArray, timeoutMs: Long = 12_000): NimProtocol.Packet {
-    val out = output ?: throw IllegalStateException("云信连接尚未就绪")
-    val enc = encryptor ?: throw IllegalStateException("云信连接尚未就绪")
-    if (!loggedIn) throw IllegalStateException("云信尚未登录完成")
+    val out: OutputStream
+    val enc: NimProtocol.Rc4Stream
     val packetSerial: Int
     val packet: ByteArray
     synchronized(lock) {
+      if (stopped || !loggedIn) throw IllegalStateException("云信尚未登录完成")
+      out = output ?: throw IllegalStateException("云信连接尚未就绪")
+      enc = encryptor ?: throw IllegalStateException("云信连接尚未就绪")
       packetSerial = nextSerial()
       packet = NimProtocol.makePacket(serviceId, commandId, packetSerial, body)
     }
@@ -91,9 +95,14 @@ class NimCommonlinkSession(
         { e -> failure = e; block.countDown() },
       )
     }
-    synchronized(lock) {
-      out.write(enc.apply(packet))
-      out.flush()
+    try {
+      synchronized(lock) {
+        out.write(enc.apply(packet))
+        out.flush()
+      }
+    } catch (t: Throwable) {
+      synchronized(lock) { pending.remove(packetSerial) }
+      throw t
     }
     if (!block.await(timeoutMs + 500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
       synchronized(lock) { pending.remove(packetSerial) }
@@ -160,6 +169,7 @@ class NimCommonlinkSession(
       for ((idx, target) in targets.withIndex()) {
         if (stopped) break
         loggedIn = false
+        attemptHadSession = false
         try {
           if (idx == 0) post { onStatus("connecting", null) }
           val established = openConnection(target.first, target.second)
@@ -167,8 +177,9 @@ class NimCommonlinkSession(
           roundError = null
           break
         } catch (t: Throwable) {
-          val wasLoggedIn = loggedIn
+          val wasLoggedIn = attemptHadSession
           loggedIn = false
+          attemptHadSession = false
           roundError = t
           if (stopped) break
           if (wasLoggedIn) {
@@ -285,6 +296,7 @@ class NimCommonlinkSession(
               if (packet.resultCode != 200) throw IllegalStateException("$tag 登录失败：${packet.resultCode}")
               if (!loggedIn) {
                 loggedIn = true
+                attemptHadSession = true
                 becameLoggedIn = true
                 reconnectAttempt = 0
 
@@ -304,6 +316,7 @@ class NimCommonlinkSession(
         }
       }
     } finally {
+      loggedIn = false
       try { sock.close() } catch (_: Throwable) {}
       synchronized(lock) {
         if (socket === sock) {

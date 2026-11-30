@@ -1,5 +1,8 @@
-import { chatroomDisconnect, isPocketNimChatroomAvailable } from '../../native/PocketNimChatroom';
-import { isPocketImAvailable, pocketImLogout } from '../../native/PocketIm';
+import {
+  chatroomDisconnect,
+  chatroomDisconnectChannel,
+  isPocketNimChatroomAvailable,
+} from '../../native/PocketNimChatroom';
 import { logInfo } from '../../utils/runtimeLog';
 import { clearNimCredentials } from './credentials';
 import { resetQChatSession } from './qchat';
@@ -27,10 +30,10 @@ export function resetNimSession(reason: string): void {
     resetQChatSession(reason);
   } catch {}
   try {
-    if (isPocketNimChatroomAvailable()) chatroomDisconnect();
-  } catch {}
-  try {
-    if (isPocketImAvailable()) pocketImLogout();
+    if (isPocketNimChatroomAvailable()) {
+      chatroomDisconnect();
+      chatroomDisconnectChannel('netface');
+    }
   } catch {}
   logInfo(`[nim] 会话已重置（${reason}）→ epoch ${sessionEpoch}`, 'nim');
   listeners.forEach((fn) => {

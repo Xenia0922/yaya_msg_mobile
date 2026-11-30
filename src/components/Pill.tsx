@@ -70,6 +70,7 @@ export function Pill({ label, selected, onPress, accent, style }: PillProps) {
       <GlassSurface
         role="chip"
         radius={999}
+        frostedOnly
         style={[styles.box, selectedGlass ? { borderColor: 'rgba(255,111,145,0.55)' } : null]}
         tintColor={selectedGlass ? 'rgba(255,111,145,0.20)' : undefined}
         interactive={!!onPress}

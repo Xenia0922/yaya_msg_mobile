@@ -1,4 +1,4 @@
-export type AudioOwner = 'music' | 'video' | 'mini' | 'radio' | 'voice';
+export type AudioOwner = 'music' | 'video' | 'mini' | 'radio' | 'voice' | 'netface';
 export type AudioYieldReason = AudioOwner | 'reset';
 export type AudioYieldHandler = (reason: AudioYieldReason) => void;
 

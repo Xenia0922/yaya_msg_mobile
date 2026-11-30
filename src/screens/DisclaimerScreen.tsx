@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import ScreenHeader from '../components/ScreenHeader';
 import { GlassSurface } from '../components/GlassSurface';
+import { useDockInset } from '../hooks/useDockInset';
 import { useI18n } from '../i18n';
 import { fontFamily, radii, usePalette, getPageBackground } from '../theme';
 
@@ -22,10 +23,14 @@ export default function DisclaimerScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(24, false, 'DisclaimerScreen');
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
       <ScreenHeader title={t('免责声明')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        showsVerticalScrollIndicator={false}
+      >
         <GlassSurface role="card" radius={radii.lg} style={styles.card}>
           <Text style={[styles.body, { color: palette.labelSecondary }]}>{DISCLAIMER}</Text>
         </GlassSurface>
@@ -36,7 +41,7 @@ export default function DisclaimerScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 40 },
+  content: { paddingHorizontal: 16, paddingTop: 4 },
   card: { padding: 18 },
   body: { fontSize: 13.5, fontFamily: fontFamily.system, lineHeight: 23 },
 });

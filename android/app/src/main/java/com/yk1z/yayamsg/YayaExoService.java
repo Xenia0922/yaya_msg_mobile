@@ -408,9 +408,28 @@ public class YayaExoService extends Service {
         artRequestUrl = "";
         clearArt();
         if (artPath.startsWith("file://")) {
-          artBitmap = decodeSampledFile(artPath.substring("file://".length()));
-          artGeneration += 1;
-          lastMetaSig = "";
+          final String requestedArt = artPath;
+          final String requestedTrackId = lastTrackId;
+          final int gen = artGeneration;
+          final String filePath = requestedArt.substring("file://".length());
+          try {
+            artLoader.execute(() -> {
+              final Bitmap bmp = decodeSampledFile(filePath);
+              if (bmp == null) return;
+              h.post(() -> {
+                if (exo == null || artGeneration != gen) return;
+                if (!requestedArt.equals(artPath)) return;
+                if (requestedTrackId != null && !requestedTrackId.isEmpty() && !requestedTrackId.equals(lastTrackId)) {
+                  return;
+                }
+                artBitmap = bmp;
+                artGeneration += 1;
+                lastMetaSig = "";
+                pushState();
+                updateNotification(true);
+              });
+            });
+          } catch (Throwable ignored) {}
         } else if (artPath.startsWith("http")) {
           downloadArt(artPath);
         }
@@ -583,7 +602,28 @@ public class YayaExoService extends Service {
 
       if (artPath != null && artPath.startsWith("file://")) {
         clearArt();
-        artBitmap = decodeSampledFile(artPath.substring("file://".length()));
+        final String requestedArt = artPath;
+        final String requestedTrackId = lastTrackId;
+        final int gen = artGeneration;
+        final String filePath = requestedArt.substring("file://".length());
+        try {
+          artLoader.execute(() -> {
+            final Bitmap bmp = decodeSampledFile(filePath);
+            if (bmp == null) return;
+            h.post(() -> {
+              if (exo == null || artGeneration != gen) return;
+              if (!requestedArt.equals(artPath)) return;
+              if (requestedTrackId != null && !requestedTrackId.isEmpty() && !requestedTrackId.equals(lastTrackId)) {
+                return;
+              }
+              artBitmap = bmp;
+              artGeneration += 1;
+              lastMetaSig = "";
+              pushState();
+              updateNotification(true);
+            });
+          });
+        } catch (Throwable ignored) {}
       }
       lastEmitPosMs = Long.MIN_VALUE;
       lastEmitBufferedMs = Long.MIN_VALUE;

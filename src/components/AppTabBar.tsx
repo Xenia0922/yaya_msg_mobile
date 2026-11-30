@@ -13,6 +13,8 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { GlassSurface } from './GlassSurface';
 import { usePalette, motion } from '../theme';
 import { typography } from '../theme/typography';
+import { useSystemInsets } from '../hooks/useSafeAreaInsets';
+import { getTabBarBottomPadding, TAB_BAR_HEIGHT } from '../utils/safeAreaLayout';
 
 export interface TabBarItem {
   key: string;
@@ -28,11 +30,10 @@ export interface AppTabBarProps {
   hidden?: boolean;
 }
 
-const BAR_HEIGHT = 64;
+const BAR_HEIGHT = TAB_BAR_HEIGHT;
 const BAR_PAD = 4;
 const INNER_RADIUS = (BAR_HEIGHT - BAR_PAD * 2) / 2;
-
-const PILL_SPRING = { damping: 22, stiffness: 300 } as const;
+const PILL_SPRING = { damping: 28, stiffness: 340, mass: 0.78 } as const;
 
 const TabCell = React.memo(function TabCell({
   item,
@@ -51,8 +52,8 @@ const TabCell = React.memo(function TabCell({
     const prev = prevActiveRef.current;
     prevActiveRef.current = active;
     if (active && !prev) {
-      popSV.value = 0.92;
-      popSV.value = withSpring(1, { damping: 20, stiffness: 320 });
+      popSV.value = 0.97;
+      popSV.value = withSpring(1, { damping: 28, stiffness: 360 });
     } else if (!active && prev) {
       popSV.value = 1;
     }
@@ -170,7 +171,10 @@ export const AppTabBar = React.memo(function AppTabBar({
     const idxChanged = activeIndex !== lastSpringIdxRef.current;
     lastCellWRef.current = cellW;
     targetIdxSV.value = activeIndex;
-    if (!draggingSV.value && (idxChanged || widthChanged)) {
+    if (widthChanged) {
+      lastSpringIdxRef.current = activeIndex;
+      posSV.value = activeIndex * cellW;
+    } else if (!draggingSV.value && idxChanged) {
       lastSpringIdxRef.current = activeIndex;
       posSV.value = withSpring(activeIndex * cellW, PILL_SPRING);
     }
@@ -228,8 +232,8 @@ export const AppTabBar = React.memo(function AppTabBar({
         if (cw <= 0 || n <= 1) return;
         const limit = (n - 1) * cw;
         draggingSV.value = true;
-        dragScaleSV.value = withSpring(1.08, { damping: 20, stiffness: 320 });
-        dragStretchSV.value = withSpring(1.04, { damping: 20, stiffness: 320 });
+        dragScaleSV.value = withSpring(1.025, { damping: 28, stiffness: 360 });
+        dragStretchSV.value = withSpring(1.015, { damping: 28, stiffness: 360 });
         const fingerX = e.x - BAR_PAD;
         const indCenter = posSV.value + cw / 2;
         if (Math.abs(fingerX - indCenter) <= cw * 0.65) {
@@ -239,7 +243,7 @@ export const AppTabBar = React.memo(function AppTabBar({
           followFingerSV.value = true;
           const next = Math.min(limit, Math.max(0, fingerX - cw / 2));
           dragStartSV.value = next;
-          posSV.value = withSpring(next, { damping: 24, stiffness: 360 });
+          posSV.value = withSpring(next, { damping: 28, stiffness: 360 });
         }
         const h = Math.min(n - 1, Math.max(0, Math.round(posSV.value / cw)));
         lastHoverSV.value = h;
@@ -256,7 +260,7 @@ export const AppTabBar = React.memo(function AppTabBar({
           : Math.min(limit, Math.max(0, dragStartSV.value + e.translationX));
         posSV.value = nx;
         const moved = Math.abs(nx - dragStartSV.value) / cw;
-        dragStretchSV.value = Math.min(1.24, 1.04 + moved * 0.2);
+        dragStretchSV.value = Math.min(1.06, 1.015 + moved * 0.045);
         const h = Math.min(n - 1, Math.max(0, Math.round(nx / cw)));
         if (h !== lastHoverSV.value) {
           lastHoverSV.value = h;
@@ -340,7 +344,7 @@ export const AppTabBar = React.memo(function AppTabBar({
 
   useEffect(() => {
     barVisibility.value = withTiming(hidden ? 0 : 1, {
-      duration: 175,
+      duration: 150,
       easing: Easing.out(Easing.cubic),
     });
   }, [hidden, barVisibility]);
@@ -351,13 +355,15 @@ export const AppTabBar = React.memo(function AppTabBar({
   }));
 
   const litIndex = hoverIndex ?? activeIndex;
+  const { navMode, ...insets } = useSystemInsets();
+  const outerBottomPadding = getTabBarBottomPadding(insets, navMode, Platform.OS);
 
   return (
     <Reanimated.View
       pointerEvents={hidden ? 'none' : 'box-none'}
       accessibilityElementsHidden={hidden}
       importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
-      style={[styles.outer, { paddingBottom: 16 }, barAnimStyle]}
+      style={[styles.outer, { paddingBottom: outerBottomPadding }, barAnimStyle]}
     >
       <GestureDetector gesture={composedGesture}>
         <GlassSurface role="bar" radius={BAR_HEIGHT / 2} frostedOnly={hidden} style={styles.bar}>
@@ -374,8 +380,8 @@ export const AppTabBar = React.memo(function AppTabBar({
                   backgroundColor:
                     hoverIndex !== null
                       ? isDark
-                        ? 'rgba(255,255,255,0.11)'
-                        : 'rgba(255,255,255,0.62)'
+                        ? 'rgba(255,255,255,0.13)'
+                        : 'rgba(255,255,255,0.68)'
                       : isDark
                         ? 'rgba(255,255,255,0.16)'
                         : 'rgba(255,255,255,0.78)',
@@ -451,10 +457,18 @@ const styles = StyleSheet.create({
   },
 });
 
+const MCI_CACHE = new Map<string, (props: { color: string; size: number }) => React.ReactNode>();
+
 export function MCI(name: string) {
-  return ({ color, size }: { color: string; size: number }) => (
-    <MaterialCommunityIcons name={name} color={color} size={size} />
-  );
+  let cached = MCI_CACHE.get(name);
+  if (!cached) {
+    const IconComp = ({ color, size }: { color: string; size: number }) => (
+      <MaterialCommunityIcons name={name} color={color} size={size} />
+    );
+    MCI_CACHE.set(name, IconComp);
+    cached = IconComp;
+  }
+  return cached;
 }
 
 export { motion };

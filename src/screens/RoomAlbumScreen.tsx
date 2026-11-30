@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { RouteProp, useRoute } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import ScreenHeader from '../components/ScreenHeader';
@@ -17,8 +18,9 @@ import { buildPocketHeaders } from '../player/resolve/streamResolver';
 
 import pocketApi from '../api/pocket48';
 import { enqueueDownload } from '../services/downloads';
-import { useUiStore } from '../store';
+import { useMemberStore, useUiStore } from '../store';
 import { useI18n } from '../i18n';
+import type { RootStackParamList } from '../navigation/types';
 import { shareRemoteImage } from '../services/shareImage';
 import { errorMessage, normalizeUrl, parseMaybeJson, pickText, unwrapList } from '../utils/data';
 import { formatDuration } from '../utils/format';
@@ -26,6 +28,7 @@ import { normalizeImageHost } from '../utils/imageThumb';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
 import { typography } from '../theme/typography';
 import type { Member } from '../types';
+import { useDockInset } from '../hooks/useDockInset';
 
 type RoomMode = 'big' | 'small';
 
@@ -71,8 +74,8 @@ function normalizeAlbumMediaUrl(rawUrl: string): string {
   return normalizeImageHost(normalizeUrl(clean));
 }
 
-function mediaUrl(item: any): string {
-  const body = parseAlbumBody(item);
+function mediaUrl(item: any, preParsedBody?: any): string {
+  const body = preParsedBody ?? parseAlbumBody(item);
   const raw =
     pickText(body, [
       'url',
@@ -92,16 +95,16 @@ function mediaUrl(item: any): string {
   return normalizeAlbumMediaUrl(raw);
 }
 
-function mediaCoverUrl(item: any): string {
-  const body = parseAlbumBody(item);
+function mediaCoverUrl(item: any, preParsedBody?: any): string {
+  const body = preParsedBody ?? parseAlbumBody(item);
   const raw =
     pickText(body, ['coverUrl', 'cover', 'poster', 'videoCover', 'thumbUrl', 'picPath']) ||
     pickText(item, ['coverUrl', 'cover']);
   return normalizeAlbumMediaUrl(raw);
 }
 
-function isVideoItem(item: any, url: string): boolean {
-  const body = parseAlbumBody(item);
+function isVideoItem(item: any, url: string, preParsedBody?: any): boolean {
+  const body = preParsedBody ?? parseAlbumBody(item);
   const ext = String(body?.ext || '').trim();
   const marker =
     `${item?.sourceType || ''} ${item?.msgType || ''} ${item?.extMsgType || ''} ${body?.messageType || ''} ${body?.type || ''} ${url}`.toUpperCase();
@@ -113,8 +116,8 @@ function isVideoItem(item: any, url: string): boolean {
   );
 }
 
-function mediaDuration(item: any): number {
-  const body = parseAlbumBody(item);
+function mediaDuration(item: any, preParsedBody?: any): number {
+  const body = preParsedBody ?? parseAlbumBody(item);
   const n = Number(
     pickText(body, ['duration', 'time', 'videoDuration', 'videoTime', 'length']) ||
       pickText(item, ['duration', 'videoDuration', 'videoTime', 'length']),
@@ -143,10 +146,10 @@ function toItems(res: any, mode: RoomMode): AlbumItem[] {
   ]);
   return list
     .map((raw: any, index: number) => {
-      const url = mediaUrl(raw);
       const body = parseAlbumBody(raw);
-      const type: AlbumItem['type'] = isVideoItem(raw, url) ? 'video' : 'image';
-      const coverUrl = type === 'video' ? mediaCoverUrl(raw) : '';
+      const url = mediaUrl(raw, body);
+      const type: AlbumItem['type'] = isVideoItem(raw, url, body) ? 'video' : 'image';
+      const coverUrl = type === 'video' ? mediaCoverUrl(raw, body) : '';
       const time = Number(raw?.createTime || raw?.msgTime || raw?.ctime || body?.time || 0);
       return {
         id: String(raw?.id || raw?.msgId || raw?.messageId || `${mode}-${time}-${index}`),
@@ -155,7 +158,7 @@ function toItems(res: any, mode: RoomMode): AlbumItem[] {
         type,
         title: pickText(raw, ['starName', 'senderName', 'senderNickName', 'nickName'], ''),
         time: Number.isFinite(time) ? time : 0,
-        duration: mediaDuration(raw),
+        duration: mediaDuration(raw, body),
         mode,
       };
     })
@@ -174,10 +177,35 @@ function nextCursor(res: any, list: AlbumItem[]): number {
 export default function RoomAlbumScreen() {
   const palette = usePalette();
   const { t } = useI18n();
+  const route = useRoute<RouteProp<RootStackParamList, 'RoomAlbumScreen'>>();
+  const routeMember = route.params?.member ?? null;
+  const routeInitialMode: RoomMode = route.params?.initialMode === 'small' ? 'small' : 'big';
+  const lockedMember = Boolean(route.params?.lockedMember && routeMember);
+  const members = useMemberStore((s) => s.members);
+  const resolvedRouteMember = useMemo(() => {
+    if (!routeMember) return null;
+    if (routeMember.yklzId && routeMember.channelId) return routeMember;
+    const hit = members.find(
+      (m) =>
+        String(m.id || '') === String(routeMember.id || '') ||
+        (!!routeMember.channelId && String(m.channelId || '') === String(routeMember.channelId)),
+    );
+    return hit
+      ? {
+          ...routeMember,
+          ...hit,
+          channelId: hit.channelId || routeMember.channelId,
+          yklzId: hit.yklzId || routeMember.yklzId,
+        }
+      : routeMember;
+  }, [routeMember, members]);
+  const gridBottomInset = useDockInset(24, false, 'RoomAlbumScreen');
   const showToast = useUiStore((state) => state.showToast);
 
-  const [member, setMember] = useState<Member | null>(null);
-  const [mode, setMode] = useState<RoomMode>('big');
+  const [member, setMember] = useState<Member | null>(() => resolvedRouteMember);
+  const [mode, setMode] = useState<RoomMode>(() =>
+    resolvedRouteMember?.yklzId ? routeInitialMode : 'big',
+  );
   const [items, setItems] = useState<AlbumItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -249,6 +277,28 @@ export default function RoomAlbumScreen() {
     },
     [load],
   );
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const loadedRouteKeyRef = useRef('');
+
+  useEffect(() => {
+    if (!resolvedRouteMember) {
+      loadedRouteKeyRef.current = '';
+      return;
+    }
+    const routeKey = `${String(resolvedRouteMember.id || resolvedRouteMember.channelId || '')}:${routeInitialMode}:${resolvedRouteMember.yklzId || ''}:${lockedMember ? 1 : 0}`;
+    if (loadedRouteKeyRef.current === routeKey) return;
+    loadedRouteKeyRef.current = routeKey;
+    const initialMode: RoomMode =
+      routeInitialMode === 'small' && resolvedRouteMember.yklzId ? 'small' : 'big';
+    setMember(resolvedRouteMember);
+    setMode(initialMode);
+    setItems([]);
+    setHasMore(false);
+    cursorRef.current = 0;
+    void loadRef.current(resolvedRouteMember, initialMode, false);
+  }, [resolvedRouteMember, routeInitialMode, lockedMember]);
 
   const switchMode = useCallback(
     (next: RoomMode) => {
@@ -397,11 +447,15 @@ export default function RoomAlbumScreen() {
     { key: 'big' as const, label: t('大房间') },
     { key: 'small' as const, label: t('小房间') },
   ];
+  const displayMemberName = String(member?.ownerName || '').trim();
+  const headerTitle =
+    lockedMember && displayMemberName ? `${displayMemberName} · ${t('房间相册')}` : t('房间相册');
+  const showTopControls = !lockedMember || !!member?.yklzId || (!!member && items.length > 0);
 
   return (
     <View style={styles.container}>
       <ScreenHeader
-        title={t('房间相册')}
+        title={headerTitle}
         right={
           member ? (
             <HeaderAction
@@ -413,26 +467,34 @@ export default function RoomAlbumScreen() {
         }
       />
 
-      <View style={styles.top}>
-        <MemberPicker
-          compact
-          activeOnly
-          selectedMember={member}
-          onSelect={pickMember}
-          placeholder={t('输入成员名搜索，如“柏欣妤”')}
-        />
-        {member?.yklzId ? (
-          <GlassSegmented options={modeOptions} value={mode} onChange={switchMode} />
-        ) : null}
-        {member && items.length > 0 ? (
-          <View style={styles.countRow}>
-            <MaterialCommunityIcons name="image-multiple" size={13} color={palette.labelTertiary} />
-            <Text style={[styles.countText, { color: palette.labelTertiary }]}>
-              {t('图片 {image} · 视频 {video}', { image: counts.image, video: counts.video })}
-            </Text>
-          </View>
-        ) : null}
-      </View>
+      {showTopControls ? (
+        <View style={styles.top}>
+          {!lockedMember ? (
+            <MemberPicker
+              compact
+              activeOnly
+              selectedMember={member}
+              onSelect={pickMember}
+              placeholder={t('输入成员名搜索，如“柏欣妤”')}
+            />
+          ) : null}
+          {member?.yklzId ? (
+            <GlassSegmented options={modeOptions} value={mode} onChange={switchMode} />
+          ) : null}
+          {member && items.length > 0 ? (
+            <View style={styles.countRow}>
+              <MaterialCommunityIcons
+                name="image-multiple"
+                size={13}
+                color={palette.labelTertiary}
+              />
+              <Text style={[styles.countText, { color: palette.labelTertiary }]}>
+                {t('图片 {image} · 视频 {video}', { image: counts.image, video: counts.video })}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
       {!member ? (
         <EmptyState
@@ -460,7 +522,7 @@ export default function RoomAlbumScreen() {
           numColumns={COLUMNS}
           keyExtractor={(item) => `${item.mode}-${item.id}`}
           renderItem={renderItem}
-          contentContainerStyle={styles.grid}
+          contentContainerStyle={[styles.grid, { paddingBottom: gridBottomInset }]}
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
@@ -525,7 +587,7 @@ const styles = StyleSheet.create({
   countRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 2 },
   countText: { ...typography.footnote },
 
-  grid: { paddingHorizontal: 11, paddingTop: 2, paddingBottom: 110 },
+  grid: { paddingHorizontal: 11, paddingTop: 2 },
 
   cell: { width: `${100 / COLUMNS}%` as any, padding: 5 },
   card: {

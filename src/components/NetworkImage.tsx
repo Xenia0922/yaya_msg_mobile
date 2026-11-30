@@ -17,7 +17,50 @@ type NetworkImageProps = ImageProps & {
   highResFallback?: number;
 };
 
-export function NetworkImage({
+function isPlainUriSource(src: unknown): src is { uri?: string; headers?: Record<string, string> } {
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return false;
+  for (const key of Object.keys(src)) {
+    if (key !== 'uri' && key !== 'headers') return false;
+  }
+  return true;
+}
+
+function headersEquivalent(a?: Record<string, string>, b?: Record<string, string>): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function sourcesEquivalent(a: ImageProps['source'], b: ImageProps['source']): boolean {
+  if (Object.is(a, b)) return true;
+  if (!isPlainUriSource(a) || !isPlainUriSource(b)) return false;
+  return (
+    String(a.uri || '').trim() === String(b.uri || '').trim() &&
+    headersEquivalent(a.headers, b.headers)
+  );
+}
+
+function areNetworkImagePropsEqual(prev: NetworkImageProps, next: NetworkImageProps): boolean {
+  const prevKeys = Object.keys(prev) as Array<keyof NetworkImageProps>;
+  const nextKeys = Object.keys(next) as Array<keyof NetworkImageProps>;
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of prevKeys) {
+    if (key === 'source') {
+      if (!sourcesEquivalent(prev.source, next.source)) return false;
+    } else if (!Object.is(prev[key], next[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function NetworkImageInner({
   fadeDuration,
   fallback = true,
   fallbackIcon,
@@ -52,11 +95,13 @@ export function NetworkImage({
     rest.source && typeof rest.source === 'object' && 'headers' in rest.source
       ? ((rest.source as any).headers as Record<string, string> | undefined)
       : undefined;
+  const plainSource = isPlainUriSource(rest.source);
+  const extraSource = plainSource ? undefined : rest.source;
 
   const source = useMemo(() => {
-    if (!active) return rest.source;
+    if (!active) return extraSource ?? rest.source;
     const baseSource =
-      rest.source && typeof rest.source === 'object' ? (rest.source as Record<string, any>) : {};
+      extraSource && typeof extraSource === 'object' ? (extraSource as Record<string, any>) : {};
     const { headers: _unusedHeaders, ...otherFields } = baseSource;
     const baseHeaders =
       active.headerMode === 'pocket'
@@ -69,7 +114,7 @@ export function NetworkImage({
     return mergedHeaders
       ? { ...otherFields, uri: active.uri, headers: mergedHeaders }
       : { ...otherFields, uri: active.uri };
-  }, [active, rest.source, existingHeaders]);
+  }, [active, existingHeaders, extraSource, rest.source]);
 
   const handleError = useCallback(
     (e: any) => {
@@ -84,8 +129,8 @@ export function NetworkImage({
   );
 
   useEffect(() => {
-    setErrored(false);
-    setCandidateIdx(0);
+    setErrored((prev) => (prev ? false : prev));
+    setCandidateIdx((prev) => (prev !== 0 ? 0 : prev));
   }, [rawUri, thumbnail, highResFallback]);
 
   if (errored) {
@@ -104,7 +149,7 @@ export function NetworkImage({
   return (
     <Image
       {...rest}
-      key={active ? `${active.uri}#${candidateIdx}` : String((source as any)?.uri || '')}
+      key={`${active?.uri || ''}#${candidateIdx}`}
       source={source}
       style={style}
       fadeDuration={fadeDuration ?? 0}
@@ -120,5 +165,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 });
+
+export const NetworkImage = React.memo(NetworkImageInner, areNetworkImagePropsEqual);
 
 export default NetworkImage;

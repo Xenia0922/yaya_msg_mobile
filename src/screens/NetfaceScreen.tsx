@@ -1,0 +1,2240 @@
+/**
+ * 现场互动（口袋「云握手」netface）主页面：
+ * 大厅活动/场次浏览、15秒叫号倒计时、设备自检与 ZEGO Express 3.25.0 1v1 音视频通话全链路。
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  Vibration,
+  View,
+} from 'react-native';
+import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import ScreenHeader from '../components/ScreenHeader';
+import { HeaderAction } from '../components/HeaderAction';
+import { PerfFlatList } from '../components/PerfFlatList';
+import { GlassSurface } from '../components/GlassSurface';
+import { FadeInView, ScalePressable } from '../components/Motion';
+import { EmptyState, ErrorState } from '../components/StateViews';
+import { CenterSpinner } from '../components/Loaders';
+import { useDockInset } from '../hooks/useDockInset';
+import { NetworkImage } from '../components/NetworkImage';
+import { SearchBar } from '../components/SearchBar';
+import { Pill } from '../components/Pill';
+import { TEAM_COLORS } from '../constants';
+import { showDialog } from '../components/AppDialog';
+import NetfaceDeviceModal from '../components/netface/NetfaceDeviceModal';
+import NetfaceCallView from '../components/netface/NetfaceCallView';
+import {
+  NetfaceActivityModal,
+  NetfaceEntryCallModal,
+  NetfaceExperimentalModal,
+  NetfaceHistoryModal,
+  NetfaceRedeemModal,
+  NetfaceReserveModal,
+} from '../components/netface/NetfaceLobbyModals';
+import pocketApi from '../api/pocket48';
+import {
+  createNetfaceEngine,
+  destroyNetfaceEngine,
+  enableNetfaceCamera,
+  getNetfaceAudioRoute,
+  isNetfaceRtcAvailable,
+  loginNetfaceRoom,
+  logoutNetfaceRoom,
+  muteNetfaceMicrophone,
+  muteNetfaceRemoteAudio,
+  onNetfaceAudioRouteChange,
+  onNetfaceDeviceException,
+  onNetfaceFirstFrame,
+  onNetfacePlayerState,
+  onNetfacePublisherState,
+  onNetfaceRoomState,
+  onNetfaceRoomStreams,
+  requestNetfacePermissions,
+  setNetfaceKeepScreenOn,
+  setNetfaceSpeakerRoute,
+  startNetfacePlaying,
+  startNetfacePreview,
+  startNetfacePublishing,
+  stopNetfacePlaying,
+  stopNetfacePreview,
+  stopNetfacePublishing,
+  setNetfaceFrontCamera,
+  type NetfaceAudioRoute,
+  type NetfaceViewMode,
+} from '../native/NetfaceRtc';
+import { claimAudioFocus, registerAudioHandler, releaseAudioFocus } from '../services/audioFocus';
+import { NetfaceSignalController, type NetfaceSignalStatus } from '../services/netfaceSignals';
+import { useMemberStore, useSettingsStore, useUiStore } from '../store';
+import type { RootStackParamList } from '../navigation/types';
+import { errorMessage, normalizeUrl } from '../utils/data';
+import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
+import { setNetfacePipSuppressed } from '../utils/pip';
+import { logError, logInfo, logWarn } from '../utils/runtimeLog';
+import {
+  applyNetfaceWaitTimes,
+  isNetfaceJoinableStatus,
+  isRealNameRequiredError,
+  netfaceBalance,
+  netfaceEvents,
+  netfaceGroups,
+  netfaceRoomInfo,
+  netfaceSession,
+  netfaceTickets,
+  netfaceTimeText,
+  type NetfaceEventItem,
+  type NetfaceGroupInfo,
+  type NetfaceTicket,
+} from '../utils/netfaceRules';
+import {
+  applyNetfaceControlSignal,
+  computeAudioAudible,
+  computeRemainingSeconds,
+  createCallSession,
+  enqueuePendingSignal,
+  expireEntryCalls,
+  isSessionHardExpired,
+  receiveEntryCall,
+  reconcileEntryCallsAfterRefresh,
+  replayPendingSignals,
+  type NetfaceCallSession,
+  type NetfaceEntryCall,
+  type NetfacePendingSignal,
+} from '../utils/netfaceStateMachine';
+import { fontFamily, usePalette } from '../theme';
+import { useI18n } from '../i18n';
+
+type FilterTab = 'all' | 'mine';
+
+const NETFACE_EXPERIMENTAL_ACK_KEY = 'yaya_netface_experimental_ack_v1';
+
+/** joinEvent 总超时：权限/配置/信令/RTC/入场任何一步卡死都不能让 entering 永远为 true。 */
+const NETFACE_JOIN_TIMEOUT_MS = 45_000;
+
+/**
+ * finishInteraction 收到的已知原始中文 reason → i18n key。
+ * 未知 reason 原样透传（可能是原生/服务端返回的已本地化文案）。
+ */
+const NETFACE_FINISH_REASON_KEYS: Record<string, string> = {
+  互动已结束: '互动已结束',
+  工作人员已结束本次互动: '工作人员已结束本次互动',
+  聊天室通知断开: '聊天室通知断开',
+  主通知连接断开: '主通知连接断开',
+};
+
+function normalizeSearchKey(value: string): string {
+  return String(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+}
+
+function resolveTeamColor(rawTeam: string): { label: string; bg: string; fg: string } | null {
+  const raw = String(rawTeam || '').trim();
+  if (!raw) return null;
+  const short = raw.replace(/^TEAM\s+/i, '').toUpperCase();
+  const label = raw.includes('预备') ? '预备生' : short;
+  const bg = TEAM_COLORS[raw] || TEAM_COLORS[`TEAM ${short}`] || TEAM_COLORS[short] || '#757575';
+  const hex = bg.replace('#', '');
+  const full =
+    hex.length === 3
+      ? hex
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : hex;
+  const n = parseInt(full, 16);
+  const lum = Number.isFinite(n)
+    ? (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255
+    : 0;
+  return { label, bg, fg: lum > 0.62 ? '#1A1A1A' : '#FFFFFF' };
+}
+
+function TeamTag({ team }: { team?: string | null }) {
+  const info = resolveTeamColor(String(team || ''));
+  if (!info) return null;
+  const isPrep = String(team || '').includes('预备');
+  return (
+    <Text
+      style={[
+        styles.teamTag,
+        { backgroundColor: info.bg, color: info.fg, fontWeight: isPrep ? '600' : '800' },
+      ]}
+      numberOfLines={1}
+    >
+      {info.label}
+    </Text>
+  );
+}
+
+export default function NetfaceScreen() {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const navigation = useNavigation<any>();
+  const route = useRoute<RouteProp<RootStackParamList, 'NetfaceScreen'>>();
+  const showToast = useUiStore((s) => s.showToast);
+  const token = useSettingsStore((s) => s.settings.p48Token);
+  const members = useMemberStore((s) => s.members);
+  const listBottomInset = useDockInset(24, false, 'NetfaceScreen');
+
+  const [tickets, setTickets] = useState<NetfaceTicket[]>([]);
+  const [ticketId, setTicketId] = useState<string>(String(route.params?.ticketId || '').trim());
+  const [ticketName, setTicketName] = useState('');
+  const [ticketTime, setTicketTime] = useState(0);
+  const [maxTpNum, setMaxTpNum] = useState(999);
+  const [groups, setGroups] = useState<NetfaceGroupInfo[]>([]);
+  const [events, setEvents] = useState<NetfaceEventItem[]>([]);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const loadedOnceRef = useRef(false);
+  const setLoadedOnceState = useCallback((next: boolean) => {
+    loadedOnceRef.current = next;
+    setLoadedOnce(next);
+  }, []);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState<FilterTab>('all');
+  const [groupFilter, setGroupFilter] = useState('0');
+  const [search, setSearch] = useState('');
+  const [busyId, setBusyId] = useState('');
+  const [signalStatus, setSignalStatus] = useState<NetfaceSignalStatus>('idle');
+
+  // 弹窗状态
+  const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [activityLinkInput, setActivityLinkInput] = useState('');
+  const [reserveTarget, setReserveTarget] = useState<NetfaceEventItem | null>(null);
+  const [reserveCount, setReserveCount] = useState(1);
+  const [redeemOpen, setRedeemOpen] = useState(false);
+  const [redeemKey, setRedeemKey] = useState('');
+  const [redeemBusy, setRedeemBusy] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [deviceModalVisible, setDeviceModalVisible] = useState(false);
+  const [experimentalOpen, setExperimentalOpen] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(NETFACE_EXPERIMENTAL_ACK_KEY)
+      .then((val) => {
+        if (alive && mountedRef.current && val !== '1') {
+          setExperimentalOpen(true);
+        }
+      })
+      .catch(() => {
+        if (alive && mountedRef.current) setExperimentalOpen(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 15 秒叫号弹窗状态
+  const [activeEntryCall, setActiveEntryCall] = useState<NetfaceEntryCall | null>(null);
+  const [entrySecondsLeft, setEntrySecondsLeft] = useState(0);
+  const [dismissedEntryId, setDismissedEntryId] = useState('');
+
+  // 通话态状态
+  const [entering, setEntering] = useState(false);
+  const [session, setSession] = useState<NetfaceCallSession | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [remoteFirstFrame, setRemoteFirstFrame] = useState(false);
+  const [frontCamera, setFrontCamera] = useState(true);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [audioRoute, setAudioRoute] = useState<NetfaceAudioRoute>('speaker');
+  const [fitMode, setFitMode] = useState<NetfaceViewMode>('fit');
+  const [localLargeCorner, setLocalLargeCorner] = useState(false);
+  const [endingBusy, setEndingBusy] = useState(false);
+
+  // 运行时 Refs（避免异步回调拿到陈旧闭包）
+  const mountedRef = useRef(true);
+  const generationRef = useRef(0);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const ticketIdRef = useRef(ticketId);
+  ticketIdRef.current = ticketId;
+  const lobbyChatRoomIdRef = useRef('');
+  const eventsRef = useRef<NetfaceEventItem[]>([]);
+  eventsRef.current = events;
+  const sessionRef = useRef<NetfaceCallSession | null>(null);
+  sessionRef.current = session;
+  const enteringRef = useRef(entering);
+  enteringRef.current = entering;
+  const rtcReadyRef = useRef(false);
+  const engineCreatedRef = useRef(false);
+  const frontCameraRef = useRef(frontCamera);
+  frontCameraRef.current = frontCamera;
+  const userIdRef = useRef('');
+  const signalHealthyRef = useRef(false);
+  const signalConnectingRef = useRef(false);
+  const signalRoomIdRef = useRef('');
+  const signalConnectPromiseRef = useRef<Promise<boolean> | null>(null);
+  const signalControllerRef = useRef<NetfaceSignalController | null>(null);
+  const signalRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const signalRetryAttemptRef = useRef(0);
+  const enteringEventIdRef = useRef('');
+  const publishingRef = useRef(false);
+  const publishingPromiseRef = useRef<Promise<void> | null>(null);
+  const publishingTokenRef = useRef(0);
+  const deviceModalVisibleRef = useRef(false);
+  const deviceBusyRef = useRef(false);
+  const deviceBusyWaitersRef = useRef<Array<() => void>>([]);
+  const rtcUnsubsRef = useRef<Array<() => void>>([]);
+  const rtcCleanupRef = useRef<Promise<void>>(Promise.resolve());
+  const entryCallsRef = useRef<Map<string, NetfaceEntryCall>>(new Map());
+  const pendingSignalsRef = useRef<NetfacePendingSignal[]>([]);
+  const signalOverflowRef = useRef(false);
+  const refreshBusyRef = useRef(false);
+  const historyBusyRef = useRef(false);
+  const historyHasMoreRef = useRef(false);
+  const historySessionRef = useRef({ next: 0, cursors: new Set<number>() });
+
+  const memberSearchMap = useMemo(() => {
+    const map = new Map<string, { pinyin: string; abbr: string; name: string }>();
+    for (const m of members) {
+      const id = String(m.userId || m.id || '').trim();
+      if (!id) continue;
+      const pinyinRaw = String(m.pinyin || '').trim();
+      const abbr = pinyinRaw
+        ? pinyinRaw
+            .split(/\s+/)
+            .map((p) => p[0] || '')
+            .join('')
+        : '';
+      map.set(id, {
+        name: normalizeSearchKey(m.ownerName || ''),
+        pinyin: normalizeSearchKey(pinyinRaw),
+        abbr: normalizeSearchKey(abbr),
+      });
+    }
+    return map;
+  }, [members]);
+
+  // 屏幕方向锁定为竖屏
+  useEffect(() => {
+    const lockPortrait = () => {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    };
+    lockPortrait();
+    const offFocus = navigation.addListener('focus', lockPortrait);
+    return () => {
+      offFocus();
+    };
+  }, [navigation]);
+
+  const cancelSignalRetry = useCallback(() => {
+    if (signalRetryTimerRef.current) {
+      clearTimeout(signalRetryTimerRef.current);
+      signalRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const setDeviceModalVisibleState = useCallback((next: boolean) => {
+    deviceModalVisibleRef.current = next;
+    setDeviceModalVisible(next);
+  }, []);
+
+  const handleDeviceBusyChange = useCallback((busy: boolean) => {
+    deviceBusyRef.current = busy;
+    if (busy) return;
+    const waiters = deviceBusyWaitersRef.current.splice(0);
+    for (const wake of waiters) {
+      try {
+        wake();
+      } catch {}
+    }
+  }, []);
+
+  /** 等待设备检查释放 RTC 引擎；超时返回 false。 */
+  const waitForDeviceIdle = useCallback((timeoutMs: number): Promise<boolean> => {
+    if (!deviceBusyRef.current) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(ok);
+      };
+      timer = setTimeout(() => finish(false), timeoutMs);
+      deviceBusyWaitersRef.current.push(() => finish(true));
+    });
+  }, []);
+
+  const syncAudioNow = useCallback((targetSession?: NetfaceCallSession | null) => {
+    const cur = targetSession !== undefined ? targetSession : sessionRef.current;
+    if (!cur || !rtcReadyRef.current) return;
+    const audible = computeAudioAudible(cur, signalHealthyRef.current, Date.now());
+    muteNetfaceMicrophone(cur.muted || !audible);
+    muteNetfaceRemoteAudio(cur.starStreamId, !audible);
+  }, []);
+
+  /**
+   * 首次入房或 RTC 重连后重新拉起本地预览 + 推流。
+   * publishingRef / publishingPromiseRef 防止 roomState=2 连续回调时重复启动。
+   */
+  const ensurePublishing = useCallback(
+    (targetSession?: NetfaceCallSession | null) => {
+      const cur = targetSession !== undefined ? targetSession : sessionRef.current;
+      if (!cur || cur.ending || cur.finishedReason || !rtcReadyRef.current) return;
+      if (publishingRef.current || publishingPromiseRef.current) return;
+      const token = ++publishingTokenRef.current;
+      const run = (async () => {
+        try {
+          await startNetfacePreview(frontCameraRef.current);
+          await startNetfacePublishing(cur.streamId);
+          if (publishingTokenRef.current !== token) return;
+          publishingRef.current = true;
+          syncAudioNow(cur);
+        } catch (err) {
+          logWarn(`[netface] restart publish failed: ${errorMessage(err)}`, 'netface');
+        } finally {
+          publishingPromiseRef.current = null;
+        }
+      })();
+      publishingPromiseRef.current = run;
+    },
+    [syncAudioNow],
+  );
+
+  const clearRtcListeners = useCallback(() => {
+    while (rtcUnsubsRef.current.length) {
+      const off = rtcUnsubsRef.current.pop();
+      try {
+        off?.();
+      } catch {}
+    }
+  }, []);
+
+  const releaseEngineNow = useCallback(
+    async (roomIdToLogout = '', streamToStop = ''): Promise<void> => {
+      clearRtcListeners();
+      rtcReadyRef.current = false;
+      publishingTokenRef.current += 1;
+      publishingRef.current = false;
+      pendingSignalsRef.current = [];
+      const hadEngine = engineCreatedRef.current;
+      engineCreatedRef.current = false;
+      if (hadEngine) {
+        try {
+          muteNetfaceMicrophone(true);
+        } catch {}
+        try {
+          enableNetfaceCamera(false);
+        } catch {}
+        try {
+          await stopNetfacePublishing();
+        } catch {}
+        try {
+          await stopNetfacePreview();
+        } catch {}
+        if (streamToStop) {
+          try {
+            await stopNetfacePlaying(streamToStop);
+          } catch {}
+        }
+        if (roomIdToLogout) {
+          try {
+            await logoutNetfaceRoom(roomIdToLogout);
+          } catch {}
+        }
+        try {
+          await destroyNetfaceEngine();
+        } catch {}
+      }
+      setNetfaceKeepScreenOn(false);
+      setNetfacePipSuppressed(false);
+      releaseAudioFocus('netface');
+    },
+    [clearRtcListeners],
+  );
+
+  const stopRtc = useCallback(() => {
+    const cur = sessionRef.current;
+    const roomId = cur?.roomId || '';
+    const streamId = cur?.starStreamId || '';
+    rtcReadyRef.current = false;
+    publishingTokenRef.current += 1;
+    publishingRef.current = false;
+    const prevCleanup = rtcCleanupRef.current;
+    rtcCleanupRef.current = prevCleanup
+      .catch(() => {})
+      .then(() => releaseEngineNow(roomId, streamId));
+    setRemoteFirstFrame(false);
+  }, [releaseEngineNow]);
+
+  const finishInteractionRef = useRef<(reason: string, releaseQuota?: boolean) => void>(() => {});
+  const loadLobbyRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
+  const connectLobbySignalsRef = useRef<(roomId: string) => Promise<boolean>>(async () => false);
+
+  const scheduleLobbyReconnect = useCallback(() => {
+    if (
+      !mountedRef.current ||
+      signalRetryTimerRef.current ||
+      enteringRef.current ||
+      sessionRef.current ||
+      !tokenRef.current ||
+      !lobbyChatRoomIdRef.current
+    ) {
+      return;
+    }
+    const gen = generationRef.current;
+    const delay = signalRetryAttemptRef.current
+      ? Math.min(5000, 500 * 2 ** Math.min(signalRetryAttemptRef.current - 1, 4))
+      : 0;
+    signalRetryAttemptRef.current += 1;
+    signalRetryTimerRef.current = setTimeout(() => {
+      signalRetryTimerRef.current = null;
+      if (
+        !mountedRef.current ||
+        gen !== generationRef.current ||
+        enteringRef.current ||
+        sessionRef.current ||
+        !lobbyChatRoomIdRef.current
+      ) {
+        return;
+      }
+      void connectLobbySignalsRef.current(lobbyChatRoomIdRef.current);
+    }, delay);
+  }, []);
+
+  const connectLobbySignals = useCallback(
+    (roomId: string): Promise<boolean> => {
+      if (!roomId || !/^\d{1,32}$/.test(roomId)) return Promise.resolve(false);
+      const inflight = signalConnectPromiseRef.current;
+      if (inflight && signalRoomIdRef.current === roomId) {
+        // 同一 room 正在连接：复用同一个 Promise，调用方等它完成而不是误判「未连接」。
+        return inflight;
+      }
+      cancelSignalRetry();
+      const gen = generationRef.current;
+      if (!signalControllerRef.current) {
+        signalControllerRef.current = new NetfaceSignalController({
+          onStatus: (status, detail) => {
+            if (!mountedRef.current) return;
+            setSignalStatus(status);
+            signalHealthyRef.current = status === 'connected';
+            if (status === 'connected') {
+              signalRetryAttemptRef.current = 0;
+            }
+            if (status !== 'connected' && status !== 'connecting') {
+              if (sessionRef.current && !enteringRef.current) {
+                finishInteractionRef.current(
+                  detail || t('实时通知中断，已停止音视频，请重新进入房间'),
+                  false,
+                );
+              } else if (!enteringRef.current) {
+                scheduleLobbyReconnect();
+              }
+            }
+          },
+          onSignal: (sig, receivedAt) => {
+            if (!mountedRef.current) return;
+            if (sig.messageType === 'NETFACE_NEXT_FANS') {
+              const res = receiveEntryCall({
+                calls: entryCallsRef.current,
+                events: eventsRef.current,
+                signal: sig,
+                userId: userIdRef.current,
+                activeEventId: sessionRef.current?.eventId,
+                receivedAt,
+              });
+              if (res.accepted && res.entryCall) {
+                setEvents(res.events);
+                setDismissedEntryId('');
+                setActiveEntryCall(res.entryCall);
+                setEntrySecondsLeft(
+                  Math.max(1, Math.ceil((res.entryCall.deadline - Date.now()) / 1000)),
+                );
+                try {
+                  Vibration.vibrate([0, 180, 110, 180]);
+                } catch {}
+                showToast(
+                  t('{name}的云握手可以入场了，请在 15 秒内进入', {
+                    name: res.entryCall.starName,
+                  }),
+                );
+              }
+              return;
+            }
+
+            if (enteringRef.current && !rtcReadyRef.current) {
+              // 只缓存与本次入场 event 匹配、或明确发给当前用户/广播的控制信令，
+              // 避免大厅里其他用户的信令把 128 队列塞满。
+              const pendingEventId = enteringEventIdRef.current;
+              const sourceId = String(sig.sourceId || sig.eventId || '');
+              const targetId = String(sig.targetId || '');
+              const forCurrentEvent = !!pendingEventId && sourceId === pendingEventId;
+              const forCurrentUser =
+                !!targetId && (targetId === userIdRef.current || targetId === '0');
+              if (!forCurrentEvent && !forCurrentUser) return;
+              const q = enqueuePendingSignal(pendingSignalsRef.current, sig, receivedAt);
+              if (q.overflow) signalOverflowRef.current = true;
+              return;
+            }
+
+            const curSession = sessionRef.current;
+            if (curSession) {
+              const applied = applyNetfaceControlSignal(curSession, sig, receivedAt);
+              if (!applied.applied) return;
+              if (applied.session.finishedReason) {
+                finishInteractionRef.current(applied.session.finishedReason, false);
+                return;
+              }
+              sessionRef.current = applied.session;
+              setSession(applied.session);
+              setRemainingSeconds(computeRemainingSeconds(applied.session, Date.now()));
+              syncAudioNow(applied.session);
+              return;
+            }
+
+            void loadLobbyRef.current(false);
+          },
+        });
+      }
+
+      const ctrl = signalControllerRef.current;
+      signalConnectingRef.current = true;
+      signalRoomIdRef.current = roomId;
+
+      const run = (async (): Promise<boolean> => {
+        try {
+          if (!userIdRef.current) {
+            const check: any = await pocketApi.loginCheckToken();
+            if (
+              !mountedRef.current ||
+              gen !== generationRef.current ||
+              signalControllerRef.current !== ctrl
+            ) {
+              return false;
+            }
+            const content = check?.content ?? check?.data ?? {};
+            const u = content?.userInfo || content?.user || content;
+            const uid = String(u?.userId || u?.baseUserInfo?.userId || '').trim();
+            if (/^\d+$/.test(uid)) userIdRef.current = uid;
+          }
+          const ok = await ctrl.connect(roomId);
+          if (
+            !mountedRef.current ||
+            gen !== generationRef.current ||
+            signalControllerRef.current !== ctrl
+          ) {
+            return false;
+          }
+          if (ok) {
+            signalHealthyRef.current = true;
+            signalRetryAttemptRef.current = 0;
+          }
+          return ok;
+        } catch (err: any) {
+          if (
+            !mountedRef.current ||
+            gen !== generationRef.current ||
+            signalControllerRef.current !== ctrl
+          ) {
+            return false;
+          }
+          signalHealthyRef.current = false;
+          logWarn(`[netface] signal connect failed: ${errorMessage(err)}`, 'netface');
+          scheduleLobbyReconnect();
+          return false;
+        }
+      })();
+      signalConnectPromiseRef.current = run;
+      const clearInFlight = () => {
+        if (signalConnectPromiseRef.current === run) {
+          signalConnectPromiseRef.current = null;
+          signalConnectingRef.current = false;
+        }
+      };
+      run.then(clearInFlight, clearInFlight);
+      return run;
+    },
+    [cancelSignalRetry, scheduleLobbyReconnect, showToast, syncAudioNow, t],
+  );
+  connectLobbySignalsRef.current = connectLobbySignals;
+
+  const finishInteraction = useCallback(
+    (reason: string, releaseQuota = false) => {
+      const active = sessionRef.current;
+      if (!active) return;
+      logInfo(`[netface] finishInteraction reason=${reason} release=${releaseQuota}`, 'netface');
+      stopRtc();
+      sessionRef.current = null;
+      setSession(null);
+      setRemainingSeconds(0);
+      setEndingBusy(false);
+      const reasonKey = NETFACE_FINISH_REASON_KEYS[reason];
+      showToast(reasonKey ? t(reasonKey) : reason);
+
+      if (lobbyChatRoomIdRef.current) {
+        void connectLobbySignalsRef.current(lobbyChatRoomIdRef.current);
+      }
+
+      if (releaseQuota) {
+        setBusyId(active.eventId);
+        void pocketApi
+          .quitNetface(active.eventId)
+          .catch(() => {
+            if (mountedRef.current) {
+              showToast(t('退出请求未成功，请在口袋客户端核实预约状态'));
+            }
+          })
+          .finally(() => {
+            if (mountedRef.current) {
+              setBusyId('');
+              void loadLobbyRef.current(true);
+            }
+          });
+      } else {
+        void loadLobbyRef.current(false);
+      }
+    },
+    [showToast, stopRtc, t],
+  );
+  finishInteractionRef.current = finishInteraction;
+
+  const loadLobby = useCallback(
+    async (manual = false) => {
+      const currentToken = tokenRef.current;
+      if (!currentToken) {
+        setTickets([]);
+        setTicketId('');
+        ticketIdRef.current = '';
+        setTicketName('');
+        setTicketTime(0);
+        setMaxTpNum(999);
+        setGroups([]);
+        setEvents([]);
+        setBalance(null);
+        setError('');
+        lobbyChatRoomIdRef.current = '';
+        setLoadedOnceState(true);
+        return;
+      }
+      if (refreshBusyRef.current && !manual) return;
+      refreshBusyRef.current = true;
+      if (manual || !loadedOnceRef.current) setLoading(true);
+      if (manual) setError('');
+      const refreshStartedAt = Date.now();
+      const prevOrderedItems = eventsRef.current.filter((e) => e.ordered);
+      const gen = generationRef.current;
+
+      try {
+        const catalog: any = await pocketApi.getNetfaceActivities();
+        if (!mountedRef.current || gen !== generationRef.current) return;
+        const catalogList = netfaceTickets(catalog?.content ?? catalog?.data);
+        setTickets(catalogList);
+
+        const preferred = ticketIdRef.current;
+        const matched = catalogList.find((v) => v.ticketId === preferred);
+        const resolvedId = preferred || matched?.ticketId || catalogList[0]?.ticketId || '';
+        if (!resolvedId) {
+          setTicketId('');
+          setTicketName('');
+          setTicketTime(0);
+          setMaxTpNum(999);
+          setGroups([]);
+          setEvents([]);
+          setBalance(null);
+          lobbyChatRoomIdRef.current = '';
+          setLoadedOnceState(true);
+          return;
+        }
+        if (resolvedId !== ticketIdRef.current) {
+          setTicketId(resolvedId);
+          ticketIdRef.current = resolvedId;
+        }
+
+        const infoRes: any = await pocketApi.getNetfaceEvents(resolvedId);
+        if (!mountedRef.current || gen !== generationRef.current) return;
+        const content = infoRes?.content ?? infoRes?.data ?? {};
+        const fallbackTicket = catalogList.find((v) => v.ticketId === resolvedId);
+        setTicketName(String(content?.ticketName || fallbackTicket?.ticketName || t('当前活动')));
+        const nextUnit = Number(content?.ticketTime) || fallbackTicket?.ticketTime || 0;
+        const nextMax = Number(content?.maxTpNum) || fallbackTicket?.maxTpNum || 999;
+        setTicketTime(nextUnit);
+        setMaxTpNum(nextMax);
+        const nextGroups = netfaceGroups(content);
+        setGroups(nextGroups);
+        setGroupFilter((prev) =>
+          prev !== '0' && !nextGroups.some((g) => g.groupId === prev) ? '0' : prev,
+        );
+
+        let items = netfaceEvents(content);
+        items = reconcileEntryCallsAfterRefresh({
+          calls: entryCallsRef.current,
+          events: items,
+          prevOrderedItems,
+          refreshStartedAt,
+        });
+        setEvents(items);
+        setError('');
+        setLoadedOnceState(true);
+
+        const chatRoomId = String(content?.chatRoomId || '').trim();
+        lobbyChatRoomIdRef.current = chatRoomId;
+        if (
+          chatRoomId &&
+          !sessionRef.current &&
+          !enteringRef.current &&
+          !signalConnectingRef.current &&
+          (!signalControllerRef.current || !signalHealthyRef.current) &&
+          !signalRetryTimerRef.current
+        ) {
+          void connectLobbySignalsRef.current(chatRoomId);
+        }
+
+        const orderedIds = items
+          .filter((v) => v.ordered)
+          .map((v) => v.eventId)
+          .slice(0, 100);
+        const [balResult, waitResult] = await Promise.allSettled([
+          pocketApi.getNetfaceBalance(resolvedId),
+          orderedIds.length ? pocketApi.getNetfaceWait(orderedIds) : Promise.resolve(null),
+        ]);
+        if (!mountedRef.current || gen !== generationRef.current) return;
+
+        if (balResult.status === 'fulfilled') {
+          setBalance(
+            netfaceBalance((balResult.value as any)?.content ?? (balResult.value as any)?.data),
+          );
+        }
+        if (waitResult.status === 'fulfilled' && waitResult.value) {
+          const waitContent =
+            (waitResult.value as any)?.content ?? (waitResult.value as any)?.data ?? {};
+          setEvents((prev) => applyNetfaceWaitTimes(prev, waitContent));
+        }
+      } catch (err) {
+        if (!mountedRef.current || gen !== generationRef.current) return;
+        const msg = errorMessage(err);
+        setError(msg);
+        if (!eventsRef.current.length) setLoadedOnceState(true);
+      } finally {
+        refreshBusyRef.current = false;
+        if (mountedRef.current) setLoading(false);
+      }
+    },
+    [setLoadedOnceState, t],
+  );
+  loadLobbyRef.current = loadLobby;
+
+  // Token 变化时重置状态并刷新
+  useEffect(() => {
+    const activeSession = sessionRef.current;
+    // 切账号前先把服务端的占位退掉，避免旧账号的云握手资格被一直占用。
+    if (activeSession) {
+      void pocketApi.quitNetface(activeSession.eventId).catch(() => {});
+    }
+    generationRef.current += 1;
+    stopRtc();
+    sessionRef.current = null;
+    setSession(null);
+    setRemainingSeconds(0);
+    setEndingBusy(false);
+    enteringRef.current = false;
+    setEntering(false);
+    setBusyId('');
+    cancelSignalRetry();
+    signalConnectingRef.current = false;
+    signalRoomIdRef.current = '';
+    signalConnectPromiseRef.current = null;
+    lobbyChatRoomIdRef.current = '';
+    signalControllerRef.current?.disconnect(true);
+    signalControllerRef.current = null;
+    signalHealthyRef.current = false;
+    setSignalStatus('idle');
+    entryCallsRef.current.clear();
+    setActiveEntryCall(null);
+    setDismissedEntryId('');
+    userIdRef.current = '';
+    publishingRef.current = false;
+    enteringEventIdRef.current = '';
+    deviceModalVisibleRef.current = false;
+    setDeviceModalVisible(false);
+    // 清空大厅数据，避免旧账号的活动/资格短暂串号显示。
+    setTickets([]);
+    setTicketId('');
+    ticketIdRef.current = '';
+    setTicketName('');
+    setTicketTime(0);
+    setMaxTpNum(999);
+    setGroups([]);
+    setGroupFilter('0');
+    setEvents([]);
+    setBalance(null);
+    setError('');
+    setLoadedOnceState(false);
+    void loadLobbyRef.current(true);
+  }, [token, cancelSignalRetry, setLoadedOnceState, stopRtc]);
+
+  // 初始传入 route ticketId 切换
+  useEffect(() => {
+    const incoming = String(route.params?.ticketId || '').trim();
+    if (incoming && incoming !== ticketIdRef.current) {
+      setTicketId(incoming);
+      ticketIdRef.current = incoming;
+      void loadLobbyRef.current(true);
+    }
+  }, [route.params?.ticketId]);
+
+  // 10s 大厅轮询 + 1s 倒计时与 deadline+5s 兜底结束
+  useEffect(() => {
+    const refreshTimer = setInterval(() => {
+      if (
+        !mountedRef.current ||
+        sessionRef.current ||
+        enteringRef.current ||
+        AppState.currentState !== 'active' ||
+        !tokenRef.current
+      ) {
+        return;
+      }
+      void loadLobbyRef.current(false);
+    }, 10_000);
+
+    const tickTimer = setInterval(() => {
+      const cur = sessionRef.current;
+      if (!cur && entryCallsRef.current.size === 0) return;
+      if (AppState.currentState !== 'active' && !cur) return;
+
+      const now = Date.now();
+      const exp = expireEntryCalls({
+        calls: entryCallsRef.current,
+        events: eventsRef.current,
+        activeEventId: cur?.eventId,
+        now,
+      });
+      if (exp.changed) {
+        setEvents(exp.events);
+      }
+
+      let bestCall: NetfaceEntryCall | null = null;
+      for (const c of entryCallsRef.current.values()) {
+        if (!c.expired && c.deadline > now) {
+          bestCall = c;
+          break;
+        }
+      }
+      if (bestCall) {
+        const nextSec = Math.max(1, Math.ceil((bestCall.deadline - now) / 1000));
+        setActiveEntryCall((prev) => (prev === bestCall ? prev : bestCall));
+        setEntrySecondsLeft((prev) => (prev === nextSec ? prev : nextSec));
+      } else {
+        setActiveEntryCall((prev) => (prev === null ? prev : null));
+        setEntrySecondsLeft((prev) => (prev === 0 ? prev : 0));
+      }
+
+      if (cur) {
+        if (isSessionHardExpired(cur, now)) {
+          finishInteractionRef.current(t('互动时间已到，已停止音视频'), true);
+          return;
+        }
+        const rem = computeRemainingSeconds(cur, now);
+        setRemainingSeconds((prev) => (prev === rem ? prev : rem));
+        if (cur.started && !cur.paused && rem === 0) {
+          syncAudioNow(cur);
+        }
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(refreshTimer);
+      clearInterval(tickTimer);
+    };
+  }, [syncAudioNow, t]);
+
+  // AppState 切后台临时停推本地摄像头保护隐私 + 回前台自动恢复 & 注册 AudioFocus
+  useEffect(() => {
+    const offAudio = registerAudioHandler('netface', (reason) => {
+      if (reason === 'reset' && sessionRef.current) {
+        finishInteractionRef.current(t('音频焦点已重置，已停止云握手音视频'), true);
+      }
+    });
+    const subAppState = AppState.addEventListener('change', (nextState) => {
+      const cur = sessionRef.current;
+      if (!cur || !rtcReadyRef.current) return;
+      if (nextState === 'background' || nextState === 'inactive') {
+        enableNetfaceCamera(false);
+      } else if (nextState === 'active') {
+        enableNetfaceCamera(cur.camera);
+        syncAudioNow(cur);
+      }
+    });
+    return () => {
+      offAudio();
+      subAppState.remove();
+    };
+  }, [syncAudioNow, t]);
+
+  // 页面卸载清理
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+      cancelSignalRetry();
+      signalConnectingRef.current = false;
+      signalRoomIdRef.current = '';
+      signalConnectPromiseRef.current = null;
+      signalControllerRef.current?.disconnect(true);
+      signalControllerRef.current = null;
+      enteringEventIdRef.current = '';
+      publishingRef.current = false;
+      const active = sessionRef.current;
+      if (active) {
+        void pocketApi.quitNetface(active.eventId).catch(() => {});
+      }
+      stopRtc();
+    };
+  }, [cancelSignalRetry, stopRtc]);
+
+  // 物理返回键拦截（通话中弹出二次确认）
+  const executeQuit = useCallback(async () => {
+    const active = sessionRef.current;
+    if (!active || endingBusy) return;
+    setEndingBusy(true);
+    const endingSession: NetfaceCallSession = {
+      ...active,
+      ending: true,
+      rtcStatus: t('已停止本地音视频，正在退出'),
+    };
+    sessionRef.current = endingSession;
+    setSession(endingSession);
+    syncAudioNow(endingSession);
+    try {
+      enableNetfaceCamera(false);
+      publishingRef.current = false;
+      await stopNetfacePublishing();
+      await stopNetfacePreview();
+    } catch {}
+
+    try {
+      await pocketApi.quitNetface(active.eventId);
+      stopRtc();
+      sessionRef.current = null;
+      setSession(null);
+      setRemainingSeconds(0);
+      setEndingBusy(false);
+      showToast(t('已离开云握手'));
+      if (lobbyChatRoomIdRef.current) {
+        void connectLobbySignalsRef.current(lobbyChatRoomIdRef.current);
+      }
+      void loadLobby(true);
+    } catch (err) {
+      logError(err, 'netface');
+      // quitNetface 失败也要把本地引擎和 session 释放掉，不能继续占用摄像头/麦克风。
+      stopRtc();
+      sessionRef.current = null;
+      setSession(null);
+      setRemainingSeconds(0);
+      setEndingBusy(false);
+      if (lobbyChatRoomIdRef.current) {
+        void connectLobbySignalsRef.current(lobbyChatRoomIdRef.current);
+      }
+      showToast(t('退出请求未成功，请在口袋客户端核实预约状态'));
+      void loadLobby(true);
+    }
+  }, [endingBusy, loadLobby, showToast, stopRtc, syncAudioNow, t]);
+
+  const confirmAndQuit = useCallback(() => {
+    if (!sessionRef.current) return;
+    showDialog(
+      t('结束云握手'),
+      t('确定结束并离开本次云握手？提前结束后的资格处理以活动规则为准。'),
+      [
+        { text: t('继续通话'), style: 'cancel' },
+        {
+          text: t('确认离开'),
+          style: 'destructive',
+          onPress: () => void executeQuit(),
+        },
+      ],
+    );
+  }, [executeQuit, t]);
+
+  useFocusedBackHandler(() => {
+    if (enteringRef.current) {
+      showToast(t('正在进入云握手房间，请稍候'));
+      return true;
+    }
+    if (sessionRef.current) {
+      confirmAndQuit();
+      return true;
+    }
+    return false;
+  });
+
+  // 大厅操作：预约 / 取消 / 兑换 / 兑换记录 / 切活动
+  const showErrorWithRealNameHint = useCallback(
+    (msg: string) => {
+      if (isRealNameRequiredError(msg)) {
+        showDialog(
+          t('需要完成实名认证'),
+          t(
+            '当前接口提示未实名认证。请先在官方「口袋48」App 完成一次实名认证后，再回来预约或进入云握手。',
+          ),
+          [{ text: t('我知道了'), style: 'default' }],
+        );
+        return;
+      }
+      showToast(t('操作失败：{msg}', { msg }));
+    },
+    [showToast, t],
+  );
+
+  const openReserveModal = useCallback(
+    (item: NetfaceEventItem) => {
+      if (balance === null) {
+        showToast(t('资格尚未获取，请刷新后再试'));
+        return;
+      }
+      if (balance < 1) {
+        showToast(t('握手资格不足，请先兑换资格'));
+        return;
+      }
+      setReserveTarget(item);
+      setReserveCount(1);
+    },
+    [balance, showToast, t],
+  );
+
+  const confirmReserve = useCallback(async () => {
+    const item = reserveTarget;
+    if (!item || busyId) return;
+    setBusyId(item.eventId);
+    try {
+      await pocketApi.reserveNetface(item.eventId, reserveCount);
+      setReserveTarget(null);
+      showToast(t('预约成功，请留意排队状态'));
+      void loadLobby(true);
+    } catch (err) {
+      showErrorWithRealNameHint(errorMessage(err));
+    } finally {
+      setBusyId('');
+    }
+  }, [busyId, loadLobby, reserveCount, reserveTarget, showErrorWithRealNameHint, showToast, t]);
+
+  const cancelReserve = useCallback(
+    (item: NetfaceEventItem) => {
+      if (busyId) return;
+      showDialog(
+        t('取消预约'),
+        t('取消 {name} 的云握手预约？资格退还以官方规则为准。', { name: item.starName }),
+        [
+          { text: t('再想想'), style: 'cancel' },
+          {
+            text: t('确认取消预约'),
+            style: 'destructive',
+            onPress: async () => {
+              setBusyId(item.eventId);
+              try {
+                await pocketApi.cancelNetface(item.eventId);
+                showToast(t('已取消预约'));
+                void loadLobby(true);
+              } catch (err) {
+                showToast(t('操作失败：{msg}', { msg: errorMessage(err) }));
+              } finally {
+                setBusyId('');
+              }
+            },
+          },
+        ],
+      );
+    },
+    [busyId, loadLobby, showToast, t],
+  );
+
+  const submitRedeem = useCallback(async () => {
+    const code = redeemKey.trim();
+    if (!code) {
+      showToast(t('请输入兑换码'));
+      return;
+    }
+    const targetId = ticketId || '0';
+    setRedeemBusy(true);
+    try {
+      await pocketApi.activateNetfaceKey(targetId, code);
+      setRedeemOpen(false);
+      setRedeemKey('');
+      showToast(t('兑换成功'));
+      void loadLobby(true);
+    } catch (err) {
+      showToast(t('操作失败：{msg}', { msg: errorMessage(err) }));
+    } finally {
+      setRedeemBusy(false);
+    }
+  }, [loadLobby, redeemKey, showToast, t, ticketId]);
+
+  const loadHistory = useCallback(
+    async (reset: boolean) => {
+      if (!ticketId || historyBusyRef.current) return;
+      if (!reset && !historyHasMoreRef.current) return;
+      historyBusyRef.current = true;
+      setHistoryLoading(true);
+      setHistoryError('');
+      const cursor = reset ? 0 : historySessionRef.current.next;
+      try {
+        const res: any = await pocketApi.getNetfaceHistory(ticketId, cursor);
+        const content = res?.content ?? res?.data ?? {};
+        const records = Array.isArray(content?.data) ? content.data : [];
+        historySessionRef.current.cursors.add(cursor);
+        const next = Number(content?.next || 0);
+        const hasMore =
+          records.length > 0 &&
+          Number.isFinite(next) &&
+          next > 0 &&
+          !historySessionRef.current.cursors.has(next);
+        historySessionRef.current.next = hasMore ? next : 0;
+        historyHasMoreRef.current = hasMore;
+        setHistoryItems((prev) => (reset ? records : [...prev, ...records]));
+      } catch (err) {
+        setHistoryError(errorMessage(err));
+      } finally {
+        historyBusyRef.current = false;
+        setHistoryLoading(false);
+      }
+    },
+    [ticketId],
+  );
+
+  const openHistory = useCallback(() => {
+    historySessionRef.current = { next: 0, cursors: new Set<number>() };
+    historyHasMoreRef.current = false;
+    setHistoryOpen(true);
+    setHistoryItems([]);
+    void loadHistory(true);
+  }, [loadHistory]);
+
+  const switchActivity = useCallback(
+    (nextId: string) => {
+      if (sessionRef.current || enteringRef.current || busyId) {
+        showToast(t('请先完成当前云握手再切换活动'));
+        return;
+      }
+      setActivityModalOpen(false);
+      setTicketId(nextId);
+      ticketIdRef.current = nextId;
+      setGroupFilter('0');
+      setSearch('');
+      entryCallsRef.current.clear();
+      setActiveEntryCall(null);
+      lobbyChatRoomIdRef.current = '';
+      cancelSignalRetry();
+      signalConnectingRef.current = false;
+      signalRoomIdRef.current = '';
+      signalConnectPromiseRef.current = null;
+      signalControllerRef.current?.disconnect(true);
+      signalControllerRef.current = null;
+      signalHealthyRef.current = false;
+      setSignalStatus('idle');
+      setEvents([]);
+      setBalance(null);
+      void loadLobby(true);
+    },
+    [busyId, cancelSignalRetry, loadLobby, showToast, t],
+  );
+
+  const openDeviceModal = useCallback(() => {
+    if (enteringRef.current || sessionRef.current) {
+      showToast(t('正在进入云握手房间，请稍候'));
+      return;
+    }
+    if (deviceBusyRef.current) {
+      showToast(t('设备检查正在使用音视频，请稍候再试'));
+      return;
+    }
+    setDeviceModalVisibleState(true);
+  }, [setDeviceModalVisibleState, showToast, t]);
+
+  // 核心入场链路（严格对齐桌面端 v3.4.1：前置体检绝不扣券，admitted 后失败自动 user/quit 回滚）
+  const joinEvent = useCallback(
+    async (item: NetfaceEventItem) => {
+      if (
+        !item?.ordered ||
+        !isNetfaceJoinableStatus(item.status) ||
+        enteringRef.current ||
+        sessionRef.current ||
+        busyId
+      ) {
+        return;
+      }
+
+      if (!isNetfaceRtcAvailable()) {
+        showToast(t('当前构建未包含云握手音视频引擎'));
+        return;
+      }
+
+      enteringRef.current = true;
+      enteringEventIdRef.current = item.eventId;
+      setEntering(true);
+      setBusyId(item.eventId);
+      rtcReadyRef.current = false;
+      publishingTokenRef.current += 1;
+      publishingRef.current = false;
+      pendingSignalsRef.current = [];
+      signalOverflowRef.current = false;
+      setRemoteFirstFrame(false);
+      setDismissedEntryId(item.eventId);
+
+      const gen = generationRef.current;
+      let admitted = false;
+      let rollbackDone = false;
+      let timedOut = false;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const rollback = async () => {
+        if (!admitted || rollbackDone) return;
+        rollbackDone = true;
+        try {
+          await pocketApi.quitNetface(item.eventId);
+        } catch {}
+      };
+
+      const runJoin = async (): Promise<void> => {
+        // 设备自检与通话共用同一个 RTC 引擎：先关闭弹窗并等它释放引擎。
+        if (deviceModalVisibleRef.current || deviceBusyRef.current) {
+          setDeviceModalVisibleState(false);
+          const idle = await waitForDeviceIdle(5_000);
+          if (!idle || deviceBusyRef.current) {
+            throw new Error(t('设备检查正在使用音视频，请稍候再试'));
+          }
+        }
+        if (timedOut) throw new Error(t('进入云握手超时，请稍后重试'));
+
+        claimAudioFocus('netface');
+        setNetfacePipSuppressed(true);
+        setNetfaceKeepScreenOn(true);
+
+        const perm = await requestNetfacePermissions();
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) return;
+        if (!perm.granted) {
+          throw new Error(perm.message || t('请授予相机与麦克风权限后再进入云握手'));
+        }
+        if (!perm.bluetoothGranted) {
+          showToast(t('未授予定位/蓝牙连接权限，将使用听筒/扬声器进行通话'));
+        }
+
+        await rtcCleanupRef.current.catch(() => {});
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) return;
+
+        const [cfgRes, checkRes]: any[] = await Promise.all([
+          pocketApi.getNetfaceRtcConfig(),
+          pocketApi.loginCheckToken(),
+        ]);
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) return;
+
+        const cfgContent = cfgRes?.content ?? cfgRes?.data ?? {};
+        const appId = Number(cfgContent?.appId);
+        const appSign = String(cfgContent?.appSign || '');
+        if (!appId || !appSign) throw new Error(t('口袋未返回完整的音视频配置'));
+
+        const userContent = checkRes?.content ?? checkRes?.data ?? {};
+        const u = userContent?.userInfo || userContent?.user || userContent;
+        const userId = String(u?.userId || u?.baseUserInfo?.userId || '').trim();
+        if (!/^\d+$/.test(userId)) throw new Error(t('无法确认当前口袋账号，请重新登录'));
+        userIdRef.current = userId;
+        const nickname = String(u?.nickname || u?.nickName || u?.baseUserInfo?.nickname || userId);
+
+        // 先保障信令双通道可用，绝不先调 joinNetface
+        if (!signalControllerRef.current?.healthy) {
+          const ok = await connectLobbySignals(lobbyChatRoomIdRef.current);
+          if (timedOut) throw new Error(t('进入云握手超时，请稍后重试'));
+          if (!ok || !signalControllerRef.current?.healthy) {
+            throw new Error(t('工作人员通知未连接成功，请重试入场'));
+          }
+        }
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) return;
+
+        // 先初始化 ZEGO 引擎再调 joinNetface（失败不消耗资格）
+        await createNetfaceEngine(appId, appSign, 4);
+        engineCreatedRef.current = true;
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) {
+          await releaseEngineNow();
+          return;
+        }
+        muteNetfaceMicrophone(true);
+        enableNetfaceCamera(false);
+        setFrontCamera(true);
+        frontCameraRef.current = true;
+        setSpeakerOn(true);
+        setNetfaceSpeakerRoute(true);
+        setAudioRoute(await getNetfaceAudioRoute());
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) {
+          await releaseEngineNow();
+          return;
+        }
+
+        if (!signalControllerRef.current?.healthy || signalOverflowRef.current) {
+          throw new Error(t('工作人员通知连接中断，请重新入场'));
+        }
+
+        // 正式占位入房
+        const joinRes: any = await pocketApi.joinNetface(item.eventId);
+        admitted = true;
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) {
+          await rollback();
+          await releaseEngineNow();
+          return;
+        }
+
+        const joinInfo = joinRes?.content ?? joinRes?.data ?? {};
+        const sessState = netfaceSession(joinInfo, Date.now());
+        const room = netfaceRoomInfo(joinInfo, { userId, nickname });
+        const imRoomId = String(joinInfo?.imRoomId || '').trim();
+
+        // 热切换到成员专属 imRoomId
+        await signalControllerRef.current.switchRoom(imRoomId);
+        signalRoomIdRef.current = imRoomId;
+        if (timedOut || gen !== generationRef.current || !mountedRef.current) {
+          await rollback();
+          await releaseEngineNow();
+          return;
+        }
+
+        entryCallsRef.current.delete(item.eventId);
+        setActiveEntryCall(null);
+
+        let nextSession = createCallSession({
+          eventId: item.eventId,
+          info: joinInfo,
+          room,
+          sessionState: sessState,
+        });
+        nextSession = replayPendingSignals(nextSession, pendingSignalsRef.current.splice(0));
+
+        if (nextSession.finishedReason) {
+          throw new Error(nextSession.finishedReason);
+        }
+
+        sessionRef.current = nextSession;
+        setSession(nextSession);
+        setRemainingSeconds(computeRemainingSeconds(nextSession, Date.now()));
+        enableNetfaceCamera(true);
+        setNetfaceFrontCamera(true);
+        rtcReadyRef.current = true;
+
+        clearRtcListeners();
+        rtcUnsubsRef.current.push(
+          onNetfaceRoomState((e) => {
+            const cur = sessionRef.current;
+            if (!cur || (e.roomId && e.roomId !== cur.roomId)) return;
+            if (e.errorCode) {
+              finishInteractionRef.current(
+                t('音视频连接失败 ({code})，已停止音视频，请重新进入房间', { code: e.errorCode }),
+                false,
+              );
+              return;
+            }
+            if (cur.ending) return;
+            if (e.state === 2) {
+              if (!signalHealthyRef.current) {
+                finishInteractionRef.current(
+                  t('实时通知中断，已停止音视频，请重新进入房间'),
+                  false,
+                );
+                return;
+              }
+              // 首次进房与断线重连都要重新拉起预览/推流；ensurePublishing 内部去重。
+              ensurePublishing(cur);
+              const updated: NetfaceCallSession = {
+                ...cur,
+                joined: true,
+                rtcStatus: cur.paused
+                  ? '工作人员已暂停互动'
+                  : cur.started
+                    ? '互动中'
+                    : '已进入，等待工作人员开始互动',
+              };
+              sessionRef.current = updated;
+              setSession(updated);
+              syncAudioNow(updated);
+            } else {
+              // 连接断开/重连中：允许下一次 state=2 重新启动推流。
+              publishingTokenRef.current += 1;
+              publishingRef.current = false;
+              const updated: NetfaceCallSession = {
+                ...cur,
+                rtcStatus: '音视频重连中',
+              };
+              sessionRef.current = updated;
+              setSession(updated);
+            }
+          }),
+          onNetfaceRoomStreams((e) => {
+            const cur = sessionRef.current;
+            if (!cur || cur.ending || (e.roomId && e.roomId !== cur.roomId)) return;
+            for (const s of e.streamList) {
+              if (s.streamId !== cur.starStreamId) continue;
+              if (e.updateType === 0) {
+                void startNetfacePlaying(s.streamId);
+                syncAudioNow(cur);
+              } else {
+                void stopNetfacePlaying(s.streamId);
+                setRemoteFirstFrame(false);
+              }
+            }
+          }),
+          onNetfaceFirstFrame((e) => {
+            const cur = sessionRef.current;
+            if (!cur) return;
+            if (e.role === 'remote' && e.streamId === cur.starStreamId) {
+              setRemoteFirstFrame(true);
+            }
+          }),
+          onNetfaceAudioRouteChange((r) => setAudioRoute(r)),
+          onNetfacePublisherState((e) => {
+            if (e.errorCode && sessionRef.current) {
+              showToast(t('音视频发送失败 ({code})，请检查网络', { code: e.errorCode }));
+            }
+          }),
+          onNetfacePlayerState((e) => {
+            if (e.errorCode && sessionRef.current) {
+              showToast(t('成员画面连接失败 ({code})，请检查网络', { code: e.errorCode }));
+            }
+          }),
+          onNetfaceDeviceException(() => {
+            showToast(t('音视频采集设备异常，请检查权限或设备占用'));
+          }),
+        );
+
+        await loginNetfaceRoom(room.roomId, room.userId, room.userName);
+      };
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(t('进入云握手超时，请稍后重试')));
+        }, NETFACE_JOIN_TIMEOUT_MS);
+      });
+
+      try {
+        await Promise.race([runJoin(), timeoutPromise]);
+      } catch (err) {
+        const msg = errorMessage(err);
+        logWarn(`[netface] join failed: ${msg}`, 'netface');
+        const cleanupSession = sessionRef.current as NetfaceCallSession | null;
+        await releaseEngineNow(cleanupSession?.roomId || '', cleanupSession?.starStreamId || '');
+        sessionRef.current = null;
+        setSession(null);
+        let quitFailed = false;
+        if (admitted && !rollbackDone) {
+          rollbackDone = true;
+          try {
+            await pocketApi.quitNetface(item.eventId);
+          } catch {
+            quitFailed = true;
+          }
+        }
+        if (mountedRef.current) {
+          if (lobbyChatRoomIdRef.current) {
+            void connectLobbySignals(lobbyChatRoomIdRef.current);
+          }
+          if (isRealNameRequiredError(msg)) {
+            showErrorWithRealNameHint(msg);
+          } else {
+            showToast(
+              quitFailed
+                ? t('进入云握手失败：{msg}；退出请求未成功，请在口袋客户端核实预约', { msg })
+                : t('进入云握手失败：{msg}', { msg }),
+            );
+          }
+          void loadLobby(true);
+        }
+      } finally {
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        enteringRef.current = false;
+        enteringEventIdRef.current = '';
+        if (mountedRef.current) {
+          setEntering(false);
+          setBusyId('');
+        }
+      }
+    },
+    [
+      busyId,
+      clearRtcListeners,
+      connectLobbySignals,
+      ensurePublishing,
+      loadLobby,
+      releaseEngineNow,
+      setDeviceModalVisibleState,
+      showErrorWithRealNameHint,
+      showToast,
+      syncAudioNow,
+      t,
+      waitForDeviceIdle,
+    ],
+  );
+
+  // 搜索 + Tab + 分团过滤
+  const visibleEvents = useMemo(() => {
+    const keyword = normalizeSearchKey(search);
+    return events.filter((item) => {
+      if (filter === 'mine' && !item.ordered) return false;
+      if (groupFilter !== '0' && item.groupId !== groupFilter) return false;
+      if (!keyword) return true;
+      const memberInfo = memberSearchMap.get(item.starId);
+      const terms = [
+        normalizeSearchKey(item.starName),
+        normalizeSearchKey(item.teamName),
+        memberInfo?.name || '',
+        memberInfo?.pinyin || '',
+        memberInfo?.abbr || '',
+      ];
+      return terms.some((term) => term.includes(keyword));
+    });
+  }, [events, filter, groupFilter, memberSearchMap, search]);
+
+  const orderedCount = useMemo(() => events.filter((e) => e.ordered).length, [events]);
+
+  const renderEvent = useCallback(
+    ({ item }: { item: NetfaceEventItem }) => {
+      const avatar = normalizeUrl(item.starAvatar);
+      const canReserve = item.status === 1 && !item.ordered;
+      const canJoin = item.ordered && isNetfaceJoinableStatus(item.status);
+      const busy = busyId === item.eventId;
+      const entryCall = entryCallsRef.current.get(item.eventId);
+      const callRemain =
+        entryCall && !entryCall.expired
+          ? Math.max(0, Math.ceil((entryCall.deadline - Date.now()) / 1000))
+          : 0;
+      const secondary = item.ordered ? item.queueNumber || '—' : item.queueSize || '—';
+
+      return (
+        <GlassSurface radius={18} role="card" style={styles.card}>
+          <View style={styles.cardInner}>
+            <View style={styles.memberRow}>
+              {avatar ? (
+                <NetworkImage
+                  source={{ uri: avatar }}
+                  style={styles.avatar}
+                  thumbnail={AVATAR_THUMB_WIDTH}
+                  fallback
+                  fallbackIcon="account"
+                />
+              ) : (
+                <View
+                  style={[styles.avatar, styles.avatarFallback, { backgroundColor: palette.fill2 }]}
+                >
+                  <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
+                </View>
+              )}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.memberName, { color: palette.label }]} numberOfLines={1}>
+                  {item.starName}
+                </Text>
+                <View style={styles.metaRow}>
+                  <TeamTag team={item.teamName || item.groupName} />
+                  <Text
+                    style={[
+                      styles.statusText,
+                      {
+                        color: canJoin
+                          ? palette.success
+                          : item.ordered
+                            ? palette.tint
+                            : palette.labelTertiary,
+                      },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {t(item.statusText)}
+                  </Text>
+                  {callRemain > 0 ? (
+                    <Text style={[styles.callRemainText, { color: palette.warning }]}>
+                      {t('{s}秒内入场', { s: callRemain })}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+              {item.orderNum ? (
+                <View style={[styles.orderTag, { backgroundColor: palette.tintSoft }]}>
+                  <Text style={{ color: palette.tint, fontSize: 10, fontWeight: '800' }}>
+                    {t('{n}次', { n: item.orderNum })}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.infoRow}>
+              <View style={styles.infoCol}>
+                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                  {t('预约时间')}
+                </Text>
+                <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
+                  {netfaceTimeText(item.queueStartTime) || t('待公布')}
+                </Text>
+              </View>
+              <View style={styles.infoCol}>
+                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                  {t('开始时间')}
+                </Text>
+                <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
+                  {netfaceTimeText(item.startTime) || t('待公布')}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.infoRow}>
+              <View style={styles.infoCol}>
+                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                  {item.ordered ? t('排队号') : t('队列人数')}
+                </Text>
+                <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
+                  {secondary}
+                </Text>
+              </View>
+              <View style={styles.infoCol}>
+                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                  {t('预计等待')}
+                </Text>
+                <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
+                  {item.waitText}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.actions}>
+              {item.ordered && item.status === 2 ? (
+                <ScalePressable
+                  style={[
+                    styles.btnGhost,
+                    { borderColor: palette.hairline, opacity: busy ? 0.6 : 1 },
+                  ]}
+                  disabled={busy || entering}
+                  onPress={() => cancelReserve(item)}
+                >
+                  {busy ? (
+                    <ActivityIndicator size="small" color={palette.tint} />
+                  ) : (
+                    <Text
+                      style={{ color: palette.labelSecondary, fontSize: 12, fontWeight: '700' }}
+                    >
+                      {t('取消预约')}
+                    </Text>
+                  )}
+                </ScalePressable>
+              ) : (
+                <ScalePressable
+                  style={[
+                    styles.btnPrimary,
+                    {
+                      backgroundColor: canJoin || canReserve ? palette.tint : palette.fill2,
+                      opacity: busy ? 0.6 : 1,
+                    },
+                  ]}
+                  disabled={!(canJoin || canReserve) || busy || entering}
+                  onPress={() => {
+                    if (canJoin) void joinEvent(item);
+                    else openReserveModal(item);
+                  }}
+                >
+                  {busy ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={canJoin || canReserve ? palette.onTint : palette.labelTertiary}
+                    />
+                  ) : (
+                    <Text
+                      style={{
+                        color: canJoin || canReserve ? palette.onTint : palette.labelTertiary,
+                        fontSize: 12,
+                        fontWeight: '800',
+                      }}
+                    >
+                      {canJoin ? t('进入房间') : item.ordered ? t(item.statusText) : t('预约')}
+                    </Text>
+                  )}
+                </ScalePressable>
+              )}
+            </View>
+          </View>
+        </GlassSurface>
+      );
+    },
+    [busyId, cancelReserve, entering, joinEvent, openReserveModal, palette, t],
+  );
+
+  // 所有 Hook 已声明完毕：通话中切换到全屏通话界面
+  if (session) {
+    return (
+      <NetfaceCallView
+        session={session}
+        remainingSeconds={remainingSeconds}
+        signalHealthy={signalStatus === 'connected'}
+        remoteFirstFrame={remoteFirstFrame}
+        frontCamera={frontCamera}
+        speakerOn={speakerOn}
+        audioRoute={audioRoute}
+        fitMode={fitMode}
+        localLargeCorner={localLargeCorner}
+        endingBusy={endingBusy}
+        onToggleMic={() => {
+          const cur = sessionRef.current;
+          if (!cur || cur.ending) return;
+          const updated: NetfaceCallSession = { ...cur, muted: !cur.muted };
+          sessionRef.current = updated;
+          setSession(updated);
+          syncAudioNow(updated);
+        }}
+        onToggleCamera={() => {
+          const cur = sessionRef.current;
+          if (!cur || cur.ending) return;
+          const nextCam = !cur.camera;
+          const updated: NetfaceCallSession = { ...cur, camera: nextCam };
+          sessionRef.current = updated;
+          setSession(updated);
+          enableNetfaceCamera(nextCam);
+        }}
+        onFlipCamera={() => {
+          const next = !frontCamera;
+          setFrontCamera(next);
+          frontCameraRef.current = next;
+          setNetfaceFrontCamera(next);
+        }}
+        onToggleSpeaker={() => {
+          const next = !speakerOn;
+          setSpeakerOn(next);
+          setNetfaceSpeakerRoute(next);
+        }}
+        onToggleFitMode={() => setFitMode((prev) => (prev === 'fit' ? 'fill' : 'fit'))}
+        onToggleLocalSize={() => setLocalLargeCorner((prev) => !prev)}
+        onHangup={confirmAndQuit}
+      />
+    );
+  }
+
+  const signalLabel =
+    signalStatus === 'connected'
+      ? t('通知已连接')
+      : signalStatus === 'connecting' || signalStatus === 'reconnecting'
+        ? t('通知连接中')
+        : t('通知未连接');
+  const signalColor =
+    signalStatus === 'connected'
+      ? palette.success
+      : signalStatus === 'connecting' || signalStatus === 'reconnecting'
+        ? palette.warning
+        : palette.labelTertiary;
+
+  const listHeader = (
+    <View>
+      <ScreenHeader
+        title={t('云握手')}
+        right={
+          <HeaderAction
+            label={t('刷新')}
+            onPress={() => void loadLobby(true)}
+            disabled={loading}
+            loading={loading}
+          />
+        }
+      />
+      <FadeInView delay={40} duration={260}>
+        <GlassSurface radius={20} role="card" style={styles.summary}>
+          <View style={styles.summaryInner}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={styles.summaryTopRow}>
+                <View style={styles.summaryTitleRow}>
+                  <Text style={[styles.summaryLabel, { color: palette.labelTertiary }]}>
+                    {t('当前活动')}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.untestedBadge}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    onPress={() => setExperimentalOpen(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('未实测')}
+                  >
+                    <MaterialCommunityIcons
+                      name="flask-outline"
+                      size={11}
+                      color={palette.warning}
+                    />
+                    <Text style={[styles.untestedText, { color: palette.warning }]}>
+                      {t('未实测')}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+                <View style={styles.signalBadge}>
+                  <View style={[styles.signalDot, { backgroundColor: signalColor }]} />
+                  <Text style={[styles.signalText, { color: signalColor }]}>{signalLabel}</Text>
+                </View>
+              </View>
+              <ScalePressable
+                onPress={() => setActivityModalOpen(true)}
+                style={styles.activitySwitchBtn}
+              >
+                <Text style={[styles.activityTitle, { color: palette.label }]} numberOfLines={1}>
+                  {ticketName || t('暂无开放活动')}
+                </Text>
+                <MaterialCommunityIcons name="chevron-down" size={18} color={palette.tint} />
+              </ScalePressable>
+
+              <View style={styles.balanceRow}>
+                <Text style={[styles.summaryLabel, { color: palette.labelTertiary }]}>
+                  {t('我的握手资格')}
+                </Text>
+                <Text style={[styles.balanceValue, { color: palette.tint }]}>
+                  {balance === null ? '—' : balance}
+                </Text>
+                <Text style={[styles.summaryLabel, { color: palette.labelTertiary }]}>
+                  {t('次')}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={[styles.quickToolRow, { borderTopColor: palette.hairline }]}>
+            <ScalePressable
+              style={[styles.quickToolBtn, { backgroundColor: palette.tintSoft }]}
+              onPress={() => setRedeemOpen(true)}
+            >
+              <MaterialCommunityIcons
+                name="ticket-confirmation-outline"
+                size={15}
+                color={palette.tint}
+              />
+              <Text style={{ color: palette.tint, fontSize: 12, fontWeight: '700' }}>
+                {t('兑换资格')}
+              </Text>
+            </ScalePressable>
+
+            <ScalePressable
+              style={[styles.quickToolBtn, { backgroundColor: palette.fill2 }]}
+              onPress={openHistory}
+              disabled={!ticketId}
+            >
+              <MaterialCommunityIcons name="history" size={15} color={palette.labelSecondary} />
+              <Text style={{ color: palette.labelSecondary, fontSize: 12, fontWeight: '700' }}>
+                {t('兑换记录')}
+              </Text>
+            </ScalePressable>
+
+            <ScalePressable
+              style={[
+                styles.quickToolBtn,
+                { backgroundColor: palette.fill2 },
+                entering && { opacity: 0.5 },
+              ]}
+              onPress={openDeviceModal}
+              disabled={entering}
+            >
+              <MaterialCommunityIcons
+                name="tune-variant"
+                size={15}
+                color={palette.labelSecondary}
+              />
+              <Text style={{ color: palette.labelSecondary, fontSize: 12, fontWeight: '700' }}>
+                {t('设备检查')}
+              </Text>
+            </ScalePressable>
+          </View>
+        </GlassSurface>
+
+        <View style={styles.toolbarWrap}>
+          <View style={styles.filterRow}>
+            <Pill
+              label={`${t('全部场次')}${events.length ? ` ${events.length}` : ''}`}
+              selected={filter === 'all'}
+              accent={filter === 'all'}
+              onPress={() => setFilter('all')}
+            />
+            <Pill
+              label={`${t('我的预约')}${orderedCount ? ` ${orderedCount}` : ''}`}
+              selected={filter === 'mine'}
+              accent={filter === 'mine'}
+              onPress={() => setFilter('mine')}
+            />
+          </View>
+
+          {groups.length > 0 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.groupRow}
+            >
+              <Pill
+                label={t('全部团体')}
+                selected={groupFilter === '0'}
+                onPress={() => setGroupFilter('0')}
+              />
+              {groups.map((g) => (
+                <Pill
+                  key={g.groupId}
+                  label={g.groupName}
+                  selected={groupFilter === g.groupId}
+                  onPress={() => setGroupFilter(g.groupId)}
+                />
+              ))}
+            </ScrollView>
+          ) : null}
+
+          <SearchBar
+            value={search}
+            onChangeText={setSearch}
+            placeholder={t('成员名 / 拼音 / 首字母')}
+            style={styles.searchBar}
+          />
+        </View>
+      </FadeInView>
+    </View>
+  );
+
+  const emptyNode = !token ? (
+    <EmptyState
+      icon="account-key-outline"
+      title={t('需要登录口袋账号')}
+      hint={t('现场互动需要登录后查看，请先在账号设置登录口袋48')}
+    />
+  ) : error && events.length === 0 ? (
+    <ErrorState title={t('加载失败')} hint={error} onAction={() => void loadLobby(true)} />
+  ) : loading && !loadedOnce ? (
+    <View style={styles.center}>
+      <CenterSpinner />
+    </View>
+  ) : (
+    <EmptyState
+      icon="handshake-outline"
+      title={filter === 'mine' ? t('还没有预约') : t('暂无云握手场次')}
+      hint={
+        filter === 'mine'
+          ? t('预约成功后会显示在这里')
+          : t('活动开放后，可在这里选择成员并预约，或点击上方活动名称粘贴链接跳转。')
+      }
+    />
+  );
+
+  const modalEntryCall =
+    activeEntryCall && activeEntryCall.eventId !== dismissedEntryId ? activeEntryCall : null;
+
+  return (
+    <View style={styles.container}>
+      {visibleEvents.length === 0 ? (
+        <View style={{ flex: 1 }}>
+          {listHeader}
+          <FadeInView delay={100} duration={260} style={{ flex: 1 }}>
+            {emptyNode}
+          </FadeInView>
+        </View>
+      ) : (
+        <PerfFlatList
+          data={visibleEvents}
+          keyExtractor={(row) => row.eventId}
+          renderItem={renderEvent}
+          ListHeaderComponent={listHeader}
+          contentContainerStyle={{ paddingBottom: listBottomInset }}
+          initialNumToRender={8}
+          maxToRenderPerBatch={8}
+          windowSize={7}
+          refreshControl={
+            <RefreshControl
+              refreshing={loading}
+              onRefresh={() => void loadLobby(true)}
+              tintColor={palette.tint}
+              colors={[palette.tint]}
+            />
+          }
+        />
+      )}
+
+      <NetfaceActivityModal
+        visible={activityModalOpen}
+        tickets={tickets}
+        currentTicketId={ticketId}
+        linkInput={activityLinkInput}
+        onChangeLinkInput={setActivityLinkInput}
+        onSelectTicket={(id) => switchActivity(id)}
+        onOpenByInput={(id) => {
+          setActivityLinkInput('');
+          switchActivity(id);
+        }}
+        onErrorToast={showToast}
+        onClose={() => setActivityModalOpen(false)}
+      />
+
+      <NetfaceReserveModal
+        target={reserveTarget}
+        balance={balance}
+        ticketTime={ticketTime}
+        maxTpNum={maxTpNum}
+        count={reserveCount}
+        busy={!!busyId}
+        onChangeCount={setReserveCount}
+        onConfirm={() => void confirmReserve()}
+        onClose={() => setReserveTarget(null)}
+      />
+
+      <NetfaceRedeemModal
+        visible={redeemOpen}
+        value={redeemKey}
+        busy={redeemBusy}
+        onChangeText={setRedeemKey}
+        onConfirm={() => void submitRedeem()}
+        onClose={() => setRedeemOpen(false)}
+      />
+
+      <NetfaceHistoryModal
+        visible={historyOpen}
+        items={historyItems}
+        loading={historyLoading}
+        error={historyError}
+        onLoadMore={() => void loadHistory(false)}
+        onClose={() => setHistoryOpen(false)}
+      />
+
+      <NetfaceEntryCallModal
+        entryCall={modalEntryCall}
+        secondsLeft={entrySecondsLeft}
+        entering={entering}
+        onJoin={() => {
+          if (!modalEntryCall) return;
+          const found = eventsRef.current.find((v) => v.eventId === modalEntryCall.eventId);
+          if (found) void joinEvent(found);
+        }}
+        onDismiss={() => {
+          if (modalEntryCall) setDismissedEntryId(modalEntryCall.eventId);
+        }}
+      />
+
+      <NetfaceDeviceModal
+        visible={deviceModalVisible}
+        onClose={() => setDeviceModalVisibleState(false)}
+        onBusyChange={handleDeviceBusyChange}
+      />
+
+      <NetfaceExperimentalModal
+        visible={experimentalOpen}
+        onBack={() => {
+          setExperimentalOpen(false);
+          navigation.goBack();
+        }}
+        onContinue={(dontShowAgain) => {
+          setExperimentalOpen(false);
+          if (dontShowAgain) {
+            AsyncStorage.setItem(NETFACE_EXPERIMENTAL_ACK_KEY, '1').catch(() => {});
+          }
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+
+  summary: { marginHorizontal: 12, marginBottom: 10 },
+  summaryInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 12,
+  },
+  summaryTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  summaryTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  summaryLabel: { fontSize: 11, fontFamily: fontFamily.system },
+  untestedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,159,10,0.14)',
+  },
+  untestedText: { fontSize: 10, fontFamily: fontFamily.system, fontWeight: '700' },
+  signalBadge: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  signalDot: { width: 7, height: 7, borderRadius: 3.5 },
+  signalText: { fontSize: 11, fontWeight: '700' },
+  activitySwitchBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+  },
+  activityTitle: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '800', flexShrink: 1 },
+  balanceRow: { flexDirection: 'row', alignItems: 'baseline', gap: 4, marginTop: 8 },
+  balanceValue: { fontSize: 22, fontWeight: '800' },
+  quickToolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  quickToolBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+
+  toolbarWrap: { paddingBottom: 10, gap: 8 },
+  filterRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 12 },
+  groupRow: { paddingHorizontal: 12, gap: 8 },
+  searchBar: { marginHorizontal: 12 },
+
+  card: { marginHorizontal: 12, marginBottom: 10 },
+  cardInner: { padding: 13 },
+  memberRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 42, height: 42, borderRadius: 21 },
+  avatarFallback: { alignItems: 'center', justifyContent: 'center' },
+  memberName: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '800' },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 },
+  teamTag: {
+    fontSize: 10,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  statusText: { fontSize: 11, fontWeight: '700' },
+  callRemainText: { fontSize: 11, fontWeight: '800' },
+  orderTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
+
+  infoRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
+  infoCol: { flex: 1, minWidth: 0 },
+  infoLabel: { fontSize: 10, marginBottom: 2 },
+  infoValue: { fontSize: 12, fontWeight: '700' },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12 },
+  btnPrimary: {
+    minWidth: 96,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  btnGhost: {
+    minWidth: 96,
+    height: 34,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+});

@@ -102,18 +102,122 @@ export function buildMediaSearchText(item: any): { text: string; digits: string 
   return { text, digits };
 }
 
-export function dateKeyOf(startTime: any): string {
-  let v: any = startTime;
-  if (v === null || v === undefined || v === '') return '';
-
+export function mediaStartTimeMs(startTime: unknown): number {
+  if (startTime === null || startTime === undefined || startTime === '') return 0;
+  let v: unknown = startTime;
   if (typeof v === 'string') {
     const s = v.trim();
+    if (!s) return 0;
     if (/^\d{10}$/.test(s)) v = Number(s) * 1000;
     else if (/^\d{13}$/.test(s)) v = Number(s);
+    else if (/^\d+$/.test(s)) v = Number(s);
     else v = s.replace(/-/g, '/');
   }
-  if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e10) v *= 1000;
-  const d = new Date(v as any);
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    return v < 1e10 ? v * 1000 : v;
+  }
+  const ms = new Date(String(v)).getTime();
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+export function dateDayStartMs(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+export function normalizeMediaMemberName(value: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:snh48|gnz48|bej48|ckg48|cgt48)[-_ ]/i, '');
+}
+
+export function matchesSelectedMember(
+  item: any,
+  member: {
+    id?: string | number;
+    userId?: string | number;
+    memberId?: string | number;
+    account?: string | number;
+    ownerName?: string;
+  },
+): boolean {
+  if (!item || !member) return false;
+  const memberIds = [member.id, member.userId, member.memberId, member.account]
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+  const itemOwnerId = String(
+    item.userId ||
+      item.ownerId ||
+      item.memberId ||
+      item.userInfo?.userId ||
+      item.userInfo?.id ||
+      item.user?.userId ||
+      item.owner?.userId ||
+      item.memberInfo?.userId ||
+      item.hostId ||
+      '',
+  ).trim();
+  if (itemOwnerId && memberIds.length > 0) {
+    return memberIds.includes(itemOwnerId);
+  }
+  const memberNick = normalizeMediaMemberName(String(member.ownerName || ''));
+  const itemNick = normalizeMediaMemberName(
+    String(item.nickname || item.nickName || item.userInfo?.nickname || ''),
+  );
+  return Boolean(memberNick && itemNick && memberNick === itemNick);
+}
+
+export function shouldAutoPaginateMedia(params: {
+  tab: 'live' | 'vod';
+  hasMore: boolean;
+  loading: boolean;
+  search: string;
+  dateFilter: Date | null;
+  selectedMember: boolean;
+  groupId: number;
+  followReadyForCursor: boolean;
+  items: Array<{ startTime?: unknown; ctime?: unknown }>;
+  scannedPages: number;
+  maxPages: number;
+}): boolean {
+  const {
+    tab,
+    hasMore,
+    loading,
+    search,
+    dateFilter,
+    selectedMember,
+    groupId,
+    followReadyForCursor,
+    items,
+    scannedPages,
+    maxPages,
+  } = params;
+  if (loading || !hasMore || tab !== 'vod') return false;
+  if (scannedPages >= maxPages) return false;
+
+  if (dateFilter) {
+    if (!items.length) return true;
+    const targetDayStart = dateDayStartMs(dateFilter);
+    let oldestMs = Infinity;
+    for (const item of items) {
+      const ms = mediaStartTimeMs(item?.startTime ?? item?.ctime);
+      if (ms > 0 && ms < oldestMs) oldestMs = ms;
+    }
+    if (oldestMs < Infinity && oldestMs < targetDayStart) return false;
+    return true;
+  }
+
+  if (groupId === -1 && !selectedMember) return followReadyForCursor;
+  if (search.trim()) return true;
+  return false;
+}
+
+export function dateKeyOf(startTime: any): string {
+  const ms = mediaStartTimeMs(startTime);
+  if (!ms) return '';
+  const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return '';
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -198,6 +302,38 @@ export async function resolveSharePlayableUrls(
     resolved = pickPlayableUrls(byLive, preferLive);
   }
   return resolved.length ? { urls: resolved } : { urls: [], error: '该录播暂时无法播放' };
+}
+
+export async function resolveMediaPlayableUrls(
+  item: any,
+  preferLive: boolean,
+): Promise<{ urls: string[]; detail: any; unavailable?: boolean }> {
+  let urls = pickPlayableUrls(item, preferLive);
+  const shareResolved = await resolveSharePlayableUrls(urls, preferLive);
+  if (shareResolved.error && !urls.some((u) => !isSharePageUrl(String(u)))) {
+    return { urls: [], detail: item, unavailable: true };
+  }
+  urls = shareResolved.urls;
+  let detail: any = item;
+  if (item?.liveId) {
+    const liveDetail = await pocketApi.getLiveOne(item.liveId).catch(() => null);
+    if (liveDetail) detail = liveDetail;
+    urls = [...pickPlayableUrls(liveDetail, preferLive), ...urls];
+    if (!urls.filter(Boolean).length) {
+      const openDetail = await pocketApi.getOpenLiveOne(item.liveId).catch(() => null);
+      if (openDetail) detail = openDetail;
+      urls = [...pickPlayableUrls(openDetail, preferLive), ...urls];
+    }
+    const detailShareResolved = await resolveSharePlayableUrls(urls, preferLive);
+    if (detailShareResolved.error && !urls.some((u) => !isSharePageUrl(String(u)))) {
+      return { urls: [], detail, unavailable: true };
+    }
+    urls = detailShareResolved.urls;
+  }
+  return {
+    urls: Array.from(new Set(urls.filter(Boolean))),
+    detail,
+  };
 }
 
 export function normalizeLiveList(res: any): VODItem[] {

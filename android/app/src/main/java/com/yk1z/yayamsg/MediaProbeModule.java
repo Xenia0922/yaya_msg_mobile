@@ -1,6 +1,7 @@
 package com.yk1z.yayamsg;
 
 import android.media.MediaMetadataRetriever;
+import android.net.Uri;
 
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -49,7 +50,12 @@ public class MediaProbeModule extends ReactContextBaseJavaModule {
     io.execute(() -> {
       MediaMetadataRetriever retriever = new MediaMetadataRetriever();
       try {
-        if (h.isEmpty()) {
+        if (url.startsWith("file://")) {
+          String localPath = Uri.parse(url).getPath();
+          retriever.setDataSource(localPath != null ? localPath : url);
+        } else if (url.startsWith("/")) {
+          retriever.setDataSource(url);
+        } else if (h.isEmpty()) {
           retriever.setDataSource(url);
         } else {
           retriever.setDataSource(url, h);

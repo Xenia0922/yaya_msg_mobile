@@ -55,6 +55,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   yaya_trip_show_all: false,
   customBackgroundFile: '',
   customBackgroundUpdatedAt: 0,
+  customAppName: '',
   donateQrImage: '',
   meet48Auth: null,
   pip_auto: false,

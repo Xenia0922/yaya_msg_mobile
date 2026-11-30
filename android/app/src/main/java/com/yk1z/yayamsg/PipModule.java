@@ -8,13 +8,21 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Rational;
+import android.view.Window;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -32,6 +40,8 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   public static volatile boolean pipEnabled = false;
 
+  public static volatile boolean netfaceActive = false;
+
   private static volatile boolean compactWindowMode = false;
   private static volatile boolean internalParamsUpdate = false;
 
@@ -43,6 +53,11 @@ public class PipModule extends ReactContextBaseJavaModule {
   public static final String EVENT_PIP_TOGGLE = "PipToggleCmd";
 
   public static final String EVENT_PIP_DENIED = "PipDenied";
+
+  public static final String EVENT_SYSTEM_INSETS_CHANGED = "SystemInsetsChanged";
+
+  private static volatile Boolean explicitWindowDark = null;
+  private static volatile String lastInsetsSignature = null;
 
   private static volatile ReactApplicationContext savedReactContext;
   private static volatile Context savedAppContext;
@@ -97,16 +112,170 @@ public class PipModule extends ReactContextBaseJavaModule {
   }
 
   @ReactMethod
+  public void setNetfaceActive(boolean active) {
+    netfaceActive = active;
+    android.util.Log.i(TAG, "setNetfaceActive=" + active);
+    diag("INFO", "setNetfaceActive=" + active);
+    refreshPipActions();
+  }
+
+  @ReactMethod
   public void getNavigationInset(Promise promise) {
     main.post(() -> {
       Activity activity = getCurrentActivity();
       if (activity == null) { promise.resolve(null); return; }
-      android.view.WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
-      if (insets == null) { promise.resolve(null); return; }
-      int pixels = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-          ? insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars()).bottom
-          : insets.getSystemWindowInsetBottom();
-      promise.resolve(pixels / activity.getResources().getDisplayMetrics().density);
+      WindowInsetsCompat compat = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
+      if (compat == null) { promise.resolve(null); return; }
+      int pixels = compat.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+      float density = activity.getResources().getDisplayMetrics().density;
+      if (density <= 0f) density = 1f;
+      promise.resolve(pixels / density);
+    });
+  }
+
+  @ReactMethod
+  public void getSystemInsets(Promise promise) {
+    main.post(() -> {
+      Activity activity = getCurrentActivity();
+      if (activity == null) { promise.resolve(null); return; }
+      WritableMap map = buildSystemInsetsMap(activity, null);
+      promise.resolve(map);
+    });
+  }
+
+  @ReactMethod
+  public void setWindowTheme(boolean isDark) {
+    explicitWindowDark = isDark;
+    main.post(() -> {
+      Activity activity = getCurrentActivity();
+      if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+        applyWindowThemeToActivity(activity, isDark);
+      }
+    });
+  }
+
+  @ReactMethod
+  public void dismissSplash() {
+    main.post(() -> {
+      Activity activity = getCurrentActivity();
+      if (activity instanceof MainActivity && !activity.isFinishing() && !activity.isDestroyed()) {
+        ((MainActivity) activity).dismissNativeSplash();
+      }
+    });
+  }
+
+  public static void applyResolvedWindowTheme(@Nullable Activity activity) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+    Boolean explicit = explicitWindowDark;
+    boolean isDark = explicit != null
+        ? explicit
+        : (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+    applyWindowThemeToActivity(activity, isDark);
+  }
+
+  private static void applyWindowThemeToActivity(Activity activity, boolean isDark) {
+    try {
+      Window window = activity.getWindow();
+      if (window != null) {
+        window.setBackgroundDrawable(new ColorDrawable(isDark ? 0xFF0B0B0F : 0xFFECEDF1));
+      }
+    } catch (Throwable ignored) {}
+  }
+
+  private static double pxToDp(int px, float density) {
+    if (px <= 0) return 0d;
+    return Math.round((px / density) * 100.0) / 100.0;
+  }
+
+  private static int readSystemNavigationMode(Context ctx) {
+    try {
+      int mode = Settings.Secure.getInt(ctx.getContentResolver(), "navigation_mode", -1);
+      if (mode == 0 || mode == 1 || mode == 2) return mode;
+    } catch (Throwable ignored) {}
+    try {
+      int miui = Settings.Global.getInt(ctx.getContentResolver(), "force_fsg_nav_bar", -1);
+      if (miui == 1) return 2;
+      if (miui == 0) return 0;
+    } catch (Throwable ignored) {}
+    return -1;
+  }
+
+  private static String classifyNavMode(
+      double bottomDp,
+      double tappableBottomDp,
+      double leftDp,
+      double rightDp,
+      int sysNavMode
+  ) {
+    if (tappableBottomDp > 0) return "buttons";
+    double sideMax = Math.max(leftDp, rightDp);
+    if (sideMax >= 36.0) return "buttons";
+    if (bottomDp <= 0.0 && sideMax <= 0.0) return "none";
+    if (sysNavMode == 2) return "gesture";
+    if (sysNavMode == 0 || sysNavMode == 1) return "buttons";
+    if (bottomDp >= 36.0) return "buttons";
+    return "gesture";
+  }
+
+  @Nullable
+  private static WritableMap buildSystemInsetsMap(
+      @Nullable Activity activity,
+      @Nullable WindowInsetsCompat overrideInsets
+  ) {
+    if (activity == null) return null;
+    Window window = activity.getWindow();
+    if (window == null) return null;
+    WindowInsetsCompat compat = overrideInsets != null
+        ? overrideInsets
+        : ViewCompat.getRootWindowInsets(window.getDecorView());
+    if (compat == null) return null;
+
+    float density = activity.getResources().getDisplayMetrics().density;
+    if (density <= 0f) density = 1f;
+
+    Insets topInsets = compat.getInsets(
+        WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout()
+    );
+    Insets navInsets = compat.getInsets(WindowInsetsCompat.Type.navigationBars());
+    Insets tappableInsets = compat.getInsets(WindowInsetsCompat.Type.tappableElement());
+
+    double topDp = pxToDp(topInsets.top, density);
+    double bottomDp = pxToDp(navInsets.bottom, density);
+    double leftDp = pxToDp(Math.max(topInsets.left, navInsets.left), density);
+    double rightDp = pxToDp(Math.max(topInsets.right, navInsets.right), density);
+    double tappableBottomDp = pxToDp(tappableInsets.bottom, density);
+    int sysNavMode = readSystemNavigationMode(activity);
+    String navMode = classifyNavMode(bottomDp, tappableBottomDp, leftDp, rightDp, sysNavMode);
+
+    lastInsetsSignature = topDp + "|" + bottomDp + "|" + leftDp + "|" + rightDp + "|" + navMode;
+
+    WritableMap map = Arguments.createMap();
+    map.putDouble("top", topDp);
+    map.putDouble("bottom", bottomDp);
+    map.putDouble("left", leftDp);
+    map.putDouble("right", rightDp);
+    map.putDouble("tappableBottom", tappableBottomDp);
+    map.putString("navMode", navMode);
+    return map;
+  }
+
+  public static void notifySystemInsetsChanged(
+      @Nullable Activity activity,
+      @Nullable WindowInsetsCompat overrideInsets
+  ) {
+    if (activity == null || savedReactContext == null) return;
+    String prevSig = lastInsetsSignature;
+    WritableMap map = buildSystemInsetsMap(activity, overrideInsets);
+    if (map == null) return;
+    if (lastInsetsSignature != null && lastInsetsSignature.equals(prevSig)) return;
+    main.post(() -> {
+      try {
+        if (savedReactContext == null) return;
+        savedReactContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+            .emit(EVENT_SYSTEM_INSETS_CHANGED, map);
+      } catch (Throwable ignored) {}
     });
   }
 
@@ -204,6 +373,11 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void enterPip() {
+    // 云握手通话期间禁止任何路径进入 PiP（包括 JS 显式调用），避免摄像头预览被系统小窗劫持。
+    if (netfaceActive) {
+      emitPipDenied("netface");
+      return;
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
     main.post(() -> {
       Activity activity = getCurrentActivity();
@@ -257,7 +431,7 @@ public class PipModule extends ReactContextBaseJavaModule {
   }
 
   public static PictureInPictureParams buildPipParams() {
-    return buildPipParams(videoPlaying && pipEnabled);
+    return buildPipParams(videoPlaying && pipEnabled && !netfaceActive);
   }
 
   public static PictureInPictureParams buildPipParams(boolean autoEnter) {

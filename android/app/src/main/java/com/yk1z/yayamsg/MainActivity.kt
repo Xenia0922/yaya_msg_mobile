@@ -1,7 +1,9 @@
 package com.yk1z.yayamsg
 
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import androidx.core.view.ViewCompat
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
@@ -51,16 +53,146 @@ class MainActivity : ReactActivity() {
 
   private val reassertBackoff = longArrayOf(400, 1200, 3200)
 
+  private var keepSplashOnScreen = false
+  private var splashFallbackOverlay: android.view.View? = null
+  private var splashPreDrawListener: android.view.ViewTreeObserver.OnPreDrawListener? = null
+  private val splashTimeoutRunnable = Runnable {
+    dismissNativeSplash()
+  }
+
+  private fun setupNativeSplash() {
+    keepSplashOnScreen = true
+    reassertHandler.removeCallbacks(splashTimeoutRunnable)
+    reassertHandler.postDelayed(splashTimeoutRunnable, 3000L)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val content = findViewById<android.view.View>(android.R.id.content)
+      if (content != null) {
+        val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
+          override fun onPreDraw(): Boolean {
+            if (!keepSplashOnScreen) {
+              val vto = content.viewTreeObserver
+              if (vto.isAlive) vto.removeOnPreDrawListener(this)
+              if (splashPreDrawListener === this) splashPreDrawListener = null
+              return true
+            }
+            return false
+          }
+        }
+        splashPreDrawListener = listener
+        content.viewTreeObserver.addOnPreDrawListener(listener)
+      }
+      try {
+        splashScreen.setOnExitAnimationListener { splashView ->
+          var removed = false
+          val cleanup = Runnable {
+            if (!removed) {
+              removed = true
+              try { splashView.remove() } catch (_: Throwable) {}
+            }
+          }
+          val fade = android.animation.ObjectAnimator.ofFloat(splashView, android.view.View.ALPHA, 1f, 0f)
+          fade.duration = 200L
+          fade.interpolator = android.view.animation.DecelerateInterpolator()
+          fade.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) = cleanup.run()
+            override fun onAnimationCancel(animation: android.animation.Animator) = cleanup.run()
+          })
+          fade.start()
+          splashView.postDelayed(cleanup, 320L)
+        }
+      } catch (_: Throwable) {}
+      return
+    }
+
+    val decor = window.decorView as? android.view.ViewGroup ?: return
+    val iconPx = Math.round(96f * resources.displayMetrics.density)
+    val overlay = android.widget.FrameLayout(this).apply {
+      setBackgroundColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.splashscreen_background))
+      isClickable = true
+      isFocusable = true
+    }
+    val logo = android.widget.ImageView(this).apply {
+      setImageResource(R.drawable.splashscreen_logo)
+      scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+    }
+    overlay.addView(
+      logo,
+      android.widget.FrameLayout.LayoutParams(iconPx, iconPx, android.view.Gravity.CENTER)
+    )
+    decor.addView(
+      overlay,
+      android.view.ViewGroup.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+      )
+    )
+    splashFallbackOverlay = overlay
+  }
+
+  fun dismissNativeSplash() {
+    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+      reassertHandler.post { dismissNativeSplash() }
+      return
+    }
+    reassertHandler.removeCallbacks(splashTimeoutRunnable)
+    keepSplashOnScreen = false
+
+    val content = findViewById<android.view.View>(android.R.id.content)
+    val listener = splashPreDrawListener
+    splashPreDrawListener = null
+    if (content != null && listener != null) {
+      val vto = content.viewTreeObserver
+      if (vto.isAlive) vto.removeOnPreDrawListener(listener)
+    }
+    content?.invalidate()
+
+    val overlay = splashFallbackOverlay
+    if (overlay != null) {
+      splashFallbackOverlay = null
+      var removed = false
+      val cleanup = Runnable {
+        if (!removed) {
+          removed = true
+          (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+        }
+      }
+      val fade = android.animation.ObjectAnimator.ofFloat(overlay, android.view.View.ALPHA, 1f, 0f)
+      fade.duration = 200L
+      fade.interpolator = android.view.animation.DecelerateInterpolator()
+      fade.addListener(object : android.animation.AnimatorListenerAdapter() {
+        override fun onAnimationEnd(animation: android.animation.Animator) = cleanup.run()
+        override fun onAnimationCancel(animation: android.animation.Animator) = cleanup.run()
+      })
+      fade.start()
+      overlay.postDelayed(cleanup, 320L)
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(null)
+    setupNativeSplash()
     handleMusicIntent(intent)
     window.decorView.addOnLayoutChangeListener(compactWindowListener)
+    ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+      val applied = ViewCompat.onApplyWindowInsets(view, insets)
+      PipModule.notifySystemInsetsChanged(this, applied)
+      applied
+    }
+    ViewCompat.requestApplyInsets(window.decorView)
     window.decorView.postDelayed({
       if (!isFinishing && !isDestroyed) {
-        window.setBackgroundDrawableResource(R.color.splashscreen_background)
+        PipModule.applyResolvedWindowTheme(this)
       }
     }, 650L)
     requestMaxRefreshRate()
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    PipModule.applyResolvedWindowTheme(this)
+    ViewCompat.requestApplyInsets(window.decorView)
+    window.decorView.post { PipModule.notifySystemInsetsChanged(this, null) }
   }
 
   override fun onNewIntent(intent: android.content.Intent) {
@@ -135,6 +267,7 @@ class MainActivity : ReactActivity() {
 
   private fun shouldKeepReactActiveForPip(): Boolean {
     if (isFinishing || isDestroyed) return false
+    if (PipModule.netfaceActive) return false
     if (isInPictureInPictureModeNow()) return true
     if (pipTransitionActive) return true
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && PipModule.videoPlaying && PipModule.pipEnabled && !hasWindowFocus()) {
@@ -167,6 +300,9 @@ class MainActivity : ReactActivity() {
   override fun onResume() {
     super.onResume()
 
+    ViewCompat.requestApplyInsets(window.decorView)
+    PipModule.notifySystemInsetsChanged(this, null)
+
     pipTransitionActive = false
     hostPauseDeferredForPip = false
     reassertHandler.removeCallbacks(deferredPauseSafetyCheck)
@@ -194,10 +330,24 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onDestroy() {
-
+    reassertHandler.removeCallbacks(splashTimeoutRunnable)
+    keepSplashOnScreen = false
+    val content = findViewById<android.view.View>(android.R.id.content)
+    val listener = splashPreDrawListener
+    splashPreDrawListener = null
+    if (content != null && listener != null) {
+      val vto = content.viewTreeObserver
+      if (vto.isAlive) vto.removeOnPreDrawListener(listener)
+    }
+    val overlay = splashFallbackOverlay
+    splashFallbackOverlay = null
+    if (overlay != null) {
+      (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+    }
     reassertHandler.removeCallbacks(delayedReassert)
     reassertHandler.removeCallbacksAndMessages(null)
     window.decorView.removeOnLayoutChangeListener(compactWindowListener)
+    ViewCompat.setOnApplyWindowInsetsListener(window.decorView, null)
     super.onDestroy()
   }
 
@@ -245,8 +395,8 @@ class MainActivity : ReactActivity() {
       "onUserLeaveHint vp=${PipModule.videoPlaying} pe=${PipModule.pipEnabled} " +
         "inPip=$isInPictureInPictureMode canUse=${PipModule.canUsePip(this)} sdk=${Build.VERSION.SDK_INT}"
     )
-    PipModule.diag("INFO", "onUserLeaveHint vp=${PipModule.videoPlaying} pe=${PipModule.pipEnabled} inPip=$isInPictureInPictureMode canUse=${PipModule.canUsePip(this)} sdk=${Build.VERSION.SDK_INT}")
-    if (!PipModule.videoPlaying || !PipModule.pipEnabled) return
+    PipModule.diag("INFO", "onUserLeaveHint vp=${PipModule.videoPlaying} pe=${PipModule.pipEnabled} na=${PipModule.netfaceActive} inPip=$isInPictureInPictureMode canUse=${PipModule.canUsePip(this)} sdk=${Build.VERSION.SDK_INT}")
+    if (!PipModule.videoPlaying || !PipModule.pipEnabled || PipModule.netfaceActive) return
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         && !isInPictureInPictureMode) {
 

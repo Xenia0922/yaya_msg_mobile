@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useRef } from 'react';
+import React, { createContext, useContext, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   type StyleProp,
@@ -26,7 +26,8 @@ export function useIsInsideBlurTarget(): boolean {
 
 export function BlurTargetProvider({ children }: { children: React.ReactNode }) {
   const ref = useRef<View | null>(null);
-  return <BlurTargetContext.Provider value={{ ref }}>{children}</BlurTargetContext.Provider>;
+  const value = useMemo(() => ({ ref }), []);
+  return <BlurTargetContext.Provider value={value}>{children}</BlurTargetContext.Provider>;
 }
 
 export function BlurTargetSurface({

@@ -22,6 +22,9 @@ const {
 
 assert.equal(localTodayKey(new Date(2026, 10, 5, 9, 30)), '2026-11-05');
 assert.equal(isNewerVersion('v2.10.0', '2.9.0'), true);
+assert.equal(isNewerVersion('v2.11', '2.10.0'), true);
+assert.equal(isNewerVersion('v2.11.0', '2.11'), false);
+assert.equal(isNewerVersion('v2.11.1', '2.11'), true);
 assert.equal(isNewerVersion('v2.9.0', '2.9.0'), false);
 assert.equal(isNewerVersion('2.8.9', '2.9.0'), false);
 

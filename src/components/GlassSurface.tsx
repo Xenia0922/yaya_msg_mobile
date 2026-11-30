@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -37,7 +37,7 @@ interface Material {
 const HIGHLIGHT_LOCATIONS = [0, 0.42, 1] as const;
 
 const BLUR_REDUCTION = Platform.OS === 'android' ? 10 : 4;
-const CHROME_BLUR_REDUCTION = Platform.OS === 'android' ? 5 : 4;
+const CHROME_BLUR_REDUCTION = Platform.OS === 'android' ? 8 : 4;
 
 const MATERIAL: { light: Material; dark: Material } = {
   light: {
@@ -151,6 +151,19 @@ export function GlassSurface({
     role === 'bar' || role === 'header' || role === 'toast' || role === 'modal';
   const effectiveFrostedOnly =
     frostedOnly || (Platform.OS === 'android' && (insideBlurTarget || !isLiveGlassRole));
+  const needsDeferredLiveBlur = Platform.OS === 'android' && !effectiveFrostedOnly;
+  const [liveBlurArmed, setLiveBlurArmed] = useState(!needsDeferredLiveBlur);
+  useEffect(() => {
+    if (!needsDeferredLiveBlur) {
+      setLiveBlurArmed(true);
+      return;
+    }
+    setLiveBlurArmed(false);
+    const frameId = requestAnimationFrame(() => {
+      setLiveBlurArmed(true);
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [needsDeferredLiveBlur]);
   const m =
     role === 'selector'
       ? isDark
@@ -218,7 +231,12 @@ export function GlassSurface({
         ]
       : [{ borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' }, outerStyle];
 
-  const fillColor = tintColor ?? (effectiveFrostedOnly ? m.frostedOverlay : m.overlay);
+  const fillColor =
+    tintColor ??
+    (effectiveFrostedOnly || (Platform.OS === 'android' && !liveBlurArmed)
+      ? m.frostedOverlay
+      : m.overlay);
+  const androidBlurMethod = liveBlurArmed ? 'dimezisBlurViewSdk31Plus' : 'none';
   const backdropLayers = (
     <>
       {!effectiveFrostedOnly ? (
@@ -228,7 +246,7 @@ export function GlassSurface({
           blurTarget={blurTarget ?? undefined}
           intensity={intensity ?? m.intensity}
           tint={m.blurTint}
-          blurMethod={Platform.OS === 'android' ? 'dimezisBlurViewSdk31Plus' : undefined}
+          blurMethod={Platform.OS === 'android' ? androidBlurMethod : undefined}
           blurReductionFactor={m.reduction}
           style={
             useNativeContinuous

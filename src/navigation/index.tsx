@@ -13,8 +13,7 @@ import {
   useIsFocused,
   useNavigationContainerRef,
 } from '@react-navigation/native';
-import { createMaterialTopTabNavigator } from '@react-navigation/material-top-tabs';
-import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { createStackNavigator, type StackCardInterpolationProps } from '@react-navigation/stack';
 import {
   Animated,
@@ -26,7 +25,6 @@ import {
   Platform,
   StyleSheet,
   ToastAndroid,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSettingsStore, useUiStore, useUpdateStore } from '../store';
@@ -47,7 +45,10 @@ import FullScreenPlayer from '../components/FullScreenPlayer';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { usePlayerStore } from '../player/store/playerStore';
-import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { LinearGradient } from 'expo-linear-gradient';
+import { setNativeWindowTheme, useSystemInsets } from '../hooks/useSafeAreaInsets';
+import { useMusicMiniBarVisible } from '../hooks/useMusicMiniBarVisible';
+import { getBottomNavShieldHeight, getMiniPlayerBottomOffset } from '../utils/safeAreaLayout';
 import HomeScreen from '../screens/HomeScreen';
 import MediaScreen from '../screens/MediaScreen';
 import FollowedRoomsScreen from '../screens/FollowedRoomsScreen';
@@ -60,6 +61,7 @@ import PhotosScreen from '../screens/PhotosScreen';
 import RoomRadioScreen from '../screens/RoomRadioScreen';
 import OpenLiveScreen from '../screens/OpenLiveScreen';
 import OnMicScreen from '../screens/OnMicScreen';
+import NetfaceScreen from '../screens/NetfaceScreen';
 import PrivateMessagesScreen from '../screens/PrivateMessagesScreen';
 import BilibiliLiveScreen from '../screens/BilibiliLiveScreen';
 import MusicLibraryScreen from '../screens/MusicLibraryScreen';
@@ -83,26 +85,25 @@ import {
   getActiveRouteName,
   notifyTransitionStart,
   setActiveRouteName,
-  useActiveRouteName,
 } from '../services/perfScheduler';
 
 const STACK_OPEN_SPEC = {
   animation: 'timing' as const,
   config: {
-    duration: 220,
-    easing: Easing.bezier(0.22, 1, 0.36, 1),
+    duration: 150,
+    easing: Easing.out(Easing.cubic),
   },
 };
 
 const STACK_CLOSE_SPEC = {
   animation: 'timing' as const,
   config: {
-    duration: 190,
+    duration: 130,
     easing: Easing.out(Easing.cubic),
   },
 };
 
-function stackCardInterpolator({ current, next, layouts }: StackCardInterpolationProps) {
+function stackCardInterpolator({ current, next }: StackCardInterpolationProps) {
   const incomingOpacity = current.progress.interpolate({
     inputRange: [0, 1],
     outputRange: [0, 1],
@@ -110,27 +111,14 @@ function stackCardInterpolator({ current, next, layouts }: StackCardInterpolatio
   });
   const outgoingOpacity = next
     ? next.progress.interpolate({
-        inputRange: [0, 0.55, 1],
+        inputRange: [0, 0.5, 1],
         outputRange: [1, 0, 0],
         extrapolate: 'clamp',
       })
     : 1;
-  const translateXFocused = current.progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [Math.min(24, layouts.screen.width * 0.06), 0],
-    extrapolate: 'clamp',
-  });
-  const translateXUnfocused = next
-    ? next.progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, -18],
-        extrapolate: 'clamp',
-      })
-    : 0;
   return {
     containerStyle: {
       opacity: Animated.multiply(incomingOpacity, outgoingOpacity),
-      transform: [{ translateX: Animated.add(translateXFocused, translateXUnfocused) }],
     },
     cardStyle: {
       backgroundColor: 'transparent',
@@ -152,17 +140,84 @@ const STACK_SCREEN_OPTIONS = {
 } as const;
 
 const MAIN_TAB_SCREEN_OPTIONS = {
+  headerShown: false,
   lazy: false,
-  swipeEnabled: false,
-  animationEnabled: true,
+  animation: 'none' as const,
+  sceneStyle: { backgroundColor: 'transparent' },
 } as const;
+
+const TopEdgeScrim = React.memo(function TopEdgeScrim({
+  topScrimColors,
+}: {
+  topScrimColors: readonly [string, string, string];
+}) {
+  const insets = useSystemInsets();
+  return (
+    <LinearGradient
+      pointerEvents="none"
+      colors={topScrimColors}
+      locations={[0, 0.54, 1]}
+      style={[styles.topEdgeScrim, { height: Math.max(insets.top + 78, 114) }]}
+    />
+  );
+});
+
+const BottomNavShield = React.memo(function BottomNavShield({
+  theme,
+}: {
+  theme: 'light' | 'dark';
+}) {
+  const { navMode, ...insets } = useSystemInsets();
+  const [kbVisible, setKbVisible] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const s1 = Keyboard.addListener('keyboardDidShow', () => setKbVisible(true));
+    const s2 = Keyboard.addListener('keyboardDidHide', () => setKbVisible(false));
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, []);
+
+  const shieldHeight = getBottomNavShieldHeight({
+    insets,
+    navMode,
+    platform: Platform.OS,
+    keyboardVisible: kbVisible,
+  });
+
+  if (shieldHeight <= 0) return null;
+
+  return (
+    <View
+      pointerEvents="auto"
+      style={[
+        styles.bottomNavShield,
+        {
+          height: shieldHeight,
+          backgroundColor: theme === 'dark' ? Palettes.dark.background : Palettes.light.background,
+          borderTopColor: theme === 'dark' ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.08)',
+        },
+      ]}
+    />
+  );
+});
 
 const styles = StyleSheet.create({
   screenFill: { flex: 1 },
+  topEdgeScrim: { position: 'absolute', top: 0, left: 0, right: 0 },
+  bottomNavShield: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
 });
 
 const Stack = createStackNavigator<RootStackParamList>();
-const Tab = createMaterialTopTabNavigator<TabParamList>();
+const Tab = createBottomTabNavigator<TabParamList>();
 
 const TAB_LABELS: Record<string, { icon: string; label: string }> = {
   Home: { icon: 'home', label: '主页' },
@@ -183,7 +238,8 @@ function withPageMotion<T extends object>(
     _hideTabBar &&
     Screen !== PrivateMessagesScreen &&
     Screen !== OpenLiveScreen &&
-    Screen !== BilibiliLiveScreen;
+    Screen !== BilibiliLiveScreen &&
+    Screen !== NetfaceScreen;
   if (!autoKeyboard) {
     return function StaticMotionScreen(props: T) {
       return (
@@ -228,6 +284,7 @@ const PhotosStackScreen = withPageMotion(PhotosScreen, ui.motion.stackDuration, 
 const RoomRadioStackScreen = withPageMotion(RoomRadioScreen, ui.motion.stackDuration, 10, true);
 const OpenLiveStackScreen = withPageMotion(OpenLiveScreen, ui.motion.stackDuration, 10, true);
 const OnMicStackScreen = withPageMotion(OnMicScreen, ui.motion.stackDuration, 10, true);
+const NetfaceStackScreen = withPageMotion(NetfaceScreen, ui.motion.stackDuration, 10, true);
 const BilibiliLiveStackScreen = withPageMotion(
   BilibiliLiveScreen,
   ui.motion.stackDuration,
@@ -259,16 +316,13 @@ function MainTabBar({
   descriptors,
   navigation,
   hidden,
-  jumpTo,
-}: BottomTabBarProps & { hidden: boolean; jumpTo?: (key: string) => void }) {
+}: BottomTabBarProps & { hidden: boolean }) {
   const { t } = useI18n();
   const hasUpdate = useUpdateStore((s) => s.hasUpdate);
   const stateRef = useRef(state);
   stateRef.current = state;
   const descriptorsRef = useRef(descriptors);
   descriptorsRef.current = descriptors;
-  const jumpToRef = useRef(jumpTo);
-  jumpToRef.current = jumpTo;
 
   const items = useMemo(
     () =>
@@ -303,9 +357,8 @@ function MainTabBar({
         canPreventDefault: true,
       });
       if (curState.index !== index && !event.defaultPrevented) {
-        notifyTransitionStart('tab', 340);
-        if (jumpToRef.current) jumpToRef.current(route.key);
-        else navigation.navigate(route.name);
+        notifyTransitionStart('tab', 120);
+        navigation.navigate(route.name);
       }
     },
     [navigation],
@@ -325,9 +378,8 @@ function MainTabBar({
 function MainTabs() {
   const hiddenByRoute = useUiStore((state) => state.tabBarHiddenByRoute);
   const mainFocused = useIsFocused();
-  const { width: windowWidth } = useWindowDimensions();
   const renderTabBar = useCallback(
-    (props: any) => (
+    (props: BottomTabBarProps) => (
       <MainTabBar
         {...props}
         hidden={shouldHideTabBar(
@@ -340,13 +392,7 @@ function MainTabs() {
     [mainFocused, hiddenByRoute],
   );
   return (
-    <Tab.Navigator
-      tabBarPosition="bottom"
-      initialLayout={{ width: windowWidth }}
-      keyboardDismissMode="none"
-      tabBar={renderTabBar}
-      screenOptions={MAIN_TAB_SCREEN_OPTIONS}
-    >
+    <Tab.Navigator tabBar={renderTabBar} screenOptions={MAIN_TAB_SCREEN_OPTIONS}>
       <Tab.Screen name="Home" component={HomeTabScreen} options={{ tabBarLabel: '主页' }} />
       <Tab.Screen name="Media" component={MediaTabScreen} options={{ tabBarLabel: '直播' }} />
       <Tab.Screen name="Rooms" component={RoomsTabScreen} options={{ tabBarLabel: '房间' }} />
@@ -427,44 +473,13 @@ function PipToggleBridge() {
   return null;
 }
 
-const HIDDEN_MINI_ROUTES = new Set([
-  'RoomRadioScreen',
-  'OpenLiveScreen',
-  'OnMicScreen',
-  'BilibiliLiveScreen',
-  'PrivateMessagesScreen',
-  'LoginScreen',
-  'RechargeScreen',
-]);
-
 const GlobalMusicOverlay = React.memo(function GlobalMusicOverlay() {
-  const activeRouteName = useActiveRouteName();
   const bottomDockVisible = useBottomDockVisible();
-  const insets = useSafeAreaInsets();
-  const hasTrack = useMusicPlayerStore((s) => s.queue.length > 0 && s.currentIndex >= 0);
-  const isActive = useMusicPlayerStore((s) => s.playbackState !== 'idle');
-  const miniBarDismissed = useMusicPlayerStore((s) => s.miniBarDismissed);
-  const sessionActivated = useMusicPlayerStore((s) => s.sessionActivated);
+  const { navMode, ...insets } = useSystemInsets();
   const fullScreenOpen = useMusicPlayerStore((s) => s.fullScreenOpen);
   const fullScreenInitialSheet = useMusicPlayerStore((s) => s.fullScreenInitialSheet);
   const openFullScreen = useMusicPlayerStore((s) => s.openFullScreen);
   const closeFullScreen = useMusicPlayerStore((s) => s.closeFullScreen);
-
-  const homeModulesHidden = useSettingsStore((s) => s.settings.home_modules_hidden);
-  const miniBarEnabled = useSettingsStore((s) => s.settings.yaya_music_minibar_enabled !== false);
-  const homeShowsResume = !(homeModulesHidden || []).includes('resume');
-  const onHome = activeRouteName === 'Home';
-  const onMusicScreen = activeRouteName === 'MusicLibraryScreen';
-
-  const hiddenByRoute = useUiStore((s) => s.tabBarHiddenByRoute);
-  const videoMiniVisible = useMiniPlayerStore((s) => s.visible);
-  const videoBusy = usePlayerStore((s) =>
-    Boolean(
-      s.source &&
-      s.state !== 'idle' &&
-      (s.fullscreen || s.state === 'playing' || s.state === 'loading'),
-    ),
-  );
   const [kbVisible, setKbVisible] = useState(false);
 
   useEffect(() => {
@@ -476,28 +491,12 @@ const GlobalMusicOverlay = React.memo(function GlobalMusicOverlay() {
     };
   }, []);
 
-  const hideMini =
-    !miniBarEnabled ||
-    !hasTrack ||
-    !isActive ||
-    miniBarDismissed ||
-    fullScreenOpen ||
-    videoMiniVisible ||
-    videoBusy ||
-    kbVisible ||
-    HIDDEN_MINI_ROUTES.has(activeRouteName) ||
-    (onHome && homeShowsResume) ||
-    (!onMusicScreen && !sessionActivated) ||
-    (activeRouteName === 'Rooms' && !!hiddenByRoute.Rooms) ||
-    (activeRouteName === 'Media' && !!hiddenByRoute.Media);
-
-  const bottomOffset = bottomDockVisible
-    ? 88
-    : Math.max(12, insets.bottom > 0 ? Math.min(insets.bottom, 28) + 6 : 12);
+  const miniVisible = useMusicMiniBarVisible({ kbVisible });
+  const bottomOffset = getMiniPlayerBottomOffset(insets, navMode, bottomDockVisible, Platform.OS);
 
   return (
     <>
-      {!hideMini ? (
+      {miniVisible ? (
         <MiniPlayerBar
           bottomOffset={bottomOffset}
           onOpenFullScreen={() => openFullScreen('none')}
@@ -553,6 +552,17 @@ export default function AppNavigator() {
   );
 
   const bgScrim = theme === 'dark' ? 'rgba(0,0,0,0.34)' : 'rgba(255,255,255,0.34)';
+  const topScrimColors: readonly [string, string, string] = useMemo(
+    () =>
+      theme === 'dark'
+        ? ['rgba(8,8,14,0.82)', 'rgba(8,8,14,0.36)', 'rgba(8,8,14,0)']
+        : ['rgba(242,243,248,0.78)', 'rgba(242,243,248,0.32)', 'rgba(242,243,248,0)'],
+    [theme],
+  );
+
+  useEffect(() => {
+    setNativeWindowTheme(theme === 'dark');
+  }, [theme]);
 
   useEffect(() => {
     memberBootRef.current = ensureMemberData().catch(() => {});
@@ -615,6 +625,7 @@ export default function AppNavigator() {
                   <ImageBackground
                     source={bgSource as any}
                     resizeMode="cover"
+                    fadeDuration={0}
                     style={StyleSheet.absoluteFill}
                   />
                   <View
@@ -632,6 +643,7 @@ export default function AppNavigator() {
                   />
                 </View>
               )}
+              <TopEdgeScrim topScrimColors={topScrimColors} />
 
               <Stack.Navigator screenOptions={STACK_SCREEN_OPTIONS}>
                 <Stack.Screen name="Main" component={MainTabs} />
@@ -643,6 +655,7 @@ export default function AppNavigator() {
                 <Stack.Screen name="RoomRadioScreen" component={RoomRadioStackScreen} />
                 <Stack.Screen name="OpenLiveScreen" component={OpenLiveStackScreen} />
                 <Stack.Screen name="OnMicScreen" component={OnMicStackScreen} />
+                <Stack.Screen name="NetfaceScreen" component={NetfaceStackScreen} />
                 <Stack.Screen name="PrivateMessagesScreen" component={PrivateMessagesStackScreen} />
                 <Stack.Screen name="BilibiliLiveScreen" component={BilibiliLiveStackScreen} />
                 <Stack.Screen name="MusicLibraryScreen" component={MusicLibraryStackScreen} />
@@ -655,6 +668,7 @@ export default function AppNavigator() {
                 <Stack.Screen name="RoomAlbumScreen" component={RoomAlbumStackScreen} />
                 <Stack.Screen name="InvoiceScreen" component={InvoiceStackScreen} />
               </Stack.Navigator>
+              <BottomNavShield theme={theme} />
             </BlurTargetSurface>
             <TopDockHost />
             <BottomDockHost />

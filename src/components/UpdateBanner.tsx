@@ -12,7 +12,7 @@ import { useI18n } from '../i18n';
 import { usePalette } from '../theme';
 import { typography } from '../theme/typography';
 
-const AUTO_HIDE_MS = 8000;
+const AUTO_HIDE_MS = 12000;
 const EXIT_MS = 140;
 
 export default function UpdateBanner({
@@ -139,7 +139,7 @@ export default function UpdateBanner({
               {t('发现新版本 {v}', { v: version })}
             </Text>
             <Text style={[styles.sub, { color: palette.labelSecondary }]} numberOfLines={1}>
-              {t('点击查看更新内容')}
+              {t('点击即可在软件内下载并升级')}
             </Text>
           </View>
           <View style={[styles.ctaPill, { backgroundColor: palette.tint }]}>

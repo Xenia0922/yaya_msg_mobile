@@ -25,8 +25,11 @@ import { IS_PLUS_BUILD } from '../constants/channel';
 import { DONATE_QR_URL, DONATE_QR_ASSET } from '../constants/donate';
 import { useUpdateStore, useUiStore } from '../store';
 import { isApkUpdaterAvailable } from '../native/ApkUpdater';
+import { runManualUpdateCheck } from '../utils/appUpdateAction';
 import { useI18n } from '../i18n';
 import { usePalette, getPageBackground, fontFamily } from '../theme';
+
+const WEIBO_FEEDBACK_URL = 'https://www.weibo.com/u/4032777658';
 
 const PRIVACY_BODY = `本应用是开源、本地优先的客户端。应用设置、账号凭证、缓存、下载文件和运行日志均保存在本机，不会上传到开发者服务器；不收集聊天内容、通讯录或精确位置，也不接入广告或第三方统计 SDK。
 
@@ -100,6 +103,7 @@ export default function AboutScreen() {
   const latestVersion = useUpdateStore((s) => s.latestVersion);
   const releaseNotes = useUpdateStore((s) => s.releaseNotes);
   const [updateVisible, setUpdateVisible] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [feedbackVisible, setFeedbackVisible] = useState(false);
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackKind, setFeedbackKind] = useState<'bug' | 'idea'>('bug');
@@ -117,28 +121,22 @@ export default function AboutScreen() {
   const donateUri = DONATE_QR_URL;
 
   const checkVersion = useCallback(() => {
-    const { hasUpdate: up, latestUrl } = useUpdateStore.getState();
-    if (up && latestUrl) {
-      if (isApkUpdaterAvailable) setUpdateVisible(true);
-      else Linking.openURL(latestUrl).catch(() => {});
-      return;
-    }
-    useUpdateStore
-      .getState()
-      .checkUpdate(true)
-      .then((has) => {
-        const next = useUpdateStore.getState();
-        if (has && next.hasUpdate && next.latestUrl && mountedRef.current) {
-          if (isApkUpdaterAvailable) setUpdateVisible(true);
-          else Linking.openURL(next.latestUrl).catch(() => {});
-        } else if (mountedRef.current) {
-          showToast(t('已是最新版本'));
-        }
-      })
-      .catch(() => {
+    if (checkingUpdate || !mountedRef.current) return;
+    setCheckingUpdate(true);
+    void runManualUpdateCheck({
+      onOpenInstaller: () => {
+        if (mountedRef.current) setUpdateVisible(true);
+      },
+      onAlreadyLatest: () => {
+        if (mountedRef.current) showToast(t('已是最新版本'));
+      },
+      onError: () => {
         if (mountedRef.current) showToast(t('检查更新失败，请稍后重试'));
-      });
-  }, [showToast, t]);
+      },
+    }).finally(() => {
+      if (mountedRef.current) setCheckingUpdate(false);
+    });
+  }, [checkingUpdate, showToast, t]);
 
   const feedbackBody = () => {
     const head = feedbackKind === 'bug' ? '[问题]' : '[建议]';
@@ -212,12 +210,24 @@ export default function AboutScreen() {
             ) : null}
           </View>
           <Button
-            title={hasUpdate && !IS_PLUS_BUILD ? t('立即更新') : t('检查更新')}
+            title={
+              checkingUpdate
+                ? t('正在检查…')
+                : hasUpdate && !IS_PLUS_BUILD
+                  ? t('立即更新')
+                  : t('检查更新')
+            }
             variant={hasUpdate && !IS_PLUS_BUILD ? 'filled' : 'tinted'}
             size="sm"
+            disabled={checkingUpdate}
             onPress={checkVersion}
             style={styles.checkBtn}
           />
+          {!IS_PLUS_BUILD && isApkUpdaterAvailable ? (
+            <Text style={[styles.appSub, { color: palette.labelTertiary, marginTop: 6 }]}>
+              {t('支持在软件内自动下载并安装更新')}
+            </Text>
+          ) : null}
         </View>
 
         <Section title={t('支持与反馈')} icon="heart-outline">
@@ -233,6 +243,13 @@ export default function AboutScreen() {
             title={t('问题与建议')}
             value={t('反馈 / GitHub')}
             onPress={() => setFeedbackVisible(true)}
+          />
+          <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+          <Row
+            icon="sina-weibo"
+            title={t('微博联系作者')}
+            value="@仙欲喵"
+            onPress={() => Linking.openURL(WEIBO_FEEDBACK_URL).catch(() => {})}
           />
         </Section>
 
@@ -277,7 +294,7 @@ export default function AboutScreen() {
           />
         </Section>
 
-        <ListBottomSpacer base={16} />
+        <ListBottomSpacer base={16} hasDock={false} routeName="AboutScreen" />
       </ScrollView>
 
       <Modal
@@ -361,6 +378,27 @@ export default function AboutScreen() {
               textAlignVertical="top"
               maxLength={1000}
             />
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => Linking.openURL(WEIBO_FEEDBACK_URL).catch(() => {})}
+              style={[
+                styles.weiboCard,
+                { backgroundColor: palette.tintSoft, borderColor: palette.innerStroke },
+              ]}
+              accessibilityRole="link"
+              accessibilityLabel={t('微博问我 · @仙欲喵')}
+            >
+              <MaterialCommunityIcons name="sina-weibo" size={18} color={palette.tint} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.weiboTitle, { color: palette.tint }]}>
+                  {t('微博问我 · @仙欲喵')}
+                </Text>
+                <Text style={[styles.weiboSub, { color: palette.labelSecondary }]}>
+                  {t('点击打开微博主页（可私信或评论反馈）')}
+                </Text>
+              </View>
+              <MaterialCommunityIcons name="open-in-new" size={16} color={palette.tint} />
+            </TouchableOpacity>
             <View style={styles.actions}>
               <Button title={t('复制反馈内容')} variant="tinted" size="md" onPress={copyFeedback} />
               <Button
@@ -506,7 +544,7 @@ export default function AboutScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingHorizontal: 16, paddingBottom: 20 },
+  content: { paddingHorizontal: 16, paddingBottom: 0 },
   hero: { alignItems: 'center', paddingTop: 6, paddingBottom: 18 },
   logoWrap: {
     width: 72,
@@ -604,6 +642,26 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: fontFamily.system,
     lineHeight: 19,
+  },
+  weiboCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  weiboTitle: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  weiboSub: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    marginTop: 2,
   },
   actions: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginTop: 16 },
   qr: { width: 220, height: 220, alignSelf: 'center', borderRadius: 16, backgroundColor: '#fff' },

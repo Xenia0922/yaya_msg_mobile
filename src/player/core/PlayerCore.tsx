@@ -6,6 +6,7 @@ import { ExoKernel } from './ExoKernel';
 import { WebKernel, WebKernelHandle } from './WebKernel';
 import { kernelForSource } from '../store/playerStore';
 import { isRtmpUrl } from '../resolve/streamResolver';
+import { claimAudioFocus } from '../../services/audioFocus';
 
 export function PlayerCore({
   onVideoSize,
@@ -111,7 +112,9 @@ export function PlayerCore({
   const handleLoad = useCallback(
     (duration: number, naturalSize?: { width: number; height: number }) => {
       setDuration(duration);
-      setState('playing');
+      if (usePlayerStore.getState().state === 'loading') {
+        setState('playing');
+      }
       if (naturalSize && naturalSize.width > 0 && naturalSize.height > 0) {
         usePlayerStore
           .getState()
@@ -182,8 +185,16 @@ export function PlayerCore({
     [setError, setState, setUseWebKernel, source?.kind, source?.url, useWebKernel],
   );
 
+  const prevStateRef = useRef(state);
   useEffect(() => {
-    if (state === 'playing') liveRetry.current.count = 0;
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+    if (state === 'playing') {
+      liveRetry.current.count = 0;
+      if (prev === 'paused' || prev === 'error') {
+        claimAudioFocus('video');
+      }
+    }
   }, [state]);
   useEffect(() => {
     liveRetry.current.count = 0;
@@ -218,7 +229,7 @@ export function PlayerCore({
 
   if (!source || !source.url) return null;
 
-  const paused = state !== 'playing';
+  const paused = state === 'paused' || state === 'error' || state === 'idle';
 
   if (lastLogged.current !== `${kernel}|${source.url}`) {
     lastLogged.current = `${kernel}|${source.url}`;
@@ -290,6 +301,9 @@ export function PlayerCore({
       onLoad={handleLoad}
       onProgress={handleProgress}
       onEnd={() => setState('paused')}
+      onPlaybackPause={() => {
+        if (usePlayerStore.getState().state === 'playing') setState('paused');
+      }}
       onFirstFrame={() => {
         if (usePlayerStore.getState().state === 'loading') setState('playing');
       }}

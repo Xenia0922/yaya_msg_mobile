@@ -37,8 +37,6 @@ class MainApplication : Application(), ReactApplication {
       add(LivePlayerPackage())
       add(PipPackage())
 
-      add(PocketImPackage())
-
       add(GiftEffectPackage())
 
       add(ApkUpdaterPackage())
@@ -49,9 +47,13 @@ class MainApplication : Application(), ReactApplication {
 
       add(PublicDownloadsPackage())
 
+      add(HlsDownloaderPackage())
+
       add(ContinuousCornerPackage())
 
       add(com.yk1z.yayamsg.nim.PocketNimChatroomPackage())
+
+      add(com.yk1z.yayamsg.rtc.NetfaceRtcPackage())
 
       add(com.th3rdwave.safeareacontext.SafeAreaContextPackage())
     }

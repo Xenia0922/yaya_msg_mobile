@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Clipboard from '@react-native-clipboard/clipboard';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { CenterSpinner } from '../components/Loaders';
 
 import {
-  InteractionManager,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -17,11 +18,12 @@ import {
 import PlayerScreen, { buildPocketHeaders } from '../player';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
-import MemberPicker from '../components/MemberPicker';
+import MemberPicker, { type MemberQuickSection } from '../components/MemberPicker';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { Pill } from '../components/Pill';
 import { Button } from '../components/Button';
+import { showDialog } from '../components/AppDialog';
 import { ScalePressable } from '../components/Motion';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { LoginPrompt } from '../components/LoginPrompt';
@@ -32,15 +34,65 @@ import { Member } from '../types';
 import { errorMessage, normalizeUrl, pickText, unwrapList } from '../utils/data';
 import { logInfo } from '../utils/runtimeLog';
 import { formatTimestamp, toMs } from '../utils/format';
+import { computeFlipDeadlineMs } from '../utils/flipDeadline';
+import {
+  appendFlipPage,
+  buildFlipQuickMemberGroups,
+  collectDirectFlipIds,
+  describeFlipRecency,
+  extractFlipMemberId,
+  FLIP_COMPACT_PAGE_SIZE,
+  FLIP_PAGE_SIZE,
+  type FlipRecentTargetEntry,
+  getFlipOperationMode,
+  mergeFlipPageRefresh,
+  removeFlipRecordById,
+  shouldProbeMoreFlips,
+} from '../utils/flipCacheMerge';
+import {
+  filterSyncedFlips,
+  findSyncedEntryForFlipItem,
+  type SyncedFlipEntry,
+} from '../utils/flipPmSync';
+import {
+  clearFlipSyncEntries,
+  peekFlipSyncEntries,
+  pruneFlipSyncEntries,
+  readFlipSyncEntries,
+  recordSyncedFlipOperation,
+  subscribeFlipSync,
+} from '../services/flipOperationSync';
+import {
+  readFlipCache,
+  writeFlipCache,
+  clearFlipCache,
+  pruneFlipCaches,
+  type FlipCacheSnapshot,
+} from '../services/flipCache';
+import {
+  clearFlipRecentTargets,
+  peekFlipRecentTargets,
+  pruneFlipRecentTargets,
+  readFlipRecentTargets,
+  recordFlipRecentTarget,
+} from '../services/flipRecentTargets';
+import {
+  computeFlipFunStats,
+  countFlipAnswerTypes,
+  countFlipTextStats,
+  type FlipStatInput,
+} from '../utils/flipStats';
 import { parseDurationSeconds } from '../utils/duration';
+import FlipFunReportModal from '../components/FlipFunReportModal';
 import { enqueueDownload } from '../services/downloads';
 import {
+  fetchFollowedIdsShared,
   hydrateFollowedIdsShared,
   peekFollowedIdsShared,
   subscribeFollowedIds,
 } from '../services/pocketSharedData';
-import { isRoomMember } from '../utils/members';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { useDockInset } from '../hooks/useDockInset';
 import { usePalette, radii, radiiAlias, fontFamily } from '../theme';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useI18n } from '../i18n';
@@ -68,8 +120,7 @@ const PRIVACY_OPTIONS: { value: PrivacyType; label: string }[] = [
 ];
 
 function flipDeadline(timestamp: number | string): number {
-  const start = toMs(timestamp);
-  return start ? start + 8 * 86400000 : 0;
+  return computeFlipDeadlineMs(timestamp);
 }
 
 function normalizeFlipList(res: any): any[] {
@@ -152,10 +203,11 @@ function privacyLabel(type: any): string {
 }
 
 function statusLabel(status: any): string {
-  if (Number(status) === 1) return '等待回复中';
-  if (Number(status) === 2) return '已翻牌';
-  if (Number(status) === 3) return '已退款';
-  if (Number(status) === 5) return '翻牌中';
+  const num = Number(status);
+  if (num === 1) return '等待回复中';
+  if (num === 2) return '已翻牌';
+  if (num === 3 || num === 4) return '已退款';
+  if (num === 5) return '翻牌中';
   return '状态未知';
 }
 
@@ -163,29 +215,39 @@ function questionText(item: any): string {
   return pickText(item, ['content', 'questionContent', 'question', 'questionText', 'text'], '');
 }
 
-function parseMedia(raw: string): { text: string; url: string; duration: number } {
+function parseMedia(raw: any): { text: string; url: string; duration: number } {
   if (!raw) return { text: '', url: '', duration: 0 };
-  if (/^https?:\/\//i.test(raw.trim())) return { text: '', url: normalizeUrl(raw), duration: 0 };
-  try {
-    const json = JSON.parse(raw);
-    const url = flipMediaUrl(pickText(json, ['url', 'mediaUrl', 'audioUrl', 'videoUrl']));
+  if (typeof raw === 'object') {
+    const url = flipMediaUrl(
+      pickText(raw, ['url', 'mediaUrl', 'audioUrl', 'voiceUrl', 'videoUrl', 'mp4Url', 'playUrl']),
+    );
     const dur = parseDurationSeconds(
-      json?.duration || json?.time || json?.second || json?.audioTime || json?.length || 0,
+      raw?.duration || raw?.time || raw?.second || raw?.audioTime || raw?.length || 0,
     );
     return {
       url,
-      text: pickText(json, ['text', 'content'], ''),
+      text: pickText(raw, ['text', 'content', 'answerText', 'replyText'], ''),
       duration: Number.isFinite(dur) ? Math.round(dur) : 0,
     };
+  }
+  const str = String(raw);
+  if (/^https?:\/\//i.test(str.trim())) return { text: '', url: normalizeUrl(str), duration: 0 };
+  try {
+    const json = JSON.parse(str);
+    return parseMedia(json);
   } catch {
-    return { text: raw, url: '', duration: 0 };
+    return { text: str, url: '', duration: 0 };
   }
 }
 
 function flipMediaUrl(value: any): string {
-  const raw = String(value || '').trim();
+  const raw = String(value ?? '').trim();
   if (!raw) return '';
-  if (/^https?:\/\//i.test(raw)) return raw;
+  if (raw.startsWith('//')) return `https:${raw}`;
+  if (/^https?:\/\//i.test(raw)) return raw.replace(/^http:\/\//i, 'https://');
+  if (raw.startsWith('/mediasource/') || raw.startsWith('/imagesource/')) {
+    return `https://source.48.cn${raw}`;
+  }
   return `https://mp4.48.cn${raw.startsWith('/') ? '' : '/'}${raw}`;
 }
 
@@ -195,12 +257,14 @@ function parseAnswer(
   videoLabel = '视频回复',
 ): { text: string; url: string; duration: number } {
   if (Number(item?.status) !== 2) return { text: '', url: '', duration: 0 };
-  const raw = pickText(item, ['answerContent', 'answer', 'answerText', 'replyContent']);
+  const rawSource =
+    item?.answerContent ?? item?.answer ?? item?.answerText ?? item?.replyContent ?? '';
+  const rawStr = typeof rawSource === 'string' ? rawSource : '';
   let url = '';
   let duration = 0;
   let text = '';
-  if (raw) {
-    const m = parseMedia(raw);
+  if (rawSource) {
+    const m = parseMedia(rawSource);
     url = m.url;
     duration = m.duration;
     text = m.text;
@@ -214,6 +278,8 @@ function parseAnswer(
         'voiceUrl',
         'audioUrl',
         'videoUrl',
+        'mp4Url',
+        'playUrl',
         'mediaUrl',
         'answerMedia',
         'answerMediaUrl',
@@ -233,8 +299,8 @@ function parseAnswer(
   if (Number(item.answerType) === 2 && !text) text = voiceLabel;
   if (Number(item.answerType) === 3 && !text) text = videoLabel;
 
-  if (!text && !url) text = raw;
-  else if (!text && url) text = raw || url;
+  if (!text && !url) text = rawStr;
+  else if (!text && url) text = rawStr || url;
   return { text, url, duration };
 }
 
@@ -264,17 +330,60 @@ function priceFor(config: FlipPriceConfig | undefined, privacyType: PrivacyType)
   return config.normalCost;
 }
 
+function formatCardDateTime(ts: number | string | null | undefined, refYear?: number): string {
+  const ms = toMs(ts);
+  if (!ms) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (refYear && y === refYear) {
+    return `${m}-${day} ${hh}:${mm}`;
+  }
+  const yy = refYear ? String(y).slice(-2) : String(y);
+  return `${yy}-${m}-${day} ${hh}:${mm}`;
+}
+
+function formatFlipCountSummary(
+  stats: ReturnType<typeof countFlipTextStats>,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (stats.visualTotal <= 0) return '';
+  const parts: string[] = [];
+  if (stats.chars > 0) parts.push(t('{n}字', { n: stats.chars }));
+  if (stats.punctuation > 0) parts.push(t('标点{n}', { n: stats.punctuation }));
+  if (stats.emojis > 0) parts.push(t('表情{n}', { n: stats.emojis }));
+  return parts.join(' · ');
+}
+
 export default function FlipScreen() {
   const navigation = useNavigation<FlipNavProp>();
   const route = useRoute<FlipRouteProp>();
   const palette = usePalette();
   const showToast = useUiStore((st) => st.showToast);
   const { t } = useI18n();
+  const copyText = useCallback(
+    (text: string) => {
+      const trimmed = String(text || '').trim();
+      if (!trimmed) return;
+      Clipboard.setString(trimmed);
+      showToast(t('已复制到剪贴板'));
+    },
+    [showToast, t],
+  );
   const mode = route.params?.mode || 'view';
 
   const [flips, setFlips] = useState<any[]>([]);
+  const flipsRef = useRef<any[]>([]);
+  flipsRef.current = flips;
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  const hasMoreRef = useRef<boolean>(hasMore);
+  hasMoreRef.current = hasMore;
   const [status, setStatus] = useState('');
 
   const [statusError, setStatusError] = useState(false);
@@ -296,7 +405,15 @@ export default function FlipScreen() {
     [],
   );
   const pageRef = useRef(1);
+  const nextOffsetRef = useRef(0);
   const loadingRef = useRef(false);
+  // 每次加载递增；只有仍为当前序号的请求才允许在 finally 里清锁，避免旧请求清掉新请求的锁
+  const loadingSeqRef = useRef(0);
+  const pendingLoadAllRef = useRef<{ active: boolean; silent: boolean }>({
+    active: false,
+    silent: true,
+  });
+  const loadAllFlipsRef = useRef<(options?: { silent?: boolean }) => Promise<void>>(async () => {});
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const priceRequestRef = useRef(0);
   const [prices, setPrices] = useState<FlipPriceConfig[]>([]);
@@ -306,17 +423,48 @@ export default function FlipScreen() {
   const [content, setContent] = useState('');
   const [balance, setBalance] = useState('');
   const [memberFilter, setMemberFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState<0 | 1 | 2 | 3>(0);
   const [rankExpanded, setRankExpanded] = useState(false);
+  const [funReportOpen, setFunReportOpen] = useState(false);
+  const [loadingAllFlips, setLoadingAllFlips] = useState(false);
+  const loadingAllRef = useRef(false);
+  const mountedRef = useRef(true);
+  const tokenRef = useRef('');
+  const cacheHydrateRef = useRef<{
+    token: string;
+    promise: Promise<FlipCacheSnapshot | null>;
+  } | null>(null);
   const [memberSheetOpen, setMemberSheetOpen] = useState(false);
   const [memberSheetQuery, setMemberSheetQuery] = useState('');
   const [followedIds, setFollowedIds] = useState<Set<string>>(() =>
     peekFollowedIdsShared(useSettingsStore.getState().settings.p48Token),
   );
+  const [localRecentTargets, setLocalRecentTargets] = useState<FlipRecentTargetEntry[]>(() =>
+    peekFlipRecentTargets(useSettingsStore.getState().settings.p48Token),
+  );
+  const [loadingSendRecent, setLoadingSendRecent] = useState(false);
+  const sendRecentSeqRef = useRef(0);
   const members = useMemberStore((state) => state.members);
   const p48Token = useSettingsStore((state) => state.settings.p48Token || '');
+  tokenRef.current = p48Token;
   const prevTokenRef = useRef(p48Token);
   const insets = useSafeAreaInsets();
+  const listBottomInset = useDockInset(24, false, 'FlipScreen');
   const [playingAnswerUrl, setPlayingAnswerUrl] = useState('');
+  const [operatingFlipId, setOperatingFlipId] = useState('');
+  const operatingFlipIdRef = useRef('');
+  const syncEntriesRef = useRef<SyncedFlipEntry[]>(
+    peekFlipSyncEntries(useSettingsStore.getState().settings.p48Token),
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadingAllRef.current = false;
+      pendingLoadAllRef.current.active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -345,59 +493,321 @@ export default function FlipScreen() {
   const loadFlips = useCallback(
     async (nextPage = 1, replace = false): Promise<boolean> => {
       if (loadingRef.current) return false;
+      const startToken = String(tokenRef.current || '').trim();
+      const seq = loadingSeqRef.current + 1;
+      loadingSeqRef.current = seq;
       loadingRef.current = true;
       setLoading(true);
+      if (replace) setRefreshing(true);
       setStatus('');
+      let shouldAutoSyncRemaining = false;
       try {
-        const res = await pocketApi.getFlipList((nextPage - 1) * 100, 100);
+        if (replace && startToken && cacheHydrateRef.current?.token === startToken) {
+          await cacheHydrateRef.current.promise.catch(() => null);
+        }
+        const beginLimit = nextPage === 1 ? 0 : nextOffsetRef.current;
+        const res = await pocketApi.getFlipList(beginLimit, FLIP_PAGE_SIZE);
+        if (!mountedRef.current || String(tokenRef.current || '').trim() !== startToken) {
+          return false;
+        }
         const list = normalizeFlipList(res);
-        setFlips((prev) => (replace ? list : [...prev, ...list]));
-
-        setHasMore(list.length >= 100 && list.length > 0);
+        const excludeSynced = (items: any[]) => filterSyncedFlips(items, syncEntriesRef.current);
         if (replace) {
+          const merged = mergeFlipPageRefresh(
+            flipsRef.current,
+            list,
+            hasMoreRef.current,
+            FLIP_PAGE_SIZE,
+          );
+          const filteredItems = excludeSynced(merged.items);
+          flipsRef.current = filteredItems;
+          hasMoreRef.current = merged.hasMore;
+          pageRef.current = merged.pageCount;
+          nextOffsetRef.current = merged.bridged
+            ? Math.max(
+                list.length,
+                Math.min(filteredItems.length, merged.pageCount * FLIP_PAGE_SIZE),
+              )
+            : list.length;
+          shouldAutoSyncRemaining = mode === 'view' && merged.hasMore && Boolean(startToken);
+          setFlips(filteredItems);
+          setHasMore(merged.hasMore);
           setStatus('');
+          if (startToken) {
+            if (filteredItems.length > 0) {
+              void writeFlipCache(startToken, {
+                items: filteredItems,
+                hasMore: merged.hasMore,
+                pageCount: merged.pageCount,
+              });
+            } else {
+              void clearFlipCache(startToken);
+            }
+          }
+        } else {
+          const beforeLen = flipsRef.current.length;
+          const rawNext = appendFlipPage(flipsRef.current, list);
+          const addedCount = rawNext.length - beforeLen;
+          const nextItems = excludeSynced(rawNext);
+          nextOffsetRef.current = beginLimit + list.length;
+          const nextHasMore = addedCount > 0 && shouldProbeMoreFlips(list.length, FLIP_PAGE_SIZE);
+          const nextPageCount = Math.max(
+            pageRef.current,
+            Math.floor(nextItems.length / FLIP_PAGE_SIZE) || nextPage,
+          );
+          flipsRef.current = nextItems;
+          hasMoreRef.current = nextHasMore;
+          pageRef.current = nextPageCount;
+          setFlips(nextItems);
+          setHasMore(nextHasMore);
+          if (startToken && nextItems.length > 0) {
+            void writeFlipCache(startToken, {
+              items: nextItems,
+              hasMore: nextHasMore,
+              pageCount: nextPageCount,
+            });
+          }
         }
         return true;
       } catch (error) {
-        setStatusError(true);
-        setStatus(t('加载翻牌记录失败：{err}', { err: errorMessage(error) }));
+        if (mountedRef.current && String(tokenRef.current || '').trim() === startToken) {
+          setStatusError(true);
+          setStatus(t('加载翻牌记录失败：{err}', { err: errorMessage(error) }));
+        }
         return false;
       } finally {
-        loadingRef.current = false;
-        setLoading(false);
+        if (loadingSeqRef.current === seq) {
+          loadingRef.current = false;
+          if (mountedRef.current) {
+            setLoading(false);
+            if (replace) setRefreshing(false);
+          }
+          if (mountedRef.current && String(tokenRef.current || '').trim() === startToken) {
+            const pending = pendingLoadAllRef.current;
+            if (pending.active) {
+              const silent = pending.silent;
+              pendingLoadAllRef.current = { active: false, silent: true };
+              if (hasMoreRef.current) {
+                void loadAllFlipsRef.current({ silent });
+              } else if (mountedRef.current) {
+                setLoadingAllFlips(false);
+              }
+            } else if (shouldAutoSyncRemaining && hasMoreRef.current) {
+              void loadAllFlipsRef.current({ silent: true });
+            }
+          }
+        }
       }
     },
-    [t],
+    [mode, t],
   );
+
+  const loadSendRecentFlips = useCallback(async () => {
+    const startToken = String(tokenRef.current || '').trim();
+    if (!startToken) return;
+    const seq = ++sendRecentSeqRef.current;
+    setLoadingSendRecent(true);
+    try {
+      if (cacheHydrateRef.current?.token === startToken) {
+        await cacheHydrateRef.current.promise.catch(() => null);
+      }
+      const res = await pocketApi.getFlipList(0, FLIP_PAGE_SIZE);
+      if (
+        !mountedRef.current ||
+        String(tokenRef.current || '').trim() !== startToken ||
+        sendRecentSeqRef.current !== seq
+      ) {
+        return;
+      }
+      const list = normalizeFlipList(res);
+      const merged = mergeFlipPageRefresh(
+        flipsRef.current,
+        list,
+        hasMoreRef.current,
+        FLIP_PAGE_SIZE,
+      );
+      let items = merged.items;
+      let more = merged.hasMore;
+      let pageCount = merged.pageCount;
+
+      // 若接口单页按 20 条返回且本地尚无更多历史，再轻量补拉一页以覆盖近期多次翻牌同一位成员的情况
+      if (list.length === FLIP_COMPACT_PAGE_SIZE && items.length <= FLIP_COMPACT_PAGE_SIZE) {
+        try {
+          const nextRes = await pocketApi.getFlipList(list.length, FLIP_PAGE_SIZE);
+          if (
+            !mountedRef.current ||
+            String(tokenRef.current || '').trim() !== startToken ||
+            sendRecentSeqRef.current !== seq
+          ) {
+            return;
+          }
+          const nextList = normalizeFlipList(nextRes);
+          if (nextList.length > 0) {
+            items = appendFlipPage(items, nextList);
+            more = shouldProbeMoreFlips(nextList.length, FLIP_PAGE_SIZE);
+            pageCount = Math.max(1, Math.floor(items.length / FLIP_PAGE_SIZE) || 1);
+          } else {
+            more = false;
+          }
+        } catch {}
+      }
+
+      items = filterSyncedFlips(items, syncEntriesRef.current);
+      flipsRef.current = items;
+      hasMoreRef.current = more;
+      pageRef.current = pageCount;
+      setFlips(items);
+      setHasMore(more);
+      if (items.length > 0) {
+        void writeFlipCache(startToken, {
+          items,
+          hasMore: more,
+          pageCount,
+        });
+      } else {
+        void clearFlipCache(startToken);
+      }
+    } catch {
+      // 发送翻牌页静默读取最近翻牌，不覆盖表单提示状态
+    } finally {
+      if (mountedRef.current && sendRecentSeqRef.current === seq) {
+        setLoadingSendRecent(false);
+      }
+    }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      if (mode !== 'view') return;
-      const task = InteractionManager.runAfterInteractions(() => {
-        pageRef.current = 1;
-        void loadFlips(1, true);
-      });
-      return () => task.cancel();
-    }, [loadFlips, mode]),
+      if (mode === 'send') {
+        const trimmed = String(tokenRef.current || '').trim();
+        if (trimmed) {
+          void loadSendRecentFlips();
+          void fetchFollowedIdsShared(trimmed).catch(() => {});
+        }
+        return;
+      }
+      void loadFlips(1, true);
+    }, [loadFlips, loadSendRecentFlips, mode]),
   );
 
   useEffect(() => {
-    if (prevTokenRef.current === p48Token) return;
-    prevTokenRef.current = p48Token;
-    priceRequestRef.current += 1;
-    loadingRef.current = false;
-    pageRef.current = 1;
-    setLoading(false);
-    setFlips([]);
-    setHasMore(true);
-    setSelectedMember(null);
-    setPrices([]);
-    setAnswerType(null);
-    setBalance('');
-    setCost('');
-    setStatus('');
-    setStatusError(false);
-    setPlayingAnswerUrl('');
+    const trimmed = String(p48Token || '').trim();
+    const prevToken = String(prevTokenRef.current || '').trim();
+    const tokenChanged = prevTokenRef.current !== p48Token;
+    if (tokenChanged) {
+      prevTokenRef.current = p48Token;
+      priceRequestRef.current += 1;
+      // 清除旧账号快照
+      if (prevToken && prevToken !== trimmed) {
+        void clearFlipCache(prevToken);
+        void clearFlipRecentTargets(prevToken);
+        void clearFlipSyncEntries(prevToken);
+      }
+      // 使换号前仍在途的请求失效，旧请求不得再清 loading 锁
+      loadingSeqRef.current += 1;
+      sendRecentSeqRef.current += 1;
+      loadingRef.current = false;
+      loadingAllRef.current = false;
+      pendingLoadAllRef.current = { active: false, silent: true };
+      pageRef.current = 1;
+      nextOffsetRef.current = 0;
+      flipsRef.current = [];
+      hasMoreRef.current = true;
+      setLoading(false);
+      setRefreshing(false);
+      setLoadingAllFlips(false);
+      setLoadingSendRecent(false);
+      setFlips([]);
+      setHasMore(true);
+      setLocalRecentTargets(peekFlipRecentTargets(trimmed));
+      setSelectedMember(null);
+      setMemberFilter('');
+      setTypeFilter(0);
+      setRankExpanded(false);
+      setFunReportOpen(false);
+      setPrices([]);
+      setAnswerType(null);
+      setBalance('');
+      setCost('');
+      setStatus('');
+      setStatusError(false);
+      setPlayingAnswerUrl('');
+      operatingFlipIdRef.current = '';
+      syncEntriesRef.current = peekFlipSyncEntries(trimmed);
+      setOperatingFlipId('');
+    }
+    // 清理其它账号遗留的翻牌快照（首屏进入也执行一次），保留当前 token 的快照
+    void pruneFlipCaches(trimmed);
+    void pruneFlipRecentTargets(trimmed);
+    void pruneFlipSyncEntries(trimmed);
+    if (!trimmed) {
+      cacheHydrateRef.current = null;
+      syncEntriesRef.current = [];
+      setLocalRecentTargets([]);
+      return;
+    }
+    let alive = true;
+    const applySyncEntries = (entries: SyncedFlipEntry[]) => {
+      syncEntriesRef.current = entries;
+      if (!alive || String(tokenRef.current || '').trim() !== trimmed) return;
+      const filtered = filterSyncedFlips(flipsRef.current, entries);
+      if (filtered !== flipsRef.current) {
+        flipsRef.current = filtered;
+        setFlips(filtered);
+        if (filtered.length > 0) {
+          void writeFlipCache(trimmed, {
+            items: filtered,
+            hasMore: hasMoreRef.current,
+            pageCount: pageRef.current,
+          });
+        } else {
+          void clearFlipCache(trimmed);
+        }
+      }
+    };
+    const offSync = subscribeFlipSync(trimmed, applySyncEntries);
+    void readFlipSyncEntries(trimmed).then((entries) => {
+      if (alive && String(tokenRef.current || '').trim() === trimmed) {
+        applySyncEntries(entries);
+      }
+    });
+    void readFlipRecentTargets(trimmed).then((targets) => {
+      if (alive && String(tokenRef.current || '').trim() === trimmed) {
+        setLocalRecentTargets(targets);
+      }
+    });
+    if (
+      !tokenChanged &&
+      cacheHydrateRef.current?.token === trimmed &&
+      flipsRef.current.length > 0
+    ) {
+      return () => {
+        alive = false;
+        offSync();
+      };
+    }
+    const promise = Promise.all([readFlipCache(trimmed), readFlipSyncEntries(trimmed)]).then(
+      ([cached, synced]) => {
+        if (!alive || String(tokenRef.current || '').trim() !== trimmed) return null;
+        syncEntriesRef.current = synced;
+        if (!cached) return null;
+        const filteredItems = filterSyncedFlips(cached.items, synced);
+        if (flipsRef.current.length === 0 && filteredItems.length > 0) {
+          flipsRef.current = filteredItems;
+          hasMoreRef.current = cached.hasMore;
+          pageRef.current = Math.max(1, cached.pageCount);
+          nextOffsetRef.current = Math.min(filteredItems.length, pageRef.current * FLIP_PAGE_SIZE);
+          setFlips(filteredItems);
+          setHasMore(cached.hasMore);
+        }
+        return { ...cached, items: filteredItems };
+      },
+    );
+    cacheHydrateRef.current = { token: trimmed, promise };
+    return () => {
+      alive = false;
+      offSync();
+    };
   }, [p48Token]);
 
   useEffect(() => {
@@ -485,12 +895,14 @@ export default function FlipScreen() {
       return;
     }
 
+    const targetMember = selectedMember;
+    const submitToken = String(tokenRef.current || '').trim();
     setLoading(true);
     setStatusError(false);
     setStatus(t('正在发送翻牌...'));
     try {
       await pocketApi.sendFlipQuestion({
-        memberId: parseInt(selectedMember.id, 10),
+        memberId: parseInt(targetMember.id, 10),
         content: content.trim(),
         type: Number(privacyType),
         cost: finalCost,
@@ -498,6 +910,30 @@ export default function FlipScreen() {
       });
       setContent('');
       flashStatus(t('发送成功，已提交到口袋翻牌'));
+      if (submitToken && String(tokenRef.current || '').trim() === submitToken) {
+        void recordFlipRecentTarget(submitToken, targetMember).then((next) => {
+          if (mountedRef.current && String(tokenRef.current || '').trim() === submitToken) {
+            setLocalRecentTargets(next);
+          }
+        });
+        const syncedImmediate = peekFlipRecentTargets(submitToken);
+        if (syncedImmediate.length) setLocalRecentTargets(syncedImmediate);
+        void loadSendRecentFlips();
+        void pocketApi
+          .getUserMoney()
+          .then((mr) => {
+            if (!mountedRef.current || String(tokenRef.current || '').trim() !== submitToken)
+              return;
+            const money =
+              mr?.content?.moneyTotal ??
+              mr?.data?.moneyTotal ??
+              mr?.content?.money ??
+              mr?.data?.money ??
+              '';
+            if (money !== '') setBalance(String(money));
+          })
+          .catch(() => {});
+      }
     } catch (error) {
       setStatusError(true);
       setStatus(t('发送翻牌失败：{err}', { err: errorMessage(error) }));
@@ -508,47 +944,92 @@ export default function FlipScreen() {
 
   const pageStyle = styles.container;
 
+  const typeScopedFlips = useMemo(
+    () => (typeFilter ? flips.filter((f: any) => Number(f?.answerType) === typeFilter) : flips),
+    [flips, typeFilter],
+  );
+
   const flipMemberCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const f of flips) {
+    for (const f of typeScopedFlips) {
       const n = memberName(f as any, t('成员'));
       counts.set(n, (counts.get(n) || 0) + 1);
     }
     return counts;
-  }, [flips, t]);
+  }, [typeScopedFlips, t]);
 
   const flipMemberNames = useMemo(() => {
     const names = Array.from(flipMemberCounts.keys()).sort((a, b) => {
       const diff = (flipMemberCounts.get(b) || 0) - (flipMemberCounts.get(a) || 0);
       return diff !== 0 ? diff : a.localeCompare(b);
     });
+    if (memberFilter && !flipMemberCounts.has(memberFilter)) {
+      names.unshift(memberFilter);
+    }
     return ['全部成员', ...names];
-  }, [flipMemberCounts]);
+  }, [flipMemberCounts, memberFilter]);
 
-  const quickMembers = useMemo(() => {
-    const byId = new Map<string, Member>();
-    const picked: Member[] = [];
-    const seen = new Set<string>();
-    const addMember = (m?: Member) => {
-      if (!m || !isRoomMember(m) || seen.has(m.id)) return;
-      seen.add(m.id);
-      picked.push(m);
-    };
-    for (const m of members) {
-      byId.set(String(m.id), m);
-      if (m.userId) byId.set(String(m.userId), m);
+  const quickMemberGroups = useMemo(
+    () =>
+      buildFlipQuickMemberGroups({
+        members,
+        flips,
+        followedIds,
+        localRecentTargets,
+        activeOnly: true,
+        recentLimit: 12,
+        followLimit: 12,
+      }),
+    [members, flips, followedIds, localRecentTargets],
+  );
+
+  const quickMembers = quickMemberGroups.quickMembers;
+
+  const quickSections = useMemo<MemberQuickSection[]>(() => {
+    const now = Date.now();
+    const sections: MemberQuickSection[] = [];
+    if (quickMemberGroups.recentMembers.length > 0 || loadingSendRecent) {
+      sections.push({
+        key: 'recent-flips',
+        title: t('最近翻牌'),
+        loading: loadingSendRecent,
+        loadingText:
+          quickMemberGroups.recentMembers.length === 0 ? t('正在读取最近翻牌…') : undefined,
+        items: quickMemberGroups.recentMembers.map(({ member, lastSentAt, count }) => {
+          const recency = describeFlipRecency(lastSentAt, now);
+          const when = recency
+            ? recency.literal || (recency.i18nKey ? t(recency.i18nKey, recency.params) : '')
+            : '';
+          let subtitle = '';
+          if (when && count > 1) {
+            subtitle = t('{when} · {count}次', { when, count });
+          } else if (when) {
+            subtitle = when;
+          } else if (count > 1) {
+            subtitle = t('{n}次', { n: count });
+          } else {
+            subtitle = member.groupName || '';
+          }
+          return {
+            member,
+            subtitle,
+            accentSubtitle: Boolean(when || count > 0),
+          };
+        }),
+      });
     }
-    for (const f of flips) {
-      const fid = String((f as any)?.memberId || (f as any)?.userId || '');
-      addMember(byId.get(fid));
-      if (picked.length >= 10) break;
+    if (quickMemberGroups.followedMembers.length > 0) {
+      sections.push({
+        key: 'followed',
+        title: t('关注成员'),
+        items: quickMemberGroups.followedMembers.map((member) => ({
+          member,
+          subtitle: member.groupName || member.team || undefined,
+        })),
+      });
     }
-    for (const fid of followedIds) {
-      addMember(byId.get(String(fid)));
-      if (picked.length >= 16) break;
-    }
-    return picked;
-  }, [members, flips, followedIds]);
+    return sections;
+  }, [loadingSendRecent, quickMemberGroups, t]);
 
   const { memberAvatarByName, memberAvatarById } = useMemo(() => {
     const byName = new Map<string, string>();
@@ -597,12 +1078,20 @@ export default function FlipScreen() {
       return !q || name.toLowerCase().includes(q);
     });
   }, [flipMemberNames, memberSheetQuery]);
-  const filteredFlips = useMemo(
+  const memberScopedFlips = useMemo(
     () =>
       !memberFilter || memberFilter === '全部成员'
         ? flips
         : flips.filter((f: any) => memberName(f, t('成员')) === memberFilter),
     [flips, memberFilter, t],
+  );
+
+  const filteredFlips = useMemo(
+    () =>
+      !typeFilter
+        ? memberScopedFlips
+        : memberScopedFlips.filter((f: any) => Number(f?.answerType) === typeFilter),
+    [memberScopedFlips, typeFilter],
   );
 
   const flipRows = useMemo(() => {
@@ -640,28 +1129,27 @@ export default function FlipScreen() {
     let totalCost = 0;
     let durSum = 0;
     let answered = 0;
-    const typeStats = { text: 0, audio: 0, video: 0 };
     for (const f of filteredFlips) {
       const rec = f as any;
       const cost = Number(rec.cost) || 0;
       totalCost += cost;
-      const at = Number(rec.answerType);
-      if (at === 1) typeStats.text += 1;
-      else if (at === 2) typeStats.audio += 1;
-      else if (at === 3) typeStats.video += 1;
-      if (Number(rec.status) === 2 && rec.qtime && rec.answerTime) {
-        const diff = Number(rec.answerTime) - Number(rec.qtime);
+      if (Number(rec.status) === 2 && (rec.qtime || rec.createTime) && rec.answerTime) {
+        const qMs = toMs(rec.qtime || rec.createTime || 0);
+        const aMs = toMs(rec.answerTime || 0);
+        const diff = aMs && qMs ? aMs - qMs : 0;
         if (diff > 0) {
           durSum += diff;
           answered += 1;
         }
       }
     }
+    const typeStats = countFlipAnswerTypes(filteredFlips);
+    const availableTypeStats = countFlipAnswerTypes(memberScopedFlips);
     const memberMap = new Map<
       string,
       { name: string; count: number; cost: number; avatar: string }
     >();
-    for (const f of flips) {
+    for (const f of typeScopedFlips) {
       const rec = f as any;
       const mn = memberName(rec, t('成员'));
       const cur = memberMap.get(mn) || {
@@ -676,7 +1164,7 @@ export default function FlipScreen() {
       memberMap.set(mn, cur);
     }
     const memberRank = [...memberMap.values()].sort((a, b) => b.cost - a.cost || b.count - a.count);
-    const typeTotal = typeStats.text + typeStats.audio + typeStats.video;
+    const typeTotal = typeStats.total;
     const fmtDur = (ms: number) => {
       if (ms <= 0) return '-';
       const s = Math.floor(ms / 1000);
@@ -689,14 +1177,273 @@ export default function FlipScreen() {
       totalCount: filteredFlips.length,
       totalCost,
       typeStats,
+      availableTypeStats,
       typeTotal,
       memberRank,
       memberCostByName: new Map(memberRank.map((m) => [m.name, m.cost])),
       avgStr: fmtDur(answered > 0 ? durSum / answered : 0),
     };
-  }, [filteredFlips, flips, resolveFlipMemberAvatar, t]);
+  }, [filteredFlips, memberScopedFlips, typeScopedFlips, resolveFlipMemberAvatar, t]);
 
   const activeMemberAvatar = memberFilter ? resolveFlipMemberAvatar(memberFilter) : '';
+
+  const loadAllFlips = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (loadingAllRef.current || !hasMoreRef.current) return;
+      const startToken = tokenRef.current;
+      const trimmedToken = String(startToken || '').trim();
+      if (!trimmedToken) return;
+      if (loadingRef.current) {
+        pendingLoadAllRef.current = {
+          active: true,
+          silent: pendingLoadAllRef.current.active
+            ? pendingLoadAllRef.current.silent && silent
+            : silent,
+        };
+        if (mountedRef.current) setLoadingAllFlips(true);
+        return;
+      }
+      const seq = loadingSeqRef.current + 1;
+      loadingSeqRef.current = seq;
+      loadingAllRef.current = true;
+      loadingRef.current = true;
+      setLoadingAllFlips(true);
+      let curItems = flipsRef.current;
+      try {
+        if (cacheHydrateRef.current?.token === trimmedToken) {
+          await cacheHydrateRef.current.promise.catch(() => null);
+          curItems = flipsRef.current;
+        }
+        let beginLimit = Math.max(0, nextOffsetRef.current);
+        let reqLimit = FLIP_PAGE_SIZE;
+        let probedCompactLimit = false;
+        let more: boolean = hasMoreRef.current;
+        for (let i = 0; i < 300 && more; i += 1) {
+          if (!mountedRef.current || tokenRef.current !== startToken || !loadingAllRef.current)
+            break;
+          const res = await pocketApi.getFlipList(beginLimit, reqLimit);
+          if (!mountedRef.current || tokenRef.current !== startToken || !loadingAllRef.current)
+            break;
+          const list = normalizeFlipList(res);
+          if (list.length === 0) {
+            // 若 100 条大分页在下一页意外返回空，切回桌面版 20 条分页再探一次
+            if (reqLimit > FLIP_COMPACT_PAGE_SIZE && !probedCompactLimit) {
+              probedCompactLimit = true;
+              reqLimit = FLIP_COMPACT_PAGE_SIZE;
+              continue;
+            }
+            more = false;
+            hasMoreRef.current = false;
+            setHasMore(false);
+            break;
+          }
+          const beforeLen = curItems.length;
+          const nextRawItems = appendFlipPage(curItems, list);
+          const addedCount = nextRawItems.length - beforeLen;
+          if (addedCount === 0) {
+            if (reqLimit > FLIP_COMPACT_PAGE_SIZE && !probedCompactLimit) {
+              probedCompactLimit = true;
+              reqLimit = FLIP_COMPACT_PAGE_SIZE;
+              beginLimit = curItems.length;
+              continue;
+            }
+            more = false;
+            hasMoreRef.current = false;
+            setHasMore(false);
+            break;
+          }
+          curItems = nextRawItems;
+          const syncedVisible = filterSyncedFlips(
+            appendFlipPage(flipsRef.current, list),
+            syncEntriesRef.current,
+          );
+          flipsRef.current = syncedVisible;
+          setFlips(syncedVisible);
+          beginLimit += list.length;
+          nextOffsetRef.current = beginLimit;
+          pageRef.current = Math.max(1, Math.floor(syncedVisible.length / FLIP_PAGE_SIZE));
+          more = shouldProbeMoreFlips(list.length, reqLimit);
+          hasMoreRef.current = more;
+          setHasMore(more);
+          if ((i + 1) % 3 === 0 && syncedVisible.length > 0) {
+            void writeFlipCache(trimmedToken, {
+              items: syncedVisible,
+              hasMore: more,
+              pageCount: pageRef.current,
+            });
+          }
+          if (more) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        }
+      } catch (error) {
+        if (!silent && mountedRef.current && tokenRef.current === startToken) {
+          showToast(t('加载失败：{err}', { err: errorMessage(error) }));
+        }
+      } finally {
+        const isCurrentRequest = loadingSeqRef.current === seq;
+        if (
+          isCurrentRequest &&
+          trimmedToken &&
+          flipsRef.current.length > 0 &&
+          String(tokenRef.current || '').trim() === trimmedToken
+        ) {
+          void writeFlipCache(trimmedToken, {
+            items: flipsRef.current,
+            hasMore: hasMoreRef.current,
+            pageCount: pageRef.current,
+          });
+        }
+        if (isCurrentRequest) {
+          loadingRef.current = false;
+          loadingAllRef.current = false;
+          if (mountedRef.current) setLoadingAllFlips(false);
+        }
+      }
+    },
+    [showToast, t],
+  );
+  loadAllFlipsRef.current = loadAllFlips;
+  // 稳定回调，配合 FlipFunReportModal 的 React.memo，避免父级重渲染时连带重渲染报表
+  const handleLoadAllFlips = useCallback(() => {
+    void loadAllFlips({ silent: false });
+  }, [loadAllFlips]);
+  const closeFunReport = useCallback(() => setFunReportOpen(false), []);
+
+  const confirmOperateFlip = useCallback(
+    (flipItem: any, answerMediaUrl = '') => {
+      const qid = collectDirectFlipIds(flipItem)[0] || '';
+      if (!qid) {
+        showToast(t('该翻牌缺少服务器标识，暂不支持操作'));
+        return;
+      }
+      const opMode = getFlipOperationMode(flipItem?.status);
+      if (!opMode) return;
+      if (operatingFlipIdRef.current) return;
+      const currentToken = String(tokenRef.current || '').trim();
+      if (!currentToken) {
+        showToast(t('请先登录账号'));
+        return;
+      }
+      const isWithdraw = opMode === 'withdraw';
+      const memberId = extractFlipMemberId(flipItem);
+      const qText = questionText(flipItem);
+      const qTime = toMs(flipItem?.qtime || flipItem?.createTime || flipItem?.questionTime || 0);
+      showDialog(
+        isWithdraw ? t('撤回翻牌') : t('删除翻牌'),
+        isWithdraw
+          ? t('确定要撤回这条提问吗？撤回后鸡腿将退回到您的账户。')
+          : t('确定要删除这条翻牌吗？删除后不可恢复。'),
+        [
+          { text: t('取消'), style: 'cancel' },
+          {
+            text: isWithdraw ? t('撤回') : t('删除'),
+            style: 'destructive',
+            onPress: async () => {
+              if (operatingFlipIdRef.current) return;
+              const runToken = String(tokenRef.current || '').trim();
+              if (!runToken) {
+                showToast(t('请先登录账号'));
+                return;
+              }
+              operatingFlipIdRef.current = qid;
+              setOperatingFlipId(qid);
+              try {
+                await pocketApi.operateFlipQuestion(qid, isWithdraw ? 1 : 2, memberId);
+                if (!mountedRef.current || String(tokenRef.current || '').trim() !== runToken) {
+                  return;
+                }
+                const nextItems = removeFlipRecordById(flipsRef.current, qid);
+                flipsRef.current = nextItems;
+                nextOffsetRef.current = Math.max(0, nextOffsetRef.current - 1);
+                pageRef.current = Math.max(1, Math.floor(nextItems.length / FLIP_PAGE_SIZE) || 1);
+                setFlips(nextItems);
+                if (answerMediaUrl) {
+                  setPlayingAnswerUrl((prev) => (prev === answerMediaUrl ? '' : answerMediaUrl));
+                }
+                if (nextItems.length > 0) {
+                  void writeFlipCache(runToken, {
+                    items: nextItems,
+                    hasMore: hasMoreRef.current,
+                    pageCount: pageRef.current,
+                  });
+                } else {
+                  void clearFlipCache(runToken);
+                }
+                const linkedEntry = findSyncedEntryForFlipItem(flipItem, syncEntriesRef.current);
+                const linkedMsgId = linkedEntry?.msgId || '';
+                const nextSyncEntries = await recordSyncedFlipOperation({
+                  token: runToken,
+                  state: isWithdraw ? 'withdrawn' : 'deleted',
+                  questionId: qid,
+                  memberId,
+                  questionText: qText,
+                  qtimeMs: qTime,
+                  ...(linkedMsgId ? { msgId: linkedMsgId } : {}),
+                  syncFlipCache: false,
+                });
+                syncEntriesRef.current = nextSyncEntries;
+                if (!isWithdraw && linkedMsgId && !linkedMsgId.startsWith('local-')) {
+                  void pocketApi.deletePrivateMessage(linkedMsgId).catch(() => {});
+                }
+                showToast(isWithdraw ? t('撤回成功，鸡腿将退回您的账户') : t('已删除'));
+              } catch (error) {
+                if (mountedRef.current && String(tokenRef.current || '').trim() === runToken) {
+                  showToast(
+                    isWithdraw
+                      ? t('撤回失败：{msg}', { msg: errorMessage(error) })
+                      : t('删除失败：{msg}', { msg: errorMessage(error) }),
+                  );
+                }
+              } finally {
+                operatingFlipIdRef.current = '';
+                if (mountedRef.current) setOperatingFlipId('');
+              }
+            },
+          },
+        ],
+      );
+    },
+    [showToast, t],
+  );
+  const flipFunStats = useMemo(() => {
+    if (!funReportOpen) {
+      return computeFlipFunStats([]);
+    }
+    const toStatInput = (rec: any): FlipStatInput => {
+      const parsed = parseAnswer(rec);
+      return {
+        memberName: memberName(rec, t('成员')),
+        qtimeMs: toMs(rec?.qtime || rec?.createTime || 0),
+        answerTimeMs: toMs(rec?.answerTime || 0),
+        status: Number(rec?.status) || 0,
+        cost: Number(rec?.cost) || 0,
+        answerType: Number(rec?.answerType) || 0,
+        privacyType: Number(rec?.type) || 1,
+        questionText: questionText(rec),
+        answerText: parsed.text,
+        mediaDurationSec: parsed.duration,
+      };
+    };
+    let globalSum = 0;
+    let globalCnt = 0;
+    for (const raw of flips) {
+      if (Number(raw?.status) === 2 && (raw?.qtime || raw?.createTime) && raw?.answerTime) {
+        const qMs = toMs(raw.qtime || raw.createTime || 0);
+        const aMs = toMs(raw.answerTime || 0);
+        if (aMs > qMs && qMs > 0) {
+          globalSum += aMs - qMs;
+          globalCnt += 1;
+        }
+      }
+    }
+    const globalAvgReplyMs = globalCnt > 0 ? Math.round(globalSum / globalCnt) : 0;
+    return computeFlipFunStats(filteredFlips.map(toStatInput), {
+      globalAvgReplyMs,
+      scopedMemberName: memberFilter || undefined,
+    });
+  }, [filteredFlips, flips, funReportOpen, memberFilter, t]);
   const visibleRankRows = rankExpanded
     ? flipStatsView.memberRank.slice(0, 20)
     : flipStatsView.memberRank.slice(0, 3);
@@ -798,36 +1545,116 @@ export default function FlipScreen() {
             ) : null}
           </View>
           <View style={styles.distLegendRow}>
-            {[
-              {
-                key: 'text',
-                label: t('文字'),
-                count: flipStatsView.typeStats.text,
-                color: palette.tint,
-              },
-              {
-                key: 'audio',
-                label: t('语音'),
-                count: flipStatsView.typeStats.audio,
-                color: '#8B7CF6',
-              },
-              {
-                key: 'video',
-                label: t('视频'),
-                count: flipStatsView.typeStats.video,
-                color: palette.success,
-              },
-            ].map((item) => (
-              <View key={item.key} style={styles.distLegendItem}>
-                <View style={[styles.distDot, { backgroundColor: item.color }]} />
-                <Text style={[styles.distLegendLabel, { color: palette.labelSecondary }]}>
-                  {item.label}
-                </Text>
-                <Text style={[styles.distLegendCount, { color: palette.label }]}>{item.count}</Text>
-              </View>
-            ))}
+            {(
+              [
+                {
+                  key: 'text',
+                  type: 1 as const,
+                  label: t('文字'),
+                  count: flipStatsView.typeStats.text,
+                  color: palette.tint,
+                },
+                {
+                  key: 'audio',
+                  type: 2 as const,
+                  label: t('语音'),
+                  count: flipStatsView.typeStats.audio,
+                  color: '#8B7CF6',
+                },
+                {
+                  key: 'video',
+                  type: 3 as const,
+                  label: t('视频'),
+                  count: flipStatsView.typeStats.video,
+                  color: palette.success,
+                },
+              ] as const
+            ).map((item) => {
+              const selected = typeFilter === item.type;
+              return (
+                <ScalePressable
+                  key={item.key}
+                  pressedScale={0.95}
+                  onPress={() => setTypeFilter((prev) => (prev === item.type ? 0 : item.type))}
+                  style={[styles.distLegendItem, selected && { backgroundColor: palette.tintSoft }]}
+                >
+                  <View style={[styles.distDot, { backgroundColor: item.color }]} />
+                  <Text
+                    style={[
+                      styles.distLegendLabel,
+                      { color: selected ? palette.tint : palette.labelSecondary },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.distLegendCount,
+                      { color: selected ? palette.tint : palette.label },
+                    ]}
+                  >
+                    {item.count}
+                  </Text>
+                </ScalePressable>
+              );
+            })}
           </View>
         </View>
+
+        {filteredFlips.length > 0 ? (
+          <>
+            <View style={[styles.funEntryDivider, { backgroundColor: palette.hairline }]} />
+            <ScalePressable
+              pressedScale={0.98}
+              onPress={() => setFunReportOpen(true)}
+              style={styles.funEntryRow}
+            >
+              <View style={styles.funEntryLeft}>
+                <MaterialCommunityIcons name="chart-box-outline" size={16} color={palette.tint} />
+                <Text style={[styles.funEntryTitle, { color: palette.label }]}>
+                  {t('趣味档案')}
+                </Text>
+              </View>
+              <View style={styles.funEntryRight}>
+                <Text style={[styles.funEntrySub, { color: palette.labelTertiary }]}>
+                  {t('翻牌之最 · 作息 · 趋势')}
+                </Text>
+                <MaterialCommunityIcons
+                  name="chevron-right"
+                  size={16}
+                  color={palette.labelTertiary}
+                />
+              </View>
+            </ScalePressable>
+          </>
+        ) : null}
+
+        {flips.length > 0 && (hasMore || loadingAllFlips) ? (
+          <View style={[styles.syncScopeBar, { backgroundColor: palette.fill2 }]}>
+            <View style={styles.syncScopeLeft}>
+              {loadingAllFlips ? <ActivityIndicator size="small" color={palette.tint} /> : null}
+              <Text
+                style={[styles.syncScopeText, { color: palette.labelSecondary }]}
+                numberOfLines={1}
+              >
+                {loadingAllFlips
+                  ? t('已加载 {count} 条翻牌记录', { count: flips.length })
+                  : t('基于已加载的 {count} 条记录', { count: flips.length })}
+              </Text>
+            </View>
+            {!loadingAllFlips ? (
+              <ScalePressable
+                pressedScale={0.94}
+                onPress={handleLoadAllFlips}
+                style={[styles.syncScopeBtn, { backgroundColor: palette.tintSoft }]}
+              >
+                <Text style={[styles.syncScopeBtnText, { color: palette.tint }]}>
+                  {t('加载全部')}
+                </Text>
+              </ScalePressable>
+            ) : null}
+          </View>
+        ) : null}
       </GlassSurface>
 
       {flipStatsView.memberRank.length > 0 ? (
@@ -919,7 +1746,7 @@ export default function FlipScreen() {
         <Text style={[styles.sectionTitleText, { color: palette.labelSecondary }]}>
           {t('翻牌明细 · 共 {count} 条', { count: flipStatsView.totalCount })}
         </Text>
-        {flipMemberNames.length > 2 ? (
+        {flipMemberNames.length > 2 || memberFilter ? (
           memberFilter ? (
             <View
               style={[
@@ -998,6 +1825,76 @@ export default function FlipScreen() {
           )
         ) : null}
       </View>
+
+      {flips.length > 0 ? (
+        <View style={styles.typeFilterRow}>
+          {(
+            [
+              { key: 0 as const, label: t('全部'), count: memberScopedFlips.length, dot: '' },
+              {
+                key: 1 as const,
+                label: t('文字'),
+                count: flipStatsView.availableTypeStats.text,
+                dot: palette.tint,
+              },
+              {
+                key: 2 as const,
+                label: t('语音'),
+                count: flipStatsView.availableTypeStats.audio,
+                dot: '#8B7CF6',
+              },
+              {
+                key: 3 as const,
+                label: t('视频'),
+                count: flipStatsView.availableTypeStats.video,
+                dot: palette.success,
+              },
+            ] as const
+          ).map((opt) => {
+            const active = typeFilter === opt.key;
+            return (
+              <ScalePressable
+                key={String(opt.key)}
+                pressedScale={0.95}
+                onPress={() => setTypeFilter(opt.key)}
+                style={[
+                  styles.typeFilterChip,
+                  {
+                    backgroundColor: active ? palette.tint : palette.surfaceGlassStrong,
+                    borderColor: active ? palette.tint : palette.innerStroke,
+                  },
+                ]}
+              >
+                {opt.dot ? (
+                  <View
+                    style={[
+                      styles.typeFilterDot,
+                      { backgroundColor: active ? palette.onTint : opt.dot },
+                    ]}
+                  />
+                ) : null}
+                <Text
+                  style={[
+                    styles.typeFilterText,
+                    { color: active ? palette.onTint : palette.label },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {opt.label}
+                </Text>
+                <Text
+                  style={[
+                    styles.typeFilterCount,
+                    { color: active ? palette.onTint : palette.labelSecondary },
+                  ]}
+                >
+                  {opt.count}
+                </Text>
+              </ScalePressable>
+            );
+          })}
+        </View>
+      ) : null}
     </View>
   );
 
@@ -1010,7 +1907,7 @@ export default function FlipScreen() {
         <ScrollView
           style={pageStyle}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.sendContainer}
+          contentContainerStyle={{ paddingBottom: listBottomInset }}
         >
           <ScreenHeader title={t('发送翻牌')} />
 
@@ -1039,6 +1936,7 @@ export default function FlipScreen() {
                 showTeams
                 collapsible
                 quickMembers={quickMembers}
+                quickSections={quickSections}
                 selectedMember={selectedMember}
                 onSelect={selectMemberForPrice}
               />
@@ -1234,6 +2132,7 @@ export default function FlipScreen() {
             size="sm"
             onPress={() => {
               pageRef.current = 1;
+              nextOffsetRef.current = 0;
               void loadFlips(1, true);
             }}
           />
@@ -1245,15 +2144,14 @@ export default function FlipScreen() {
           keyExtractor={(row) => row.key}
           ListHeaderComponent={statsHeader}
 
-          contentContainerStyle={{ paddingBottom: 32 }}
+          contentContainerStyle={{ paddingBottom: listBottomInset }}
           keyboardDismissMode="on-drag"
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
-          refreshing={loading && pageRef.current === 1}
+          refreshing={refreshing}
           onRefresh={() => {
             if (loadingRef.current) return;
-            pageRef.current = 1;
             void loadFlips(1, true);
           }}
           renderItem={({ item }) => {
@@ -1302,6 +2200,36 @@ export default function FlipScreen() {
               ansDur > 0
                 ? `${Math.floor(ansDur / 60)}:${String(ansDur % 60).padStart(2, '0')}`
                 : '';
+            const isDark = palette.name === 'dark';
+            const qText = questionText(flip);
+            const qYear = qTime > 0 ? new Date(qTime).getFullYear() : 0;
+            const isTextFlip = flipAnswerType === 1;
+            const hasVoiceAnswer = Boolean(answerUrl && flipAnswerType === 2);
+            const hasAnswer = hasVoiceAnswer || Boolean(answer);
+            const aCountText =
+              isTextFlip && answer ? formatFlipCountSummary(countFlipTextStats(answer), t) : '';
+            const rawCopyAnswer = hasVoiceAnswer
+              ? answer && answer !== t('语音回复') && answer !== '语音回复' && answer !== answerUrl
+                ? answer
+                : ''
+              : flipAnswerType === 3 &&
+                  (answer === t('视频回复') || answer === '视频回复' || answer === answerUrl)
+                ? ''
+                : answer;
+            const copyableAnswer = String(rawCopyAnswer || '').trim();
+            const answerCardStyle = [
+              styles.qaAnswerCard,
+              {
+                backgroundColor: isDark
+                  ? 'rgba(255, 143, 168, 0.09)'
+                  : 'rgba(255, 111, 145, 0.055)',
+                borderColor: isDark ? 'rgba(255, 143, 168, 0.22)' : 'rgba(255, 111, 145, 0.18)',
+              },
+            ];
+            const qCardTime = formatCardDateTime(flip.qtime || flip.createTime);
+            const replyCardTime = flip.answerTime
+              ? formatCardDateTime(flip.answerTime, qYear || undefined)
+              : '';
             return (
               <GlassSurface
                 radius={radiiAlias.card}
@@ -1376,45 +2304,110 @@ export default function FlipScreen() {
                     )}
                   </View>
                   <Text style={[styles.cardDate, { color: palette.labelTertiary }]}>
-                    {formatTimestamp(flip.qtime || flip.createTime)}
+                    {qCardTime || formatTimestamp(flip.qtime || flip.createTime)}
                   </Text>
                 </View>
 
                 <View style={styles.cardMemberRow}>
-                  {cardMemberAvatar ? (
-                    <NetworkImage
-                      source={{ uri: cardMemberAvatar }}
-                      style={[styles.cardMemberAvatar, { backgroundColor: palette.fill2 }]}
-                      fallbackIcon="account"
-                      thumbnail={64}
-                    />
-                  ) : (
-                    <View style={[styles.cardMemberAvatar, { backgroundColor: palette.fill2 }]}>
-                      <MaterialCommunityIcons
-                        name="account"
-                        size={13}
-                        color={palette.labelTertiary}
+                  <View style={styles.cardMemberLeft}>
+                    {cardMemberAvatar ? (
+                      <NetworkImage
+                        source={{ uri: cardMemberAvatar }}
+                        style={[
+                          styles.cardMemberAvatar,
+                          { backgroundColor: palette.fill2 },
+                          hasAnswer && { borderWidth: 1.5, borderColor: palette.tintSoft },
+                        ]}
+                        fallbackIcon="account"
+                        thumbnail={64}
                       />
-                    </View>
-                  )}
-                  <Text style={[styles.memberName, { color: palette.label }]} numberOfLines={1}>
-                    {cardMemberName}
-                  </Text>
+                    ) : (
+                      <View
+                        style={[
+                          styles.cardMemberAvatar,
+                          { backgroundColor: palette.fill2 },
+                          hasAnswer && { borderWidth: 1.5, borderColor: palette.tintSoft },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name="account"
+                          size={13}
+                          color={palette.labelTertiary}
+                        />
+                      </View>
+                    )}
+                    <Text style={[styles.memberName, { color: palette.label }]} numberOfLines={1}>
+                      {cardMemberName}
+                    </Text>
+                    {hasVoiceAnswer ? (
+                      <View style={[styles.qaAnswerBadge, { backgroundColor: palette.tintSoft }]}>
+                        <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {(() => {
+                    const qid = collectDirectFlipIds(flip)[0] || '';
+                    const opMode = qid ? getFlipOperationMode(flip.status) : null;
+                    if (!(hasVoiceAnswer && copyableAnswer) && !opMode) return null;
+                    const isWithdraw = opMode === 'withdraw';
+                    const isOperatingThis = Boolean(qid && operatingFlipId === qid);
+                    const opColor = isWithdraw ? palette.danger : palette.labelSecondary;
+                    return (
+                      <View style={styles.cardMemberRight}>
+                        {hasVoiceAnswer && copyableAnswer ? (
+                          <ScalePressable
+                            style={styles.copyIconBtn}
+                            pressedScale={0.88}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityLabel={t('复制文字')}
+                            onPress={() => copyText(copyableAnswer)}
+                          >
+                            <MaterialCommunityIcons
+                              name="content-copy"
+                              size={14}
+                              color={isDark ? '#F3B4C3' : '#B54865'}
+                            />
+                          </ScalePressable>
+                        ) : null}
+                        {opMode ? (
+                          <ScalePressable
+                            style={[
+                              styles.cardOpBtn,
+                              {
+                                backgroundColor: isWithdraw
+                                  ? 'rgba(255,59,48,0.10)'
+                                  : palette.fill3,
+                                opacity: operatingFlipId && !isOperatingThis ? 0.5 : 1,
+                              },
+                            ]}
+                            pressedScale={0.94}
+                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                            disabled={Boolean(operatingFlipId)}
+                            accessibilityRole="button"
+                            accessibilityLabel={isWithdraw ? t('撤回') : t('删除')}
+                            onPress={() => confirmOperateFlip(flip, answerUrl)}
+                          >
+                            {isOperatingThis ? (
+                              <ActivityIndicator size="small" color={opColor} />
+                            ) : (
+                              <Text style={[styles.cardOpBtnText, { color: opColor }]}>
+                                {isWithdraw ? t('撤回') : t('删除')}
+                              </Text>
+                            )}
+                          </ScalePressable>
+                        ) : null}
+                      </View>
+                    );
+                  })()}
                 </View>
 
-                <Text style={[styles.cardQ, { color: palette.label }]}>
-                  {t('问：{text}', { text: questionText(flip) || t('未返回问题内容') })}
-                </Text>
-
-                {answerUrl && flipAnswerType === 2 ? (
+                {hasVoiceAnswer ? (
                   <View style={styles.voiceFlipWrap}>
                     {answer &&
                     answer !== t('语音回复') &&
                     answer !== '语音回复' &&
                     answer !== answerUrl ? (
-                      <Text style={[styles.voiceFlipNote, { color: palette.labelSecondary }]}>
-                        {answer}
-                      </Text>
+                      <Text style={[styles.voiceFlipNote, { color: palette.label }]}>{answer}</Text>
                     ) : null}
                     <VoiceMessageBar
                       url={answerUrl}
@@ -1452,11 +2445,45 @@ export default function FlipScreen() {
                     />
                   </View>
                 ) : answer ? (
-                  <View style={[styles.answerBox, { backgroundColor: palette.fill3 }]}>
+                  <View style={answerCardStyle}>
+                    <View style={[styles.qaAnswerAccent, { backgroundColor: palette.tint }]} />
+                    <View style={styles.qaAnswerHeader}>
+                      <View style={[styles.qaAnswerBadge, { backgroundColor: palette.tintSoft }]}>
+                        <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
+                      </View>
+                      {(isTextFlip && aCountText) || copyableAnswer ? (
+                        <View style={styles.cardMemberRight}>
+                          {isTextFlip && aCountText ? (
+                            <Text
+                              style={[
+                                styles.qaCountText,
+                                { color: isDark ? '#F3B4C3' : '#B54865' },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {aCountText}
+                            </Text>
+                          ) : null}
+                          {copyableAnswer ? (
+                            <ScalePressable
+                              style={styles.copyIconBtn}
+                              pressedScale={0.88}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              accessibilityLabel={t('复制文字')}
+                              onPress={() => copyText(copyableAnswer)}
+                            >
+                              <MaterialCommunityIcons
+                                name="content-copy"
+                                size={14}
+                                color={isDark ? '#F3B4C3' : '#B54865'}
+                              />
+                            </ScalePressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
                     <View style={styles.answerRow}>
-                      <Text style={[styles.cardA, { color: palette.labelSecondary }]}>
-                        {t('答：{text}', { text: answer })}
-                      </Text>
+                      <Text style={[styles.qaAnswerText, { color: palette.label }]}>{answer}</Text>
 
                       {answerUrl && flipAnswerType === 3 ? (
                         <View style={styles.answerActions}>
@@ -1507,11 +2534,7 @@ export default function FlipScreen() {
                       ) : null}
                     </View>
                   </View>
-                ) : (
-                  <Text style={[styles.cardPending, { color: palette.tint }]}>
-                    {t(statusLabel(flip.status))}
-                  </Text>
-                )}
+                ) : null}
 
                 {playingAnswerUrl === answerUrl && answerUrl ? (
                   <View style={styles.answerMediaCard}>
@@ -1529,30 +2552,151 @@ export default function FlipScreen() {
                   </View>
                 ) : null}
 
-                <Text style={[styles.cardMeta, { color: palette.labelTertiary }]}>
-                  {t('{cost} 鸡腿', { cost: flip.cost || 0 })}
-                  {remainingStr ? ` · ${remainingStr}` : ''}
-                  {elapsedStr ? ` · ${elapsedStr}` : ''}
-                  {flip.answerTime
-                    ? ` · ${t('回复于 {time}', { time: formatTimestamp(flip.answerTime) })}`
-                    : ''}
-                </Text>
+                <View
+                  style={[
+                    styles.qaQuestionQuote,
+                    {
+                      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : palette.fill3,
+                      marginTop: hasAnswer ? 9 : 0,
+                    },
+                  ]}
+                >
+                  <View style={styles.qaQuoteHeader}>
+                    <View
+                      style={[
+                        styles.qaQuestionBadge,
+                        {
+                          backgroundColor: isDark
+                            ? 'rgba(255, 255, 255, 0.09)'
+                            : 'rgba(0, 0, 0, 0.06)',
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.qaQuestionBadgeText, { color: palette.labelTertiary }]}>
+                        {t('问')}
+                      </Text>
+                    </View>
+                    {qText.trim() ? (
+                      <ScalePressable
+                        style={styles.copyIconBtn}
+                        pressedScale={0.88}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel={t('复制文字')}
+                        onPress={() => copyText(qText)}
+                      >
+                        <MaterialCommunityIcons
+                          name="content-copy"
+                          size={13}
+                          color={palette.labelTertiary}
+                        />
+                      </ScalePressable>
+                    ) : null}
+                  </View>
+                  <Text
+                    style={[
+                      styles.qaQuestionText,
+                      {
+                        color: hasAnswer ? palette.labelSecondary : isDark ? '#D2D4DC' : '#353841',
+                      },
+                    ]}
+                  >
+                    {qText || t('未返回问题内容')}
+                  </Text>
+                </View>
+
+                {!hasAnswer ? (
+                  <View style={[styles.qaPendingStrip, { backgroundColor: palette.fill3 }]}>
+                    <MaterialCommunityIcons
+                      name={Number(flip.status) === 3 ? 'cash-refund' : 'timer-sand'}
+                      size={14}
+                      color={
+                        Number(flip.status) === 3
+                          ? palette.danger
+                          : Number(flip.status) === 1 || Number(flip.status) === 5
+                            ? palette.tint
+                            : palette.labelSecondary
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.qaPendingText,
+                        {
+                          color:
+                            Number(flip.status) === 3
+                              ? palette.danger
+                              : Number(flip.status) === 1 || Number(flip.status) === 5
+                                ? palette.tint
+                                : palette.labelSecondary,
+                        },
+                      ]}
+                    >
+                      {t(statusLabel(flip.status))}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={[styles.cardFooter, { borderTopColor: palette.hairline }]}>
+                  <Text
+                    style={[
+                      styles.cardFooterText,
+                      styles.cardFooterLeft,
+                      { color: palette.labelTertiary },
+                    ]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                  >
+                    {t('{cost} 鸡腿', { cost: flip.cost || 0 })}
+                    {elapsedStr ? ` · ${elapsedStr}` : ''}
+                  </Text>
+                  {replyCardTime ? (
+                    <Text
+                      style={[
+                        styles.cardFooterText,
+                        styles.cardFooterRight,
+                        { color: palette.labelSecondary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {t('回复于 {time}', { time: replyCardTime })}
+                    </Text>
+                  ) : remainingStr ? (
+                    <Text
+                      style={[
+                        styles.cardFooterText,
+                        styles.cardFooterRight,
+                        { color: remaining > 0 ? palette.labelSecondary : palette.danger },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {remainingStr}
+                    </Text>
+                  ) : Number(flip.status) === 3 ? (
+                    <Text
+                      style={[
+                        styles.cardFooterText,
+                        styles.cardFooterRight,
+                        { color: palette.labelTertiary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {t('鸡腿已退回')}
+                    </Text>
+                  ) : null}
+                </View>
               </GlassSurface>
             );
           }}
           onEndReached={() => {
-            if (loadingRef.current || !hasMore) return;
+            if (loadingRef.current || !hasMoreRef.current) return;
             const nextPage = pageRef.current + 1;
 
-            void loadFlips(nextPage).then((ok) => {
-              if (ok) pageRef.current = nextPage;
-            });
+            void loadFlips(nextPage);
           }}
           onEndReachedThreshold={0.5}
           ListEmptyComponent={
             !useSettingsStore.getState().settings.p48Token ? (
               <LoginPrompt hint={t('查看翻牌记录需要登录')} />
-            ) : loading ? (
+            ) : loading && flips.length === 0 ? (
               <CenterSpinner />
             ) : statusError ? (
               <ErrorState
@@ -1560,7 +2704,19 @@ export default function FlipScreen() {
                 hint={status}
                 onAction={() => {
                   pageRef.current = 1;
+                  nextOffsetRef.current = 0;
                   void loadFlips(1, true);
+                }}
+              />
+            ) : flips.length > 0 && (!!memberFilter || typeFilter > 0) ? (
+              <EmptyState
+                icon="filter-off-outline"
+                title={t('当前筛选暂无翻牌记录')}
+                hint={t('可切换翻牌类型或成员筛选')}
+                actionLabel={t('重置筛选')}
+                onAction={() => {
+                  setMemberFilter('');
+                  setTypeFilter(0);
                 }}
               />
             ) : (
@@ -1583,8 +2739,9 @@ export default function FlipScreen() {
           navigationBarTranslucent
           onRequestClose={() => setMemberSheetOpen(false)}
         >
-          <Pressable style={styles.sheetShade} onPress={() => setMemberSheetOpen(false)}>
-            <Pressable
+          <View style={styles.sheetShade}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setMemberSheetOpen(false)} />
+            <View
               style={[
                 styles.sheetPanel,
                 {
@@ -1593,7 +2750,6 @@ export default function FlipScreen() {
                   paddingBottom: Math.max(20, insets.bottom + 10),
                 },
               ]}
-              onPress={() => undefined}
             >
               <View
                 style={{
@@ -1621,11 +2777,16 @@ export default function FlipScreen() {
                 placeholder={t('搜索成员...')}
                 style={styles.sheetSearch}
               />
-              <ScrollView keyboardShouldPersistTaps="handled" style={styles.sheetList}>
+              <ScrollView
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+                overScrollMode="always"
+                style={styles.sheetList}
+              >
                 {sheetMemberRows.map((name) => {
                   const isAll = name === '全部成员';
                   const active = isAll ? !memberFilter : memberFilter === name;
-                  const count = isAll ? flips.length : flipMemberCounts.get(name) || 0;
+                  const count = isAll ? typeScopedFlips.length : flipMemberCounts.get(name) || 0;
                   const memberCost = isAll
                     ? flipStatsView.memberRank.reduce((acc, m) => acc + m.cost, 0)
                     : flipStatsView.memberCostByName.get(name) || 0;
@@ -1682,17 +2843,28 @@ export default function FlipScreen() {
                   );
                 })}
               </ScrollView>
-            </Pressable>
-          </Pressable>
+            </View>
+          </View>
         </Modal>
       ) : null}
+
+      <FlipFunReportModal
+        visible={funReportOpen}
+        stats={flipFunStats}
+        scopedMemberName={memberFilter || undefined}
+        scopedMemberAvatar={activeMemberAvatar || undefined}
+        loadedCount={flipStatsView.totalCount}
+        hasMore={hasMore}
+        loadingAll={loadingAllFlips}
+        onLoadAll={handleLoadAllFlips}
+        onClose={closeFunReport}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
-  sendContainer: { paddingBottom: 48 },
   retryWrap: { alignItems: 'center', marginTop: 6 },
 
   sendGroup: {
@@ -1785,10 +2957,47 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 2,
   },
-  distLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  distLegendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
   distDot: { width: 7, height: 7, borderRadius: 3.5 },
   distLegendLabel: { fontSize: 12, fontFamily: fontFamily.system },
   distLegendCount: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
+  funEntryDivider: { height: StyleSheet.hairlineWidth, marginTop: 12, marginBottom: 10 },
+  funEntryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  funEntryLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  funEntryTitle: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700' },
+  funEntryRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  funEntrySub: { fontSize: 11, fontFamily: fontFamily.system },
+  syncScopeBar: {
+    marginTop: 10,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  syncScopeLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
+  syncScopeText: { fontSize: 11.5, fontFamily: fontFamily.system, flexShrink: 1 },
+  syncScopeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  syncScopeBtnText: { fontSize: 11.5, fontFamily: fontFamily.system, fontWeight: '700' },
   statsGroup: {
     padding: 14,
     marginHorizontal: 16,
@@ -1839,7 +3048,42 @@ const styles = StyleSheet.create({
     gap: 10,
     marginHorizontal: 16,
     marginTop: 10,
-    marginBottom: 4,
+    marginBottom: 6,
+  },
+  typeFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 6,
+  },
+  typeFilterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: radii.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  typeFilterDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  typeFilterText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  typeFilterCount: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
   },
   sectionTitleText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
   memberFilterPill: {
@@ -1917,7 +3161,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sheetSearch: { marginHorizontal: 0, marginBottom: 8 },
-  sheetList: { maxHeight: 400 },
+  sheetList: { maxHeight: 400, flexShrink: 1, flexGrow: 0 },
   sheetRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1951,7 +3195,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
   },
-  cardDate: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '500' },
+  cardDate: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
   tagRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap' },
   typeTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radii.xs },
   typeTagText: { fontSize: 11, fontWeight: '700' },
@@ -1959,20 +3208,126 @@ const styles = StyleSheet.create({
   privacyTagText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radii.xs },
   statusBadgeText: { fontSize: 11, fontWeight: '700' },
-  cardMemberRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 6 },
-  cardMemberAvatar: {
+  cardMemberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  cardMemberLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+    minWidth: 0,
+  },
+  cardMemberRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  cardOpBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    minHeight: 22,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardOpBtnText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  copyIconBtn: {
     width: 22,
     height: 22,
-    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardMemberAvatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  memberName: { fontSize: 13, fontWeight: '700', flexShrink: 1 },
-  cardQ: { fontSize: 14, fontFamily: fontFamily.system, marginBottom: 8, lineHeight: 20 },
-  answerBox: { borderRadius: 14, paddingHorizontal: 11, paddingVertical: 9 },
-  cardA: { fontSize: 13, lineHeight: 19, flex: 1, marginRight: 8 },
-  answerRow: { flexDirection: 'row', alignItems: 'center' },
+  memberName: { fontSize: 13.5, fontWeight: '700', flexShrink: 1 },
+  qaAnswerBadge: {
+    alignSelf: 'center',
+    flexShrink: 0,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  qaBadgeText: {
+    fontSize: 10,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    includeFontPadding: false,
+  },
+  qaCountText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+    textAlign: 'right',
+  },
+  qaAnswerCard: {
+    position: 'relative',
+    overflow: 'hidden',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingLeft: 13,
+    paddingRight: 11,
+    paddingTop: 8,
+    paddingBottom: 10,
+  },
+  qaAnswerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+  },
+  qaAnswerAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3,
+  },
+  qaAnswerText: { fontSize: 14.5, fontFamily: fontFamily.system, lineHeight: 22, flex: 1 },
+  qaQuestionQuote: {
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  qaQuoteHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  qaQuestionBadge: {
+    alignSelf: 'center',
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+  },
+  qaQuestionBadgeText: {
+    fontSize: 10,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  qaQuestionText: { fontSize: 13, fontFamily: fontFamily.system, lineHeight: 19 },
+  answerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   answerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   answerPlayPill: {
     flexDirection: 'row',
@@ -1996,10 +3351,34 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   voiceFlipWrap: { gap: 6 },
-  voiceFlipNote: { fontSize: 13, lineHeight: 19 },
+  voiceFlipNote: { fontSize: 13.5, lineHeight: 20 },
   answerMediaCard: { marginTop: 8 },
-  cardPending: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700' },
-  cardMeta: { fontSize: 11, marginTop: 8 },
+  qaPendingStrip: {
+    marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  qaPendingText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
+  cardFooter: {
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  cardFooterText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  cardFooterLeft: { flexShrink: 1 },
+  cardFooterRight: { flexShrink: 0, fontWeight: '600' },
   monthGroup: {
     fontSize: 13,
     fontWeight: '700',

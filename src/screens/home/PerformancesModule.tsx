@@ -21,7 +21,7 @@ export interface PerformancesModuleProps {
   onPressRoom: (room: BilibiliLiveRoom) => void;
 }
 
-export default function PerformancesModule({
+export default React.memo(function PerformancesModule({
   gongyanOk,
   gongyanError,
   liveRooms,
@@ -159,4 +159,4 @@ export default function PerformancesModule({
       )}
     </View>
   );
-}
+});

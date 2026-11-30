@@ -15,7 +15,7 @@ const TRACK_H = 28;
 const THUMB_SIZE = 22;
 const THUMB_PAD = 3;
 const TRAVEL = TRACK_W - THUMB_SIZE - THUMB_PAD * 2;
-const TOGGLE_SPRING = { damping: 20, stiffness: 280, mass: 0.85 };
+const TOGGLE_SPRING = { damping: 27, stiffness: 340, mass: 0.78 };
 
 export function GlassToggle({
   value,
@@ -47,7 +47,7 @@ export function GlassToggle({
         {
           backgroundColor: value ? palette.tint : palette.fill3,
           borderColor: value ? palette.tint : palette.innerStroke,
-          opacity: disabled ? 0.45 : pressed ? 0.86 : 1,
+          opacity: disabled ? 0.45 : pressed ? 0.94 : 1,
         },
       ]}
     >

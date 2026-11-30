@@ -1,14 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, ScrollView, Text, useWindowDimensions, View } from 'react-native';
+import {
+  Platform,
+  AppState,
+  Linking,
+  ScrollView,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
 import { CompositeNavigationProp } from '@react-navigation/native';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { useDockInset } from '../hooks/useDockInset';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import { RootStackParamList, TabParamList } from '../navigation/types';
-import { useSettingsStore, useMemberStore, useUiStore } from '../store';
+import { useSettingsStore, useMemberStore, useUiStore, useUpdateStore } from '../store';
+import { APP_VERSION } from '../constants';
+import { IS_PLUS_BUILD } from '../constants/channel';
+import { isApkUpdaterAvailable } from '../native/ApkUpdater';
+import UpdateInstaller from '../components/UpdateInstaller';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { MusicEngine } from '../services/musicPlayer';
 import { usePalette, spacing, getPageBackground } from '../theme';
@@ -36,6 +50,7 @@ import { normalizeUrl, pickText, unwrapList } from '../utils/data';
 import { privateUnreadCount, sumPrivateConversationUnread } from '../utils/privateUnread';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { resolveHomeModules } from './home/modules';
+import { resolveCustomAppName } from '../utils/appBrand';
 import LiveModule from './home/LiveModule';
 import PerformancesModule from './home/PerformancesModule';
 import QuickModule from './home/QuickModule';
@@ -79,6 +94,7 @@ const ICONS: Record<string, string> = {
   Settings: 'cog',
   Community: 'forum',
   OnMic: 'microphone',
+  Netface: 'handshake-outline',
 };
 
 const QUICK: NavItem[] = [
@@ -89,6 +105,7 @@ const QUICK: NavItem[] = [
 ];
 
 const TOOL_CHIPS: NavItem[] = [
+  { title: '云握手', desc: '', route: 'NetfaceScreen', icon: ICONS.Netface },
   { title: '上麦', desc: '', route: 'OnMicScreen', icon: ICONS.OnMic },
   { title: '下载', desc: '', route: 'DownloadScreen', icon: ICONS.Download },
   { title: '公演', desc: '', route: 'OpenLiveScreen', icon: ICONS.OpenLive },
@@ -253,6 +270,7 @@ export default function HomeScreen() {
   const showPerformances = order.some((m) => m.key === 'performances');
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const bottomInset = useDockInset(24, true, 'Home');
   const { t } = useI18n();
   const token = settings.p48Token;
   const account = usePocketAccountSummary(token);
@@ -263,11 +281,17 @@ export default function HomeScreen() {
   const [lives, setLives] = useState<LiveCardItem[]>([]);
   const [livesOk, setLivesOk] = useState(false);
   const [livesError, setLivesError] = useState('');
-  const [bannerIndex, setBannerIndex] = useState(0);
   const discoveredLives = useDiscoveredLivesStore((s) => s.items);
 
   const pmUnread = useUiStore((state) => state.pmUnread);
   const setPmUnread = useUiStore((state) => state.setPmUnread);
+  const showToast = useUiStore((state) => state.showToast);
+  const hasUpdate = useUpdateStore((state) => state.hasUpdate);
+  const latestVersion = useUpdateStore((state) => state.latestVersion);
+  const latestUrl = useUpdateStore((state) => state.latestUrl);
+  const releaseNotes = useUpdateStore((state) => state.releaseNotes);
+  const [updateVisible, setUpdateVisible] = useState(false);
+  const [updateCardDismissed, setUpdateCardDismissed] = useState(false);
   const pmUnreadTokenRef = useRef('');
   const fetchedRef = useRef(false);
   const mountedRef = useRef(true);
@@ -470,23 +494,6 @@ export default function HomeScreen() {
     () => gongyanRooms.filter((room) => !!gongyanLive[room.roomId]),
     [gongyanRooms, gongyanLive],
   );
-
-  const bannerDraggingRef = useRef(false);
-  const bannerResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleBannerDragChange = useCallback((dragging: boolean) => {
-    if (bannerResumeTimerRef.current) {
-      clearTimeout(bannerResumeTimerRef.current);
-      bannerResumeTimerRef.current = null;
-    }
-    if (dragging) {
-      bannerDraggingRef.current = true;
-    } else {
-      bannerResumeTimerRef.current = setTimeout(() => {
-        bannerResumeTimerRef.current = null;
-        bannerDraggingRef.current = false;
-      }, 1500);
-    }
-  }, []);
 
   const [followedIds, setFollowedIds] = useState<Set<string>>(new Set());
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
@@ -715,142 +722,8 @@ export default function HomeScreen() {
     };
   }, [fetchLives, navigation, showLive]);
 
-  const bannerCount = Math.min(4, lives.length);
-
-  const safeBannerIndex = bannerCount > 0 ? Math.min(bannerIndex, bannerCount - 1) : 0;
-  useEffect(() => {
-    if (bannerCount <= 1) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const startLoop = () => {
-      if (timer || !focusedRef.current || !isAppForeground()) return;
-      timer = setInterval(() => {
-        if (!focusedRef.current || !isAppForeground() || bannerDraggingRef.current) return;
-        setBannerIndex((i) => ((i < 0 ? 0 : Math.min(i, bannerCount - 1)) + 1) % bannerCount);
-      }, 3200);
-    };
-    const stopLoop = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-      if (bannerResumeTimerRef.current) {
-        clearTimeout(bannerResumeTimerRef.current);
-        bannerResumeTimerRef.current = null;
-      }
-      bannerDraggingRef.current = false;
-    };
-    if (navigation.isFocused() && isAppForeground()) startLoop();
-    const offFocus = navigation.addListener('focus', startLoop);
-    const offBlur = navigation.addListener('blur', stopLoop);
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') startLoop();
-      else stopLoop();
-    });
-    return () => {
-      offFocus();
-      offBlur();
-      sub.remove();
-      stopLoop();
-    };
-  }, [bannerCount, navigation]);
-
-  useEffect(() => {
-    if (bannerCount > 0) {
-      setBannerIndex((i) => Math.min(i, bannerCount - 1));
-    }
-  }, [bannerCount]);
-
-  const musicQueue = useMusicPlayerStore((s) => s.queue);
-  const musicIndex = useMusicPlayerStore((s) => s.currentIndex);
+  const currentTrack = useMusicPlayerStore((s) => s.queue[s.currentIndex] ?? null);
   const musicPlaybackState = useMusicPlayerStore((s) => s.playbackState);
-  const currentTrack = musicQueue[musicIndex] || null;
-
-  const lyricsList = useMusicPlayerStore((s) => s.lyrics);
-  const playbackForLyric = useMusicPlayerStore((s) => s.playbackState);
-  const pausedPosForLyric = useMusicPlayerStore((s) =>
-    s.playbackState === 'paused' ? s.position : 0,
-  );
-  const [lyricIdx, setLyricIdx] = useState(-1);
-  const lyricAnchor = useRef({ pos: 0, at: Date.now(), last: -1 });
-
-  useEffect(() => {
-    if (!lyricsList.length || playbackForLyric === 'idle') {
-      setLyricIdx(-1);
-      return;
-    }
-    if (playbackForLyric !== 'playing' && playbackForLyric !== 'loading') {
-      let lo = 0;
-      let hi = lyricsList.length - 1;
-      let hit = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (lyricsList[mid].time <= pausedPosForLyric) {
-          hit = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      setLyricIdx(hit);
-      return;
-    }
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const tick = () => {
-      if (!focusedRef.current || !isAppForeground()) return;
-      const st = useMusicPlayerStore.getState();
-      const list = st.lyrics;
-      const pos = Number(st.position) || 0;
-      const a = lyricAnchor.current;
-      if (pos !== a.last) lyricAnchor.current = { pos, at: Date.now(), last: pos };
-      const playing = st.playbackState === 'playing' || st.playbackState === 'loading';
-      const anchorNow = lyricAnchor.current;
-      const est = playing ? anchorNow.pos + (Date.now() - anchorNow.at) / 1000 : pos;
-      const use = Math.max(pos, est);
-      if (!list.length) {
-        setLyricIdx((v) => (v === -1 ? v : -1));
-        return;
-      }
-      let lo = 0;
-      let hi = list.length - 1;
-      let hit = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (list[mid].time <= use) {
-          hit = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      setLyricIdx((v) => (v === hit ? v : hit));
-    };
-    const startTicker = () => {
-      if (!focusedRef.current || !isAppForeground()) return;
-      tick();
-      if (!timer) timer = setInterval(tick, 1000);
-    };
-    const stopTicker = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    if (navigation.isFocused() && isAppForeground()) startTicker();
-    const offFocus = navigation.addListener('focus', startTicker);
-    const offBlur = navigation.addListener('blur', stopTicker);
-    const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') startTicker();
-      else stopTicker();
-    });
-    return () => {
-      offFocus();
-      offBlur();
-      appSub.remove();
-      stopTicker();
-    };
-  }, [lyricsList, playbackForLyric, pausedPosForLyric, navigation]);
-
-  const lyricLine = lyricIdx >= 0 ? lyricsList[lyricIdx]?.text || '' : '';
 
   const handleNav = useCallback(
     (item: NavItem) => {
@@ -903,7 +776,7 @@ export default function HomeScreen() {
             ? t('下午好')
             : t('晚上好');
 
-  const quick = QUICK.map((i) => ({ ...i, title: t(i.title) }));
+  const quick = useMemo(() => QUICK.map((i) => ({ ...i, title: t(i.title) })), [t]);
 
   useEffect(() => {
     if (!token || settings.yaya_pm_unread_badge === false) {
@@ -1028,6 +901,15 @@ export default function HomeScreen() {
     [navigation],
   );
 
+  const openLivesAll = useCallback(() => {
+    handleNav({ title: '', desc: '', route: 'Media', icon: '' });
+  }, [handleNav]);
+
+  const retryGongyan = useCallback(() => {
+    setGongyanError('');
+    void fetchGongyanStatus();
+  }, [fetchGongyanStatus]);
+
   const openGongyanAll = useCallback(() => {
     handleNav({ title: '', desc: '', route: 'BilibiliLiveScreen', icon: '' });
   }, [handleNav]);
@@ -1042,53 +924,132 @@ export default function HomeScreen() {
   );
 
   const headerOffset = getFloatingHeaderOffset(insets.top);
+  const homeBrandTitle = resolveCustomAppName(settings.customAppName, t('牙牙消息'));
+  const showPmUnreadBadge = settings.yaya_pm_unread_badge !== false && pmUnread > 0;
+  const openMessagesScreen = useCallback(() => {
+    handleNav({ title: '', desc: '', route: 'PrivateMessagesScreen', icon: '' });
+  }, [handleNav]);
+  const openAccountScreen = useCallback(() => {
+    handleNav({ title: '', desc: '', route: 'LoginScreen', icon: '' });
+  }, [handleNav]);
+  const headerLeft = useMemo(
+    () => (
+      <View style={styles.headerBrandRow}>
+        <Text style={[styles.headerBrandTitle, { color: palette.label }]} numberOfLines={1}>
+          {homeBrandTitle}
+        </Text>
+        <View style={[styles.headerBrandDivider, { backgroundColor: palette.separator }]} />
+        <Text style={[styles.headerBrandSub, { color: palette.labelSecondary }]} numberOfLines={1}>
+          {greeting}
+        </Text>
+      </View>
+    ),
+    [greeting, homeBrandTitle, palette.label, palette.labelSecondary, palette.separator],
+  );
+  const headerRight = useMemo(
+    () => (
+      <>
+        <FloatingHeaderAction
+          icon="email-outline"
+          badge={showPmUnreadBadge ? pmUnread : false}
+          accessibilityLabel={t('私信')}
+          onPress={openMessagesScreen}
+        />
+        <FloatingHeaderAction
+          icon="account-outline"
+          avatarUri={account?.avatar}
+          badge={!token}
+          accessibilityLabel={account?.name ? `${t('账号')} · ${account.name}` : t('账号')}
+          onPress={openAccountScreen}
+        />
+      </>
+    ),
+    [
+      account?.avatar,
+      account?.name,
+      openAccountScreen,
+      openMessagesScreen,
+      pmUnread,
+      showPmUnreadBadge,
+      t,
+      token,
+    ],
+  );
 
   return (
     <View style={[styles.outer, { backgroundColor: getPageBackground() }]}>
-      <FloatingTabHeader
-        left={
-          <View style={styles.headerBrandRow}>
-            <Text style={[styles.headerBrandTitle, { color: palette.label }]} numberOfLines={1}>
-              {t('牙牙消息')}
-            </Text>
-            <View style={[styles.headerBrandDivider, { backgroundColor: palette.separator }]} />
-            <Text
-              style={[styles.headerBrandSub, { color: palette.labelSecondary }]}
-              numberOfLines={1}
-            >
-              {greeting}
-            </Text>
-          </View>
-        }
-        right={
-          <>
-            <FloatingHeaderAction
-              icon="email-outline"
-              badge={settings.yaya_pm_unread_badge !== false && pmUnread > 0 ? pmUnread : false}
-              accessibilityLabel={t('私信')}
-              onPress={() =>
-                handleNav({ title: '', desc: '', route: 'PrivateMessagesScreen', icon: '' })
-              }
-            />
-            <FloatingHeaderAction
-              icon="account-outline"
-              avatarUri={account?.avatar}
-              badge={!token}
-              accessibilityLabel={account?.name ? `${t('账号')} · ${account.name}` : t('账号')}
-              onPress={() => handleNav({ title: '', desc: '', route: 'LoginScreen', icon: '' })}
-            />
-          </>
-        }
-      />
+      <FloatingTabHeader left={headerLeft} right={headerRight} />
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: headerOffset,
-
-          paddingBottom: 92 + insets.bottom,
+          paddingBottom: Platform.OS === 'web' ? 116 : bottomInset,
         }}
         showsVerticalScrollIndicator={false}
       >
+        {hasUpdate && !IS_PLUS_BUILD && !updateCardDismissed ? (
+          <View style={{ paddingHorizontal: spacing.md }}>
+            <GlassCard
+              strong
+              padding={12}
+              radius={20}
+              style={{ marginBottom: spacing.lg, borderColor: palette.tintSoft }}
+            >
+              <View style={styles.updateCardRow}>
+                <ScalePressable
+                  style={styles.updateCardMain}
+                  pressedScale={0.98}
+                  onPress={() => {
+                    if (isApkUpdaterAvailable) {
+                      setUpdateVisible(true);
+                    } else if (latestUrl) {
+                      Linking.openURL(latestUrl).catch(() => {});
+                    } else {
+                      showToast(t('检查更新失败，请稍后重试'));
+                    }
+                  }}
+                >
+                  <View style={[styles.updateBadgeIcon, { backgroundColor: palette.tintSoft }]}>
+                    <MaterialCommunityIcons
+                      name="cellphone-arrow-down"
+                      color={palette.tint}
+                      size={20}
+                    />
+                  </View>
+                  <View style={styles.updateTextCol}>
+                    <Text style={[typography.headline, { color: palette.label }]} numberOfLines={1}>
+                      {latestVersion ? t('发现新版本 {v}', { v: latestVersion }) : t('有新版本')}
+                    </Text>
+                    <Text
+                      style={[typography.footnote, { color: palette.labelSecondary, marginTop: 2 }]}
+                      numberOfLines={1}
+                    >
+                      {t('当前为 v{v}，点击即可直接下载升级', { v: APP_VERSION })}
+                    </Text>
+                  </View>
+                  <View style={[styles.updateCtaPill, { backgroundColor: palette.tint }]}>
+                    <Text
+                      style={[styles.updateCtaText, { color: palette.onTint }]}
+                      numberOfLines={1}
+                    >
+                      {t('立即更新')}
+                    </Text>
+                  </View>
+                </ScalePressable>
+                <TouchableOpacity
+                  onPress={() => setUpdateCardDismissed(true)}
+                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('关闭')}
+                  style={styles.updateDismissBtn}
+                >
+                  <MaterialCommunityIcons name="close" size={16} color={palette.labelTertiary} />
+                </TouchableOpacity>
+              </View>
+            </GlassCard>
+          </View>
+        ) : null}
+
         {!token ? (
           <View style={{ paddingHorizontal: spacing.md }}>
             <ScalePressable
@@ -1134,13 +1095,9 @@ export default function HomeScreen() {
                   lives={lives}
                   livesOk={livesOk}
                   livesError={livesError}
-                  bannerCount={bannerCount}
-                  safeBannerIndex={safeBannerIndex}
                   onRetry={fetchLives}
-                  onPressAll={() => handleNav({ title: '', desc: '', route: 'Media', icon: '' })}
+                  onPressAll={openLivesAll}
                   onPressLive={openLive}
-                  onSelectBanner={setBannerIndex}
-                  onBannerDragChange={handleBannerDragChange}
                 />
               );
             case 'performances':
@@ -1151,10 +1108,7 @@ export default function HomeScreen() {
                   gongyanError={gongyanError}
                   liveRooms={liveGongyanRooms}
                   gongyanInfo={gongyanInfo}
-                  onRetry={() => {
-                    setGongyanError('');
-                    fetchGongyanStatus();
-                  }}
+                  onRetry={retryGongyan}
                   onPressAll={openGongyanAll}
                   onPressRoom={openGongyanRoom}
                 />
@@ -1178,7 +1132,6 @@ export default function HomeScreen() {
                   trackTitle={trackTitle}
                   trackArtist={trackArtist}
                   resumeLabel={resumeLabel}
-                  lyricLine={lyricLine}
                   playbackState={musicPlaybackState}
                   onOpenPlayer={openMusicPlayer}
                   onOpenLibrary={openMusicLibrary}
@@ -1216,6 +1169,12 @@ export default function HomeScreen() {
           {t('Presented by Xenia')}
         </Text>
       </ScrollView>
+      <UpdateInstaller
+        visible={updateVisible}
+        version={latestVersion}
+        notes={releaseNotes}
+        onClose={() => setUpdateVisible(false)}
+      />
     </View>
   );
 }

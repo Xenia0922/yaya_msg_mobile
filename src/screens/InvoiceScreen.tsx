@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  InteractionManager,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,6 +23,7 @@ import { formatInvoiceCents, sumSelectedInvoiceCents } from '../utils/invoice';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
+import { useDockInset } from '../hooks/useDockInset';
 
 interface OrderItem {
   dataId: string;
@@ -39,6 +39,7 @@ export default function InvoiceScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(28, false, 'InvoiceScreen');
   const showToast = useUiStore((state) => state.showToast);
   const statusLabels = [t('可开票'), t('申请中'), t('已开票')];
   const [orders, setOrders] = useState<OrderItem[]>([]);
@@ -88,10 +89,7 @@ export default function InvoiceScreen() {
   }, []);
 
   useEffect(() => {
-    const task = InteractionManager.runAfterInteractions(() => {
-      void fetchOrders();
-    });
-    return () => task.cancel();
+    void fetchOrders();
   }, [fetchOrders]);
 
   const toggleOrder = (dataId: string) => {
@@ -289,7 +287,7 @@ export default function InvoiceScreen() {
           </GlassSurface>
         ) : null}
         <ScrollView
-          contentContainerStyle={styles.scroll}
+          contentContainerStyle={[styles.scroll, { paddingBottom: bottomInset }]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
@@ -523,7 +521,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
-  scroll: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 60 },
+  scroll: { paddingHorizontal: 16, paddingTop: 10 },
   sectionTitle: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '800', marginBottom: 8 },
   orderCard: {
     flexDirection: 'row',

@@ -4,14 +4,28 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 
 const ts = createRequire(import.meta.url)('typescript');
-const source = readFileSync(new URL('../src/utils/mediaUrl.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS },
-}).outputText;
-const sandbox = { exports: {} };
-vm.runInNewContext(compiled, sandbox);
+
+function loadTs(relPath, imports = {}) {
+  const source = readFileSync(new URL(relPath, import.meta.url), 'utf8');
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  }).outputText;
+  const module = { exports: {} };
+  vm.runInNewContext(compiled, {
+    module,
+    exports: module.exports,
+    require: (id) => {
+      if (id in imports) return imports[id];
+      throw new Error(`Unexpected import "${id}" from ${relPath}`);
+    },
+    console,
+  });
+  return module.exports;
+}
+
+const mediaUrlMod = loadTs('../src/utils/mediaUrl.ts');
 const { normalizePrivateMediaUrl, deepFindImageUrl, isImageLikeUrl, resolvePrivateAvatar } =
-  sandbox.exports;
+  mediaUrlMod;
 
 // 绝对地址：原样（http 升级 https）
 assert.equal(
@@ -46,7 +60,6 @@ const message = {
 };
 assert.ok(isImageLikeUrl(message.imgUrl));
 assert.equal(deepFindImageUrl(message), message.imgUrl, '必须能从 imgUrl 取到图片地址');
-// 包在 imageInfo / pictureInfo 里的也能找到
 assert.equal(
   deepFindImageUrl({
     messageType: 'IMAGE',
@@ -59,7 +72,23 @@ assert.equal(
   'https://source.48.cn/y.png',
 );
 assert.equal(deepFindImageUrl({ text: 'hello' }), '', '没有图片地址时返回空串');
-// 头像/徽章不是本条消息的媒体：纯文字私信不能被渲染成对方头像
+// 视频对象的 cover 不得被 deepFindImageUrl 误抓取为图片消息
+assert.equal(
+  deepFindImageUrl({
+    messageType: 'FLIPCARD_ANSWER',
+    answerType: 3,
+    content: {
+      text: JSON.stringify({
+        url: '/2026/11/reply.mp4',
+        cover: '/2026/11/thumb.jpg',
+        duration: 35,
+      }),
+    },
+  }),
+  '',
+  '视频封面图不得被误判为纯图片消息',
+);
+// 头像/徽章不是本条消息的媒体
 assert.equal(
   deepFindImageUrl({
     messageType: 'TEXT',
@@ -78,11 +107,10 @@ assert.equal(
   '',
   '成员头像不能被当成消息图片',
 );
-// 带 query 的地址仍能按扩展名识别
 assert.ok(isImageLikeUrl('https://source.48.cn/a.jpg?x=1'));
 assert.ok(!isImageLikeUrl('https://source.48.cn/a.mp4'));
 
-// 头像：消息发送者优先 → 会话对象 → 成员库；相对路径拼 source.48.cn
+// 头像优先级
 assert.equal(
   resolvePrivateAvatar({ avatar: '/avatar/u1.jpg' }, null, null),
   'https://source.48.cn/avatar/u1.jpg',
@@ -112,4 +140,199 @@ assert.equal(
 );
 assert.equal(resolvePrivateAvatar({}, {}, {}), '', '都没有时返回空串');
 
-console.log('私信图片与头像解析（imgUrl / imageInfo / source 域名 / 头像优先级）测试通过');
+// --- 私信翻牌解析与视频/语音/文字提取测试 ---
+const durationMod = loadTs('../src/utils/duration.ts');
+const translate = (key, vars) => {
+  if (!vars) return key;
+  return Object.entries(vars).reduce(
+    (acc, [k, v]) => acc.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v)),
+    key,
+  );
+};
+const parseMaybeJson = (value) => {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  if (typeof value !== 'string') return null;
+  try {
+    return JSON.parse(String(value).replace(/:\s*([0-9]{15,})/g, ':"$1"'));
+  } catch {
+    return null;
+  }
+};
+const getPath = (obj, path) => path.split('.').reduce((acc, k) => acc?.[k], obj);
+const pickText = (obj, paths, fb = '') => {
+  for (const p of paths) {
+    const v = getPath(obj, p);
+    if (v !== undefined && v !== null && String(v).trim() !== '') return String(v);
+  }
+  return fb;
+};
+const dataStub = {
+  parseMaybeJson,
+  pickText,
+  messagePayload(item) {
+    const raw = item?.bodys ?? item?.body ?? item?.msgContent ?? item?.content ?? item?.message;
+    const body = parseMaybeJson(raw);
+    if (body?.message) return parseMaybeJson(body.message);
+    if (body?.msg) return parseMaybeJson(body.msg);
+    if (body && typeof body === 'object') return body;
+    return typeof raw === 'string' ? raw : null;
+  },
+  messageText(item) {
+    const body = dataStub.messagePayload(item);
+    if (typeof body === 'string') return body;
+    return pickText(body, ['text', 'messageText', 'replyText', 'content'], '');
+  },
+};
+const parserMod = loadTs('../src/utils/privateMessageParser.ts', {
+  '../i18n': { translate },
+  './duration': durationMod,
+  './mediaUrl': mediaUrlMod,
+  './data': dataStub,
+});
+
+const {
+  privateMessageMedia,
+  extractPrivateFlipCard,
+  privateMessageText,
+  formatPrivateMessageSummary,
+  formatPrivateConversationPreview,
+} = parserMod;
+
+// 1. 新版文字私密翻牌回复（回复在 content.text，提问在 content.question）
+const newTextFlip = {
+  messageId: 'm1',
+  messageType: 'FLIPCARD_ANSWER',
+  content: {
+    messageType: 'FLIPCARD_ANSWER',
+    question: '哈喽呀!我来袭😋💕💕',
+    questionId: '9988776655',
+    answerType: 1,
+    cost: 66,
+    text: '哈哈来啦！今天过得开心吗',
+  },
+};
+const mediaTextFlip = privateMessageMedia(newTextFlip);
+assert.equal(mediaTextFlip, null, '纯文字翻牌不应误识别出媒体');
+const cardTextFlip = extractPrivateFlipCard(newTextFlip, mediaTextFlip, false);
+assert.ok(cardTextFlip, '新版文字翻牌应生成翻牌卡片');
+assert.equal(cardTextFlip.question, '哈喽呀!我来袭😋💕💕');
+assert.equal(cardTextFlip.answerText, '哈哈来啦！今天过得开心吗');
+assert.equal(cardTextFlip.answerType, 1);
+assert.equal(cardTextFlip.cost, 66);
+assert.equal(
+  privateMessageText(newTextFlip),
+  '问：哈喽呀!我来袭😋💕💕\n答：哈哈来啦！今天过得开心吗',
+);
+
+// 2. 新版语音私密翻牌回复（音频 JSON 放在 content.text）
+const newAudioFlip = {
+  messageId: 'm2',
+  messageType: 'FLIPCARD_ANSWER',
+  content: {
+    messageType: 'FLIPCARD_ANSWER',
+    question: '鲍鲍11月快乐！',
+    answerType: 2,
+    text: JSON.stringify({ url: '/voice/2026/11/reply.mp3', duration: 60 }),
+  },
+};
+const mediaAudioFlip = privateMessageMedia(newAudioFlip);
+assert.ok(mediaAudioFlip);
+assert.equal(mediaAudioFlip.type, 'audio');
+assert.equal(mediaAudioFlip.url, 'https://mp4.48.cn/voice/2026/11/reply.mp3');
+assert.equal(mediaAudioFlip.duration, 60);
+const cardAudioFlip = extractPrivateFlipCard(newAudioFlip, mediaAudioFlip, false);
+assert.equal(cardAudioFlip.answerType, 2);
+assert.equal(cardAudioFlip.answerText, '');
+
+// 3. 新版视频私密翻牌回复（同时带 cover 和 mp4 url —— 绝不能误识别成图片！）
+const newVideoFlip = {
+  messageId: 'm3',
+  messageType: 'FLIPCARD_ANSWER',
+  content: {
+    messageType: 'FLIPCARD_ANSWER',
+    question: '可以拍一段小视频吗？',
+    answerType: 3,
+    flipCardVideoInfo: JSON.stringify({
+      question: '可以拍一段小视频吗？',
+      answerType: 3,
+      cost: 520,
+      answer: JSON.stringify({
+        url: '/video/2026/11/flip.mp4',
+        cover: '/mediasource/2026/11/flip_cover.jpg',
+        duration: 35,
+      }),
+    }),
+  },
+};
+const mediaVideoFlip = privateMessageMedia(newVideoFlip);
+assert.ok(mediaVideoFlip, '视频翻牌必须解析出媒体');
+assert.equal(mediaVideoFlip.type, 'video', '带 cover 的视频翻牌不能被误判为 image');
+assert.equal(mediaVideoFlip.url, 'https://mp4.48.cn/video/2026/11/flip.mp4');
+assert.equal(mediaVideoFlip.cover, 'https://source.48.cn/mediasource/2026/11/flip_cover.jpg');
+assert.equal(mediaVideoFlip.duration, 35);
+const cardVideoFlip = extractPrivateFlipCard(newVideoFlip, mediaVideoFlip, false);
+assert.equal(cardVideoFlip.answerType, 3);
+assert.equal(cardVideoFlip.cost, 520);
+assert.equal(cardVideoFlip.answerText, '');
+
+// 4. 早期无 question 字段的旧私密文字回复 / 语音回复：保持独立消息展示（flipCard 为 null）
+const legacyTextReply = {
+  messageId: 'm4',
+  messageType: 'TEXT',
+  content: {
+    messageType: 'TEXT',
+    text: '嘿嘿谢谢你 过生日真的超开心！',
+  },
+};
+const legacyMedia = privateMessageMedia(legacyTextReply);
+assert.equal(legacyMedia, null);
+assert.equal(extractPrivateFlipCard(legacyTextReply, legacyMedia, false), null);
+assert.equal(privateMessageText(legacyTextReply), '嘿嘿谢谢你 过生日真的超开心！');
+
+// 5. 粉丝发送的 FLIPCARD_QUESTION 不得被渲染成带引用框的翻牌回复卡片
+const sentFlipQuestion = {
+  messageId: 'm5',
+  messageType: 'FLIPCARD_QUESTION',
+  content: {
+    messageType: 'FLIPCARD_QUESTION',
+    question: '兔子画的头像好可爱',
+    text: '兔子画的头像好可爱',
+  },
+};
+assert.equal(
+  extractPrivateFlipCard(sentFlipQuestion, null, true),
+  null,
+  'FLIPCARD_QUESTION 不得渲染为翻牌回复卡片',
+);
+assert.equal(privateMessageText(sentFlipQuestion), '兔子画的头像好可爱');
+
+// 6. 私信列表（外层会话行）翻牌摘要与缓存回显解析
+assert.equal(
+  formatPrivateMessageSummary(newTextFlip, false),
+  '私密翻牌 · 哈哈来啦！今天过得开心吗',
+);
+assert.equal(formatPrivateMessageSummary(newAudioFlip, false), '私密翻牌 · 语音回复');
+assert.equal(formatPrivateMessageSummary(newVideoFlip, false), '私密翻牌 · 视频回复');
+
+assert.equal(
+  formatPrivateConversationPreview({
+    newestMessage: JSON.stringify({
+      question: '今晚吃什么',
+      answer: '吃了火锅呀！',
+      answerType: 1,
+    }),
+  }),
+  '私密翻牌 · 吃了火锅呀！',
+);
+assert.equal(
+  formatPrivateConversationPreview(
+    { newestMessage: '[私密翻牌]', newestMessagetime: 1700000100000 },
+    { time: 1700000100000, text: '私密翻牌 · 哈哈来啦！今天过得开心吗' },
+    1700000100000,
+  ),
+  '私密翻牌 · 哈哈来啦！今天过得开心吗',
+);
+assert.equal(formatPrivateConversationPreview({ newestMessage: '晚安好梦～' }), '晚安好梦～');
+
+console.log('私信媒体与私密翻牌解析（文字/语音/视频/封面/旧版兼容/提问/列表摘要）测试通过');

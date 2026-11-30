@@ -1,5 +1,6 @@
-import React from 'react';
-import { Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { AppState, Text, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
 import { GlassCard } from '../../components/GlassCard';
@@ -10,7 +11,7 @@ import { usePalette, fontFamily } from '../../theme';
 import { typography } from '../../theme/typography';
 import { useI18n } from '../../i18n';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
-import type { PlaybackState, Track } from '../../store/musicPlayerStore';
+import { useMusicPlayerStore, type PlaybackState, type Track } from '../../store/musicPlayerStore';
 import { styles } from './styles';
 
 export interface ResumeModuleProps {
@@ -18,7 +19,7 @@ export interface ResumeModuleProps {
   trackTitle: string;
   trackArtist: string;
   resumeLabel: string;
-  lyricLine: string;
+  lyricLine?: string;
   playbackState: PlaybackState;
   onOpenPlayer: () => void;
   onOpenLibrary: () => void;
@@ -28,7 +29,118 @@ export interface ResumeModuleProps {
   onStop: () => void;
 }
 
-export default function ResumeModule({
+const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPress: () => void }) {
+  const { t } = useI18n();
+  const palette = usePalette();
+  const navigation = useNavigation<any>();
+  const lyricsList = useMusicPlayerStore((s) => s.lyrics);
+  const musicPlaybackState = useMusicPlayerStore((s) => s.playbackState);
+  const pausedPosForLyric = useMusicPlayerStore((s) =>
+    s.playbackState === 'paused' ? s.position : 0,
+  );
+  const [lyricIdx, setLyricIdx] = useState(-1);
+  const focusedRef = useRef(navigation.isFocused ? navigation.isFocused() : true);
+  const lyricAnchor = useRef({ pos: 0, at: Date.now(), last: -1 });
+
+  useEffect(() => {
+    if (!lyricsList.length || musicPlaybackState === 'idle') {
+      setLyricIdx(-1);
+      return;
+    }
+    const isForeground = () => !AppState.currentState || AppState.currentState === 'active';
+    if (musicPlaybackState !== 'playing' && musicPlaybackState !== 'loading') {
+      let lo = 0;
+      let hi = lyricsList.length - 1;
+      let hit = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (lyricsList[mid].time <= pausedPosForLyric) {
+          hit = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      setLyricIdx(hit);
+      return;
+    }
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const tick = () => {
+      if (!focusedRef.current || !isForeground()) return;
+      const st = useMusicPlayerStore.getState();
+      const list = st.lyrics;
+      const pos = Number(st.position) || 0;
+      const a = lyricAnchor.current;
+      if (pos !== a.last) lyricAnchor.current = { pos, at: Date.now(), last: pos };
+      const playing = st.playbackState === 'playing' || st.playbackState === 'loading';
+      const anchorNow = lyricAnchor.current;
+      const est = playing ? anchorNow.pos + (Date.now() - anchorNow.at) / 1000 : pos;
+      const use = Math.max(pos, est);
+      if (!list.length) {
+        setLyricIdx((v) => (v === -1 ? v : -1));
+        return;
+      }
+      let lo = 0;
+      let hi = list.length - 1;
+      let hit = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].time <= use) {
+          hit = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      setLyricIdx((v) => (v === hit ? v : hit));
+    };
+    const startTicker = () => {
+      if (!focusedRef.current || !isForeground()) return;
+      tick();
+      if (!timer) timer = setInterval(tick, 1000);
+    };
+    const stopTicker = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    if (focusedRef.current && isForeground()) startTicker();
+    const offFocus = navigation.addListener?.('focus', () => {
+      focusedRef.current = true;
+      startTicker();
+    });
+    const offBlur = navigation.addListener?.('blur', () => {
+      focusedRef.current = false;
+      stopTicker();
+    });
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') startTicker();
+      else stopTicker();
+    });
+    return () => {
+      offFocus?.();
+      offBlur?.();
+      appSub.remove();
+      stopTicker();
+    };
+  }, [lyricsList, musicPlaybackState, pausedPosForLyric, navigation]);
+
+  const lyricLine = lyricIdx >= 0 ? lyricsList[lyricIdx]?.text || '' : '';
+  return (
+    <ScalePressable onPress={onPress} pressedScale={0.99} style={{ marginTop: 6 }}>
+      <MarqueeText
+        text={lyricLine || t('暂无歌词')}
+        style={[typography.footnote, { color: palette.labelSecondary }]}
+        containerStyle={{ minHeight: 17 }}
+        speed={22}
+        pause={1400}
+      />
+    </ScalePressable>
+  );
+});
+
+export default React.memo(function ResumeModule({
   currentTrack,
   trackTitle,
   trackArtist,
@@ -147,17 +259,21 @@ export default function ResumeModule({
             </View>
           </View>
 
-          <ScalePressable onPress={onOpenPlayer} pressedScale={0.99} style={{ marginTop: 6 }}>
-            <MarqueeText
-              text={lyricLine || t('暂无歌词')}
-              style={[typography.footnote, { color: palette.labelSecondary }]}
-              containerStyle={{ minHeight: 17 }}
-              speed={22}
-              pause={1400}
-            />
-          </ScalePressable>
+          {lyricLine !== undefined ? (
+            <ScalePressable onPress={onOpenPlayer} pressedScale={0.99} style={{ marginTop: 6 }}>
+              <MarqueeText
+                text={lyricLine || t('暂无歌词')}
+                style={[typography.footnote, { color: palette.labelSecondary }]}
+                containerStyle={{ minHeight: 17 }}
+                speed={22}
+                pause={1400}
+              />
+            </ScalePressable>
+          ) : (
+            <ResumeLyricLine onPress={onOpenPlayer} />
+          )}
         </GlassCard>
       </FadeInView>
     </View>
   );
-}
+});

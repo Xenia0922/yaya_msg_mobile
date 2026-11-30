@@ -19,11 +19,25 @@ const compiled = ts.transpileModule(source, {
 
 let token = 'MOCK_ACCOUNT_A';
 const requests = [];
+const checkTokensSeen = [];
 const moduleObject = { exports: {} };
 const imports = {
   '../../api/pocket48': {
     __esModule: true,
-    default: { getNimLoginInfo: () => new Promise((resolve) => requests.push(resolve)) },
+    default: {
+      getNimLoginInfo: () => new Promise((resolve) => requests.push(resolve)),
+      loginCheckToken: async (tok) => {
+        checkTokensSeen.push(tok);
+        return {
+          content: {
+            userInfo: {
+              userId: `UID_${tok}`,
+              baseUserInfo: { nickname: `NICK_${tok}` },
+            },
+          },
+        };
+      },
+    },
   },
   '../../constants/identityFeatures': {
     ALLOW_CUSTOM_IDENTITY_ROLES: false,
@@ -68,8 +82,26 @@ const profileRequest = api.loadSelfProfile();
 requests[3]({
   accid: 'MOCK_USER_C',
   token: 'MOCK_CREDENTIAL_C',
+  userId: 'UID_MOCK_ACCOUNT_C',
   nickName: 'Mock',
   avatar: 'https://example.test/avatar',
 });
-assert.equal((await profileRequest)?.accid, 'MOCK_USER_C', '切号后的首次自身资料请求应成功');
+const profileC = await profileRequest;
+assert.equal(profileC?.accid, 'MOCK_USER_C', '切号后的首次自身资料请求应成功');
+assert.equal(profileC?.nickName, 'NICK_MOCK_ACCOUNT_C', '自身资料应带上当前账号传入 token 的昵称');
+
+// 连切 1 -> 2 -> 3 号时，selfProfileCache 绝不能跨账号命中
+token = 'MOCK_ACCOUNT_D';
+const profileDReq = api.loadSelfProfile();
+requests[4]({
+  accid: 'MOCK_USER_D',
+  token: 'MOCK_CREDENTIAL_D',
+  userId: 'UID_MOCK_ACCOUNT_D',
+  nickName: 'MockD',
+  avatar: 'https://example.test/avatar-d',
+});
+const profileD = await profileDReq;
+assert.equal(profileD?.accid, 'MOCK_USER_D');
+assert.equal(profileD?.nickName, 'NICK_MOCK_ACCOUNT_D');
+assert.deepEqual(checkTokensSeen, ['MOCK_ACCOUNT_C', 'MOCK_ACCOUNT_D']);
 console.log('  ✓ 云信凭证切号与登出时的在途请求隔离正确');

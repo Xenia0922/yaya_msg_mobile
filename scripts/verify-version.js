@@ -46,13 +46,19 @@ if (!Number.isInteger(expectedVersionCode) || expectedVersionCode <= 0) {
 }
 
 // 展示版本：Android versionName / expo.version / APP_VERSION 可用字母后缀区分修复包
-// （如 2.7.8），但必须以 package.json 的基础语义版本开头；package.json 自身保持合法 semver。
+// （如 2.7.8 或 2.11.0new），当基础三段版本以 .0 结尾时也允许省略末尾 .0（如 2.11）。
+// package.json 自身保持合法三段 semver。
 const displayVersion = String(appJson?.expo?.version || '');
-const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const displayVersionPattern = new RegExp(`^${escapedVersion}(?:[-.]?[A-Za-z][A-Za-z0-9._-]*)?$`);
+const shortVersion = version.endsWith('.0') ? version.slice(0, -2) : '';
+const escapedBases = [version, shortVersion]
+  .filter(Boolean)
+  .map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+const displayVersionPattern = new RegExp(
+  `^(?:${escapedBases.join('|')})(?:[-.]?[A-Za-z][A-Za-z0-9._-]*)?$`,
+);
 if (!displayVersionPattern.test(displayVersion)) {
   fail(
-    `app.json expo.version=${displayVersion || '(empty)'} 必须以 package.json ${version} 为基础版本（可带字母后缀，如 ${version}new）`,
+    `app.json expo.version=${displayVersion || '(empty)'} 必须以 package.json ${version} 为基础版本（可省略末尾 .0 或带字母后缀）`,
   );
 }
 

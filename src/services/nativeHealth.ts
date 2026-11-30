@@ -7,13 +7,14 @@ const REQUIRED_MODULES: Array<{ name: string; purpose: string; optional?: boolea
   { name: 'LivePlayerModule', purpose: '全屏沉浸 + 直播首帧事件' },
   { name: 'PipController', purpose: '系统画中画' },
   { name: 'BiliLoginModule', purpose: 'B站扫码登录' },
-  { name: 'PocketIm', purpose: '云信 QChat（官方 SDK 桥）' },
   { name: 'PocketNimChatroom', purpose: '直播弹幕聊天室（commonlink）' },
   { name: 'PocketNimQChat', purpose: '房间消息圈组（commonlink）' },
   { name: 'ApkUpdater', purpose: '应用内更新下载/安装' },
   { name: 'MediaProbe', purpose: '音视频时长探测' },
   { name: 'PublicDownloads', purpose: '导出到系统下载目录', optional: true },
+  { name: 'HlsDownloader', purpose: 'HLS 录播下载与转封装', optional: true },
   { name: 'PocketGiftEffect', purpose: '礼物全屏特效（libpag）', optional: true },
+  { name: 'NetfaceRtc', purpose: '云握手音视频引擎（ZEGO）', optional: true },
   { name: 'SecureVault', purpose: '凭据加密仓（缺失=凭据退回明文）' },
 ];
 

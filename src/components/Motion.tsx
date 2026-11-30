@@ -87,10 +87,12 @@ export function ScalePressable({
   ...props
 }: ScalePressableProps) {
   const pressProgress = useSharedValue(0);
+  const subtleScale = Math.max(0.975, 1 - (1 - pressedScale) * 0.25);
+  const subtleOpacity = Math.max(0.92, 1 - (1 - activeOpacity) * 0.35);
 
   const animatedStyle = useAnimatedStyle(() => ({
-    opacity: 1 - (1 - activeOpacity) * pressProgress.value,
-    transform: [{ scale: 1 - (1 - pressedScale) * pressProgress.value }],
+    opacity: 1 - (1 - subtleOpacity) * pressProgress.value,
+    transform: [{ scale: 1 - (1 - subtleScale) * pressProgress.value }],
   }));
 
   return (
@@ -99,12 +101,12 @@ export function ScalePressable({
       disabled={disabled}
       onPressIn={(event) => {
         if (!disabled) {
-          pressProgress.value = withTiming(1, { duration: 60 });
+          pressProgress.value = withTiming(1, { duration: 55 });
         }
         onPressIn?.(event);
       }}
       onPressOut={(event) => {
-        pressProgress.value = withSpring(0, { damping: 18, stiffness: 320, mass: 0.7 });
+        pressProgress.value = withSpring(0, { damping: 28, stiffness: 380, mass: 0.7 });
         onPressOut?.(event);
       }}
       style={[style, animatedStyle]}
@@ -127,8 +129,8 @@ export function MotionIcon({
     value.setValue(0);
     Animated.spring(value, {
       toValue: 1,
-      speed: 20,
-      bounciness: 7,
+      tension: 260,
+      friction: 26,
       useNativeDriver: true,
     }).start();
   }, [value]);
@@ -141,7 +143,7 @@ export function MotionIcon({
           opacity: value,
           transform: [
             {
-              scale: value.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }),
+              scale: value.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1] }),
             },
           ],
         },

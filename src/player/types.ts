@@ -24,6 +24,7 @@ export interface PlayerSource {
 export interface PlayerMeta {
   title: string;
   cover?: string;
+  downloadName?: string;
 }
 
 export interface PocketPlayerInfo {
@@ -31,6 +32,10 @@ export interface PocketPlayerInfo {
   avatar?: string;
   liveId?: string;
   audience?: string;
+  startTime?: string | number;
+  durationSec?: number;
+  danmakuUrl?: string;
+  hostUserId?: string;
   rankAvatars?: string[];
   comments?: Array<PocketComment>;
   replayComments?: Array<{

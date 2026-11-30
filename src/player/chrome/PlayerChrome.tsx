@@ -29,7 +29,17 @@ import { usePalette, fontFamily } from '../../theme';
 import { formatPlayTime } from './FullscreenManager';
 import { useSafeAreaInsets } from '../../hooks/useSafeAreaInsets';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
-import { enqueueDownload } from '../../services/downloads';
+import {
+  DownloadItem,
+  enqueueDownload,
+  findDownloadByUrl,
+  peekDownloadByUrl,
+  resolvePlayableUri,
+  subscribeDownloads,
+} from '../../services/downloads';
+import { pickDownloadableReplayUrls } from '../../utils/hlsParse';
+import { fetchReplayDanmakuItems } from '../../services/replayDanmaku';
+import { showDialog } from '../../components/AppDialog';
 import { useUiStore } from '../../store';
 import { errorMessage, pickText, unwrapList } from '../../utils/data';
 import { logWarn } from '../../utils/runtimeLog';
@@ -579,28 +589,127 @@ export function PlayerChrome({
   );
 
   const showToast = useUiStore((s) => s.showToast);
+  const downloadUrl = useMemo(() => {
+    if (!source || source.kind === 'live' || source.kind === 'audio') return '';
+    if (isRtmpUrl(String(source.url || ''))) return '';
+    return pickDownloadableReplayUrls([source.url, ...(source.urls || [])])[0] || '';
+  }, [source]);
+  const downloadAvailable = !!downloadUrl;
+  // 320dp 窄屏控制行放不下全部按钮：隐藏内联下载按钮（更多面板里仍有下载入口），
+  // 并压缩其余 ctrlBtn，避免挤压/遮挡 pocket 行。
+  const narrowChrome = screenW < 360;
+  const showInlineDownload = downloadAvailable && !narrowChrome;
+  const compactCtrlBtn = narrowChrome ? styles.ctrlBtnCompact : null;
+  const [dlRecord, setDlRecord] = useState<DownloadItem | null>(() =>
+    downloadUrl ? peekDownloadByUrl(downloadUrl) : null,
+  );
+
+  useEffect(() => {
+    if (!downloadUrl) {
+      setDlRecord(null);
+      return;
+    }
+    let alive = true;
+    setDlRecord(peekDownloadByUrl(downloadUrl));
+    void findDownloadByUrl(downloadUrl)
+      .then((found) => {
+        if (alive) setDlRecord(found);
+      })
+      .catch(() => {});
+    const unsub = subscribeDownloads((list) => {
+      if (!alive) return;
+      setDlRecord(list.find((entry) => entry.url === downloadUrl) || null);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [downloadUrl]);
+
+  const startDownloadTask = useCallback(
+    (targetUrl: string) => {
+      const s = usePlayerStore.getState();
+      const name = String(s.meta?.downloadName || s.meta?.title || '视频');
+      const liveId = pocket?.liveId || s.source?.liveId;
+      const preloadedDanmaku =
+        pocket?.replayComments && pocket.replayComments.length > 0
+          ? pocket.replayComments
+          : undefined;
+      showToast(t('已开始后台下载，可在「下载管理」查看进度'));
+      enqueueDownload({
+        url: targetUrl,
+        type: 'replay',
+        name,
+        replayMeta: {
+          liveId,
+          title: s.meta?.title,
+          nickname: pocket?.name,
+          avatar: pocket?.avatar,
+          cover: s.meta?.cover,
+          startTime: pocket?.startTime,
+          durationSec: pocket?.durationSec,
+          danmakuUrl: pocket?.danmakuUrl,
+          hostUserId: pocket?.hostUserId,
+        },
+        danmakuItems: preloadedDanmaku,
+        resolveDanmaku:
+          !preloadedDanmaku && (liveId || pocket?.danmakuUrl)
+            ? () =>
+                fetchReplayDanmakuItems({
+                  liveId,
+                  lrcUrl: pocket?.danmakuUrl,
+                })
+            : undefined,
+      })
+        .then((result) => {
+          if (result?.status === 'done') {
+            showToast(t('录播下载完成：{name}', { name: String(s.meta?.title || name) }));
+          }
+        })
+        .catch((e: any) => {
+          showToast(t('下载失败：{msg}', { msg: errorMessage(e) }));
+        });
+    },
+    [pocket, showToast, t],
+  );
+
   const runDownload = useCallback(async () => {
     const s = usePlayerStore.getState();
-    const u = String(s.source?.url || '');
-    if (!u || /\.m3u8/i.test(u)) {
+    const u =
+      downloadUrl ||
+      (s.source
+        ? pickDownloadableReplayUrls([s.source.url, ...(s.source.urls || [])])[0] || ''
+        : '');
+    if (!u) {
       showToast(t('该流暂不支持直接下载'));
       return;
     }
-    try {
-      await enqueueDownload({ url: u, type: 'replay', name: String(s.meta?.title || '视频') });
-      showToast(t('已加入下载队列'));
-    } catch (e: any) {
-      showToast(t('下载失败：{msg}', { msg: errorMessage(e) }));
+    const existing = await findDownloadByUrl(u).catch(() => dlRecord);
+    if (existing?.status === 'downloading' || existing?.status === 'queued') {
+      const pct = Math.round((existing.progress || 0) * 100);
+      showToast(t('正在后台下载录播（{pct}%），可在下载管理查看', { pct }));
+      showControls();
+      return;
     }
+    if (existing?.status === 'done') {
+      const playable = await resolvePlayableUri(u).catch(() => null);
+      if (playable) {
+        showDialog(t('录播已下载'), t('该录播已保存在本地与系统下载目录，是否重新下载？'), [
+          { text: t('取消'), style: 'cancel' },
+          { text: t('重新下载'), onPress: () => startDownloadTask(u) },
+        ]);
+        showControls();
+        return;
+      }
+    }
+    startDownloadTask(u);
     showControls();
-  }, [showToast, t, showControls]);
+  }, [dlRecord, downloadUrl, showControls, showToast, startDownloadTask, t]);
 
-  const downloadAvailable =
-    !!source &&
-    source.kind !== 'live' &&
-    !isRtmpUrl(String(source.url || '')) &&
-    /^https?:/i.test(source.url) &&
-    !/\.m3u8/i.test(source.url);
+  const dlActive = dlRecord?.status === 'downloading' || dlRecord?.status === 'queued';
+  const dlDone = dlRecord?.status === 'done';
+  const dlPercent = dlActive ? Math.round((dlRecord?.progress || 0) * 100) : 0;
+
   const moreActions = useMemo(() => {
     const actions = pocket
       ? extraActions.filter(
@@ -609,10 +718,16 @@ export function PlayerChrome({
       : extraActions;
     if (!downloadAvailable) return actions;
     return [
-      { key: 'download', icon: 'download', label: t('下载'), onPress: runDownload } as any,
+      {
+        key: 'download',
+        icon: dlDone ? 'check-circle-outline' : dlActive ? 'progress-download' : 'download',
+        label: dlActive ? `${dlPercent}%` : dlDone ? t('已下载') : t('下载'),
+        active: dlActive || dlDone,
+        onPress: runDownload,
+      } as any,
       ...actions,
     ];
-  }, [downloadAvailable, extraActions, runDownload, t, pocket]);
+  }, [dlActive, dlDone, dlPercent, downloadAvailable, extraActions, runDownload, t, pocket]);
 
   const progRaf = useRef(0);
   const pendingRatio = useRef(0);
@@ -1047,6 +1162,24 @@ export function PlayerChrome({
                     <View style={{ flex: 1 }} />
                   </>
                 )}
+                {!isLive && downloadAvailable ? (
+                  <TouchableOpacity
+                    style={styles.pocketCircle}
+                    onPress={() => void runDownload()}
+                    accessibilityLabel={t('下载录播')}
+                  >
+                    <MaterialCommunityIcons
+                      name={dlDone ? 'check-circle-outline' : 'download'}
+                      size={22}
+                      color={dlDone ? '#34C759' : dlActive ? TINT : '#fff'}
+                    />
+                    {dlActive ? (
+                      <View style={styles.dlPctBadge}>
+                        <Text style={styles.dlPctText}>{dlPercent}%</Text>
+                      </View>
+                    ) : null}
+                  </TouchableOpacity>
+                ) : null}
                 <TouchableOpacity
                   style={styles.pocketCircle}
                   onPress={() => setMoreVisible(true)}
@@ -1091,7 +1224,7 @@ export function PlayerChrome({
                 <View style={{ flex: 1 }} />
                 {features.rate && !isLive && !useWebKernel ? (
                   <TouchableOpacity
-                    style={styles.ctrlBtn}
+                    style={[styles.ctrlBtn, compactCtrlBtn]}
                     onPress={() => setRateSheetVisible(true)}
                     activeOpacity={0.75}
                   >
@@ -1100,7 +1233,7 @@ export function PlayerChrome({
                 ) : null}
                 {features.danmaku && !useWebKernel ? (
                   <TouchableOpacity
-                    style={styles.ctrlBtn}
+                    style={[styles.ctrlBtn, compactCtrlBtn]}
                     onPress={toggleDanmaku}
                     activeOpacity={0.75}
                   >
@@ -1117,7 +1250,7 @@ export function PlayerChrome({
                   if (!pipAction) return null;
                   return (
                     <TouchableOpacity
-                      style={styles.ctrlBtn}
+                      style={[styles.ctrlBtn, compactCtrlBtn]}
                       onPress={() => {
                         pipAction.onPress();
                         showControls();
@@ -1132,9 +1265,28 @@ export function PlayerChrome({
                     </TouchableOpacity>
                   );
                 })()}
+                {!isLive && showInlineDownload ? (
+                  <TouchableOpacity
+                    style={[styles.ctrlBtn, compactCtrlBtn]}
+                    onPress={() => void runDownload()}
+                    activeOpacity={0.75}
+                    accessibilityLabel={t('下载录播')}
+                  >
+                    <MaterialCommunityIcons
+                      name={dlDone ? 'check-circle-outline' : 'download'}
+                      size={20}
+                      color={dlDone ? '#34C759' : dlActive ? TINT : 'rgba(255,255,255,0.92)'}
+                    />
+                    {dlActive ? (
+                      <View style={styles.dlPctBadge}>
+                        <Text style={styles.dlPctText}>{dlPercent}%</Text>
+                      </View>
+                    ) : null}
+                  </TouchableOpacity>
+                ) : null}
                 {!inline || fullscreen ? (
                   <TouchableOpacity
-                    style={styles.ctrlBtn}
+                    style={[styles.ctrlBtn, compactCtrlBtn]}
                     onPress={toggleFullscreen}
                     activeOpacity={0.75}
                   >
@@ -1565,6 +1717,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(20,20,24,0.45)',
   },
+  dlPctBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -4,
+    minWidth: 24,
+    paddingHorizontal: 3,
+    paddingVertical: 1,
+    borderRadius: 8,
+    backgroundColor: TINT,
+    alignItems: 'center',
+  },
+  dlPctText: {
+    color: '#fff',
+    fontSize: 8.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
   pocketClose: { width: 36, height: 36, borderRadius: 18 },
   pocketBottomRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   pocketInputWrap: { flex: 1, minWidth: 0 },
@@ -1756,6 +1926,11 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  ctrlBtnCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
   },
   rateText: {
     color: '#fff',

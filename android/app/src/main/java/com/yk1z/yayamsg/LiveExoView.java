@@ -58,6 +58,31 @@ public class LiveExoView extends FrameLayout {
   private boolean coverPortrait = false;
 
   private volatile boolean paused = false;
+  private volatile boolean muted = false;
+  private volatile boolean usingHubFeed = false;
+  private final OnMicStreamHub.HubListener hubListener = new OnMicStreamHub.HubListener() {
+    @Override
+    public void onHubReady(String sessionId, String hubUrl) {
+      handler.post(() -> {
+        if (released || paused || url.isEmpty()) return;
+        if (!usingHubFeed && OnMicStreamHub.Companion.getShared().isFeedReadyForUrl(url)) {
+          retryCount = 0;
+          start();
+        }
+      });
+    }
+
+    @Override
+    public void onHubStopping(String sessionId, String hubUrl) {
+      handler.post(() -> {
+        if (released || url.isEmpty()) return;
+        if (usingHubFeed && !OnMicStreamHub.Companion.getShared().isFeedReadyForUrl(url)) {
+          retryCount = 0;
+          start();
+        }
+      });
+    }
+  };
   private final com.facebook.react.uimanager.ThemedReactContext reactContext;
   private SurfaceTexture lastSurfaceTexture = null;
   private boolean lastInPip = false;
@@ -174,6 +199,16 @@ public class LiveExoView extends FrameLayout {
     }
   }
 
+  public void setMuted(boolean m) {
+    muted = m;
+    if (player != null) {
+      try {
+        player.setVolume(m ? 0f : 1f);
+      } catch (Throwable ignored) {
+      }
+    }
+  }
+
   public void setUrl(@Nullable String nextUrl) {
     String cleaned = nextUrl == null ? "" : nextUrl.trim();
     if (cleaned.equals(url)) return;
@@ -185,6 +220,8 @@ public class LiveExoView extends FrameLayout {
 
   public void stop() {
     released = true;
+    usingHubFeed = false;
+    OnMicStreamHub.Companion.getShared().removeListener(hubListener);
     handler.removeCallbacksAndMessages(null);
     releasePlayer();
   }
@@ -223,11 +260,16 @@ public class LiveExoView extends FrameLayout {
         lastSurfaceTexture = textureView.isAvailable() ? textureView.getSurfaceTexture() : null;
         lastInPip = isInPip();
       }
-      DataSource.Factory factory = isRtmp(url)
-          ? new RtmpDataSource.Factory()
-          : new DefaultDataSource.Factory(getContext());
+      boolean canUseHub = OnMicStreamHub.Companion.getShared().isFeedReadyForUrl(url);
+      usingHubFeed = canUseHub;
+      DataSource.Factory factory = canUseHub
+          ? OnMicStreamHub.Companion.getShared().createDataSourceFactory()
+          : (isRtmp(url)
+              ? new RtmpDataSource.Factory()
+              : new DefaultDataSource.Factory(getContext()));
       player.setMediaSource(new ProgressiveMediaSource.Factory(factory)
           .createMediaSource(MediaItem.fromUri(Uri.parse(url))));
+      player.setVolume(muted ? 0f : 1f);
       player.setPlayWhenReady(!paused);
       player.addListener(new Player.Listener() {
         @Override
@@ -423,6 +465,9 @@ public class LiveExoView extends FrameLayout {
   @Override
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
+    if (!released) {
+      OnMicStreamHub.Companion.getShared().addListener(hubListener);
+    }
     Activity a = getActivity();
     if (a == null) {
       a = PipModule.getAppActivity();
@@ -442,6 +487,7 @@ public class LiveExoView extends FrameLayout {
     if (a != null && a.getWindow() != null) {
       a.getWindow().getDecorView().removeOnLayoutChangeListener(decorLayoutListener);
     }
+    OnMicStreamHub.Companion.getShared().removeListener(hubListener);
     super.onDetachedFromWindow();
   }
 

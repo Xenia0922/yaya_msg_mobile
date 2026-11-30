@@ -24,4 +24,59 @@ assert.equal(shouldHideTabBar('Rooms', true, hidden), true, '房间中隐藏');
 assert.equal(shouldHideTabBar('Home', false, hidden), true, '进入二级页面时隐藏');
 hidden.Rooms = false;
 assert.equal(shouldHideTabBar('Rooms', true, hidden), false, '离开房间后恢复');
-console.log('底栏按当前页面隔离与二级页面显隐测试通过');
+
+// 验证 DockPortal TopDock 状态队列在不同切 Tab 顺序下的终态一致性
+const dockSource = readFileSync(
+  new URL('../src/components/DockPortal.tsx', import.meta.url),
+  'utf8',
+);
+const dockCompiled = ts.transpileModule(dockSource, {
+  compilerOptions: {
+    module: ts.ModuleKind.CommonJS,
+    jsx: ts.JsxEmit.React,
+    esModuleInterop: true,
+  },
+}).outputText;
+let latestTopDock = null;
+const dockImports = {
+  react: {
+    __esModule: true,
+    default: {
+      memo: (fn) => fn,
+      createElement: (type, props) => ({ type, props }),
+    },
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      subscribe(() => {
+        latestTopDock = getSnapshot();
+      });
+      latestTopDock = getSnapshot();
+      return latestTopDock;
+    },
+  },
+  './AppTabBar': { AppTabBar: () => null },
+  './FloatingTopDockBar': { FloatingTopDockBar: 'FloatingTopDockBar' },
+};
+const dockModule = { exports: {} };
+vm.runInNewContext(dockCompiled, {
+  module: dockModule,
+  exports: dockModule.exports,
+  require: (id) => {
+    if (dockImports[id]) return dockImports[id];
+    throw new Error(`Unexpected import: ${id}`);
+  },
+});
+const { TopDockHost, setTopDockEntry, removeTopDockEntry } = dockModule.exports;
+assert.equal(TopDockHost(), null);
+setTopDockEntry('home', { id: 'home', hidden: false });
+const mountedHome = TopDockHost();
+assert.equal(mountedHome.type, 'FloatingTopDockBar');
+assert.equal(mountedHome.props.entry.id, 'home');
+// Home 失焦 -> Media 聚焦
+removeTopDockEntry('home');
+setTopDockEntry('media', { id: 'media', leftFlush: true, hidden: false });
+assert.equal(TopDockHost().props.entry.id, 'media');
+// Home 先聚焦 -> Media 后失焦（React 子组件逆序切 Tab）
+setTopDockEntry('home', { id: 'home', hidden: false });
+removeTopDockEntry('media');
+assert.equal(TopDockHost().props.entry.id, 'home');
+console.log('底栏与顶栏 DockPortal 状态切换测试通过');

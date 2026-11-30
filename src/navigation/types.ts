@@ -15,6 +15,7 @@ export type RootStackParamList = {
     { member?: Member; initialMode?: 'big' | 'small'; streamUrl?: string } | undefined;
   OpenLiveScreen: undefined;
   OnMicScreen: undefined;
+  NetfaceScreen: { ticketId?: string } | undefined;
   PrivateMessagesScreen: { targetUserId?: string; targetName?: string } | undefined;
   BilibiliLiveScreen: { roomId?: string; roomName?: string } | undefined;
   VideoLibraryScreen: undefined;
@@ -26,7 +27,13 @@ export type RootStackParamList = {
   DisclaimerScreen: undefined;
   DatabaseScreen: undefined;
   MeleeRankScreen: undefined;
-  RoomAlbumScreen: undefined;
+  RoomAlbumScreen:
+    | {
+        member?: Member;
+        initialMode?: 'big' | 'small';
+        lockedMember?: boolean;
+      }
+    | undefined;
   MemberDynamicScreen: undefined;
   InvoiceScreen: undefined;
 };

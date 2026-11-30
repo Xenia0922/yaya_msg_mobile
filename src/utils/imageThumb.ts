@@ -67,6 +67,9 @@ export function thumbUrl(url: any, width = 500): string {
   return thumbUrlBox(url, w, w);
 }
 
+const CANDIDATE_CACHE_MAX = 600;
+const CANDIDATE_CACHE = new Map<string, readonly ImageCandidate[]>();
+
 export function buildImageFallbackCandidates(
   rawUrl: any,
   options?: { thumbnail?: number; highResWidth?: number },
@@ -75,6 +78,11 @@ export function buildImageFallbackCandidates(
     .trim()
     .replace(/\\\//g, '/');
   if (!clean) return [];
+
+  const cacheKey = `${clean}|${options?.thumbnail ?? ''}|${options?.highResWidth ?? ''}`;
+  const cached = CANDIDATE_CACHE.get(cacheKey);
+  if (cached) return cached.slice();
+
   const norm = normalizeImageHost(clean);
   if (!norm) return [];
 
@@ -137,7 +145,12 @@ export function buildImageFallbackCandidates(
     push(clean, 'none');
   }
 
-  return out;
+  if (CANDIDATE_CACHE.size >= CANDIDATE_CACHE_MAX) {
+    const oldest = CANDIDATE_CACHE.keys().next().value;
+    if (oldest !== undefined) CANDIDATE_CACHE.delete(oldest);
+  }
+  CANDIDATE_CACHE.set(cacheKey, out);
+  return out.slice();
 }
 
 export const AVATAR_THUMB_WIDTH = 180;

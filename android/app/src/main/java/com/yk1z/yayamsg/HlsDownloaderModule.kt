@@ -1,0 +1,1456 @@
+package com.yk1z.yayamsg
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.Format
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.BufferInfo as Media3BufferInfo
+import androidx.media3.muxer.Mp4Muxer
+import androidx.media3.muxer.MuxerUtil
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+  companion object {
+    private const val TAG = "HlsDownloader"
+    private const val NAME = "HlsDownloader"
+    private const val EVENT_PROGRESS = "HlsDownloadProgress"
+    private const val SEGMENT_WORKERS = 4
+    private const val MAX_PLAYLIST_DEPTH = 4
+    private const val MIN_PROGRESS_INTERVAL_MS = 220L
+    private const val RESOLVE_PEEK_BYTES = 16L
+    private const val MAX_PLAYLIST_TEXT_BYTES = 8L * 1024 * 1024
+  }
+
+  private data class TaskControl(
+    val cancelled: AtomicBoolean = AtomicBoolean(false),
+    val paused: AtomicBoolean = AtomicBoolean(false),
+    val calls: CopyOnWriteArrayList<Call> = CopyOnWriteArrayList(),
+  ) {
+    private fun abortCalls() {
+      for (c in calls) {
+        try {
+          c.cancel()
+        } catch (_: Throwable) {
+        }
+      }
+    }
+
+    fun cancelAll() {
+      cancelled.set(true)
+      abortCalls()
+    }
+
+    fun pauseAll() {
+      paused.set(true)
+      abortCalls()
+    }
+  }
+
+  private sealed class ResolvedStream {
+    data class Hls(val playlist: HlsPlaylist.MediaPlaylist) : ResolvedStream()
+
+    /**
+     * A direct (non-playlist) response whose body has not been consumed yet.
+     * Ownership of [response] and [call] is transferred to the downloader, which must stream and
+     * close them; the resolver intentionally does not close this response in its own `finally`.
+     */
+    class DirectBinary(
+      val response: Response,
+      val contentType: String,
+      val call: Call,
+    ) : ResolvedStream()
+  }
+
+  private val client: OkHttpClient = OkHttpClient.Builder()
+    .followRedirects(true)
+    .followSslRedirects(true)
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(35, TimeUnit.SECONDS)
+    .writeTimeout(30, TimeUnit.SECONDS)
+    .connectionPool(ConnectionPool(6, 45, TimeUnit.SECONDS))
+    .build()
+
+  private val taskPool = Executors.newCachedThreadPool()
+  private val activeTasks = ConcurrentHashMap<String, TaskControl>()
+
+  override fun getName(): String = NAME
+
+  override fun invalidate() {
+    // Called on the native modules thread when the React instance goes away. Call.cancel() and
+    // ExecutorService.shutdownNow() are thread-safe and do not block, so this stays main-thread safe.
+    val controls = activeTasks.values.toList()
+    activeTasks.clear()
+    for (control in controls) {
+      try {
+        control.cancelAll()
+      } catch (_: Throwable) {
+      }
+    }
+    try {
+      taskPool.shutdownNow()
+    } catch (_: Throwable) {
+    }
+    try {
+      client.connectionPool.evictAll()
+    } catch (_: Throwable) {
+    }
+    super.invalidate()
+  }
+
+  @ReactMethod
+  fun addListener(eventName: String) {
+  }
+
+  @ReactMethod
+  fun removeListeners(count: Double) {
+  }
+
+  private fun workDirForTask(taskId: String): File {
+    val safeId = taskId.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+    return File(reactApplicationContext.cacheDir, "hls_dl_$safeId")
+  }
+
+  @ReactMethod
+  fun pauseDownload(taskId: String) {
+    activeTasks[taskId]?.pauseAll()
+  }
+
+  @ReactMethod
+  fun cleanupTask(taskId: String) {
+    val cleanId = taskId.trim()
+    if (cleanId.isEmpty()) return
+    activeTasks[cleanId]?.cancelAll()
+    taskPool.execute {
+      try {
+        workDirForTask(cleanId).deleteRecursively()
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  @ReactMethod
+  fun cancelDownload(taskId: String) {
+    activeTasks[taskId]?.cancelAll()
+  }
+
+  @ReactMethod
+  fun downloadToMp4(
+    taskId: String,
+    url: String,
+    destPath: String,
+    headers: ReadableMap?,
+    promise: Promise,
+  ) {
+    val cleanId = taskId.trim()
+    val cleanUrl = url.trim()
+    if (cleanId.isEmpty() || cleanUrl.isEmpty()) {
+      promise.reject("HLS_INVALID_ARGS", "无效的下载任务参数")
+      return
+    }
+    val destFile = try {
+      resolveTargetFile(destPath)
+    } catch (e: Throwable) {
+      promise.reject("HLS_INVALID_PATH", e.message ?: "无效的保存路径", e)
+      return
+    }
+
+    val headerMap = extractHeaders(headers)
+    val control = TaskControl()
+    activeTasks.put(cleanId, control)?.cancelAll()
+
+    taskPool.execute {
+      val workDir = workDirForTask(cleanId)
+      var lastEmitMs = 0L
+      var shouldCleanupWorkDir = true
+
+      fun emitProgress(
+        progress: Double,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        completedSegments: Int,
+        totalSegments: Int,
+        stage: String,
+        force: Boolean = false,
+      ) {
+        if (control.cancelled.get() || control.paused.get()) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastEmitMs < MIN_PROGRESS_INTERVAL_MS) return
+        lastEmitMs = now
+        try {
+          val map = Arguments.createMap().apply {
+            putString("id", cleanId)
+            putDouble("progress", progress.coerceIn(0.0, 1.0))
+            putDouble("downloadedBytes", downloadedBytes.toDouble())
+            putDouble("totalBytes", totalBytes.toDouble())
+            putInt("completedSegments", completedSegments)
+            putInt("totalSegments", totalSegments)
+            putString("stage", stage)
+          }
+          reactApplicationContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit(EVENT_PROGRESS, map)
+        } catch (_: Throwable) {
+        }
+      }
+
+      try {
+        destFile.parentFile?.mkdirs()
+        workDir.mkdirs()
+
+        emitProgress(0.0, 0L, 0L, 0, 0, "parsing", force = true)
+        val resolved = resolvePlaylistOrDirect(cleanUrl, headerMap, control, 0)
+
+        if (resolved is ResolvedStream.DirectBinary) {
+          workDir.deleteRecursively()
+          try {
+            resolved.response.use { res ->
+              checkNotCancelled(control)
+              if (!res.isSuccessful) throw IOException("下载失败: HTTP ${res.code}")
+              streamResponseToFile(res, destFile, control) { written, total ->
+                val p = if (total > 0) written.toDouble() / total.toDouble() else 0.0
+                emitProgress(p, written, total, 0, 0, "downloading")
+              }
+            }
+          } finally {
+            control.calls.remove(resolved.call)
+          }
+          val map = Arguments.createMap().apply {
+            putString("uri", Uri.fromFile(destFile).toString())
+            putDouble("sizeBytes", destFile.length().toDouble())
+            putString("ext", inferExtFromFileOrMime(destFile, resolved.contentType))
+          }
+          promise.resolve(map)
+          return@execute
+        }
+
+        val playlist = (resolved as ResolvedStream.Hls).playlist
+        checkNotCancelled(control)
+        val totalSegments = playlist.segments.size
+        if (totalSegments <= 0) throw IllegalStateException("播放列表没有可下载的视频分片")
+
+        // Verify playlist fingerprint so completed segments can be resumed safely without mixing streams.
+        val fingerprint = HlsPlaylist.computeResumeFingerprint(playlist)
+        val metaFile = File(workDir, ".resume_meta")
+        val metaMatches = try {
+          metaFile.isFile && metaFile.readText() == fingerprint
+        } catch (_: Throwable) {
+          false
+        }
+        if (!metaMatches) {
+          workDir.deleteRecursively()
+          workDir.mkdirs()
+          metaFile.writeText(fingerprint)
+        } else {
+          workDir.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".part") || f.name == "combined.tmp") {
+              f.delete()
+            }
+          }
+        }
+
+        // Optional fMP4 init segment (reused across pause/retry when present & non-empty)
+        var initFile: File? = null
+        if (!playlist.initUrl.isNullOrBlank()) {
+          val target = File(workDir, "init.bin")
+          if (!target.isFile || target.length() <= 0L) {
+            downloadSegmentWithRetry(
+              playlist.initUrl,
+              playlist.initByteRange,
+              target,
+              headerMap,
+              control,
+              null,
+              0L,
+              emptyMap(),
+            )
+          }
+          initFile = target
+        }
+
+        val keyCache = ConcurrentHashMap<String, ByteArray>()
+        val downloadedBytes = AtomicLong(0L)
+        val completedCount = AtomicInteger(0)
+        val segFiles = Array<File?>(totalSegments) { null }
+        val pendingSegments = ArrayList<HlsPlaylist.SegmentSpec>()
+
+        for (seg in playlist.segments) {
+          val segFile = File(workDir, String.format(Locale.US, "seg_%06d.bin", seg.index))
+          if (segFile.isFile && segFile.length() > 0L) {
+            segFiles[seg.index] = segFile
+            downloadedBytes.addAndGet(segFile.length())
+            completedCount.incrementAndGet()
+          } else {
+            pendingSegments.add(seg)
+          }
+        }
+
+        val preDone = completedCount.get()
+        if (preDone > 0) {
+          val preBytes = downloadedBytes.get()
+          val estTotal = (preBytes.toDouble() / preDone.toDouble() * totalSegments.toDouble()).toLong()
+          val p = (preDone.toDouble() / totalSegments.toDouble()) * 0.90
+          emitProgress(p, preBytes, estTotal, preDone, totalSegments, "downloading", force = true)
+        }
+
+        if (pendingSegments.isNotEmpty()) {
+          val workers = Executors.newFixedThreadPool(SEGMENT_WORKERS)
+          try {
+            val ecs = ExecutorCompletionService<Int>(workers)
+            for (seg in pendingSegments) {
+              ecs.submit {
+                checkNotCancelled(control)
+                val segFile = File(workDir, String.format(Locale.US, "seg_%06d.bin", seg.index))
+                val bytesWritten = downloadSegmentWithRetry(
+                  seg.url,
+                  seg.byteRange,
+                  segFile,
+                  headerMap,
+                  control,
+                  seg.key,
+                  seg.sequence,
+                  keyCache,
+                )
+                segFiles[seg.index] = segFile
+                val totalSoFar = downloadedBytes.addAndGet(bytesWritten)
+                val doneSegs = completedCount.incrementAndGet()
+                val estTotal = if (doneSegs > 0) {
+                  (totalSoFar.toDouble() / doneSegs.toDouble() * totalSegments.toDouble()).toLong()
+                } else {
+                  0L
+                }
+                val p = (doneSegs.toDouble() / totalSegments.toDouble()) * 0.90
+                emitProgress(p, totalSoFar, estTotal, doneSegs, totalSegments, "downloading")
+                seg.index
+              }
+            }
+
+            for (i in 0 until pendingSegments.size) {
+              checkNotCancelled(control)
+              val fut = ecs.take()
+              fut.get()
+            }
+          } finally {
+            workers.shutdownNow()
+          }
+        }
+
+        checkNotCancelled(control)
+        val totalSegBytes = downloadedBytes.get()
+        emitProgress(0.91, totalSegBytes, totalSegBytes, totalSegments, totalSegments, "combining", force = true)
+
+        val combinedFile = File(workDir, "combined.tmp")
+        FileOutputStream(combinedFile).use { out ->
+          val buf = ByteArray(64 * 1024)
+          if (initFile != null && initFile.isFile) {
+            initFile.inputStream().use { inp ->
+              copyStream(inp, out, buf, control)
+            }
+            initFile.delete()
+          }
+          for (i in 0 until totalSegments) {
+            checkNotCancelled(control)
+            val sf = segFiles[i] ?: throw IllegalStateException("缺少分片 #$i")
+            sf.inputStream().use { inp ->
+              copyStream(inp, out, buf, control)
+            }
+            sf.delete()
+          }
+        }
+
+        if (!combinedFile.isFile || combinedFile.length() <= 0L) {
+          throw IllegalStateException("合并录播分片后文件为空")
+        }
+
+        checkNotCancelled(control)
+        emitProgress(0.93, totalSegBytes, totalSegBytes, totalSegments, totalSegments, "remuxing", force = true)
+
+        val tempMp4 = File(destFile.parentFile, "${destFile.name}.mux.tmp")
+        var finalFile = destFile
+        var finalExt = ".mp4"
+        try {
+          if (tempMp4.exists()) tempMp4.delete()
+          remuxToMp4(combinedFile, tempMp4, playlist.totalDurationSec, control) { muxFraction ->
+            val p = 0.93 + muxFraction.coerceIn(0.0, 1.0) * 0.06
+            emitProgress(p, totalSegBytes, totalSegBytes, totalSegments, totalSegments, "remuxing")
+          }
+          if (!tempMp4.isFile || tempMp4.length() <= 0L) {
+            throw IllegalStateException("MP4 封装结果为空")
+          }
+          if (destFile.exists()) destFile.delete()
+          if (!tempMp4.renameTo(destFile)) {
+            tempMp4.inputStream().use { inp ->
+              FileOutputStream(destFile).use { out -> inp.copyTo(out) }
+            }
+            tempMp4.delete()
+          }
+          finalFile = destFile
+          finalExt = ".mp4"
+        } catch (muxError: Throwable) {
+          tempMp4.delete()
+          if (control.cancelled.get() || control.paused.get()) throw muxError
+          if (looksLikeMpegTs(combinedFile)) {
+            Log.w(TAG, "MP4 remux failed, falling back to TS: ${muxError.message}", muxError)
+            val fallbackPath = if (destFile.name.endsWith(".mp4", ignoreCase = true)) {
+              File(destFile.parentFile, destFile.name.dropLast(4) + ".ts")
+            } else {
+              File(destFile.parentFile, destFile.name + ".ts")
+            }
+            if (fallbackPath.exists()) fallbackPath.delete()
+            if (!combinedFile.renameTo(fallbackPath)) {
+              combinedFile.inputStream().use { inp ->
+                FileOutputStream(fallbackPath).use { out -> inp.copyTo(out) }
+              }
+            }
+            finalFile = fallbackPath
+            finalExt = ".ts"
+          } else {
+            throw muxError
+          }
+        }
+
+        emitProgress(
+          1.0,
+          finalFile.length(),
+          finalFile.length(),
+          totalSegments,
+          totalSegments,
+          "done",
+          force = true,
+        )
+
+        val result = Arguments.createMap().apply {
+          putString("uri", Uri.fromFile(finalFile).toString())
+          putDouble("sizeBytes", finalFile.length().toDouble())
+          putString("ext", finalExt)
+        }
+        promise.resolve(result)
+      } catch (pauseEx: PausedException) {
+        shouldCleanupWorkDir = false
+        promise.reject("EPAUSED", pauseEx.message ?: "下载已暂停", pauseEx)
+      } catch (cancelEx: CancelledException) {
+        destFile.delete()
+        promise.reject("ECANCEL", cancelEx.message ?: "下载已取消", cancelEx)
+      } catch (e: Throwable) {
+        if (control.paused.get()) {
+          shouldCleanupWorkDir = false
+          promise.reject("EPAUSED", "下载已暂停", e)
+        } else {
+          destFile.delete()
+          if (control.cancelled.get()) {
+            promise.reject("ECANCEL", "下载已取消", e)
+          } else {
+            val hasResumeMeta = File(workDir, ".resume_meta").isFile
+            if (hasResumeMeta) shouldCleanupWorkDir = false
+            Log.w(TAG, "HLS download failed: ${e.message}", e)
+            promise.reject("HLS_DOWNLOAD_FAILED", e.message ?: "录播下载失败", e)
+          }
+        }
+      } finally {
+        activeTasks.remove(cleanId, control)
+        if (shouldCleanupWorkDir) {
+          try {
+            workDir.deleteRecursively()
+          } catch (_: Throwable) {
+          }
+        }
+      }
+    }
+  }
+
+  private class CancelledException(message: String = "下载已取消") : IOException(message)
+  private class PausedException(message: String = "下载已暂停") : IOException(message)
+
+  private fun checkNotCancelled(control: TaskControl) {
+    if (control.paused.get()) {
+      throw PausedException()
+    }
+    if (control.cancelled.get() || Thread.currentThread().isInterrupted) {
+      throw CancelledException()
+    }
+  }
+
+  private fun resolveTargetFile(rawPath: String): File {
+    val clean = rawPath.trim()
+    val parsed = Uri.parse(clean)
+    val file = when (parsed.scheme) {
+      "file" -> File(parsed.path ?: throw IllegalArgumentException("目标路径无效"))
+      null -> File(clean)
+      else -> throw IllegalArgumentException("不支持的保存路径格式")
+    }.canonicalFile
+    val allowedRoots = listOf(
+      reactApplicationContext.filesDir.canonicalFile,
+      reactApplicationContext.cacheDir.canonicalFile,
+    )
+    val allowed = allowedRoots.any { root ->
+      file.path == root.path || file.path.startsWith(root.path + File.separator)
+    }
+    if (!allowed) throw SecurityException("不允许写入 App 私有目录之外的路径")
+    return file
+  }
+
+  private fun extractHeaders(headers: ReadableMap?): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    if (headers == null) return out
+    val it = headers.keySetIterator()
+    while (it.hasNextKey()) {
+      val k = it.nextKey()
+      val v = try {
+        headers.getString(k)
+      } catch (_: Throwable) {
+        null
+      }
+      if (!k.isNullOrBlank() && !v.isNullOrBlank()) {
+        out[k] = v
+      }
+    }
+    return out
+  }
+
+  private fun buildRequest(
+    url: String,
+    headers: Map<String, String>,
+    range: HlsPlaylist.ByteRange? = null,
+  ): Request {
+    val b = Request.Builder().url(url)
+    for ((k, v) in headers) {
+      b.header(k, v)
+    }
+    if (range != null && range.length > 0) {
+      val end = range.offset + range.length - 1L
+      b.header("Range", "bytes=${range.offset}-$end")
+    }
+    return b.build()
+  }
+
+  private fun resolvePlaylistOrDirect(
+    url: String,
+    headers: Map<String, String>,
+    control: TaskControl,
+    depth: Int,
+  ): ResolvedStream {
+    if (depth > MAX_PLAYLIST_DEPTH) {
+      throw IllegalStateException("HLS 播放列表重定向层级过多")
+    }
+    checkNotCancelled(control)
+    val call = client.newCall(buildRequest(url, headers))
+    control.calls.add(call)
+    var response: Response? = null
+    var handedOff = false
+    try {
+      val res = call.execute()
+      response = res
+      checkNotCancelled(control)
+      if (!res.isSuccessful) {
+        throw IOException("获取播放列表失败: HTTP ${res.code}")
+      }
+      val finalUrl = res.request.url.toString()
+      val contentType = (res.header("Content-Type") ?: "").lowercase(Locale.US)
+      // Peek only the first bytes: a direct video response can be hundreds of MB and must never
+      // be read into memory here. It is streamed exactly once in downloadToMp4.
+      val peek = res.body?.let { res.peekBody(RESOLVE_PEEK_BYTES).bytes() } ?: ByteArray(0)
+      if (peek.isEmpty()) {
+        throw IOException("播放列表响应为空")
+      }
+
+      val isExplicitVideo =
+        contentType.startsWith("video/") && !contentType.contains("mpegurl") && !contentType.contains("mp2t")
+      val isMpegUrlType = contentType.contains("mpegurl") || contentType.contains("m3u8")
+      val peekText = peek.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+      val startsLikeHls = peekText.startsWith("#EXTM3U") ||
+        peekText.startsWith("#EXTINF") ||
+        peekText.startsWith("#EXT-X-")
+      val contentLength = res.body?.contentLength() ?: -1L
+      val isLikelyBinary =
+        isExplicitVideo ||
+          HlsPlaylist.looksLikeMp4Header(peek) ||
+          (!isMpegUrlType && !startsLikeHls &&
+            (contentLength < 0L || contentLength > MAX_PLAYLIST_TEXT_BYTES ||
+              (!contentType.startsWith("text/") && !peekText.startsWith("<"))))
+      if (isLikelyBinary) {
+        // Transfer ownership of the unconsumed response to the caller; it streams and closes it.
+        handedOff = true
+        return ResolvedStream.DirectBinary(res, contentType, call)
+      }
+      if (contentLength > MAX_PLAYLIST_TEXT_BYTES) {
+        throw IOException("播放列表响应过大，无法作为 m3u8 解析")
+      }
+
+      val text = res.body?.string()?.removePrefix("\uFEFF") ?: ""
+      val lines = text.split(Regex("\r?\n"))
+      if (!HlsPlaylist.hasPlaylistTag(lines)) {
+        if (contentType.contains("text/html") || text.trimStart().startsWith("<")) {
+          throw IOException("播放地址已失效或返回网页内容，无法下载")
+        }
+        throw IllegalStateException("不是有效的 m3u8 播放列表")
+      }
+
+      val bestVariantUrl = HlsPlaylist.selectMasterVariantUrl(finalUrl, lines)
+      if (bestVariantUrl != null) {
+        try {
+          res.close()
+        } catch (_: Throwable) {
+        }
+        return resolvePlaylistOrDirect(bestVariantUrl, headers, control, depth + 1)
+      }
+
+      return ResolvedStream.Hls(HlsPlaylist.parseMediaPlaylist(finalUrl, lines))
+    } finally {
+      if (!handedOff) {
+        try {
+          response?.close()
+        } catch (_: Throwable) {
+        }
+        control.calls.remove(call)
+      }
+    }
+  }
+
+  /**
+   * Streams [response]'s body straight to [destFile]. The response stays owned by the caller
+   * (which tracks/removes its [Call] and closes the response).
+   */
+  private fun streamResponseToFile(
+    response: Response,
+    destFile: File,
+    control: TaskControl,
+    onBytes: (Long, Long) -> Unit,
+  ) {
+    checkNotCancelled(control)
+    val body = response.body ?: throw IOException("响应体为空")
+    val expected = body.contentLength()
+    var written = 0L
+    body.byteStream().use { inp ->
+      FileOutputStream(destFile).use { out ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+          checkNotCancelled(control)
+          val read = inp.read(buf)
+          if (read <= 0) break
+          out.write(buf, 0, read)
+          written += read
+          onBytes(written, expected)
+        }
+      }
+    }
+  }
+
+  private fun downloadSegmentWithRetry(
+    url: String,
+    byteRange: HlsPlaylist.ByteRange?,
+    outFile: File,
+    headers: Map<String, String>,
+    control: TaskControl,
+    keySpec: HlsPlaylist.KeySpec?,
+    sequence: Long,
+    keyCache: Map<String, ByteArray>,
+  ): Long {
+    var attempt = 0
+    var lastError: Throwable? = null
+    while (attempt < 3) {
+      checkNotCancelled(control)
+      try {
+        return downloadSegmentOnce(url, byteRange, outFile, headers, control, keySpec, sequence, keyCache)
+      } catch (pauseEx: PausedException) {
+        throw pauseEx
+      } catch (cancelEx: CancelledException) {
+        throw cancelEx
+      } catch (e: Throwable) {
+        lastError = e
+        outFile.delete()
+        File(outFile.parentFile, "${outFile.name}.part").delete()
+        attempt++
+        if (attempt < 3) {
+          try {
+            Thread.sleep((250L * attempt))
+          } catch (_: InterruptedException) {
+            throw CancelledException()
+          }
+        }
+      }
+    }
+    throw lastError ?: IOException("分片下载失败: $url")
+  }
+
+  private fun downloadSegmentOnce(
+    url: String,
+    byteRange: HlsPlaylist.ByteRange?,
+    outFile: File,
+    headers: Map<String, String>,
+    control: TaskControl,
+    keySpec: HlsPlaylist.KeySpec?,
+    sequence: Long,
+    keyCache: Map<String, ByteArray>,
+  ): Long {
+    checkNotCancelled(control)
+    val call = client.newCall(buildRequest(url, headers, byteRange))
+    control.calls.add(call)
+    val rawBytes: ByteArray
+    try {
+      call.execute().use { res ->
+        checkNotCancelled(control)
+        if (!res.isSuccessful) {
+          throw IOException("分片请求失败: HTTP ${res.code}")
+        }
+        val ct = (res.header("Content-Type") ?: "").lowercase(Locale.US)
+        if (ct.contains("text/html")) {
+          throw IOException("分片返回异常网页内容，可能地址已过期")
+        }
+        var data = res.body?.bytes() ?: throw IOException("分片响应体为空")
+        if (byteRange != null && res.code == 200 && byteRange.offset < data.size) {
+          val start = byteRange.offset.toInt().coerceAtLeast(0)
+          val end = (start + byteRange.length.toInt()).coerceAtMost(data.size)
+          data = data.copyOfRange(start, end)
+        }
+        rawBytes = data
+      }
+    } finally {
+      control.calls.remove(call)
+    }
+
+    val payload = if (keySpec != null && keySpec.method == "AES-128" && !keySpec.uri.isNullOrBlank()) {
+      val keyBytes = getAesKey(keySpec.uri, headers, control, keyCache)
+      HlsPlaylist.decryptAes128(rawBytes, keyBytes, keySpec.ivHex, sequence)
+    } else {
+      rawBytes
+    }
+
+    // Write via .part + atomic rename so crash mid-write never leaves a truncated segment on resume.
+    val partFile = File(outFile.parentFile, "${outFile.name}.part")
+    FileOutputStream(partFile).use { out ->
+      out.write(payload)
+      out.flush()
+    }
+    if (outFile.exists()) outFile.delete()
+    if (!partFile.renameTo(outFile)) {
+      FileOutputStream(outFile).use { out ->
+        out.write(payload)
+        out.flush()
+      }
+      partFile.delete()
+    }
+    return payload.size.toLong()
+  }
+
+  private fun getAesKey(
+    keyUri: String,
+    headers: Map<String, String>,
+    control: TaskControl,
+    keyCache: Map<String, ByteArray>,
+  ): ByteArray {
+    keyCache[keyUri]?.let { return it }
+    synchronized(keyCache) {
+      keyCache[keyUri]?.let { return it }
+      checkNotCancelled(control)
+      val call = client.newCall(buildRequest(keyUri, headers))
+      control.calls.add(call)
+      try {
+        call.execute().use { res ->
+          if (!res.isSuccessful) throw IOException("获取解密密钥失败: HTTP ${res.code}")
+          val bytes = res.body?.bytes() ?: throw IOException("解密密钥为空")
+          if (bytes.size != 16) throw IOException("解密密钥长度异常: ${bytes.size}")
+          if (keyCache is ConcurrentHashMap) {
+            keyCache[keyUri] = bytes
+          }
+          return bytes
+        }
+      } finally {
+        control.calls.remove(call)
+      }
+    }
+  }
+
+  private fun copyStream(
+    inp: java.io.InputStream,
+    out: FileOutputStream,
+    buf: ByteArray,
+    control: TaskControl,
+  ) {
+    while (true) {
+      checkNotCancelled(control)
+      val r = inp.read(buf)
+      if (r <= 0) break
+      out.write(buf, 0, r)
+    }
+  }
+
+  private fun looksLikeMpegTs(file: File): Boolean {
+    if (!file.isFile || file.length() < 377) return false
+    val buf = ByteArray(512)
+    val n = file.inputStream().use { it.read(buf) }
+    return HlsPlaylist.looksLikeMpegTsBytes(buf, n)
+  }
+
+  private fun inferExtFromFileOrMime(file: File, contentType: String): String {
+    if (contentType.contains("mp2t")) return ".ts"
+    if (file.name.endsWith(".ts", ignoreCase = true)) return ".ts"
+    return ".mp4"
+  }
+
+  private data class BufferedSample(
+    val trackIndex: Int,
+    val bytes: ByteArray,
+    val rawPtsUs: Long,
+    val codecFlags: Int,
+  )
+
+  private fun byteBufferToArray(buf: ByteBuffer?): ByteArray? {
+    if (buf == null || !buf.hasRemaining()) return null
+    val copy = buf.duplicate()
+    val out = ByteArray(copy.remaining())
+    copy.get(out)
+    return out
+  }
+
+  private fun splitAnnexBNals(data: ByteArray): List<ByteArray> {
+    val nals = ArrayList<ByteArray>()
+    val n = data.size
+    var i = 0
+    var nalStart = -1
+
+    fun startCodeLenAt(pos: Int): Int {
+      if (pos + 2 >= n || data[pos] != 0.toByte() || data[pos + 1] != 0.toByte()) return 0
+      if (data[pos + 2] == 1.toByte()) return 3
+      if (pos + 3 < n && data[pos + 2] == 0.toByte() && data[pos + 3] == 1.toByte()) return 4
+      return 0
+    }
+
+    while (i < n) {
+      val scLen = startCodeLenAt(i)
+      if (scLen > 0) {
+        if (nalStart >= 0 && i > nalStart) {
+          nals.add(data.copyOfRange(nalStart, i))
+        }
+        i += scLen
+        nalStart = i
+      } else {
+        i++
+      }
+    }
+    if (nalStart >= 0 && n > nalStart) {
+      nals.add(data.copyOfRange(nalStart, n))
+    }
+    return nals
+  }
+
+  private fun withStartCode(nal: ByteArray): ByteArray {
+    val out = ByteArray(nal.size + 4)
+    out[0] = 0
+    out[1] = 0
+    out[2] = 0
+    out[3] = 1
+    System.arraycopy(nal, 0, out, 4, nal.size)
+    return out
+  }
+
+  private fun findAvcSpsPpsInData(data: ByteArray): Pair<ByteArray?, ByteArray?> {
+    var sps: ByteArray? = null
+    var pps: ByteArray? = null
+    for (nal in splitAnnexBNals(data)) {
+      if (nal.isEmpty()) continue
+      val nalType = nal[0].toInt() and 0x1F
+      if (nalType == 7 && sps == null) sps = nal
+      else if (nalType == 8 && pps == null) pps = nal
+      if (sps != null && pps != null) break
+    }
+    return Pair(sps, pps)
+  }
+
+  private fun prepareAvcFormatForMedia3(
+    format: MediaFormat,
+    inputFile: File,
+    srcTrackIndex: Int,
+  ): MediaFormat {
+    val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+    if (mime != MediaFormat.MIMETYPE_VIDEO_AVC) return format
+
+    var sps: ByteArray? = null
+    var pps: ByteArray? = null
+    for (key in arrayOf("csd-0", "csd-1", "csd-2")) {
+      if (!format.containsKey(key)) continue
+      val raw = byteBufferToArray(format.getByteBuffer(key)) ?: continue
+      val nals = splitAnnexBNals(raw)
+      if (nals.isEmpty() && raw.isNotEmpty()) {
+        val nalType = raw[0].toInt() and 0x1F
+        if (nalType == 7 && sps == null) sps = raw
+        else if (nalType == 8 && pps == null) pps = raw
+      } else {
+        for (nal in nals) {
+          if (nal.isEmpty()) continue
+          val nalType = nal[0].toInt() and 0x1F
+          if (nalType == 7 && sps == null) sps = nal
+          else if (nalType == 8 && pps == null) pps = nal
+        }
+      }
+    }
+
+    if (sps == null || pps == null) {
+      val probe = MediaExtractor()
+      try {
+        probe.setDataSource(inputFile.absolutePath)
+        probe.selectTrack(srcTrackIndex)
+        val probeBuf = ByteBuffer.allocateDirect(512 * 1024)
+        for (attempt in 0 until 240) {
+          probeBuf.clear()
+          val sz = probe.readSampleData(probeBuf, 0)
+          if (sz <= 0) break
+          val flags = probe.sampleFlags
+          if ((flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0 || attempt < 16) {
+            val arr = ByteArray(sz)
+            probeBuf.position(0)
+            probeBuf.get(arr, 0, sz)
+            val (foundSps, foundPps) = findAvcSpsPpsInData(arr)
+            if (sps == null && foundSps != null) sps = foundSps
+            if (pps == null && foundPps != null) pps = foundPps
+            if (sps != null && pps != null) break
+          }
+          if (!probe.advance()) break
+        }
+      } catch (_: Throwable) {
+      } finally {
+        try { probe.release() } catch (_: Throwable) {}
+      }
+    }
+
+    if (sps != null && pps != null) {
+      format.setByteBuffer("csd-0", ByteBuffer.wrap(withStartCode(sps)))
+      format.setByteBuffer("csd-1", ByteBuffer.wrap(withStartCode(pps)))
+    }
+    return format
+  }
+
+  private fun remuxToMp4(
+    inputFile: File,
+    outputMp4: File,
+    hintDurationSec: Double,
+    control: TaskControl,
+    onProgress: (Double) -> Unit,
+  ) {
+    try {
+      remuxWithMedia3(inputFile, outputMp4, hintDurationSec, control, onProgress)
+    } catch (media3Err: Throwable) {
+      if (control.cancelled.get()) throw media3Err
+      Log.w(TAG, "Media3 Mp4Muxer remux failed, falling back to legacy MediaMuxer: ${media3Err.message}")
+      if (outputMp4.exists()) outputMp4.delete()
+      remuxWithLegacyMediaMuxer(inputFile, outputMp4, hintDurationSec, control, onProgress)
+    }
+  }
+
+  @OptIn(UnstableApi::class)
+  private fun remuxWithMedia3(
+    inputFile: File,
+    outputMp4: File,
+    hintDurationSec: Double,
+    control: TaskControl,
+    onProgress: (Double) -> Unit,
+  ) {
+    val extractor = MediaExtractor()
+    var outStream: FileOutputStream? = null
+    var muxer: Mp4Muxer? = null
+    try {
+      extractor.setDataSource(inputFile.absolutePath)
+      val trackCount = extractor.trackCount
+      if (trackCount <= 0) throw IllegalStateException("未在录播流中检测到音视频轨道")
+
+      outStream = FileOutputStream(outputMp4)
+      muxer = Mp4Muxer.Builder(outStream)
+        .setSampleCopyingEnabled(true)
+        .setAttemptStreamableOutputEnabled(true)
+        .build()
+
+      val trackMap = HashMap<Int, Int>()
+      val isVideoSrc = HashMap<Int, Boolean>()
+      val isAacSrc = HashMap<Int, Boolean>()
+      val audioSampleRates = HashMap<Int, Int>()
+      var maxDurationUs = if (hintDurationSec > 0) (hintDurationSec * 1_000_000.0).toLong() else 0L
+      var bufferSize = 1024 * 1024
+
+      for (i in 0 until trackCount) {
+        val rawFormat = extractor.getTrackFormat(i)
+        val mime = rawFormat.getString(MediaFormat.KEY_MIME) ?: ""
+        if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+        try {
+          val prepared = prepareAvcFormatForMedia3(rawFormat, inputFile, i)
+          val media3Format: Format = MediaFormatUtil.createFormatFromMediaFormat(prepared)
+          val dstIndex = muxer.addTrack(media3Format)
+          trackMap[i] = dstIndex
+          isVideoSrc[i] = mime.startsWith("video/")
+          isAacSrc[i] = mime == MediaFormat.MIMETYPE_AUDIO_AAC
+          if (mime.startsWith("audio/")) {
+            audioSampleRates[i] = if (rawFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+              rawFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: AacAdts.DEFAULT_SAMPLE_RATE
+            } else {
+              AacAdts.DEFAULT_SAMPLE_RATE
+            }
+          }
+          extractor.selectTrack(i)
+          if (rawFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            val reqSize = rawFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            if (reqSize > bufferSize) bufferSize = reqSize
+          }
+          if (rawFormat.containsKey(MediaFormat.KEY_DURATION)) {
+            val d = rawFormat.getLong(MediaFormat.KEY_DURATION)
+            if (d > maxDurationUs) maxDurationUs = d
+          }
+        } catch (trackEx: Throwable) {
+          Log.w(TAG, "Skip track $i ($mime): ${trackEx.message}")
+        }
+      }
+
+      if (trackMap.isEmpty()) throw IllegalStateException("没有可封装为 MP4 的音视频轨道")
+
+      val hasVideoTrack = trackMap.keys.any { isVideoSrc[it] == true }
+      var buffer = ByteBuffer.allocateDirect(bufferSize.coerceAtLeast(1024 * 1024))
+      val codecInfo = MediaCodec.BufferInfo()
+      val ptsOffsetUs = HashMap<Int, Long>()
+      val trackMaxPtsUs = HashMap<Int, Long>()
+      val trackEpoch = HashMap<Int, Int>()
+      val epochAnchorRawUs = HashMap<Int, Long>()
+      val epochShiftUs = HashMap<Int, Long>()
+      val lastRawPtsUs = HashMap<Int, Long>()
+      val lastAudioOutPtsUs = HashMap<Int, Long>()
+      val preKeyAudioQueue = ArrayList<BufferedSample>(32)
+
+      var seenVideoKeyframe = !hasVideoTrack
+      var basePtsUs: Long? = null
+      var globalMaxPtsUs = 0L
+      var sampleCount = 0L
+      var iterCount = 0L
+
+      fun writeSingleSample(
+        srcTrack: Int,
+        muxTrack: Int,
+        sampleBytes: ByteBuffer,
+        sampleLen: Int,
+        rawPts: Long,
+        codecFlags: Int,
+      ) {
+        val isVideo = isVideoSrc[srcTrack] == true
+        val stepUs = if (isVideo) 33_333L else 21_333L
+        val curOffset = ptsOffsetUs[muxTrack] ?: 0L
+        val prevTrackMax = trackMaxPtsUs[muxTrack] ?: -1L
+
+        val activeOffset = if (prevTrackMax >= 0L && rawPts + curOffset < prevTrackMax - 2_000_000L) {
+          val nextEpoch = (trackEpoch[muxTrack] ?: 0) + 1
+          trackEpoch[muxTrack] = nextEpoch
+          val existingShift = epochShiftUs[nextEpoch]
+          val anchorRaw = epochAnchorRawUs[nextEpoch]
+          val computed = if (
+            existingShift != null &&
+            anchorRaw != null &&
+            kotlin.math.abs(rawPts - anchorRaw) < 5_000_000L
+          ) {
+            existingShift
+          } else {
+            val nextBase = maxOf(globalMaxPtsUs, prevTrackMax) + stepUs
+            val shift = nextBase - rawPts
+            epochAnchorRawUs[nextEpoch] = rawPts
+            epochShiftUs[nextEpoch] = shift
+            shift
+          }
+          ptsOffsetUs[muxTrack] = computed
+          computed
+        } else {
+          curOffset
+        }
+
+        val continuousPts = (rawPts + activeOffset).coerceAtLeast(0L)
+        if (continuousPts > prevTrackMax) trackMaxPtsUs[muxTrack] = continuousPts
+        if (continuousPts > globalMaxPtsUs) globalMaxPtsUs = continuousPts
+
+        val origin = basePtsUs ?: continuousPts.also { basePtsUs = it }
+        var relPts = (continuousPts - origin).coerceAtLeast(0L)
+        if (!isVideo) {
+          val prevAudio = lastAudioOutPtsUs[muxTrack] ?: -1L
+          if (prevAudio >= 0L && relPts <= prevAudio) {
+            relPts = prevAudio + 1_000L
+          }
+          lastAudioOutPtsUs[muxTrack] = relPts
+        }
+
+        codecInfo.set(0, sampleLen, relPts, codecFlags)
+        val m3Info: Media3BufferInfo = MuxerUtil.getMuxerBufferInfoFromMediaCodecBufferInfo(codecInfo)
+        sampleBytes.position(0)
+        sampleBytes.limit(sampleLen)
+        muxer!!.writeSampleData(muxTrack, sampleBytes, m3Info)
+        sampleCount++
+      }
+
+      /**
+       * Splits ADTS AAC samples into one raw AAC access unit per MP4 sample. MediaExtractor can
+       * return a single TS audio sample containing many ADTS frames; writing it as one MP4 sample
+       * makes ExoPlayer see a timestamp jump after the first frame (stuck at 0:00).
+       */
+      fun writePreparedSample(
+        srcTrack: Int,
+        muxTrack: Int,
+        sampleBytes: ByteBuffer,
+        sampleLen: Int,
+        rawPts: Long,
+        codecFlags: Int,
+      ) {
+        if (isAacSrc[srcTrack] == true && sampleLen > 0) {
+          val data = ByteArray(sampleLen)
+          sampleBytes.position(0)
+          sampleBytes.limit(sampleLen)
+          sampleBytes.get(data, 0, sampleLen)
+          val parsed = AacAdts.split(data)
+          if (parsed != null) {
+            val sampleRate = audioSampleRates[srcTrack]?.takeIf { it > 0 } ?: AacAdts.DEFAULT_SAMPLE_RATE
+            parsed.frames.forEachIndexed { frameIndex, frame ->
+              val framePts = AacAdts.framePtsUs(rawPts, frameIndex, sampleRate)
+              writeSingleSample(
+                srcTrack,
+                muxTrack,
+                ByteBuffer.wrap(frame.payload),
+                frame.payload.size,
+                framePts,
+                codecFlags,
+              )
+            }
+            return
+          }
+        }
+        writeSingleSample(srcTrack, muxTrack, sampleBytes, sampleLen, rawPts, codecFlags)
+      }
+
+      while (true) {
+        if ((iterCount and 0xFFL) == 0L) {
+          checkNotCancelled(control)
+          if (maxDurationUs > 0 && basePtsUs != null) {
+            val relCur = (globalMaxPtsUs - (basePtsUs ?: 0L)).coerceAtLeast(0L)
+            onProgress((relCur.toDouble() / maxDurationUs.toDouble()).coerceIn(0.0, 1.0))
+          }
+        }
+        iterCount++
+
+        val sampleTrack = extractor.sampleTrackIndex
+        if (sampleTrack < 0) break
+
+        var sampleSize: Int
+        try {
+          buffer.clear()
+          sampleSize = extractor.readSampleData(buffer, 0)
+        } catch (capEx: IllegalArgumentException) {
+          if (buffer.capacity() < 8 * 1024 * 1024) {
+            buffer = ByteBuffer.allocateDirect((buffer.capacity() * 2).coerceAtMost(8 * 1024 * 1024))
+            buffer.clear()
+            sampleSize = extractor.readSampleData(buffer, 0)
+          } else {
+            throw capEx
+          }
+        }
+        if (sampleSize < 0) break
+
+        val muxTrack = trackMap[sampleTrack]
+        if (muxTrack != null && sampleSize > 0) {
+          val isVideo = isVideoSrc[sampleTrack] == true
+          val sampleTime = extractor.sampleTime
+          val rawPts = if (sampleTime >= 0L) {
+            sampleTime
+          } else {
+            val prev = lastRawPtsUs[sampleTrack]
+            if (prev != null) prev + (if (isVideo) 33_333L else 21_333L) else -1L
+          }
+          if (rawPts >= 0L) {
+            lastRawPtsUs[sampleTrack] = rawPts
+            val sampleFlags = extractor.sampleFlags
+            val codecFlags =
+              if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+
+            if (!seenVideoKeyframe) {
+              if (isVideo) {
+                if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                  seenVideoKeyframe = true
+                  val keptAudio = preKeyAudioQueue.filter { it.rawPtsUs >= rawPts - 60_000L }
+                  val minAudioPts = keptAudio.minOfOrNull { it.rawPtsUs } ?: rawPts
+                  basePtsUs = minOf(rawPts, minAudioPts)
+                  for (queued in keptAudio) {
+                    val qMux = trackMap[queued.trackIndex] ?: continue
+                    val qBuf = ByteBuffer.wrap(queued.bytes)
+                    writePreparedSample(
+                      queued.trackIndex,
+                      qMux,
+                      qBuf,
+                      queued.bytes.size,
+                      queued.rawPtsUs,
+                      queued.codecFlags,
+                    )
+                  }
+                  preKeyAudioQueue.clear()
+                  writePreparedSample(sampleTrack, muxTrack, buffer, sampleSize, rawPts, codecFlags)
+                }
+              } else {
+                val arr = ByteArray(sampleSize)
+                buffer.position(0)
+                buffer.get(arr, 0, sampleSize)
+                preKeyAudioQueue.add(BufferedSample(sampleTrack, arr, rawPts, codecFlags))
+                if (preKeyAudioQueue.size > 160) {
+                  preKeyAudioQueue.removeAt(0)
+                }
+              }
+            } else {
+              writePreparedSample(sampleTrack, muxTrack, buffer, sampleSize, rawPts, codecFlags)
+            }
+          }
+        }
+        extractor.advance()
+      }
+
+      if (sampleCount == 0L) throw IllegalStateException("未写入任何音视频帧")
+    } finally {
+      try { muxer?.close() } catch (_: Throwable) {}
+      try { outStream?.close() } catch (_: Throwable) {}
+      try { extractor.release() } catch (_: Throwable) {}
+    }
+  }
+
+  private fun remuxWithLegacyMediaMuxer(
+    inputFile: File,
+    outputMp4: File,
+    hintDurationSec: Double,
+    control: TaskControl,
+    onProgress: (Double) -> Unit,
+  ) {
+    val extractor = MediaExtractor()
+    var muxer: MediaMuxer? = null
+    var muxerStarted = false
+    try {
+      extractor.setDataSource(inputFile.absolutePath)
+      val trackCount = extractor.trackCount
+      if (trackCount <= 0) throw IllegalStateException("未在录播流中检测到音视频轨道")
+
+      val newMuxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      muxer = newMuxer
+      val activeMuxer: MediaMuxer = newMuxer
+      val trackMap = HashMap<Int, Int>()
+      val isVideoSrc = HashMap<Int, Boolean>()
+      val isAacSrc = HashMap<Int, Boolean>()
+      val audioSampleRates = HashMap<Int, Int>()
+      var maxDurationUs = if (hintDurationSec > 0) (hintDurationSec * 1_000_000.0).toLong() else 0L
+      var bufferSize = 1024 * 1024
+
+      for (i in 0 until trackCount) {
+        val format = extractor.getTrackFormat(i)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+        if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+        try {
+          val dstIndex = activeMuxer.addTrack(format)
+          trackMap[i] = dstIndex
+          isVideoSrc[i] = mime.startsWith("video/")
+          isAacSrc[i] = mime == MediaFormat.MIMETYPE_AUDIO_AAC
+          if (mime.startsWith("audio/")) {
+            audioSampleRates[i] = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+              format.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: AacAdts.DEFAULT_SAMPLE_RATE
+            } else {
+              AacAdts.DEFAULT_SAMPLE_RATE
+            }
+          }
+          extractor.selectTrack(i)
+          if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            val reqSize = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            if (reqSize > bufferSize) bufferSize = reqSize
+          }
+          if (format.containsKey(MediaFormat.KEY_DURATION)) {
+            val d = format.getLong(MediaFormat.KEY_DURATION)
+            if (d > maxDurationUs) maxDurationUs = d
+          }
+        } catch (trackEx: Throwable) {
+          Log.w(TAG, "Skip track $i ($mime): ${trackEx.message}")
+        }
+      }
+
+      if (trackMap.isEmpty()) throw IllegalStateException("没有可封装为 MP4 的音视频轨道")
+
+      var buffer = ByteBuffer.allocateDirect(bufferSize.coerceAtLeast(1024 * 1024))
+      val info = MediaCodec.BufferInfo()
+      val ptsOffsetUs = HashMap<Int, Long>()
+      val maxPtsUs = HashMap<Int, Long>()
+      val lastRawPtsUs = HashMap<Int, Long>()
+      val lastAudioOutPtsUs = HashMap<Int, Long>()
+      var basePtsUs: Long? = null
+      var sampleCount = 0L
+
+      fun writeSingleSample(
+        srcTrack: Int,
+        muxTrack: Int,
+        sampleBytes: ByteBuffer,
+        sampleLen: Int,
+        rawPts: Long,
+        codecFlags: Int,
+      ) {
+        val isVideo = isVideoSrc[srcTrack] == true
+        val curOffset = ptsOffsetUs[muxTrack] ?: 0L
+        val prevMax = maxPtsUs[muxTrack] ?: -1L
+        val activeOffset = if (prevMax >= 0L && rawPts + curOffset < prevMax - 2_000_000L) {
+          val nextOff = prevMax + (if (isVideo) 33_333L else 21_333L) - rawPts
+          ptsOffsetUs[muxTrack] = nextOff
+          nextOff
+        } else {
+          curOffset
+        }
+
+        val adjPts = (rawPts + activeOffset).coerceAtLeast(0L)
+        if (adjPts > prevMax) maxPtsUs[muxTrack] = adjPts
+        val origin = basePtsUs ?: adjPts.also { basePtsUs = it }
+        var relPts = (adjPts - origin).coerceAtLeast(0L)
+        if (!isVideo) {
+          val prevAudio = lastAudioOutPtsUs[muxTrack] ?: -1L
+          if (prevAudio >= 0L && relPts <= prevAudio) {
+            relPts = prevAudio + 1_000L
+          }
+          lastAudioOutPtsUs[muxTrack] = relPts
+        }
+
+        info.set(0, sampleLen, relPts, codecFlags)
+        sampleBytes.position(0)
+        sampleBytes.limit(sampleLen)
+        try {
+          activeMuxer.writeSampleData(muxTrack, sampleBytes, info)
+          sampleCount++
+        } catch (writeEx: Throwable) {
+          val bumpedPts = ((prevMax - origin) + 1L).coerceAtLeast(relPts + 1L)
+          info.presentationTimeUs = bumpedPts
+          if (bumpedPts + origin > prevMax) maxPtsUs[muxTrack] = bumpedPts + origin
+          try {
+            sampleBytes.position(0)
+            sampleBytes.limit(sampleLen)
+            activeMuxer.writeSampleData(muxTrack, sampleBytes, info)
+            sampleCount++
+          } catch (_: Throwable) {
+            Log.w(TAG, "Drop malformed sample on track $muxTrack: ${writeEx.message}")
+          }
+        }
+      }
+
+      fun writePreparedSample(
+        srcTrack: Int,
+        muxTrack: Int,
+        sampleBytes: ByteBuffer,
+        sampleLen: Int,
+        rawPts: Long,
+        codecFlags: Int,
+      ) {
+        if (isAacSrc[srcTrack] == true && sampleLen > 0) {
+          val data = ByteArray(sampleLen)
+          sampleBytes.position(0)
+          sampleBytes.limit(sampleLen)
+          sampleBytes.get(data, 0, sampleLen)
+          val parsed = AacAdts.split(data)
+          if (parsed != null) {
+            val sampleRate = audioSampleRates[srcTrack]?.takeIf { it > 0 } ?: AacAdts.DEFAULT_SAMPLE_RATE
+            parsed.frames.forEachIndexed { frameIndex, frame ->
+              val framePts = AacAdts.framePtsUs(rawPts, frameIndex, sampleRate)
+              // MediaMuxer requires a direct ByteBuffer; ADTS payload is tiny (<= 8191 bytes).
+              val frameBytes = ByteBuffer.allocateDirect(frame.payload.size)
+              frameBytes.put(frame.payload)
+              frameBytes.flip()
+              writeSingleSample(srcTrack, muxTrack, frameBytes, frame.payload.size, framePts, codecFlags)
+            }
+            return
+          }
+        }
+        writeSingleSample(srcTrack, muxTrack, sampleBytes, sampleLen, rawPts, codecFlags)
+      }
+
+      activeMuxer.start()
+      muxerStarted = true
+
+      while (true) {
+        if ((sampleCount and 0xFFL) == 0L) {
+          checkNotCancelled(control)
+          if (maxDurationUs > 0) {
+            val curPts = (maxPtsUs.values.maxOrNull() ?: 0L) - (basePtsUs ?: 0L)
+            onProgress((curPts.toDouble() / maxDurationUs.toDouble()).coerceIn(0.0, 1.0))
+          }
+        }
+
+        val sampleTrack = extractor.sampleTrackIndex
+        if (sampleTrack < 0) break
+
+        var sampleSize: Int
+        try {
+          buffer.clear()
+          sampleSize = extractor.readSampleData(buffer, 0)
+        } catch (capEx: IllegalArgumentException) {
+          if (buffer.capacity() < 8 * 1024 * 1024) {
+            buffer = ByteBuffer.allocateDirect((buffer.capacity() * 2).coerceAtMost(8 * 1024 * 1024))
+            buffer.clear()
+            sampleSize = extractor.readSampleData(buffer, 0)
+          } else {
+            throw capEx
+          }
+        }
+        if (sampleSize < 0) break
+
+        val muxTrack = trackMap[sampleTrack]
+        if (muxTrack != null && sampleSize > 0) {
+          val isVideo = isVideoSrc[sampleTrack] == true
+          val st = extractor.sampleTime
+          val rawPts = if (st >= 0L) {
+            st
+          } else {
+            val prev = lastRawPtsUs[sampleTrack]
+            if (prev != null) prev + (if (isVideo) 33_333L else 21_333L) else -1L
+          }
+          if (rawPts >= 0L) {
+            lastRawPtsUs[sampleTrack] = rawPts
+            val sampleFlags = extractor.sampleFlags
+            var codecFlags = 0
+            if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+              codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+            }
+            writePreparedSample(sampleTrack, muxTrack, buffer, sampleSize, rawPts, codecFlags)
+          }
+        }
+        extractor.advance()
+      }
+
+      if (sampleCount == 0L) throw IllegalStateException("未写入任何音视频帧")
+    } finally {
+      try {
+        if (muxerStarted) muxer?.stop()
+      } catch (_: Throwable) {
+      }
+      try {
+        muxer?.release()
+      } catch (_: Throwable) {
+      }
+      try {
+        extractor.release()
+      } catch (_: Throwable) {
+      }
+    }
+  }
+}

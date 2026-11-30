@@ -1,20 +1,49 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const POS_STORAGE_KEY = 'yaya_music_pos_v1';
 const RECENT_MAX = 80;
 
-function createThrottleStorage(
+type PersistedMusicState = Pick<
+  MusicPlayerState,
+  'queue' | 'currentIndex' | 'playMode' | 'favorites' | 'speed' | 'recentIds' | 'duration'
+>;
+
+function persistedMusicSliceEqual(
+  a: PersistedMusicState | undefined,
+  b: PersistedMusicState | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.queue === b.queue &&
+    a.currentIndex === b.currentIndex &&
+    a.playMode === b.playMode &&
+    a.favorites === b.favorites &&
+    a.speed === b.speed &&
+    a.recentIds === b.recentIds &&
+    a.duration === b.duration
+  );
+}
+
+function createDirectThrottlePersistStorage(
   storage: {
     getItem: (name: string) => Promise<string | null>;
     setItem: (name: string, value: string) => Promise<void>;
     removeItem: (name: string) => Promise<void>;
   },
   ms = 2500,
-) {
+): PersistStorage<PersistedMusicState, unknown> & { flushAll: () => void } {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pending = new Map<string, string>();
+  const pending = new Map<string, StorageValue<PersistedMusicState>>();
+  const lastSeenState = new Map<string, PersistedMusicState>();
+  const writeValue = (name: string, val: StorageValue<PersistedMusicState>) => {
+    try {
+      const json = JSON.stringify(val);
+      storage.setItem(name, json).catch(() => {});
+    } catch {}
+  };
   const flushAll = () => {
     timers.forEach((timer) => {
       clearTimeout(timer);
@@ -22,12 +51,32 @@ function createThrottleStorage(
     timers.clear();
     pending.forEach((v, name) => {
       pending.delete(name);
-      storage.setItem(name, v).catch(() => {});
+      writeValue(name, v);
     });
   };
   return {
-    getItem: (name: string) => storage.getItem(name),
-    setItem: (name: string, value: string) => {
+    getItem: async (name: string) => {
+      const raw = await storage.getItem(name);
+      if (!raw) return null;
+      let parsed: StorageValue<PersistedMusicState> | null = null;
+      try {
+        parsed = JSON.parse(raw) as StorageValue<PersistedMusicState> | null;
+      } catch {
+        try {
+          await storage.removeItem(name);
+        } catch {}
+        return null;
+      }
+      if (parsed?.state) {
+        lastSeenState.set(name, parsed.state);
+      }
+      return parsed;
+    },
+    setItem: (name: string, value) => {
+      if (persistedMusicSliceEqual(lastSeenState.get(name), value.state)) {
+        return;
+      }
+      lastSeenState.set(name, value.state);
       pending.set(name, value);
       if (!timers.has(name)) {
         timers.set(
@@ -36,12 +85,13 @@ function createThrottleStorage(
             timers.delete(name);
             const v = pending.get(name);
             pending.delete(name);
-            if (v !== undefined) storage.setItem(name, v).catch(() => {});
+            if (v !== undefined) writeValue(name, v);
           }, ms),
         );
       }
     },
     removeItem: (name: string) => {
+      lastSeenState.delete(name);
       pending.delete(name);
       const timer = timers.get(name);
       if (timer) {
@@ -228,6 +278,12 @@ interface MusicPlayerState {
   setPosition: (p: number) => void;
   setBuffered: (b: number) => void;
   setBuffering: (b: boolean) => void;
+  updateProgress: (patch: {
+    duration?: number;
+    position?: number;
+    buffered?: number;
+    buffering?: boolean;
+  }) => void;
   setSpeed: (s: number) => void;
   setSleepTimer: (minutes: number | null) => void;
   setSleepAfterTrack: (v: boolean) => void;
@@ -463,6 +519,79 @@ export const useMusicPlayerStore = create<MusicPlayerState>()(
         set({ buffering: !!buffering });
       },
 
+      updateProgress: (patch) => {
+        const s = get();
+        const next: Partial<MusicPlayerState> = {};
+        let hasChanges = false;
+        let nextDuration = s.duration;
+
+        if (
+          patch.duration !== undefined &&
+          Number.isFinite(patch.duration) &&
+          patch.duration > 0 &&
+          Math.abs(Number(s.duration) - Number(patch.duration)) >= 0.5
+        ) {
+          next.duration = patch.duration;
+          nextDuration = patch.duration;
+          hasChanges = true;
+        }
+
+        if (patch.position !== undefined) {
+          const position = patch.position;
+          if (Number.isFinite(position) && position >= 0 && position !== s.position) {
+            const GUARD_MS = 3000;
+            const guardActive =
+              s.seekPending || (s.seekIssuedAt > 0 && Date.now() - s.seekIssuedAt < GUARD_MS);
+            const curKey = trackIdentityKey(s.queue[s.currentIndex]);
+            let acceptPosition = true;
+            if (guardActive) {
+              const target = s.seekTargetGuard;
+              const dNow = Math.abs(position - target);
+              const dFrom = Math.abs(s.seekFrom - target) + 0.3;
+              if (dNow > dFrom) {
+                acceptPosition = false;
+              } else if (!s.seekPending && dNow <= 1.2) {
+                next.seekIssuedAt = 0;
+              }
+            } else {
+              const naturalSingleLoop =
+                s.playMode === 'single' &&
+                nextDuration > 0 &&
+                s.position >= nextDuration - 3 &&
+                position <= 2;
+              if (s.position - position > 0.5 && s.playbackState !== 'idle' && !naturalSingleLoop) {
+                acceptPosition = false;
+              }
+            }
+            if (acceptPosition) {
+              next.position = position;
+              hasChanges = true;
+              if (curKey && Math.abs(position - lastScheduledPos) >= 1) {
+                lastScheduledPos = position;
+                schedulePositionSave(curKey, position, nextDuration);
+              }
+            }
+          }
+        }
+
+        if (patch.buffered !== undefined) {
+          const safe = Number.isFinite(patch.buffered) && patch.buffered >= 0 ? patch.buffered : 0;
+          if (Math.abs(safe - s.buffered) >= 0.5) {
+            next.buffered = safe;
+            hasChanges = true;
+          }
+        }
+
+        if (patch.buffering !== undefined && s.buffering !== !!patch.buffering) {
+          next.buffering = !!patch.buffering;
+          hasChanges = true;
+        }
+
+        if (hasChanges) {
+          set(next);
+        }
+      },
+
       setSpeed: (speed) => {
         const clamped = Math.max(0.5, Math.min(2.0, Math.round((Number(speed) || 1) * 100) / 100));
         set({ speed: clamped });
@@ -613,11 +742,11 @@ export const useMusicPlayerStore = create<MusicPlayerState>()(
     }),
     {
       name: 'yaya_music_player_v2',
-      storage: createJSONStorage(() => {
-        const store = createThrottleStorage(AsyncStorage);
+      storage: (() => {
+        const store = createDirectThrottlePersistStorage(AsyncStorage);
         throttleFlushRef = store.flushAll;
         return store;
-      }),
+      })(),
       partialize: (s) => ({
         queue: s.queue,
         currentIndex: s.currentIndex,

@@ -1,0 +1,403 @@
+import React from 'react';
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useSafeAreaInsets } from '../../hooks/useSafeAreaInsets';
+import {
+  NetfaceVideoView,
+  type NetfaceAudioRoute,
+  type NetfaceViewMode,
+} from '../../native/NetfaceRtc';
+import type { NetfaceCallSession } from '../../utils/netfaceStateMachine';
+import { NetworkImage } from '../NetworkImage';
+import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
+import { normalizeUrl } from '../../utils/data';
+import { usePalette } from '../../theme';
+import { useI18n } from '../../i18n';
+
+interface Props {
+  session: NetfaceCallSession;
+  remainingSeconds: number;
+  signalHealthy: boolean;
+  remoteFirstFrame: boolean;
+  frontCamera: boolean;
+  speakerOn: boolean;
+  audioRoute: NetfaceAudioRoute;
+  fitMode: NetfaceViewMode;
+  localLargeCorner: boolean;
+  endingBusy: boolean;
+  onToggleMic: () => void;
+  onToggleCamera: () => void;
+  onFlipCamera: () => void;
+  onToggleSpeaker: () => void;
+  onToggleFitMode: () => void;
+  onToggleLocalSize: () => void;
+  onHangup: () => void;
+}
+
+export default function NetfaceCallView({
+  session,
+  remainingSeconds,
+  signalHealthy,
+  remoteFirstFrame,
+  frontCamera,
+  speakerOn,
+  audioRoute,
+  fitMode,
+  localLargeCorner,
+  endingBusy,
+  onToggleMic,
+  onToggleCamera,
+  onFlipCamera,
+  onToggleSpeaker,
+  onToggleFitMode,
+  onToggleLocalSize,
+  onHangup,
+}: Props) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  // 320dp 窄屏：5×52 + 56 = 316dp 会把控制栏挤出屏幕，改为 5×44 + 48。
+  const compactControls = windowWidth < 360;
+  const starAvatar = normalizeUrl(session.starAvatar);
+
+  const audioIcon =
+    audioRoute === 'bluetooth'
+      ? 'bluetooth-audio'
+      : audioRoute === 'headphone'
+        ? 'headphones'
+        : speakerOn
+          ? 'volume-high'
+          : 'ear-hearing';
+
+  const statusText = session.started
+    ? session.paused
+      ? t('工作人员已暂停 · 剩余 {s} 秒', { s: remainingSeconds })
+      : t('互动中 · 剩余 {s} 秒', { s: remainingSeconds })
+    : t(session.rtcStatus);
+
+  return (
+    <View style={styles.root}>
+      {/* 远端成员视频画布 */}
+      {NetfaceVideoView ? (
+        <NetfaceVideoView
+          streamRole="remote"
+          streamId={session.starStreamId}
+          viewMode={fitMode}
+          active
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+
+      {!remoteFirstFrame ? (
+        <View style={styles.waitingLayer} pointerEvents="none">
+          {starAvatar ? (
+            <NetworkImage
+              source={{ uri: starAvatar }}
+              style={styles.waitingAvatar}
+              thumbnail={AVATAR_THUMB_WIDTH}
+              fallback
+              fallbackIcon="account"
+            />
+          ) : (
+            <View
+              style={[
+                styles.waitingAvatar,
+                styles.center,
+                { backgroundColor: 'rgba(255,255,255,0.12)' },
+              ]}
+            >
+              <MaterialCommunityIcons name="account" size={34} color="#FFFFFF" />
+            </View>
+          )}
+          <Text style={styles.waitingName}>{session.starName}</Text>
+          <View style={styles.waitingSpinnerRow}>
+            <ActivityIndicator size="small" color="#FFFFFF" />
+            <Text style={styles.waitingHint}>
+              {session.joined ? t('等待成员推流画面…') : t('正在连接成员房间…')}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {/* 顶部 HUD */}
+      <View style={[styles.topHud, { paddingTop: insets.top + 10 }]}>
+        <View style={styles.hudPill}>
+          <View
+            style={[
+              styles.signalDot,
+              { backgroundColor: signalHealthy ? palette.success : palette.warning },
+            ]}
+          />
+          <Text style={styles.hudName} numberOfLines={1}>
+            {session.starName}
+          </Text>
+          <Text style={styles.hudStatus} numberOfLines={1}>
+            {statusText}
+          </Text>
+        </View>
+
+        {session.staffMessage ? (
+          <View
+            style={[
+              styles.staffBanner,
+              {
+                backgroundColor: session.staffIsError
+                  ? 'rgba(255, 59, 48, 0.86)'
+                  : 'rgba(20, 20, 26, 0.78)',
+              },
+            ]}
+          >
+            <MaterialCommunityIcons name="bullhorn-outline" size={14} color="#FFFFFF" />
+            <Text style={styles.staffText}>{session.staffMessage}</Text>
+          </View>
+        ) : null}
+      </View>
+
+      {/* 右上角我的画中画小窗 */}
+      <TouchableOpacity
+        activeOpacity={0.92}
+        onPress={onToggleLocalSize}
+        style={[
+          styles.localPip,
+          {
+            top: insets.top + 66,
+            width: localLargeCorner ? 132 : 96,
+            height: localLargeCorner ? 196 : 144,
+          },
+        ]}
+      >
+        {NetfaceVideoView ? (
+          <NetfaceVideoView
+            streamRole="local"
+            viewMode="fill"
+            active={session.camera}
+            style={StyleSheet.absoluteFill}
+          />
+        ) : null}
+        {!session.camera ? (
+          <View style={styles.localCameraOff}>
+            <MaterialCommunityIcons name="video-off" size={22} color="#FFFFFF" />
+            <Text style={styles.localOffText}>{t('已关闭')}</Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
+
+      {/* 底部通话控制栏 */}
+      <View
+        style={[
+          styles.bottomBar,
+          compactControls && styles.bottomBarCompact,
+          { paddingBottom: Math.max(20, insets.bottom + 14) },
+        ]}
+      >
+        <View style={[styles.controlsRow, compactControls && styles.controlsRowCompact]}>
+          <TouchableOpacity
+            style={[
+              styles.ctrlBtn,
+              compactControls && styles.ctrlBtnCompact,
+              session.muted && styles.ctrlBtnMuted,
+            ]}
+            onPress={onToggleMic}
+            disabled={endingBusy}
+          >
+            <MaterialCommunityIcons
+              name={session.muted ? 'microphone-off' : 'microphone'}
+              size={22}
+              color="#FFFFFF"
+            />
+            <Text style={styles.ctrlLabel}>{session.muted ? t('已静音') : t('麦克风')}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.ctrlBtn,
+              compactControls && styles.ctrlBtnCompact,
+              !session.camera && styles.ctrlBtnMuted,
+            ]}
+            onPress={onToggleCamera}
+            disabled={endingBusy}
+          >
+            <MaterialCommunityIcons
+              name={session.camera ? 'video' : 'video-off'}
+              size={22}
+              color="#FFFFFF"
+            />
+            <Text style={styles.ctrlLabel}>{session.camera ? t('摄像头') : t('已关')}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
+            onPress={onFlipCamera}
+            disabled={endingBusy}
+          >
+            <MaterialCommunityIcons name="camera-flip" size={22} color="#FFFFFF" />
+            <Text style={styles.ctrlLabel}>{frontCamera ? t('前置') : t('后置')}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
+            onPress={onToggleSpeaker}
+            disabled={endingBusy}
+          >
+            <MaterialCommunityIcons name={audioIcon} size={22} color="#FFFFFF" />
+            <Text style={styles.ctrlLabel}>
+              {audioRoute === 'bluetooth'
+                ? t('蓝牙')
+                : audioRoute === 'headphone'
+                  ? t('耳机')
+                  : speakerOn
+                    ? t('外放')
+                    : t('听筒')}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
+            onPress={onToggleFitMode}
+            disabled={endingBusy}
+          >
+            <MaterialCommunityIcons name="fit-to-screen-outline" size={22} color="#FFFFFF" />
+            <Text style={styles.ctrlLabel}>{fitMode === 'fill' ? t('铺满') : t('完整')}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.hangupBtn,
+              compactControls && styles.hangupBtnCompact,
+              { backgroundColor: palette.danger, opacity: endingBusy ? 0.6 : 1 },
+            ]}
+            onPress={onHangup}
+            disabled={endingBusy}
+          >
+            {endingBusy ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <MaterialCommunityIcons name="phone-hangup" size={24} color="#FFFFFF" />
+            )}
+          </TouchableOpacity>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#07080C' },
+  center: { alignItems: 'center', justifyContent: 'center' },
+  waitingLayer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    backgroundColor: 'rgba(8, 9, 14, 0.72)',
+  },
+  waitingAvatar: { width: 84, height: 84, borderRadius: 42 },
+  waitingName: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginTop: 14 },
+  waitingSpinnerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  waitingHint: { color: 'rgba(255,255,255,0.82)', fontSize: 13 },
+  topHud: { position: 'absolute', left: 14, right: 14, zIndex: 10, gap: 8 },
+  hudPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(14, 15, 22, 0.72)',
+  },
+  signalDot: { width: 8, height: 8, borderRadius: 4 },
+  hudName: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', flexShrink: 1 },
+  hudStatus: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 'auto',
+  },
+  staffBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  staffText: { color: '#FFFFFF', fontSize: 12, flex: 1, lineHeight: 17 },
+  localPip: {
+    position: 'absolute',
+    right: 14,
+    zIndex: 12,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: '#161820',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
+  localCameraOff: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(18, 19, 25, 0.92)',
+    gap: 4,
+  },
+  localOffText: { color: '#E5E5EA', fontSize: 11, fontWeight: '700' },
+  bottomBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    backgroundColor: 'rgba(7, 8, 12, 0.72)',
+    zIndex: 15,
+  },
+  bottomBarCompact: {
+    paddingHorizontal: 6,
+    paddingTop: 8,
+  },
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+  },
+  controlsRowCompact: {
+    justifyContent: 'space-between',
+  },
+  ctrlBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  ctrlBtnCompact: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+  },
+  ctrlBtnMuted: {
+    backgroundColor: 'rgba(255, 80, 90, 0.36)',
+  },
+  ctrlLabel: { color: '#FFFFFF', fontSize: 9, fontWeight: '700' },
+  hangupBtn: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hangupBtnCompact: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+  },
+});

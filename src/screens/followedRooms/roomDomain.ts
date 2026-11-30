@@ -115,7 +115,17 @@ export function currentUserIdFrom(res: unknown): string {
   const root = res as WireRecord | null | undefined;
   return firstTextFrom(
     [root?.content, root?.data, root],
-    ['userInfo.userId', 'userInfo.id', 'user.userId', 'user.id', 'userId', 'id', 'account'],
+    [
+      'userInfo.baseUserInfo.userId',
+      'userInfo.userId',
+      'userInfo.id',
+      'user.baseUserInfo.userId',
+      'user.userId',
+      'user.id',
+      'userId',
+      'id',
+      'account',
+    ],
   );
 }
 

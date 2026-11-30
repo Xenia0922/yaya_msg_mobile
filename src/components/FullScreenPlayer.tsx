@@ -504,8 +504,16 @@ function SleepCountdownBadge({
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!sleepTimerEndAt) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const initial = Date.now();
+    setNow(initial);
+    if (initial >= sleepTimerEndAt) return;
+    const id = setInterval(() => {
+      const tick = Date.now();
+      setNow(tick);
+      if (tick >= sleepTimerEndAt) {
+        clearInterval(id);
+      }
+    }, 1000);
     return () => clearInterval(id);
   }, [sleepTimerEndAt]);
 
@@ -1213,6 +1221,18 @@ interface Props {
 }
 
 export default function FullScreenPlayer({ visible, initialSheet = 'none', onClose }: Props) {
+  const hasTrack = useMusicPlayerStore((s) => Boolean(s.queue[s.currentIndex]));
+  if (!visible || !hasTrack) return null;
+  return <FullScreenPlayerController initialSheet={initialSheet} onClose={onClose} />;
+}
+
+function FullScreenPlayerController({
+  initialSheet,
+  onClose,
+}: {
+  initialSheet: 'none' | 'queue';
+  onClose: () => void;
+}) {
   const currentIndex = useMusicPlayerStore((s) => s.currentIndex);
   const queue = useMusicPlayerStore((s) => s.queue);
   const playbackState = useMusicPlayerStore((s) => s.playbackState);
@@ -1228,7 +1248,7 @@ export default function FullScreenPlayer({ visible, initialSheet = 'none', onClo
   const isLoading = playbackState === 'loading';
   const isPlaying = playbackState === 'playing' || isLoading;
 
-  if (!visible || !track) return null;
+  if (!track) return null;
 
   return (
     <FullScreenPlayerInner

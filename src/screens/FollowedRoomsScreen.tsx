@@ -5,7 +5,6 @@ import {
   DeviceEventEmitter,
   InteractionManager,
   Keyboard,
-  NativeModules,
   Platform,
   Pressable,
   useWindowDimensions,
@@ -50,6 +49,7 @@ import type { Palette } from '../theme/colors';
 import { useResolvedTheme } from '../hooks/useAppTheme';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useDualPane } from '../hooks/useDualPane';
+import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import {
   type MediaType,
   pickPlayableUrls,
@@ -105,7 +105,6 @@ import {
 
 import {
   ActivityIndicator,
-  BackHandler,
   Image,
   Linking,
   Modal,
@@ -118,14 +117,15 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import Video from 'react-native-video';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../navigation/types';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSystemInsets } from '../hooks/useSafeAreaInsets';
+import { getComposerBottomInset } from '../utils/safeAreaLayout';
 import { shareRemoteImage } from '../services/shareImage';
 import { useSettingsStore, useMemberStore, useUiStore } from '../store';
 import { CenterSpinner } from '../components/Loaders';
@@ -193,6 +193,21 @@ import { VoiceMessageBar } from '../components/VoiceMessageBar';
 import { enqueueDownload } from '../services/downloads';
 import { memberSearchText, isRoomMember, resolveOfficialTeamLogo } from '../utils/members';
 import {
+  type CatalogMember,
+  type MemberCatalogScope,
+  catalogGroupKey,
+  catalogMemberUniqueKey,
+  catalogTeamKey,
+  filterCatalogMembers,
+  filterMembersByScope,
+  hasCatalogRoomChannel,
+  memberFollowKey,
+  searchUnfollowedCatalogMembers,
+  summarizeMemberGroups,
+  summarizeMemberTeams,
+} from '../utils/memberCatalog';
+import { ensureMemberData, updateMemberData } from '../services/memberData';
+import {
   ensureBgCached,
   getBgDisplayUri,
   initRoomBgCache,
@@ -230,11 +245,11 @@ const ToolbarShell = (USE_FROSTED_TOOLBAR ? View : BlurView) as unknown as React
   React.ComponentProps<typeof BlurView>
 >;
 import { useBlurTarget } from '../components/BlurTarget';
-import { GlassSegmented } from '../components/GlassSegmented';
+import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import { setPipPlaying } from '../utils/pip';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 
-const ROOMS_LIST_FOOTER = <ListBottomSpacer />;
+const ROOMS_LIST_FOOTER = <ListBottomSpacer routeName="Rooms" />;
 const EMPTY_ONMIC: Record<string, OnMicEntry> = {};
 const EMPTY_VOICEROOMS: Record<string, boolean> = {};
 const EMPTY_MEMBERS: Member[] = [];
@@ -247,11 +262,11 @@ type FollowedRoom = {
 };
 
 type RoomListFilter = 'all' | 'pinned' | 'live';
-
-const ZH_COLLATOR =
-  typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
-    ? new Intl.Collator('zh-CN')
-    : null;
+type QuickSearchRow =
+  | { kind: 'section'; key: string; title: string; count: number }
+  | { kind: 'room'; key: string; room: FollowedRoom }
+  | { kind: 'catalog'; key: string; member: CatalogMember; showDivider: boolean }
+  | { kind: 'dbCta'; key: string };
 
 function extractLiveItemsFromRes(res: unknown): WireRecord[] {
   return unwrapList(res, [
@@ -912,17 +927,6 @@ function roomMedia(item: RoomMessageWire): RoomMedia | null {
   return value;
 }
 
-function playerSource(url: string) {
-  return {
-    uri: url,
-    headers: {
-      'User-Agent': USER_AGENT,
-      Referer: 'https://h5.48.cn/',
-      Origin: 'https://h5.48.cn',
-    },
-  };
-}
-
 function VideoCoverCard({
   media,
   onPress,
@@ -937,7 +941,6 @@ function VideoCoverCard({
 
   const resolvedDur = media.duration || '';
   const [coverError, setCoverError] = useState(false);
-  const [loaded, setLoaded] = useState(false);
   const hasCover = !!media.cover && !coverError;
 
   return (
@@ -958,32 +961,13 @@ function VideoCoverCard({
           onError={() => setCoverError(true)}
         />
       ) : (
-        <View style={styles.videoCoverImg as any}>
-          <Video
-            source={playerSource(media.url)}
-            style={StyleSheet.absoluteFill}
-            paused
-            controls={false}
-            resizeMode="cover"
-            muted
-            playWhenInactive={false}
-            playInBackground={false}
-            onLoad={() => setLoaded(true)}
-          />
-          {!loaded ? (
-            <View
-              style={[
-                StyleSheet.absoluteFill,
-                { backgroundColor: palette.fill2, alignItems: 'center', justifyContent: 'center' },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="play-circle-outline"
-                size={40}
-                color={palette.labelTertiary}
-              />
-            </View>
-          ) : null}
+        <View
+          style={[
+            styles.videoCoverImg as any,
+            { backgroundColor: palette.fill2, alignItems: 'center', justifyContent: 'center' },
+          ]}
+        >
+          <MaterialCommunityIcons name="video-outline" size={36} color={palette.labelTertiary} />
         </View>
       )}
       <View style={styles.videoCoverOverlay}>
@@ -1097,6 +1081,8 @@ interface RoomChatRowProps {
   room: Member;
   showFanMessages: boolean;
   currentUserId: string;
+  selfAvatar: string;
+  selfName: string;
   memberIdSet: Set<string>;
   token: string;
   palette: Palette;
@@ -1123,11 +1109,61 @@ interface RoomChatRowProps {
   onPreviewImage: (url: string) => void;
 }
 
+const RoomBubbleText = React.memo(function RoomBubbleText({
+  text,
+  qLower,
+  mine,
+  idol,
+  labelColor,
+  onTintColor,
+  tintSoftColor,
+  tintColor,
+}: {
+  text: string;
+  qLower: string;
+  mine: boolean;
+  idol: boolean;
+  labelColor: string;
+  onTintColor: string;
+  tintSoftColor: string;
+  tintColor: string;
+}) {
+  const parts = useMemo(() => splitEmojiParts(text), [text]);
+  const highlightStyle = useMemo(
+    () => ({
+      backgroundColor: mine ? 'rgba(255,255,255,0.28)' : tintSoftColor,
+      color: mine ? onTintColor : tintColor,
+      fontWeight: '700' as const,
+    }),
+    [mine, onTintColor, tintColor, tintSoftColor],
+  );
+  return (
+    <Text
+      style={[styles.msgBody, (mine || idol) && styles.msgBodyHighlight, { color: labelColor }]}
+    >
+      {parts.map((p, i) =>
+        typeof p === 'string' ? (
+          renderHighlightedTextParts(p, qLower, highlightStyle, `e-${i}`)
+        ) : (
+          <Image
+            key={`${p.emoji}-${i}`}
+            source={p.source}
+            style={{ width: 20, height: 20 }}
+            resizeMode="contain"
+          />
+        ),
+      )}
+    </Text>
+  );
+});
+
 const RoomChatRow = React.memo(function RoomChatRow({
   row,
   room,
   showFanMessages,
   currentUserId,
+  selfAvatar,
+  selfName,
   memberIdSet,
   token,
   palette,
@@ -1256,14 +1292,23 @@ const RoomChatRow = React.memo(function RoomChatRow({
   const avatarMember: Member | null = senderMember || (isRoomOwner ? room : null);
   const extUser: WireRecord = extraInfo(item)?.user || payload?.user || {};
   const extUserId = String(extUser?.userId ?? extUser?.user_id ?? extUser?.id ?? '').trim();
-  const canOpenProfile = !!avatarMember || !!senderId || !!extUserId;
+  const ownAvatarUri = mine ? profile.avatar || selfAvatar : '';
+  const syntheticSelfName = senderId ? t('用户 {id}', { id: senderId }) : '';
+  const hasRealMsgName =
+    Boolean((profile.name || '').trim()) &&
+    profile.name !== t('未知用户') &&
+    profile.name !== syntheticSelfName;
+  const ownDisplayName = mine
+    ? hasRealMsgName
+      ? profile.name
+      : selfName || t('我')
+    : profile.name;
+  const senderLabel = mine ? ownDisplayName : profile.name;
+  const canOpenProfile = mine
+    ? Boolean(senderId || extUserId || currentUserId)
+    : !!avatarMember || !!senderId || !!extUserId;
   const senderFrameUrl = firstFrameFrom(extUser);
   const qLower = highlightQuery.trim().toLowerCase();
-  const matchHighlightStyle = {
-    backgroundColor: mine ? 'rgba(255,255,255,0.28)' : palette.tintSoft,
-    color: mine ? palette.onTint : palette.tint,
-    fontWeight: '700' as const,
-  };
 
   return (
     <View
@@ -1272,6 +1317,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
       {!mine ? (
         row.groupStart ? (
           <TouchableOpacity
+            style={styles.avatarTouch}
             activeOpacity={0.8}
             disabled={!canOpenProfile}
             accessibilityLabel={t('头像')}
@@ -1285,16 +1331,14 @@ const RoomChatRow = React.memo(function RoomChatRow({
               })
             }
           >
-            <View>
-              <AvatarWithFrame
-                avatarUri={profile.avatar ? thumbUrl(profile.avatar, AVATAR_THUMB_WIDTH) : ''}
-                frameUri={senderFrameUrl}
-                size={ROOM_AVATAR_SIZE}
-                fallbackText={avatarInitial(profile.name)}
-                fallbackColor={palette.tint}
-                fallbackBg={palette.fill2}
-              />
-            </View>
+            <AvatarWithFrame
+              avatarUri={profile.avatar ? thumbUrl(profile.avatar, AVATAR_THUMB_WIDTH) : ''}
+              frameUri={senderFrameUrl}
+              size={ROOM_AVATAR_SIZE}
+              fallbackText={avatarInitial(profile.name)}
+              fallbackColor={palette.tint}
+              fallbackBg={palette.fill2}
+            />
           </TouchableOpacity>
         ) : (
           <View style={styles.avatarPlaceholder} />
@@ -1303,15 +1347,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
       <View style={[styles.msgBlock, mine && styles.msgBlockMine]}>
         {row.groupStart ? (
           <View style={[styles.msgMetaLine, mine && styles.msgMetaLineMine]}>
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
-                flexShrink: 1,
-                minWidth: 0,
-              }}
-            >
+            <View style={[styles.msgSenderRow, mine && styles.msgSenderRowMine]}>
               {isRoomOwner ? (
                 <MaterialCommunityIcons name="crown" size={11} color={palette.tint} />
               ) : null}
@@ -1329,7 +1365,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
                 ]}
                 numberOfLines={1}
               >
-                {profile.name}
+                {senderLabel}
               </Text>
               <UserDecorRow
                 decor={{
@@ -1344,7 +1380,11 @@ const RoomChatRow = React.memo(function RoomChatRow({
               />
             </View>
             <Text
-              style={[styles.msgTime, { color: palette.labelSecondary }]}
+              style={[
+                styles.msgTime,
+                mine && styles.msgTimeMine,
+                { color: palette.labelSecondary },
+              ]}
               allowFontScaling={false}
             >
               {formatTimestamp(getMessageTime(item)).slice(11, 16)}
@@ -1356,9 +1396,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
           role="chip"
           radius={18}
           frostedOnly
-          onLongPress={() =>
-            onOpenActions(item, mine, (profile.name || '').trim() || t('未知用户'))
-          }
+          onLongPress={() => onOpenActions(item, mine, (senderLabel || '').trim() || t('未知用户'))}
           tintColor={mine ? palette.tint : undefined}
           accessibilityLabel={mediaA11yLabel || undefined}
           style={[styles.msgBubble, { alignSelf: mine ? 'flex-end' : 'flex-start' }]}
@@ -1408,39 +1446,18 @@ const RoomChatRow = React.memo(function RoomChatRow({
               ) : null}
             </View>
           ) : null}
-          {bubbleText
-            ? (() => {
-                const parts = splitEmojiParts(bubbleText);
-                return (
-                  <Text
-                    style={[
-                      styles.msgBody,
-                      (mine || idol) && styles.msgBodyHighlight,
-                      {
-                        color: mine
-                          ? palette.onTint
-                          : idol
-                            ? palette.label
-                            : palette.labelSecondary,
-                      },
-                    ]}
-                  >
-                    {parts.map((p, i) =>
-                      typeof p === 'string' ? (
-                        renderHighlightedTextParts(p, qLower, matchHighlightStyle, `e-${i}`)
-                      ) : (
-                        <Image
-                          key={`${p.emoji}-${i}`}
-                          source={p.source}
-                          style={{ width: 20, height: 20 }}
-                          resizeMode="contain"
-                        />
-                      ),
-                    )}
-                  </Text>
-                );
-              })()
-            : null}
+          {bubbleText ? (
+            <RoomBubbleText
+              text={bubbleText}
+              qLower={qLower}
+              mine={mine}
+              idol={idol}
+              labelColor={mine ? palette.onTint : idol ? palette.label : palette.labelSecondary}
+              onTintColor={palette.onTint}
+              tintSoftColor={palette.tintSoft}
+              tintColor={palette.tint}
+            />
+          ) : null}
           {gift && !giftReplyText && !isGiftReply && !replyName && !replyQuoted ? (
             <View
               style={[
@@ -1626,7 +1643,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
               style={[
                 styles.msgBody,
                 (idol || mine) && styles.msgBodyHighlight,
-                idol || mine ? { color: palette.onTint } : { color: palette.labelSecondary },
+                mine ? { color: palette.onTint } : { color: palette.labelSecondary },
               ]}
             >
               {t('[空消息]')}
@@ -1645,6 +1662,35 @@ const RoomChatRow = React.memo(function RoomChatRow({
           ) : null}
         </GlassSurface>
       </View>
+      {mine ? (
+        row.groupStart ? (
+          <TouchableOpacity
+            style={styles.avatarTouchMine}
+            activeOpacity={0.8}
+            disabled={!canOpenProfile}
+            accessibilityLabel={t('头像')}
+            onPress={() =>
+              onOpenProfile({
+                id: senderId || currentUserId,
+                name: ownDisplayName,
+                avatar: ownAvatarUri,
+                userIds: [extUserId, currentUserId].filter(Boolean),
+              })
+            }
+          >
+            <AvatarWithFrame
+              avatarUri={ownAvatarUri ? thumbUrl(ownAvatarUri, AVATAR_THUMB_WIDTH) : ''}
+              frameUri={senderFrameUrl}
+              size={ROOM_AVATAR_SIZE}
+              fallbackText={avatarInitial(ownDisplayName)}
+              fallbackColor={palette.tint}
+              fallbackBg={palette.fill2}
+            />
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.avatarPlaceholderMine} />
+        )
+      ) : null}
     </View>
   );
 });
@@ -1886,7 +1932,7 @@ const RoomComposerBar = React.memo(function RoomComposerBar({
 });
 
 export default function FollowedRoomsScreen() {
-  const insets = useSafeAreaInsets();
+  const { navMode, ...insets } = useSystemInsets();
   const palette = usePalette();
 
   const blurTarget = useBlurTarget();
@@ -2020,7 +2066,6 @@ export default function FollowedRoomsScreen() {
   const roomEnter = useSharedValue(0);
   const roomEnterStyle = useAnimatedStyle(() => ({
     opacity: roomEnter.value,
-    transform: [{ translateX: (1 - roomEnter.value) * 24 }],
   }));
   useEffect(() => {
     if (!selectedRoom || !roomEnterPendingRef.current) return;
@@ -2030,7 +2075,7 @@ export default function FollowedRoomsScreen() {
       roomEnterRafRef.current = null;
       if (!roomClosingRef.current) {
         roomEnter.value = withTiming(1, {
-          duration: 210,
+          duration: 160,
           easing: Easing.bezier(0.22, 1, 0.36, 1),
         });
       }
@@ -2078,6 +2123,13 @@ export default function FollowedRoomsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [memberBrowseOpen, setMemberBrowseOpen] = useState(false);
+  const [dbScope, setDbScope] = useState<MemberCatalogScope>('in');
+  const [dbGroup, setDbGroup] = useState<string>('ALL');
+  const [dbTeam, setDbTeam] = useState<string>('ALL');
+  const [dbQuery, setDbQuery] = useState('');
+  const [dbUnfollowedOnly, setDbUnfollowedOnly] = useState(false);
+  const [dbSyncing, setDbSyncing] = useState(false);
+  const dbSyncingRef = useRef(false);
   const roomTimeCacheRef = useRef<Record<string, RoomLastTimeEntry>>({});
   const [roomTimeCacheVer, setRoomTimeCacheVer] = useState(0);
   const [roomTimeCacheLoaded, setRoomTimeCacheLoaded] = useState(false);
@@ -2719,35 +2771,134 @@ export default function FollowedRoomsScreen() {
   memberIdSetRef.current = memberIdSet;
 
   const refreshingRef = useRef(false);
-  const [currentUserId, setCurrentUserId] = useState('');
+  const tokenTrimmed = String(token || '').trim();
+  const myAccount = usePocketAccountSummary(tokenTrimmed);
+  const [nimEpoch, setNimEpoch] = useState(getNimSessionEpoch);
+  const tokenRef = useRef(tokenTrimmed);
+  tokenRef.current = tokenTrimmed;
+  const nimEpochRef = useRef(nimEpoch);
+  nimEpochRef.current = nimEpoch;
+
+  const [selfFallback, setSelfFallback] = useState<{
+    token: string;
+    epoch: number;
+    userId: string;
+    avatar: string;
+    name: string;
+  }>({ token: '', epoch: -1, userId: '', avatar: '', name: '' });
+
+  const applySelfFallback = useCallback(
+    (
+      reqToken: string,
+      reqEpoch: number,
+      patch: { userId?: string; avatar?: string; name?: string },
+    ) => {
+      if (!reqToken || reqToken !== tokenRef.current || reqEpoch !== nimEpochRef.current) return;
+      setSelfFallback((prev) => {
+        const sameScope = prev.token === reqToken && prev.epoch === reqEpoch;
+        const nextUserId = patch.userId || (sameScope ? prev.userId : '');
+        const nextAvatar = patch.avatar || (sameScope ? prev.avatar : '');
+        const nextName = patch.name || (sameScope ? prev.name : '');
+        if (
+          sameScope &&
+          nextUserId === prev.userId &&
+          nextAvatar === prev.avatar &&
+          nextName === prev.name
+        ) {
+          return prev;
+        }
+        return {
+          token: reqToken,
+          epoch: reqEpoch,
+          userId: nextUserId,
+          avatar: nextAvatar,
+          name: nextName,
+        };
+      });
+    },
+    [],
+  );
+
+  const extractNimSelfPatch = useCallback((res: unknown) => {
+    const root = res as WireRecord | null | undefined;
+    const content = (root?.content || root?.data || root || {}) as WireRecord;
+    const userInfo = (content?.userInfo || content?.user || content || {}) as WireRecord;
+    const baseInfo = (userInfo?.baseUserInfo || {}) as WireRecord;
+    const id = currentUserIdFrom(res);
+    const av = normalizeUrl(
+      String(
+        baseInfo?.avatar ||
+          baseInfo?.faceImage ||
+          userInfo?.avatar ||
+          userInfo?.headImg ||
+          content?.avatar ||
+          '',
+      ),
+    );
+    const nm = String(
+      baseInfo?.nickname ||
+        userInfo?.nickName ||
+        userInfo?.nickname ||
+        userInfo?.userName ||
+        content?.nickName ||
+        content?.nickname ||
+        '',
+    ).trim();
+    return {
+      ...(id ? { userId: id } : null),
+      ...(av ? { avatar: av } : null),
+      ...(nm ? { name: nm } : null),
+    };
+  }, []);
+
+  const scopedSelfFallback =
+    tokenTrimmed && selfFallback.token === tokenTrimmed && selfFallback.epoch === nimEpoch
+      ? selfFallback
+      : null;
+  const currentUserId = myAccount?.userId || scopedSelfFallback?.userId || '';
+  const selfAvatar = myAccount?.avatar || scopedSelfFallback?.avatar || '';
+  const selfName = myAccount?.name || scopedSelfFallback?.name || '';
   const currentUserIdRef = useRef('');
   currentUserIdRef.current = currentUserId;
 
-  const [nimEpoch, setNimEpoch] = useState(getNimSessionEpoch);
   useEffect(
     () =>
       subscribeNimSession((epoch) => {
         setNimEpoch(epoch);
-        setCurrentUserId('');
+        setSelfFallback({ token: '', epoch: -1, userId: '', avatar: '', name: '' });
       }),
     [],
   );
 
   useEffect(() => {
-    if (!selectedRoom || currentUserId) return;
+    setSelfFallback({ token: '', epoch: -1, userId: '', avatar: '', name: '' });
+  }, [tokenTrimmed]);
+
+  useEffect(() => {
+    if (!selectedRoom || !tokenTrimmed || (currentUserId && selfAvatar && selfName)) return;
     let alive = true;
+    const reqToken = tokenTrimmed;
+    const reqEpoch = nimEpoch;
     pocketApi
       .getNimLoginInfo()
       .then((res: unknown) => {
         if (!alive) return;
-        const id = currentUserIdFrom(res);
-        if (id) setCurrentUserId(id);
+        applySelfFallback(reqToken, reqEpoch, extractNimSelfPatch(res));
       })
       .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [selectedRoom, currentUserId, nimEpoch]);
+  }, [
+    selectedRoom,
+    tokenTrimmed,
+    nimEpoch,
+    currentUserId,
+    selfAvatar,
+    selfName,
+    applySelfFallback,
+    extractNimSelfPatch,
+  ]);
   const [imagePreview, setImagePreview] = useState<{
     url: string;
     images: string[];
@@ -2960,35 +3111,9 @@ export default function FollowedRoomsScreen() {
   roomSendingRef.current = roomSending;
   const [roomSendHint, setRoomSendHint] = useState('');
   const { width: roomWidth, height: roomHeight } = useWindowDimensions();
-  const roomLandscape = roomWidth > roomHeight;
 
   const { dual } = useDualPane();
-  const roomInsetFallback =
-    Platform.OS === 'ios' ? 34 : Platform.OS === 'android' ? (roomLandscape ? 16 : 24) : 0;
-  const [roomNavigationInset, setRoomNavigationInset] = useState(roomInsetFallback);
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let attempts = 0;
-    const readInset = () => {
-      attempts += 1;
-      NativeModules.PipController?.getNavigationInset?.()
-        .then((inset: number) => {
-          if (!alive) return;
-          const value = Math.max(0, Number(inset) || 0);
-          if (value > 0) setRoomNavigationInset(value);
-          else if (attempts < 5) timer = setTimeout(readInset, 180);
-        })
-        .catch(() => {
-          if (alive && attempts < 5) timer = setTimeout(readInset, 180);
-        });
-    };
-    readInset();
-    return () => {
-      alive = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [roomLandscape, roomInsetFallback]);
+  const roomNavigationInset = getComposerBottomInset(insets, navMode, Platform.OS);
 
   const [liveResolve, setLiveResolve] = useState<null | {
     key: string;
@@ -3114,37 +3239,56 @@ export default function FollowedRoomsScreen() {
   }, [roomPlayer, roomPlayerFullscreen, isWideTablet, selectedRoom]);
 
   const closeRoomRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!navigation.isFocused()) return false;
+  const liveResolveRef = useRef(liveResolve);
+  liveResolveRef.current = liveResolve;
+  const cancelLiveResolveRef = useRef<() => void>(() => {});
+  const roomSearchOpenRef = useRef(roomSearchOpen);
+  roomSearchOpenRef.current = roomSearchOpen;
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
+  const memberBrowseOpenRef = useRef(memberBrowseOpen);
+  memberBrowseOpenRef.current = memberBrowseOpen;
 
-      if (Keyboard.isVisible()) {
-        Keyboard.dismiss();
-        return true;
-      }
-      if (roomPlayerFullscreenRef.current) {
-        setRoomPlayerFullscreen(false);
-        setLiveImmersiveMode(false);
-        ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-        setTabBarHidden(!!selectedRoomRef.current && !roomClosingRef.current);
-        return true;
-      }
-      if (roomPlayerRef.current) {
-        setRoomPlayer(null);
-        setRoomPlayerFullscreen(false);
-        setLiveImmersiveMode(false);
-        ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-        setTabBarHidden(!!selectedRoomRef.current && !roomClosingRef.current);
-        return true;
-      }
-      if (selectedRoomRef.current && !roomClosingRef.current) {
+  useFocusedBackHandler(() => {
+    if (liveResolveRef.current) {
+      cancelLiveResolveRef.current();
+      return true;
+    }
+    if (roomPlayerFullscreenRef.current) {
+      setRoomPlayerFullscreen(false);
+      setLiveImmersiveMode(false);
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+      setTabBarHidden(!!selectedRoomRef.current && !roomClosingRef.current);
+      return true;
+    }
+    if (roomPlayerRef.current) {
+      setRoomPlayer(null);
+      setRoomPlayerFullscreen(false);
+      setLiveImmersiveMode(false);
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+      setTabBarHidden(!!selectedRoomRef.current && !roomClosingRef.current);
+      return true;
+    }
+    if (roomSearchOpenRef.current) {
+      setRoomSearchOpen(false);
+      setRoomSearchQuery('');
+      return true;
+    }
+    if (selectedRoomRef.current) {
+      if (!roomClosingRef.current) {
         closeRoomRef.current();
-        return true;
       }
-      return false;
-    });
-    return () => subscription.remove();
-  }, [navigation, setTabBarHidden]);
+      return true;
+    }
+    if (searchOpenRef.current || memberBrowseOpenRef.current) {
+      setSearchOpen(false);
+      setMemberBrowseOpen(false);
+      setSearchQuery('');
+      setDbQuery('');
+      return true;
+    }
+    return false;
+  });
 
   const closeRoomPlayer = useCallback(() => {
     if (roomRetryFollowupRef.current) {
@@ -3586,7 +3730,7 @@ export default function FollowedRoomsScreen() {
 
   const closeRoom = useCallback(() => {
     if (roomClosingRef.current || !selectedRoomRef.current) return;
-    notifyTransitionStart('room-overlay', 260);
+    notifyTransitionStart('room-overlay', 200);
     roomEnterPendingRef.current = false;
     if (roomEnterRafRef.current !== null) {
       cancelAnimationFrame(roomEnterRafRef.current);
@@ -3616,10 +3760,10 @@ export default function FollowedRoomsScreen() {
     setTabBarHidden(false);
     closeTimerRef.current = setTimeout(() => {
       finalizeCloseRoom(closeToken);
-    }, 240);
+    }, 200);
     roomEnter.value = withTiming(
       0,
-      { duration: 185, easing: Easing.out(Easing.cubic) },
+      { duration: 145, easing: Easing.out(Easing.cubic) },
       (finished) => {
         if (finished) {
           runOnJS(finalizeCloseRoom)(closeToken);
@@ -4405,7 +4549,7 @@ export default function FollowedRoomsScreen() {
         return;
       }
       if (mode === 'enter') {
-        notifyTransitionStart('room-overlay', 260);
+        notifyTransitionStart('room-overlay', 200);
         const shouldAnimateEnter = !selectedRoomRef.current || roomClosingRef.current;
         if (closeTimerRef.current) {
           clearTimeout(closeTimerRef.current);
@@ -4581,7 +4725,9 @@ export default function FollowedRoomsScreen() {
       }
 
       try {
-        const userInfoPromise = !currentUserId
+        const openToken = tokenRef.current;
+        const openEpoch = nimEpochRef.current;
+        const userInfoPromise = !currentUserIdRef.current
           ? pocketApi.getNimLoginInfo().catch(() => null)
           : Promise.resolve(null);
         const messagesPromise = pocketApi.getRoomMessages({
@@ -4592,8 +4738,9 @@ export default function FollowedRoomsScreen() {
           fallbackChannelId: nextMode === 'small' ? room.channelId : undefined,
         });
         const [userInfo, res] = await Promise.all([userInfoPromise, messagesPromise]);
-        const nextCurrentUserId = currentUserId || currentUserIdFrom(userInfo);
-        if (nextCurrentUserId) setCurrentUserId(nextCurrentUserId);
+        if (userInfo) {
+          applySelfFallback(openToken, openEpoch, extractNimSelfPatch(userInfo));
+        }
         const list = unwrapList(res, [
           'content.messageList',
           'content.message',
@@ -4735,7 +4882,8 @@ export default function FollowedRoomsScreen() {
       }
     },
     [
-      currentUserId,
+      applySelfFallback,
+      extractNimSelfPatch,
       fetchAndCacheRoomMeta,
       recordRoomPreviewTime,
       rememberDeletedMsgIds,
@@ -5258,7 +5406,10 @@ export default function FollowedRoomsScreen() {
       rejoinActiveChannel();
       if (canRefresh()) void refreshRoomMessages();
     };
-    const offConnected = onQChatConnected(syncOnce);
+    const offConnected = onQChatConnected(() => {
+      setRoomSendHint((prev) => (/连接|断开|QChat|尚未就绪|发送失败/i.test(prev) ? '' : prev));
+      syncOnce();
+    });
     const appStateSub = AppState.addEventListener('change', (next) => {
       if (next === 'active') syncOnce();
     });
@@ -5467,16 +5618,7 @@ export default function FollowedRoomsScreen() {
     liveResolveToken.current += 1;
     setLiveResolve(null);
   }, []);
-
-  useEffect(() => {
-    if (!liveResolve) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!navigation.isFocused()) return false;
-      cancelLiveResolve();
-      return true;
-    });
-    return () => sub.remove();
-  }, [liveResolve, cancelLiveResolve, navigation]);
+  cancelLiveResolveRef.current = cancelLiveResolve;
 
   const playMedia = useCallback(
     async (media: RoomMedia) => {
@@ -5653,7 +5795,9 @@ export default function FollowedRoomsScreen() {
   const roomsHeaderLeft = useMemo(
     () => (
       <GlassSegmented
+        key="rooms-filter-seg"
         role="bar"
+        bare
         options={[
           { key: 'all', label: t('全部') },
           { key: 'pinned', label: t('置顶') },
@@ -5670,45 +5814,76 @@ export default function FollowedRoomsScreen() {
     [liveOrMicCount, roomClosing, roomFilter, selectedRoom, t],
   );
 
+  const openMemberDatabase = useCallback((initialQuery = '') => {
+    Keyboard.dismiss();
+    startTransition(() => {
+      setSearchOpen(false);
+      setSearchQuery('');
+      setDbScope('in');
+      setDbGroup('ALL');
+      setDbTeam('ALL');
+      setDbUnfollowedOnly(false);
+      setDbQuery(initialQuery);
+      setMemberBrowseOpen(true);
+    });
+    if (useMemberStore.getState().members.length === 0) {
+      void ensureMemberData().catch(() => {});
+    }
+  }, []);
+
+  const handleSyncMemberDb = useCallback(async () => {
+    if (dbSyncingRef.current) return;
+    dbSyncingRef.current = true;
+    setDbSyncing(true);
+    try {
+      const res = await updateMemberData();
+      showToast(
+        res?.detail ? t('更新成功：{detail}', { detail: res.detail }) : t('成员数据已更新'),
+      );
+    } catch (e) {
+      showToast(t('更新失败：{msg}（已保留本地数据）', { msg: errorMessage(e) }));
+    } finally {
+      dbSyncingRef.current = false;
+      setDbSyncing(false);
+    }
+  }, [showToast, t]);
+
   const roomsHeaderRight = useMemo(
     () => (
       <>
         <FloatingHeaderAction
           icon={memberBrowseOpen ? 'close' : 'account-plus-outline'}
           active={memberBrowseOpen}
-          accessibilityLabel={memberBrowseOpen ? t('关闭') : t('全部成员')}
+          accessibilityLabel={memberBrowseOpen ? t('关闭') : t('成员数据库')}
           onPress={() => {
             if (memberBrowseOpen) {
               Keyboard.dismiss();
               startTransition(() => {
                 setMemberBrowseOpen(false);
-                setSearchOpen(false);
-                setSearchQuery('');
+                setDbQuery('');
               });
             } else {
-              startTransition(() => {
-                setSearchQuery('');
-                setSearchOpen(true);
-                setMemberBrowseOpen(true);
-              });
+              openMemberDatabase('');
             }
           }}
         />
         <FloatingHeaderAction
-          icon={searchOpen && !memberBrowseOpen ? 'close' : 'magnify'}
-          active={searchOpen && !memberBrowseOpen}
-          accessibilityLabel={searchOpen && !memberBrowseOpen ? t('关闭搜索') : t('搜索')}
+          icon={searchOpen ? 'close' : 'magnify'}
+          active={searchOpen}
+          accessibilityLabel={searchOpen ? t('关闭搜索') : t('搜索')}
           onPress={() => {
             if (searchOpen) {
               Keyboard.dismiss();
               startTransition(() => {
                 setSearchOpen(false);
-                setMemberBrowseOpen(false);
                 setSearchQuery('');
               });
             } else {
+              Keyboard.dismiss();
               startTransition(() => {
                 setMemberBrowseOpen(false);
+                setDbQuery('');
+                setSearchQuery('');
                 setSearchOpen(true);
               });
             }
@@ -5720,41 +5895,138 @@ export default function FollowedRoomsScreen() {
           onPress={() => {
             smallRoomProbedRef.current.clear();
             loadFollowed();
+            if (memberBrowseOpen) {
+              void handleSyncMemberDb();
+            }
           }}
         />
       </>
     ),
-    [loadFollowed, memberBrowseOpen, searchOpen, t],
+    [handleSyncMemberDb, loadFollowed, memberBrowseOpen, openMemberDatabase, searchOpen, t],
   );
 
-  const sortedRoomMembers = useMemo(() => {
-    if (!searchOpen && !memberBrowseOpen && !searchQuery.trim()) return EMPTY_MEMBERS;
-    return members
-      .filter(isRoomMember)
-      .sort((a, b) =>
-        ZH_COLLATOR
-          ? ZH_COLLATOR.compare(shortName(a, ''), shortName(b, ''))
-          : shortName(a, '').localeCompare(shortName(b, ''), 'zh-CN'),
-      );
-  }, [members, searchOpen, memberBrowseOpen, searchQuery]);
+  // 数据库模式：所有统计与过滤均直接从实时 members store 派生，确保成员库更新后立即同步呈现。
+  const dbScopeTotal = useMemo(
+    () => (memberBrowseOpen ? filterMembersByScope(members, dbScope).length : 0),
+    [members, dbScope, memberBrowseOpen],
+  );
 
-  const memberHits = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q && !memberBrowseOpen) return [];
-    const followedArr: Member[] = [];
-    const otherArr: Member[] = [];
-    for (const m of sortedRoomMembers) {
-      if (q && !memberSearchText(m).includes(q)) continue;
-      if (followedIds.has(String(m.id || m.userId || ''))) {
-        followedArr.push(m);
-      } else {
-        otherArr.push(m);
+  const dbGroupSummaries = useMemo(
+    () => (memberBrowseOpen ? summarizeMemberGroups(members, dbScope) : []),
+    [members, dbScope, memberBrowseOpen],
+  );
+
+  const effectiveDbGroup = useMemo(() => {
+    if (dbGroup === 'ALL') return 'ALL';
+    return dbGroupSummaries.some((item) => item.group === dbGroup) ? dbGroup : 'ALL';
+  }, [dbGroup, dbGroupSummaries]);
+
+  const dbTeamSummaries = useMemo(
+    () => (memberBrowseOpen ? summarizeMemberTeams(members, dbScope, effectiveDbGroup) : []),
+    [members, dbScope, effectiveDbGroup, memberBrowseOpen],
+  );
+
+  const effectiveDbTeam = useMemo(() => {
+    if (dbTeam === 'ALL') return 'ALL';
+    return dbTeamSummaries.some((item) => item.team === dbTeam) ? dbTeam : 'ALL';
+  }, [dbTeam, dbTeamSummaries]);
+
+  useEffect(() => {
+    if (effectiveDbGroup !== dbGroup) setDbGroup(effectiveDbGroup);
+  }, [dbGroup, effectiveDbGroup]);
+
+  useEffect(() => {
+    if (effectiveDbTeam !== dbTeam) setDbTeam(effectiveDbTeam);
+  }, [dbTeam, effectiveDbTeam]);
+
+  const dbGroupOptions = useMemo(
+    () => [
+      { key: 'ALL', label: `${t('全部')} ${dbScopeTotal}` },
+      ...dbGroupSummaries.map((item) => ({
+        key: item.group,
+        label: `${item.group} ${item.count}`,
+      })),
+    ],
+    [dbGroupSummaries, dbScopeTotal, t],
+  );
+
+  const dbTeamOptions = useMemo(
+    () => [
+      { key: 'ALL', label: t('全部队伍') },
+      ...dbTeamSummaries.map((item) => ({
+        key: item.team,
+        label: `${item.team} ${item.count}`,
+      })),
+    ],
+    [dbTeamSummaries, t],
+  );
+
+  const dbMembers = useMemo(
+    () =>
+      memberBrowseOpen
+        ? filterCatalogMembers(members, {
+            scope: dbScope,
+            group: effectiveDbGroup,
+            team: effectiveDbTeam,
+            query: dbQuery,
+            unfollowedOnly: dbUnfollowedOnly,
+            followedIds,
+          })
+        : EMPTY_MEMBERS,
+    [
+      members,
+      dbScope,
+      effectiveDbGroup,
+      effectiveDbTeam,
+      dbQuery,
+      dbUnfollowedOnly,
+      followedIds,
+      memberBrowseOpen,
+    ],
+  );
+
+  const searchCatalogHits = useMemo(() => {
+    const q = searchQuery.trim();
+    if (!searchOpen || memberBrowseOpen || !q) return EMPTY_MEMBERS;
+    return searchUnfollowedCatalogMembers(members, q, followedIds, 30);
+  }, [members, searchOpen, memberBrowseOpen, searchQuery, followedIds]);
+
+  const quickSearchRows = useMemo((): QuickSearchRow[] => {
+    const q = searchQuery.trim();
+    if (!searchOpen || memberBrowseOpen || !q) return [];
+    const rows: QuickSearchRow[] = [];
+    if (filtered.length > 0) {
+      rows.push({
+        kind: 'section',
+        key: 'sec-rooms',
+        title: t('已关注房间'),
+        count: filtered.length,
+      });
+      for (const room of filtered) {
+        rows.push({ kind: 'room', key: `room:${room.memberId}`, room });
       }
-      if (q && followedArr.length >= 30) break;
     }
-    const ordered = [...followedArr, ...otherArr];
-    return q ? ordered.slice(0, 30) : ordered;
-  }, [sortedRoomMembers, searchQuery, followedIds, memberBrowseOpen]);
+    if (searchCatalogHits.length > 0) {
+      rows.push({
+        kind: 'section',
+        key: 'sec-catalog',
+        title: t('成员库更多结果'),
+        count: searchCatalogHits.length,
+      });
+      searchCatalogHits.forEach((member, idx) => {
+        rows.push({
+          kind: 'catalog',
+          key: `cat:${catalogMemberUniqueKey(member)}`,
+          member,
+          showDivider: idx > 0,
+        });
+      });
+    }
+    if (rows.length > 0) {
+      rows.push({ kind: 'dbCta', key: 'db-cta' });
+    }
+    return rows;
+  }, [filtered, memberBrowseOpen, searchCatalogHits, searchOpen, searchQuery, t]);
 
   const roomsExtraData = useMemo(
     () => ({ showRoomListTime, roomTimeCacheVer, followedIds, followBusy }),
@@ -5942,6 +6214,9 @@ export default function FollowedRoomsScreen() {
   );
 
   const roomImsCacheRef = useRef<Map<string, { sig: string; im: RoomChatIM }>>(new Map());
+  useEffect(() => {
+    roomImsCacheRef.current.clear();
+  }, [tokenTrimmed, nimEpoch]);
 
   const chatIms = useMemo(() => {
     if (!selectedRoom) return [];
@@ -5970,8 +6245,9 @@ export default function FollowedRoomsScreen() {
         const text = messageText(item) || '';
         const avatar = mine ? '' : String(prof?.avatar || room?.avatar || '');
         const name = mine ? '' : String(prof?.name || '');
+        const ownSig = mine ? `${selfName}\u0001${selfAvatar}` : '';
         const key = String(row.key);
-        const sig = `${text}\u0001${senderId}\u0001${ms}\u0001${avatar}\u0001${name}\u0001${mine ? 1 : 0}\u0001${row.groupStart ? 1 : 0}`;
+        const sig = `${text}\u0001${senderId}\u0001${ms}\u0001${avatar}\u0001${name}\u0001${ownSig}\u0001${mine ? 1 : 0}\u0001${row.groupStart ? 1 : 0}`;
         const hit = cache.get(key);
         if (hit && hit.sig === sig) {
           nextCache.set(key, hit);
@@ -5993,7 +6269,7 @@ export default function FollowedRoomsScreen() {
       });
     roomImsCacheRef.current = nextCache;
     return result;
-  }, [chatRows, selectedRoom, showFanMessages, currentUserId, memberIdSet]);
+  }, [chatRows, selectedRoom, showFanMessages, currentUserId, memberIdSet, selfName, selfAvatar]);
 
   roomLatestImsRef.current = chatIms;
 
@@ -6492,6 +6768,8 @@ export default function FollowedRoomsScreen() {
           room={selectedRoom}
           showFanMessages={showFanMessages}
           currentUserId={currentUserId}
+          selfAvatar={selfAvatar}
+          selfName={selfName}
           memberIdSet={memberIdSet}
           token={token || ''}
           palette={palette}
@@ -6511,6 +6789,8 @@ export default function FollowedRoomsScreen() {
       selectedRoom,
       showFanMessages,
       currentUserId,
+      selfAvatar,
+      selfName,
       memberIdSet,
       token,
       palette,
@@ -6553,6 +6833,30 @@ export default function FollowedRoomsScreen() {
       'internal',
     );
   }, []);
+
+  const openSelectedRoomAlbum = useCallback(() => {
+    const room = selectedRoomRef.current;
+    if (!room) return;
+    const lookup = memberLookupRef.current;
+    const matched =
+      lookup.get(String(room.id || room.userId || '').trim()) ??
+      lookup.get(String(room.channelId || '').trim()) ??
+      lookup.get(String(room.yklzId || '').trim());
+    const targetMember: Member = matched
+      ? {
+          ...room,
+          ...matched,
+          ownerName: matched.ownerName || room.ownerName,
+          channelId: matched.channelId || room.channelId,
+          yklzId: matched.yklzId || room.yklzId,
+        }
+      : room;
+    navigation.navigate('RoomAlbumScreen', {
+      member: targetMember,
+      initialMode: roomModeRef.current,
+      lockedMember: true,
+    });
+  }, [navigation]);
 
   const handleListOpenMenu = useCallback((item: FollowedRoom) => {
     setRoomMenu(item);
@@ -6677,6 +6981,186 @@ export default function FollowedRoomsScreen() {
       { paddingTop: searchOpen || memberBrowseOpen ? 2 : roomsHeaderOffset },
     ],
     [searchOpen, memberBrowseOpen, roomsHeaderOffset],
+  );
+
+  const renderCatalogMemberItem = useCallback(
+    (member: CatalogMember) => {
+      const fid = memberFollowKey(member);
+      const isFollowing = !!fid && followedIds.has(fid);
+      const busy = !!fid && followBusy.has(fid);
+      const name = shortName(member, fid || catalogMemberUniqueKey(member));
+      const group = catalogGroupKey(member);
+      const team = catalogTeamKey(member);
+      const period = String(member.periodName || '').trim();
+      const metaParts: string[] = [group];
+      if (team && team !== group) metaParts.push(team);
+      if (period) metaParts.push(period);
+      const metaText = metaParts.join(' · ');
+      const inGroup = isRoomMember(member);
+      const hasRoom = hasCatalogRoomChannel(member);
+      const { teamLogo } = resolveRoomMemberTeamLogo(member);
+
+      return (
+        <View style={styles.memberGridItem}>
+          <TouchableOpacity
+            style={styles.memberHitCard}
+            onPress={() => {
+              if (hasRoom) {
+                void openRoom(member);
+              } else {
+                showToast(t('该成员暂无房间，可先点击右侧关注'));
+              }
+            }}
+            activeOpacity={0.88}
+          >
+            <View
+              style={[
+                styles.memberHitAvatar,
+                { backgroundColor: palette.tintSoft, borderColor: palette.hairline },
+              ]}
+            >
+              {member.avatar ? (
+                <NetworkImage
+                  source={{ uri: member.avatar }}
+                  style={styles.memberHitAvatarImg}
+                  thumbnail={180}
+                />
+              ) : (
+                <Text style={[styles.memberHitAvatarText, { color: palette.tint }]}>
+                  {avatarInitial(name)}
+                </Text>
+              )}
+            </View>
+            <View style={styles.memberHitMeta}>
+              <View style={styles.memberHitNameRow}>
+                <Text style={[styles.memberHitName, { color: palette.label }]} numberOfLines={1}>
+                  {name}
+                </Text>
+                {teamLogo ? <TeamLogoImage uri={teamLogo} size={13} /> : null}
+                {!inGroup ? (
+                  <View
+                    style={[
+                      styles.memberStatusBadge,
+                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                    ]}
+                  >
+                    <Text style={[styles.memberStatusBadgeText, { color: palette.labelTertiary }]}>
+                      {t('已离团')}
+                    </Text>
+                  </View>
+                ) : !hasRoom ? (
+                  <View
+                    style={[
+                      styles.memberStatusBadge,
+                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                    ]}
+                  >
+                    <Text style={[styles.memberStatusBadgeText, { color: palette.labelTertiary }]}>
+                      {t('暂无房间')}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text
+                style={[styles.memberHitTeam, { color: palette.labelSecondary }]}
+                numberOfLines={1}
+              >
+                {metaText}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[
+                styles.memberHitBtn,
+                {
+                  backgroundColor: isFollowing ? palette.fill2 : palette.tintSoft,
+                  borderColor: isFollowing ? palette.hairline : 'transparent',
+                },
+              ]}
+              disabled={busy}
+              onPress={() => toggleFollow(member)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              activeOpacity={0.85}
+            >
+              {busy ? (
+                <ActivityIndicator color={palette.tint} size="small" />
+              ) : (
+                <Text
+                  style={[
+                    styles.memberHitBtnText,
+                    { color: isFollowing ? palette.labelSecondary : palette.tint },
+                  ]}
+                >
+                  {isFollowing ? t('已关注') : t('关注')}
+                </Text>
+              )}
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </View>
+      );
+    },
+    [followBusy, followedIds, openRoom, palette, showToast, t, toggleFollow],
+  );
+
+  const renderDbMemberItem = useCallback(
+    ({ item }: { item: CatalogMember }) => renderCatalogMemberItem(item),
+    [renderCatalogMemberItem],
+  );
+
+  const renderQuickSearchItem = useCallback(
+    ({ item }: { item: QuickSearchRow }) => {
+      if (item.kind === 'section') {
+        return (
+          <View style={[styles.memberHitsHeader, { paddingHorizontal: 18 }]}>
+            <Text style={[styles.memberHitsTitle, { color: palette.label }]}>{item.title}</Text>
+            <Text style={[styles.memberHitsCount, { color: palette.labelTertiary }]}>
+              {t('{count} 位', { count: item.count })}
+            </Text>
+          </View>
+        );
+      }
+      if (item.kind === 'room') {
+        return renderRoomsListItem({ item: item.room });
+      }
+      if (item.kind === 'catalog') {
+        return (
+          <View style={{ paddingHorizontal: 14 }}>
+            {item.showDivider ? (
+              <View style={[styles.memberHitSeparator, { backgroundColor: palette.hairline }]} />
+            ) : null}
+            {renderCatalogMemberItem(item.member)}
+          </View>
+        );
+      }
+      return (
+        <View style={styles.quickSearchCtaWrap}>
+          <ScalePressable
+            onPress={() => openMemberDatabase(searchQuery.trim())}
+            style={[
+              styles.quickSearchCtaBtn,
+              { backgroundColor: palette.tintSoft, borderColor: palette.hairline },
+            ]}
+          >
+            <MaterialCommunityIcons name="database-search-outline" size={16} color={palette.tint} />
+            <Text style={[styles.quickSearchCtaText, { color: palette.tint }]}>
+              {t('按分团和队伍浏览全部成员')}
+            </Text>
+          </ScalePressable>
+        </View>
+      );
+    },
+    [openMemberDatabase, palette, renderCatalogMemberItem, renderRoomsListItem, searchQuery, t],
+  );
+
+  const dbMemberKeyExtractor = useCallback(
+    (member: CatalogMember) => catalogMemberUniqueKey(member),
+    [],
+  );
+
+  const quickSearchKeyExtractor = useCallback((row: QuickSearchRow) => row.key, []);
+
+  const renderMemberItemSeparator = useCallback(
+    () => <View style={[styles.memberHitSeparator, { backgroundColor: palette.hairline }]} />,
+    [palette.hairline],
   );
 
   const roomOverlayNode = (() => {
@@ -7839,41 +8323,62 @@ export default function FollowedRoomsScreen() {
                   </GlassSurface>
                 </ScalePressable>
 
-                <ScalePressable
-                  onPress={() => toggleFollow(selectedRoom)}
-                  disabled={followBusyRoom}
-                  pressedScale={0.94}
-                  accessibilityRole="button"
-                  accessibilityLabel={isFollowingRoom ? t('已关注') : t('关注')}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                >
-                  <GlassSurface
-                    role="bar"
-                    radius={17}
-                    frostedOnly
-                    tintColor={isFollowingRoom ? undefined : palette.tint}
-                    style={[
-                      styles.roomFollowPill,
-                      !isFollowingRoom && { borderColor: palette.tint },
-                    ]}
+                <View style={styles.roomHeaderActions}>
+                  <ScalePressable
+                    onPress={openSelectedRoomAlbum}
+                    pressedScale={0.94}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('房间相册')}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   >
-                    {followBusyRoom ? (
-                      <ActivityIndicator
-                        color={isFollowingRoom ? palette.tint : palette.onTint}
-                        size="small"
+                    <GlassSurface role="bar" radius={17} frostedOnly style={styles.roomAlbumPill}>
+                      <MaterialCommunityIcons
+                        name="image-multiple-outline"
+                        size={15}
+                        color={palette.label}
                       />
-                    ) : (
-                      <Text
-                        style={[
-                          styles.roomFollowPillText,
-                          { color: isFollowingRoom ? palette.tint : palette.onTint },
-                        ]}
-                      >
-                        {isFollowingRoom ? t('已关注') : t('关注')}
+                      <Text style={[styles.roomAlbumPillText, { color: palette.label }]}>
+                        {t('相册')}
                       </Text>
-                    )}
-                  </GlassSurface>
-                </ScalePressable>
+                    </GlassSurface>
+                  </ScalePressable>
+
+                  <ScalePressable
+                    onPress={() => toggleFollow(selectedRoom)}
+                    disabled={followBusyRoom}
+                    pressedScale={0.94}
+                    accessibilityRole="button"
+                    accessibilityLabel={isFollowingRoom ? t('已关注') : t('关注')}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  >
+                    <GlassSurface
+                      role="bar"
+                      radius={17}
+                      frostedOnly
+                      tintColor={isFollowingRoom ? undefined : palette.tint}
+                      style={[
+                        styles.roomFollowPill,
+                        !isFollowingRoom && { borderColor: palette.tint },
+                      ]}
+                    >
+                      {followBusyRoom ? (
+                        <ActivityIndicator
+                          color={isFollowingRoom ? palette.tint : palette.onTint}
+                          size="small"
+                        />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.roomFollowPillText,
+                            { color: isFollowingRoom ? palette.tint : palette.onTint },
+                          ]}
+                        >
+                          {isFollowingRoom ? t('已关注') : t('关注')}
+                        </Text>
+                      )}
+                    </GlassSurface>
+                  </ScalePressable>
+                </View>
               </View>
 
               <View style={{ zIndex: 10 }}>
@@ -8236,7 +8741,7 @@ export default function FollowedRoomsScreen() {
                 channelId={activeRoomRef.current.channelId}
                 memberId={activeRoomRef.current.memberId}
                 roomKeyboardHeight={roomKeyboardHeight}
-                bottomInset={Platform.OS === 'ios' ? Math.max(16, insets.bottom) : 16}
+                bottomInset={roomNavigationInset}
                 stickerBottomInset={Math.max(8, roomNavigationInset)}
                 resolvedTheme={resolvedTheme}
                 palette={palette}
@@ -8378,7 +8883,9 @@ export default function FollowedRoomsScreen() {
         <FloatingTabHeader
           frostedOnly={!!selectedRoom && !roomClosing}
           hidden={!!selectedRoom && !roomClosing}
-          leftIsland={roomsHeaderLeft}
+          leftFlush
+          leftStyle={styles.headerSeg}
+          left={roomsHeaderLeft}
           right={roomsHeaderRight}
         />
 
@@ -8444,124 +8951,198 @@ export default function FollowedRoomsScreen() {
           </Modal>
         ) : null}
 
-        {searchOpen || memberBrowseOpen ? (
-          <View style={{ paddingTop: roomsHeaderOffset, paddingHorizontal: 14, paddingBottom: 8 }}>
+        {memberBrowseOpen ? (
+          <View style={[styles.dbControlsWrap, { paddingTop: roomsHeaderOffset }]}>
+            <GlassSurface
+              radius={18}
+              role="card"
+              frostedOnly
+              style={[styles.dbControlCard, { borderColor: palette.hairline }]}
+            >
+              <View style={styles.dbTopRow}>
+                <GlassSegmented
+                  key="db-scope-seg"
+                  role="chip"
+                  frostedOnly
+                  options={[
+                    { key: 'in', label: t('在团') },
+                    { key: 'all', label: t('全部') },
+                  ]}
+                  value={dbScope}
+                  onChange={(k) =>
+                    startTransition(() => {
+                      setDbScope(k as MemberCatalogScope);
+                    })
+                  }
+                  height={30}
+                  labelFontSize={12}
+                  style={styles.dbScopeSeg}
+                />
+                <ScalePressable
+                  onPress={() => startTransition(() => setDbUnfollowedOnly((v) => !v))}
+                  style={[
+                    styles.dbUnfollowedBtn,
+                    {
+                      backgroundColor: dbUnfollowedOnly ? palette.tintSoft : palette.fill2,
+                      borderColor: dbUnfollowedOnly ? palette.tint : palette.hairline,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name={dbUnfollowedOnly ? 'check-circle' : 'circle-outline'}
+                    size={13}
+                    color={dbUnfollowedOnly ? palette.tint : palette.labelSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.dbUnfollowedBtnText,
+                      { color: dbUnfollowedOnly ? palette.tint : palette.labelSecondary },
+                    ]}
+                  >
+                    {t('仅未关注')}
+                  </Text>
+                </ScalePressable>
+                <View style={styles.dbTopSpacer} />
+                <Text style={[styles.dbCountText, { color: palette.labelSecondary }]}>
+                  {t('{count} 位', { count: dbMembers.length })}
+                </Text>
+                <ScalePressable
+                  onPress={handleSyncMemberDb}
+                  disabled={dbSyncing}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('同步成员数据库')}
+                  style={[
+                    styles.dbSyncBtn,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  {dbSyncing ? (
+                    <ActivityIndicator size="small" color={palette.tint} />
+                  ) : (
+                    <MaterialCommunityIcons
+                      name="database-sync-outline"
+                      size={16}
+                      color={palette.label}
+                    />
+                  )}
+                </ScalePressable>
+              </View>
+
+              <SearchBar
+                value={dbQuery}
+                onChangeText={setDbQuery}
+                placeholder={t('筛选姓名、拼音或期数…')}
+                autoFocus={false}
+                style={styles.dbSearchBar}
+                onClear={() => Keyboard.dismiss()}
+              />
+
+              <View style={styles.dbHierarchyRow}>
+                <GlassSegmentedScroll
+                  key={`db-groups-${dbScope}`}
+                  role="chip"
+                  height={34}
+                  labelFontSize={12}
+                  cellPaddingHorizontal={10}
+                  options={dbGroupOptions}
+                  value={effectiveDbGroup}
+                  onChange={(k) =>
+                    startTransition(() => {
+                      setDbGroup(k);
+                      setDbTeam('ALL');
+                    })
+                  }
+                />
+              </View>
+
+              {dbTeamSummaries.length > 1 ? (
+                <View style={styles.dbHierarchyRow}>
+                  <GlassSegmentedScroll
+                    key={`db-teams-${dbScope}-${effectiveDbGroup}`}
+                    role="chip"
+                    height={30}
+                    labelFontSize={12}
+                    cellPaddingHorizontal={9}
+                    options={dbTeamOptions}
+                    value={effectiveDbTeam}
+                    onChange={(k) =>
+                      startTransition(() => {
+                        setDbTeam(k);
+                      })
+                    }
+                  />
+                </View>
+              ) : null}
+            </GlassSurface>
+          </View>
+        ) : searchOpen ? (
+          <View style={[styles.quickSearchWrap, { paddingTop: roomsHeaderOffset }]}>
             <SearchBar
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder={t('搜索成员...')}
-              autoFocus={!memberBrowseOpen}
+              placeholder={t('搜索已关注房间或成员…')}
+              autoFocus
               onClear={() => Keyboard.dismiss()}
             />
           </View>
         ) : null}
 
         <View style={{ flex: 1 }}>
-          {(searchOpen && searchQuery.trim()) || memberBrowseOpen ? (
-            memberHits.length === 0 ? (
-              <Text style={[styles.memberHitsEmpty, { color: palette.labelTertiary }]}>
-                {t('没有匹配的成员')}
-              </Text>
+          {memberBrowseOpen ? (
+            dbMembers.length === 0 ? (
+              <EmptyState
+                icon="account-search-outline"
+                title={t('没有符合条件的成员')}
+                actionLabel={t('查看全部')}
+                onAction={() =>
+                  startTransition(() => {
+                    setDbScope('all');
+                    setDbGroup('ALL');
+                    setDbTeam('ALL');
+                    setDbQuery('');
+                    setDbUnfollowedOnly(false);
+                  })
+                }
+              />
             ) : (
               <PerfFlatList
-                data={memberHits}
-                keyExtractor={(member) => String(member.id || member.userId || member.ownerName)}
+                key="member-db-list"
+                data={dbMembers}
+                extraData={roomsExtraData}
+                keyExtractor={dbMemberKeyExtractor}
                 contentContainerStyle={styles.memberHitsListContent}
+                ListFooterComponent={ROOMS_LIST_FOOTER}
+                keyboardDismissMode="on-drag"
+                keyboardShouldPersistTaps="handled"
+                initialNumToRender={14}
+                maxToRenderPerBatch={10}
+                windowSize={5}
+                ItemSeparatorComponent={renderMemberItemSeparator}
+                renderItem={renderDbMemberItem}
+              />
+            )
+          ) : searchOpen && searchQuery.trim() ? (
+            quickSearchRows.length === 0 ? (
+              <EmptyState
+                icon="magnify"
+                title={t('没有匹配的成员或房间')}
+                actionLabel={t('打开成员数据库')}
+                onAction={() => openMemberDatabase(searchQuery.trim())}
+              />
+            ) : (
+              <PerfFlatList
+                key="quick-search-list"
+                data={quickSearchRows}
+                extraData={roomsExtraData}
+                keyExtractor={quickSearchKeyExtractor}
+                contentContainerStyle={styles.listContent}
+                ListFooterComponent={ROOMS_LIST_FOOTER}
                 keyboardDismissMode="on-drag"
                 keyboardShouldPersistTaps="handled"
                 initialNumToRender={12}
                 maxToRenderPerBatch={8}
                 windowSize={5}
-                ListHeaderComponent={
-                  <View style={styles.memberHitsHeader}>
-                    <Text style={[styles.memberHitsTitle, { color: palette.label }]}>
-                      {memberBrowseOpen && !searchQuery.trim() ? t('全部成员') : t('成员')}
-                    </Text>
-                    <Text style={[styles.memberHitsCount, { color: palette.labelTertiary }]}>
-                      {t('{count} 位', { count: memberHits.length })}
-                    </Text>
-                  </View>
-                }
-                ItemSeparatorComponent={() => (
-                  <View
-                    style={[styles.memberHitSeparator, { backgroundColor: palette.hairline }]}
-                  />
-                )}
-                renderItem={({ item: member }) => {
-                  const mid = String(member.id || member.userId || '');
-                  const isFollowing = followedIds.has(mid);
-                  const busy = followBusy.has(mid);
-                  const name = shortName(member, mid);
-                  const team = member.team || member.groupName || t('成员');
-                  return (
-                    <View style={styles.memberGridItem}>
-                      <TouchableOpacity
-                        style={styles.memberHitCard}
-                        onPress={() => openRoom(member)}
-                        activeOpacity={0.88}
-                      >
-                        <View
-                          style={[
-                            styles.memberHitAvatar,
-                            { backgroundColor: palette.tintSoft, borderColor: palette.hairline },
-                          ]}
-                        >
-                          {member.avatar ? (
-                            <NetworkImage
-                              source={{ uri: member.avatar }}
-                              style={styles.memberHitAvatarImg}
-                              thumbnail={180}
-                            />
-                          ) : (
-                            <Text style={[styles.memberHitAvatarText, { color: palette.tint }]}>
-                              {avatarInitial(name)}
-                            </Text>
-                          )}
-                        </View>
-                        <View style={styles.memberHitMeta}>
-                          <Text
-                            style={[styles.memberHitName, { color: palette.label }]}
-                            numberOfLines={1}
-                          >
-                            {name}
-                          </Text>
-                          <Text
-                            style={[styles.memberHitTeam, { color: palette.labelSecondary }]}
-                            numberOfLines={1}
-                          >
-                            {team}
-                          </Text>
-                        </View>
-                        <TouchableOpacity
-                          style={[
-                            styles.memberHitBtn,
-                            {
-                              backgroundColor: isFollowing ? palette.fill2 : palette.tintSoft,
-                              borderColor: isFollowing ? palette.hairline : 'transparent',
-                            },
-                          ]}
-                          disabled={busy}
-                          onPress={() => toggleFollow(member)}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                          activeOpacity={0.85}
-                        >
-                          {busy ? (
-                            <ActivityIndicator color={palette.tint} size="small" />
-                          ) : (
-                            <Text
-                              style={[
-                                styles.memberHitBtnText,
-                                { color: isFollowing ? palette.labelSecondary : palette.tint },
-                              ]}
-                            >
-                              {isFollowing ? t('已关注') : t('关注')}
-                            </Text>
-                          )}
-                        </TouchableOpacity>
-                      </TouchableOpacity>
-                    </View>
-                  );
-                }}
+                renderItem={renderQuickSearchItem}
               />
             )
           ) : (
@@ -8576,7 +9157,7 @@ export default function FollowedRoomsScreen() {
               keyboardShouldPersistTaps="handled"
               renderItem={renderRoomsListItem}
               ListEmptyComponent={
-                (searchOpen && searchQuery.trim()) || memberBrowseOpen ? null : followedLoading ? (
+                followedLoading ? (
                   <CenterSpinner />
                 ) : !token ? (
                   <EmptyState
@@ -8610,12 +9191,8 @@ export default function FollowedRoomsScreen() {
                   <EmptyState
                     icon="heart-outline"
                     title={t('暂无关注房间')}
-                    actionLabel={t('全部成员')}
-                    onAction={() => {
-                      setSearchQuery('');
-                      setSearchOpen(true);
-                      setMemberBrowseOpen(true);
-                    }}
+                    actionLabel={t('成员数据库')}
+                    onAction={() => openMemberDatabase('')}
                   />
                 )
               }

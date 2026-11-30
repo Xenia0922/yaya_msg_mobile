@@ -213,7 +213,7 @@ export const useAnnouncementStore = create<AnnouncementState>((set) => ({
   hydrated: false,
   markSeen: (id) =>
     set((state) => {
-      if (state.seenIds.includes(id)) return {};
+      if (state.seenIds.includes(id)) return state;
       const next = [...state.seenIds, id];
       AsyncStorage.setItem(ANNOUNCEMENT_SEEN_KEY, JSON.stringify(next)).catch(() => {});
       return { seenIds: next };
@@ -244,6 +244,8 @@ const UPDATE_TIMEOUT = 8000;
 const UPDATE_LAST_CHECK_KEY = 'yaya_update_last_check';
 const UPDATE_PROMPT_DATE_KEY = 'yaya_update_prompt_date';
 
+export type UpdateCheckStatus = 'idle' | 'checking' | 'done' | 'error';
+
 interface UpdateState {
   hasUpdate: boolean;
 
@@ -256,6 +258,8 @@ interface UpdateState {
   lastCheckedAt: number;
 
   lastCheckedDate: string;
+
+  checkStatus: UpdateCheckStatus;
 
   pendingDailyPrompt: boolean;
   checkUpdate: (force?: boolean) => Promise<boolean>;
@@ -272,6 +276,7 @@ export const useUpdateStore = create<UpdateState>((set) => ({
   releaseNotes: '',
   lastCheckedAt: 0,
   lastCheckedDate: '',
+  checkStatus: 'idle',
   pendingDailyPrompt: false,
 
   markDailyPromptShown: async () => {
@@ -289,6 +294,7 @@ export const useUpdateStore = create<UpdateState>((set) => ({
         releaseNotes: '',
         lastCheckedAt: Date.now(),
         lastCheckedDate: localTodayKey(),
+        checkStatus: 'done',
         pendingDailyPrompt: false,
       });
       return false;
@@ -298,6 +304,7 @@ export const useUpdateStore = create<UpdateState>((set) => ({
 
     updateChecking = true;
     const seq = ++updateCheckSeq;
+    set({ checkStatus: 'checking' });
     const { lastCheckedAt } = useUpdateStore.getState();
     const today = localTodayKey();
 
@@ -322,13 +329,21 @@ export const useUpdateStore = create<UpdateState>((set) => ({
           ...evaluated,
           lastCheckedAt: cached.checkedAt || lastCheckedAt,
           lastCheckedDate: today,
+          checkStatus: 'done',
         });
         updateChecking = false;
       }
       return evaluated.hasUpdate;
     }
 
-    const commit = (has: boolean, tag: string, url: string, notes: string, persist: boolean) => {
+    const commit = (
+      has: boolean,
+      tag: string,
+      url: string,
+      notes: string,
+      persist: boolean,
+      status: UpdateCheckStatus,
+    ) => {
       if (seq !== updateCheckSeq) return;
       const now = Date.now();
       set({
@@ -338,6 +353,7 @@ export const useUpdateStore = create<UpdateState>((set) => ({
         releaseNotes: has ? notes : '',
         lastCheckedAt: now,
         lastCheckedDate: persist ? today : cached.checkedDate,
+        checkStatus: status,
         pendingDailyPrompt: shouldPromptDailyUpdate({
           hasUpdate: has,
           force,
@@ -390,7 +406,7 @@ export const useUpdateStore = create<UpdateState>((set) => ({
       }
 
       const has = !!tag && isNewerVersion(tag, APP_VERSION);
-      commit(has, tag, has ? UPDATE_DOWNLOAD_PAGE : '', has ? notes : '', true);
+      commit(has, tag, has ? UPDATE_DOWNLOAD_PAGE : '', has ? notes : '', true, 'done');
       return has;
     } catch {
       const cachedHas = !!cached.latestTag && isNewerVersion(cached.latestTag, APP_VERSION);
@@ -401,10 +417,11 @@ export const useUpdateStore = create<UpdateState>((set) => ({
           cached.latestUrl || UPDATE_DOWNLOAD_PAGE,
           cached.releaseNotes,
           false,
+          'done',
         );
         return true;
       }
-      commit(false, '', '', '', false);
+      commit(false, '', '', '', false, 'error');
       return false;
     } finally {
       if (seq === updateCheckSeq) updateChecking = false;

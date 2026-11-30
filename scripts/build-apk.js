@@ -10,6 +10,7 @@ const androidDir = path.join(projectRoot, 'android');
 const apkOutputDir = path.resolve(process.env.YAYA_APK_OUTPUT || 'E:/yymsg/APK');
 const noCopy = process.argv.includes('--no-copy');
 const pkg = require(path.join(projectRoot, 'package.json'));
+const appJson = require(path.join(projectRoot, 'app.json'));
 const { writeBuildChannel, detectFlavor, channelFile } = require('./write-build-channel');
 const requestedFlavor = detectFlavor();
 if (!['plus', 'public'].includes(requestedFlavor))
@@ -56,7 +57,7 @@ try {
 }
 if (buildFailed) process.exit(1);
 
-const version = pkg.version;
+const version = String(appJson?.expo?.version || pkg.version);
 const apkDir = path.join(androidDir, 'app/build/outputs/apk/release');
 
 // 成品名分版：YAYA_FLAVOR=plus → yaya-msg-mobile-plus-v<version>-v8a.apk；

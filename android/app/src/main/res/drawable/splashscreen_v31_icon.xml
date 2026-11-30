@@ -7,8 +7,8 @@
     </shape>
   </item>
   <item
-    android:width="96dp"
-    android:height="96dp"
+    android:width="136dp"
+    android:height="136dp"
     android:gravity="center"
     android:drawable="@drawable/splashscreen_logo"/>
 </layer-list>

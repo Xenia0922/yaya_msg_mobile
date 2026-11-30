@@ -9,6 +9,7 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { useSettingsStore, useUiStore } from '../store';
 import { ScalePressable } from '../components/Motion';
 import ScreenHeader from '../components/ScreenHeader';
+import { useDockInset } from '../hooks/useDockInset';
 import { Button } from '../components/Button';
 import { NetworkImage } from '../components/NetworkImage';
 import { saveSettings } from '../services/settings';
@@ -255,6 +256,7 @@ export default function LoginScreen() {
   const showToast = useUiStore((state) => state.showToast);
   const palette = usePalette();
   const { t } = useI18n();
+  const bottomInset = useDockInset(24, false, 'LoginScreen');
 
   const pollingRef = useRef(true);
   const goBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -993,7 +995,7 @@ export default function LoginScreen() {
   return (
     <KeyboardAwareScrollView
       style={[styles.container, { backgroundColor: getPageBackground() }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
       keyboardShouldPersistTaps="handled"
       bottomOffset={24}
     >
@@ -1870,7 +1872,7 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingBottom: 32, paddingHorizontal: 16 },
+  content: { paddingHorizontal: 16 },
 
   headerBleed: { marginHorizontal: -16 },
   groupLabel: {

@@ -3,6 +3,7 @@ import {
   Animated,
   DeviceEventEmitter,
   PanResponder,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -35,6 +36,9 @@ import {
 import { fetchMemberRadioStream } from '../services/radio';
 import { ensureNotificationPermission } from '../utils/notifications';
 import { isRtmpUrl } from '../player/resolve/streamResolver';
+import { useUiStore } from '../store';
+import { isRecordingForMember, useOnMicRecordStore } from '../store/onMicRecordStore';
+import { startOnMicRecordingSession, stopOnMicRecordingSession } from '../services/onMicRecorder';
 import { getPlayerHtml } from './media/player';
 import { SquircleView } from './SquircleView';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -46,6 +50,7 @@ const H_MIN = 104;
 const MINI_VIDEO_RADIUS = 22;
 
 const CAPSULE_W = 180;
+const RADIO_CAPSULE_W = 224;
 const CAPSULE_H = 44;
 
 const SCALE_SMALL = 0.74;
@@ -71,6 +76,24 @@ export function MiniPlayer() {
   const playing = useMiniPlayerStore((s) => s.playing);
   const setPlaying = useMiniPlayerStore((s) => s.setPlaying);
   const close = useMiniPlayerStore((s) => s.close);
+  const showToast = useUiStore((s) => s.showToast);
+  const recStatus = useOnMicRecordStore((s) => s.status);
+  const recMember = useOnMicRecordStore((s) => s.member);
+  const recMode = useOnMicRecordStore((s) => s.mode);
+  const [recBusy, setRecBusy] = useState(false);
+
+  const isRadioCapsule = Boolean(visible && info?.audioOnly && info?.radioRefresh);
+  const capsuleW = isRadioCapsule && Platform.OS === 'android' ? RADIO_CAPSULE_W : CAPSULE_W;
+  const radioMemberId = info?.radioRefresh?.member
+    ? String(info.radioRefresh.member.id || info.radioRefresh.member.userId || '')
+    : '';
+  const isRecordingCapsule =
+    isRadioCapsule &&
+    isRecordingForMember(
+      { status: recStatus, member: recMember, mode: recMode },
+      radioMemberId,
+      info?.radioRefresh?.mode,
+    );
   const videoRef = useRef<any>(null);
   const seekedRef = useRef(false);
 
@@ -159,7 +182,7 @@ export function MiniPlayer() {
         onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
         onPanResponderMove: (_e, g) => {
           if (info?.audioOnly) {
-            const cx = Math.max(6, Math.min(winW - CAPSULE_W - 6, basePos.current.x + g.dx));
+            const cx = Math.max(6, Math.min(winW - capsuleW - 6, basePos.current.x + g.dx));
             const cy = Math.max(
               minTopRef.current,
               Math.min(winH - CAPSULE_H - 6, basePos.current.y + g.dy),
@@ -195,7 +218,7 @@ export function MiniPlayer() {
           }
 
           if (info?.audioOnly) {
-            const cx = Math.max(6, Math.min(winW - CAPSULE_W - 6, basePos.current.x + g.dx));
+            const cx = Math.max(6, Math.min(winW - capsuleW - 6, basePos.current.x + g.dx));
             const cy = Math.max(
               minTopRef.current,
               Math.min(winH - CAPSULE_H - 6, basePos.current.y + g.dy),
@@ -230,7 +253,7 @@ export function MiniPlayer() {
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [info, winW, winH, navigation, showControls, boxW, cycleScale, backToFull],
+    [info, winW, winH, navigation, showControls, boxW, capsuleW, cycleScale, backToFull],
   );
 
   const [pipCover, setPipCover] = useState(false);
@@ -323,9 +346,36 @@ export function MiniPlayer() {
     paused?: boolean;
   }> | null;
 
-  const isRadioCapsule = Boolean(visible && info?.audioOnly && info?.radioRefresh);
   const capsuleRadioForegroundRef = useRef(false);
   const radioRetryUsedRef = useRef(false);
+
+  const handleCapsuleRecordToggle = useCallback(async () => {
+    const rr = useMiniPlayerStore.getState().info?.radioRefresh;
+    if (!rr || recBusy) return;
+    setRecBusy(true);
+    try {
+      if (isRecordingCapsule) {
+        await stopOnMicRecordingSession('user');
+      } else {
+        await startOnMicRecordingSession(
+          rr.member,
+          rr.mode,
+          useMiniPlayerStore.getState().info?.url,
+        );
+      }
+    } catch (e: any) {
+      showToast(String(e?.message || e || t('操作失败')));
+    } finally {
+      setRecBusy(false);
+    }
+  }, [isRecordingCapsule, recBusy, showToast, t]);
+
+  const handleCapsuleClose = useCallback(() => {
+    close();
+    if (isRecordingCapsule) {
+      showToast(t('关闭浮窗，录音仍在后台继续'));
+    }
+  }, [close, isRecordingCapsule, showToast, t]);
 
   useEffect(() => {
     radioRetryUsedRef.current = false;
@@ -473,13 +523,15 @@ export function MiniPlayer() {
 
   useEffect(() => {
     if (pipCover || winW < 240 || winH < 320) return;
-    const maxX = Math.max(6, winW - boxW - 6);
-    const maxY = Math.max(minTop, winH - boxHNow - 6);
+    const targetW = info?.audioOnly ? capsuleW : boxW;
+    const targetH = info?.audioOnly ? CAPSULE_H : boxHNow;
+    const maxX = Math.max(6, winW - targetW - 6);
+    const maxY = Math.max(minTop, winH - targetH - 6);
     const bx = Math.min(Math.max(6, basePos.current.x), maxX);
     const by = Math.min(Math.max(minTop, basePos.current.y), maxY);
     basePos.current = { x: bx, y: by };
     pos.setValue({ x: bx, y: by });
-  }, [pipCover, scale, boxW, boxHNow, winW, winH, minTop, pos]);
+  }, [pipCover, scale, boxW, boxHNow, capsuleW, info?.audioOnly, winW, winH, minTop, pos]);
 
   useEffect(() => {
     const liveFixed = !!info?.isLive && !info?.audioOnly;
@@ -535,7 +587,7 @@ export function MiniPlayer() {
             ...(pipCover
               ? { right: 0, bottom: 0 }
               : {
-                  width: info.audioOnly ? CAPSULE_W : boxW,
+                  width: info.audioOnly ? capsuleW : boxW,
                   height: info.audioOnly ? CAPSULE_H : boxHNow,
                 }),
             transform: pipCover
@@ -718,7 +770,7 @@ export function MiniPlayer() {
             : {
                 left: 0,
                 top: 0,
-                width: info.audioOnly ? CAPSULE_W : boxW,
+                width: info.audioOnly ? capsuleW : boxW,
                 height: info.audioOnly ? CAPSULE_H : boxHNow,
                 zIndex: 1002,
                 elevation: 24,
@@ -731,10 +783,28 @@ export function MiniPlayer() {
             style={[styles.capsuleRow, pipCover ? styles.hiddenLayer : null]}
             pointerEvents={pipCover ? 'none' : 'box-none'}
           >
-            <MaterialCommunityIcons name="microphone" size={12} color={palette.tint} />
+            <MaterialCommunityIcons
+              name={isRecordingCapsule ? 'record-circle' : 'microphone'}
+              size={12}
+              color={isRecordingCapsule ? palette.danger : palette.tint}
+            />
             <Text style={[styles.capsuleTitle, { color: palette.label }]} numberOfLines={1}>
               {info.title}
             </Text>
+            {isRadioCapsule && Platform.OS === 'android' ? (
+              <TouchableOpacity
+                disabled={recBusy}
+                onPress={() => void handleCapsuleRecordToggle()}
+                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                accessibilityLabel={isRecordingCapsule ? t('停止录制') : t('录制')}
+              >
+                <MaterialCommunityIcons
+                  name={isRecordingCapsule ? 'stop-circle' : 'record-circle-outline'}
+                  size={15}
+                  color={isRecordingCapsule ? palette.danger : palette.labelSecondary}
+                />
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity
               onPress={handlePlayToggle}
               hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
@@ -746,7 +816,10 @@ export function MiniPlayer() {
               />
             </TouchableOpacity>
 
-            <TouchableOpacity onPress={close} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+            <TouchableOpacity
+              onPress={handleCapsuleClose}
+              hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+            >
               <MaterialCommunityIcons name="close" size={12} color={palette.labelSecondary} />
             </TouchableOpacity>
           </View>

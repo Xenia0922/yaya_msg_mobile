@@ -1161,14 +1161,14 @@ export const pocketApi = {
     );
   },
 
-  async getFlipList(beginLimit = 0, limit = 20) {
+  async getFlipList(beginLimit = 0, limit = 20, memberId = '', status = 0) {
     return pocketPost(
       `${BASE}/idolanswer/api/idolanswer/v1/user/question/list`,
       {
-        status: 0,
+        status: Number(status) || 0,
         beginLimit,
         limit,
-        memberId: '',
+        memberId: String(memberId || '').trim(),
       },
       { fallback: '获取翻牌记录失败' },
     );
@@ -1190,12 +1190,15 @@ export const pocketApi = {
     });
   },
 
-  async operateFlipQuestion(questionId: string, operateType = 1) {
+  async operateFlipQuestion(questionId: string, opType = 1, memberId = '') {
+    const trimmedMemberId = String(memberId || '').trim();
     return pocketPost(
       `${BASE}/idolanswer/api/idolanswer/v1/user/question/operate`,
       {
         questionId: String(questionId),
-        operateType,
+        ...(trimmedMemberId ? { memberId: trimmedMemberId } : {}),
+        opType,
+        operateType: opType,
       },
       { fallback: '操作翻牌失败' },
     );
@@ -2533,6 +2536,118 @@ export const pocketApi = {
 
     return { success: false, msg: '未找到参与成员' };
   },
+
+  async getNetfaceActivities() {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/tp/ticket_info`,
+      {},
+      { fallback: '获取云握手活动失败' },
+    );
+  },
+
+  async getNetfaceEvents(ticketId: string | number = '0') {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/reservation/info`,
+      { ticketId: validateNetfaceId(ticketId ?? '0', '活动 ID') },
+      { fallback: '获取云握手场次失败' },
+    );
+  },
+
+  async getNetfaceBalance(ticketId: string | number = '0') {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/tp/balance`,
+      { ticketId: validateNetfaceId(ticketId ?? '0', '活动 ID') },
+      { fallback: '获取云握手资格失败' },
+    );
+  },
+
+  async getNetfaceWait(eventIds: Array<string | number>) {
+    if (!Array.isArray(eventIds) || !eventIds.length || eventIds.length > 100) {
+      throw new Error('请选择有效的预约');
+    }
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/batch/balancetime`,
+      { eventIds: eventIds.map((v) => validateNetfaceId(v, '场次 ID')) },
+      { fallback: '获取云握手排队信息失败' },
+    );
+  },
+
+  async reserveNetface(eventId: string | number, tpNum: number) {
+    const count = Math.trunc(Number(tpNum));
+    if (!Number.isInteger(count) || count < 1 || count > 999) {
+      throw new Error('握手资格数量须为 1–999 的整数');
+    }
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/reservation`,
+      { eventId: validateNetfaceId(eventId, '场次 ID'), tpNum: count },
+      { fallback: '预约云握手失败' },
+    );
+  },
+
+  async cancelNetface(eventId: string | number) {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/reservation/cancel`,
+      { eventId: validateNetfaceId(eventId, '场次 ID') },
+      { fallback: '取消预约失败' },
+    );
+  },
+
+  async joinNetface(eventId: string | number) {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/join/room`,
+      { eventId: validateNetfaceId(eventId, '场次 ID') },
+      { fallback: '进入云握手房间失败' },
+    );
+  },
+
+  async quitNetface(eventId: string | number) {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/quit`,
+      { eventId: validateNetfaceId(eventId, '场次 ID') },
+      { fallback: '退出云握手失败' },
+    );
+  },
+
+  async activateNetfaceKey(ticketId: string | number, tpKey: string) {
+    const cleanKey = String(tpKey || '').trim();
+    if (!cleanKey || cleanKey.length > 256) {
+      throw new Error('请输入有效的兑换码');
+    }
+    const token = requireToken();
+    const headers = await createSignedHeaders(token);
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/act/key`,
+      {
+        ticketId: validateNetfaceId(ticketId ?? '0', '活动 ID'),
+        tpKey: cleanKey,
+        appInfo: headers.appInfo,
+      },
+      { headers, preserveHeaders: true, fallback: '兑换握手资格失败' },
+    );
+  },
+
+  async getNetfaceHistory(ticketId: string | number, next = 0) {
+    return pocketPost(
+      `${BASE}/netface/api/v1/user/act/log`,
+      {
+        ticketId: validateNetfaceId(ticketId ?? '0', '活动 ID'),
+        next: Math.max(0, Math.trunc(Number(next) || 0)),
+      },
+      { fallback: '获取兑换记录失败' },
+    );
+  },
+
+  async getNetfaceRtcConfig() {
+    return pocketGet(`${BASE}/netface/api/v1/zego/config?sdkVer=v2`, {
+      fallback: '获取音视频配置失败',
+    });
+  },
 };
+
+function validateNetfaceId(value: unknown, name: string): string {
+  const result = String(value ?? '').trim();
+  if (!/^\d{1,32}$/.test(result)) throw new Error(`无效的${name}`);
+  return result;
+}
 
 export default pocketApi;
