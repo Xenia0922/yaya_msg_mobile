@@ -27,7 +27,7 @@
 
 ## 安装
 
-- [下载页](https://gnz48.tech/app/)
+- [下载页](https://seine48.com)
 - [夸克网盘](https://pan.quark.cn/s/5b103245218a)
 - [GitHub Releases](https://github.com/Xenia0922/yaya_msg_mobile/releases)
 
