@@ -25,6 +25,10 @@
 - 成员档案、成员数据库、行程与公演
 - 翻牌统计与鸡腿充值
 
+## 2.11已知问题
+
+软件内更新直链来自于github，无法访问的用户暂时请从下载页更新
+
 ## 安装
 
 - [下载页](https://seine48.com)
@@ -38,30 +42,6 @@ Release 包说明：
 - `yaya-msg-mobile-v2.11-x64.apk`：x86_64 模拟器包
 
 App 内「检查更新」始终提供通用包直链；真机如需最小体积，请在 Release 页面按架构下载。
-
-## 开发
-
-```sh
-npm install --legacy-peer-deps
-node scripts/build-apk.js
-```
-
-构建产物默认复制到仓库同级的 `APK/`。构建还可通过以下环境变量调整：
-
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `YAYA_APK_OUTPUT` | 仓库同级 `APK/` | APK 输出目录 |
-| `YAYA_ABIS` | `arm64-v8a,x86_64` | 逗号分隔的 ABI |
-| `YAYA_UNIVERSAL` | `true` | 是否额外构建 universal 包 |
-
-常用检查：
-
-```sh
-npm run typecheck
-npm run lint
-npm run test:core
-npm run check
-```
 
 ## 兼容
 
