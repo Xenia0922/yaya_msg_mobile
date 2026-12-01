@@ -732,20 +732,54 @@ export function PlayerChrome({
   const progRaf = useRef(0);
   const pendingRatio = useRef(0);
   const replayItems = pocket?.replayComments;
-  const replayCount = replayItems ? replayDanmakuCount(replayItems, position) : 0;
+  // Freeze the history feed during a drag/double-tap seek and coalesce the post-seek settle,
+  // while keeping normal playback updates immediate and resetting immediately on source change.
+  const replaySourceKey = source?.liveId || source?.url || '';
+  const [replayFeedPosition, setReplayFeedPosition] = useState(position);
+  const replayWasFrozenRef = useRef(false);
+  const replaySourceKeyRef = useRef(replaySourceKey);
+  const replayItemsRef = useRef(replayItems);
+  const replayFeedFrozen = seekFlash != null || dragRatio != null;
+  useEffect(() => {
+    const sourceChanged =
+      replaySourceKeyRef.current !== replaySourceKey || replayItemsRef.current !== replayItems;
+    if (sourceChanged) {
+      replaySourceKeyRef.current = replaySourceKey;
+      replayItemsRef.current = replayItems;
+      replayWasFrozenRef.current = false;
+      setReplayFeedPosition(position);
+      return;
+    }
+    if (replayFeedFrozen) {
+      replayWasFrozenRef.current = true;
+      return;
+    }
+    if (replayWasFrozenRef.current) {
+      const timer = setTimeout(() => {
+        replayWasFrozenRef.current = false;
+        setReplayFeedPosition(position);
+      }, 120);
+      return () => clearTimeout(timer);
+    }
+    setReplayFeedPosition(position);
+  }, [position, replayFeedFrozen, replaySourceKey, replayItems]);
+  const replayCount = replayItems ? replayDanmakuCount(replayItems, replayFeedPosition) : 0;
 
-  const replayComments = useMemo(
-    () =>
-      replayItems?.slice(Math.max(0, replayCount - 200), replayCount).map((item, index) => ({
-        id: `${item.time}-${Math.max(0, replayCount - 200) + index}`,
-        text: item.text,
-        nick: item.nick,
-        userId: item.userId,
-        avatar: item.avatar,
-        level: item.level,
-      })),
-    [replayItems, replayCount],
-  );
+  const replayComments = useMemo(() => {
+    if (!replayItems) return undefined;
+    const start = Math.max(0, replayCount - 200);
+    return replayItems.slice(start, replayCount).map((item, index) => ({
+      // Use the absolute source index in the key. The old key used the index inside the
+      // sliding 200-comment window, so every new comment re-keyed all 200 rows and made
+      // the replay danmaku feed visibly flash/twitch (especially while seeking).
+      id: `${start + index}-${item.time}-${item.userId || item.nick || ''}`,
+      text: item.text,
+      nick: item.nick,
+      userId: item.userId,
+      avatar: item.avatar,
+      level: item.level,
+    }));
+  }, [replayItems, replayCount]);
 
   if (!source) return null;
 

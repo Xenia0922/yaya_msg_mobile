@@ -282,8 +282,8 @@ export default function AboutScreen() {
           <Row
             icon="download-circle"
             title={t('下载页')}
-            value="gnz48.tech/app"
-            onPress={() => Linking.openURL('https://gnz48.tech/app/').catch(() => {})}
+            value="seine48.com"
+            onPress={() => Linking.openURL('https://seine48.com/').catch(() => {})}
           />
           <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
           <Row

@@ -443,17 +443,37 @@ class OnMicRecorderService : Service() {
   }
 
   override fun onDestroy() {
-    synchronized(controlLock) {
-      activeRunner?.requestStop("service_destroyed")
+    val runner = synchronized(controlLock) {
+      val current = activeRunner
       activeRunner = null
+      current
     }
-    if (wakeLock?.isHeld == true) {
+    try {
+      // Request asynchronous cancellation (cancels HTTP / closes RTMP input / interrupts worker)
+      // without blocking the main thread for post-stop audio finalization I/O.
+      runner?.requestStop("service_destroyed")
+    } finally {
       try {
-        wakeLock?.release()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+          @Suppress("DEPRECATION")
+          stopForeground(true)
+        }
       } catch (_: Throwable) {
       }
+      try {
+        (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+      } catch (_: Throwable) {
+      }
+      if (wakeLock?.isHeld == true) {
+        try {
+          wakeLock?.release()
+        } catch (_: Throwable) {
+        }
+      }
+      super.onDestroy()
     }
-    super.onDestroy()
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -467,13 +487,15 @@ class OnMicRecorderService : Service() {
     val mode: String,
     val startedAt: Long,
   ) {
+    private val appContext = this@OnMicRecorderService.applicationContext
     private val fileStem = "rec_${sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_")}"
-    private val metaFile = File(tempRootDir(this@OnMicRecorderService), "$sessionId.meta.json")
-    private val audioMuxer = OnMicAudioMuxer(tempRootDir(this@OnMicRecorderService), fileStem)
+    private val metaFile = File(tempRootDir(appContext), "$sessionId.meta.json")
+    private val audioMuxer = OnMicAudioMuxer(tempRootDir(appContext), fileStem)
     private val stopRequested = AtomicBoolean(false)
     private val stopReason = AtomicReference("")
     private val latestUrl = AtomicReference(initialUrl)
     private val activeHttpCall = AtomicReference<Call?>(null)
+    private val activeRtmpInput = AtomicReference<RtmpInputStream?>(null)
 
     @Volatile
     private var refreshLatch: CountDownLatch? = null
@@ -498,8 +520,16 @@ class OnMicRecorderService : Service() {
       if (stopRequested.compareAndSet(false, true)) {
         stopReason.set(reason)
         OnMicStreamHub.shared.notifyStopping(sessionId)
-        activeHttpCall.get()?.cancel()
+        // HTTP: OkHttp Call.cancel() closes the socket and unblocks an in-flight body read.
+        activeHttpCall.getAndSet(null)?.cancel()
+        // RTMP: RtmpInputStream.read() can block in native librtmp indefinitely. Closing the
+        // wrapper from this thread tears down the RTMP client and makes the blocked read return.
+        // RtmpInputStream.closeQuietly() is idempotent, so the reader's own finally can safely
+        // call it again without a double close of the native handle.
+        activeRtmpInput.getAndSet(null)?.closeQuietly()
         refreshLatch?.countDown()
+        // Wake a worker parked in backoff sleep / latch await so the runner exits promptly.
+        workerThread?.interrupt()
       }
     }
 
@@ -538,7 +568,7 @@ class OnMicRecorderService : Service() {
 
     private fun writeMetaFile() {
       try {
-        tempRootDir(this@OnMicRecorderService).mkdirs()
+        tempRootDir(appContext).mkdirs()
         val obj = JSONObject().apply {
           put("sessionId", sessionId)
           put("fileStem", fileStem)
@@ -569,6 +599,9 @@ class OnMicRecorderService : Service() {
           var tagsThisConn = 0L
           try {
             val lower = url.lowercase(Locale.US)
+            // MP3 has no FLV sequence header; the first parsed MP3 frame is enough to declare
+            // the hub feed playable (format lives in the FLV audio tag header itself).
+            var mp3ConfigPublished = false
             val streamReader: (InputStream) -> Unit = { input ->
               FlvStreamParser.readStream(
                 input = input,
@@ -595,6 +628,11 @@ class OnMicRecorderService : Service() {
                       hub.publishLiveTag(tag.rawTagBytes)
                     }
                     is FlvStreamParser.ParsedTag.Mp3Frame -> {
+                      if (!mp3ConfigPublished) {
+                        // Flip OnMicStreamHub.feedReady so LiveExoView attaches HubDataSource
+                        // instead of opening a second RTMP/HTTP connection for MP3 streams.
+                        mp3ConfigPublished = hub.publishAudioConfig()
+                      }
                       audioMuxer.writeMp3Frame(tag.frameBytes, tag.sampleRate, tag.timestampMs)
                       hub.publishLiveTag(tag.rawTagBytes)
                     }
@@ -608,9 +646,11 @@ class OnMicRecorderService : Service() {
                     if (now - lastWakeRenewMs >= 60_000L) {
                       lastWakeRenewMs = now
                       mainHandler.post {
-                        try {
-                          wakeLock?.acquire(60 * 60 * 1000L)
-                        } catch (_: Throwable) {
+                        if (!stopRequested.get()) {
+                          try {
+                            wakeLock?.acquire(60 * 60 * 1000L)
+                          } catch (_: Throwable) {
+                          }
                         }
                       }
                     }
@@ -621,15 +661,27 @@ class OnMicRecorderService : Service() {
 
             if (lower.startsWith("rtmp://") || lower.startsWith("rtmps://")) {
               val dataSource = RtmpDataSource()
-              dataSource.open(DataSpec(Uri.parse(url)))
               try {
-                streamReader(RtmpInputStream(dataSource, stopRequested))
-              } finally {
-                // Close strictly on this reader thread after read unwinds.
+                dataSource.open(DataSpec(Uri.parse(url)))
+              } catch (openError: Throwable) {
                 try {
                   dataSource.close()
                 } catch (_: Throwable) {
                 }
+                throw openError
+              }
+              val rtmpInput = RtmpInputStream(dataSource, stopRequested)
+              // Publish the live input before reading so requestStop() can close it from the
+              // caller thread and unblock the native RtmpClient.read().
+              activeRtmpInput.set(rtmpInput)
+              try {
+                if (!stopRequested.get()) {
+                  streamReader(rtmpInput)
+                }
+              } finally {
+                activeRtmpInput.compareAndSet(rtmpInput, null)
+                // Idempotent: requestStop() may already have closed it to interrupt read().
+                rtmpInput.closeQuietly()
               }
             } else {
               val req = Request.Builder()
@@ -640,13 +692,16 @@ class OnMicRecorderService : Service() {
                 .build()
               val call = okHttpClient.newCall(req)
               activeHttpCall.set(call)
-              val resp = call.execute()
-              resp.use { r ->
-                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                val body = r.body ?: throw IOException("Empty FLV response body")
-                streamReader(body.byteStream())
+              try {
+                val resp = call.execute()
+                resp.use { r ->
+                  if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                  val body = r.body ?: throw IOException("Empty FLV response body")
+                  streamReader(body.byteStream())
+                }
+              } finally {
+                activeHttpCall.compareAndSet(call, null)
               }
-              activeHttpCall.set(null)
             }
 
             if (stopRequested.get()) break
@@ -693,80 +748,128 @@ class OnMicRecorderService : Service() {
           Thread.sleep(backoffMs)
         }
       } finally {
-        hub.notifyStopping(sessionId)
-        hub.endFeed(sessionId)
+        try {
+          hub.notifyStopping(sessionId)
+        } catch (_: Throwable) {
+        }
+        try {
+          hub.endFeed(sessionId)
+        } catch (_: Throwable) {
+        }
+
+        activeHttpCall.set(null)
+        activeRtmpInput.set(null)
 
         val reason = stopReason.get().ifEmpty { "user" }
         val replaced = reason == "replaced"
+        val finalizedFiles = Arguments.createArray()
 
         currentStatus = "finalizing"
-        emitState()
+        try {
+          emitState()
+        } catch (_: Throwable) {
+        }
 
-        val parts = audioMuxer.finishParts()
-        val finalizedFiles = Arguments.createArray()
-        val dlRoot = downloadsDir(this@OnMicRecorderService)
+        var recordedParts: List<OnMicAudioMuxer.PartRecord> = emptyList()
+        try {
+          val parts = audioMuxer.finishParts()
+          recordedParts = parts
+          val dlRoot = downloadsDir(appContext)
 
-        if (!replaced) {
-          parts.forEachIndexed { idx, part ->
-            if (part.tempFile.exists() && part.tempFile.length() > 1024L) {
-              val suffix = if (parts.size > 1) "_p${idx + 1}" else ""
-              val cleanName = buildCleanFileName(memberName, mode, startedAt, suffix, part.ext)
-              val dest = File(dlRoot, "onmic_${sessionId}${suffix}${part.ext}")
-              val outFile = OnMicAudioMuxer.AudioRemuxer.finalizeToDownloads(part.tempFile, dest, part.ext)
-              if (outFile.exists() && outFile.length() > 0L) {
-                val probedSec = probeLocalDurationSec(outFile)
-                val finalSec = if (probedSec > 0.2) probedSec else (part.durationMs / 1000.0)
-                finalizedFiles.pushMap(Arguments.createMap().apply {
-                  putString("localUri", Uri.fromFile(outFile).toString())
-                  putString("name", cleanName)
-                  putDouble("sizeBytes", outFile.length().toDouble())
-                  putDouble("durationSec", finalSec)
-                })
+          if (!replaced) {
+            parts.forEachIndexed { idx, part ->
+              try {
+                if (part.tempFile.exists() && part.tempFile.length() > 1024L) {
+                  val suffix = if (parts.size > 1) "_p${idx + 1}" else ""
+                  val cleanName = buildCleanFileName(memberName, mode, startedAt, suffix, part.ext)
+                  val dest = File(dlRoot, "onmic_${sessionId}${suffix}${part.ext}")
+                  val outFile = OnMicAudioMuxer.AudioRemuxer.finalizeToDownloads(part.tempFile, dest, part.ext)
+                  if (outFile.exists() && outFile.length() > 0L) {
+                    val probedSec = probeLocalDurationSec(outFile)
+                    val finalSec = if (probedSec > 0.2) probedSec else (part.durationMs / 1000.0)
+                    finalizedFiles.pushMap(Arguments.createMap().apply {
+                      putString("localUri", Uri.fromFile(outFile).toString())
+                      putString("name", cleanName)
+                      putDouble("sizeBytes", outFile.length().toDouble())
+                      putDouble("durationSec", finalSec)
+                    })
+                  }
+                } else {
+                  part.tempFile.delete()
+                }
+              } catch (partError: Throwable) {
+                Log.w(TAG, "Finalize part failed (${part.tempFile.name}): ${partError.message}")
+                try {
+                  part.tempFile.delete()
+                } catch (_: Throwable) {
+                }
               }
-            } else {
-              part.tempFile.delete()
             }
-          }
-        } else {
-          for (p in parts) p.tempFile.delete()
-        }
-
-        metaFile.delete()
-
-        if (!replaced) {
-          OnMicRecorderModule.emitFinished(Arguments.createMap().apply {
-            putString("sessionId", sessionId)
-            putString("memberId", memberId)
-            putString("memberName", memberName)
-            putString("avatar", avatar)
-            putString("mode", mode)
-            putDouble("startedAt", startedAt.toDouble())
-            putString("reason", reason)
-            putArray("files", finalizedFiles)
-          })
-        }
-
-        val wasMine = synchronized(controlLock) {
-          if (activeRunner === this@SessionRunner) {
-            activeRunner = null
-            true
           } else {
-            false
+            for (p in parts) p.tempFile.delete()
           }
-        }
-        if (wasMine) {
-          mainHandler.post {
+        } catch (finishError: Throwable) {
+          Log.e(TAG, "Finalize failed for $sessionId", finishError)
+        } finally {
+          // Always drop this recording's temp parts + meta file, even if finalization failed.
+          // The finished downloads are already owned by the Downloads screen at this point.
+          try {
+            metaFile.delete()
+          } catch (_: Throwable) {
+          }
+          for (part in recordedParts) {
             try {
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-              } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-              }
+              part.tempFile.delete()
             } catch (_: Throwable) {
             }
-            stopSelf()
           }
+
+          if (!replaced) {
+            try {
+              OnMicRecorderModule.emitFinished(Arguments.createMap().apply {
+                putString("sessionId", sessionId)
+                putString("memberId", memberId)
+                putString("memberName", memberName)
+                putString("avatar", avatar)
+                putString("mode", mode)
+                putDouble("startedAt", startedAt.toDouble())
+                putString("reason", reason)
+                putArray("files", finalizedFiles)
+              })
+            } catch (_: Throwable) {
+            }
+          }
+
+          val wasMine = synchronized(controlLock) {
+            if (activeRunner === this@SessionRunner) {
+              activeRunner = null
+              true
+            } else {
+              false
+            }
+          }
+          if (wasMine) {
+            try {
+              if (wakeLock?.isHeld == true) wakeLock?.release()
+            } catch (_: Throwable) {
+            }
+            mainHandler.post {
+              try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                  stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                  @Suppress("DEPRECATION")
+                  stopForeground(true)
+                }
+              } catch (_: Throwable) {
+              }
+              try {
+                stopSelf()
+              } catch (_: Throwable) {
+              }
+            }
+          }
+          workerThread = null
         }
       }
     }
@@ -777,6 +880,26 @@ class OnMicRecorderService : Service() {
     private val stopRequested: AtomicBoolean,
   ) : InputStream() {
     private val oneByte = ByteArray(1)
+    private val closed = AtomicBoolean(false)
+
+    /**
+     * Closes the underlying RtmpDataSource exactly once. Safe to call concurrently from
+     * requestStop() (caller thread) and the worker thread's finally block: the CAS guarantees a
+     * single native close, and closing while RtmpClient.read() is blocked is what unblocks it.
+     */
+    fun closeQuietly() {
+      if (!closed.compareAndSet(false, true)) return
+      try {
+        dataSource.close()
+      } catch (_: Throwable) {
+      }
+    }
+
+    override fun close() {
+      closeQuietly()
+    }
+
+    private fun isInactive(): Boolean = closed.get() || stopRequested.get()
 
     override fun read(): Int {
       val n = read(oneByte, 0, 1)
@@ -784,11 +907,18 @@ class OnMicRecorderService : Service() {
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
-      if (stopRequested.get()) return -1
+      if (isInactive()) return -1
       if (len == 0) return 0
-      while (!stopRequested.get()) {
-        val n = dataSource.read(b, off, len)
-        if (stopRequested.get()) return -1
+      while (!isInactive()) {
+        val n = try {
+          dataSource.read(b, off, len)
+        } catch (readError: Throwable) {
+          // A concurrent close may surface as IOException/IllegalStateException from the
+          // native RTMP layer; treat it as a clean stop instead of a reconnect.
+          if (isInactive()) return -1
+          throw readError
+        }
+        if (isInactive()) return -1
         if (n != 0) return n
         try {
           Thread.sleep(5L)

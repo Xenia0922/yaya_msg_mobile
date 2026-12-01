@@ -1,58 +1,121 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PerfFlatList } from '../components/PerfFlatList';
-import { NetworkImage } from '../components/NetworkImage';
-
-import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useNavigation } from '@react-navigation/native';
 import ScreenHeader from '../components/ScreenHeader';
 import { GlassSegmented } from '../components/GlassSegmented';
 import MemberPicker from '../components/MemberPicker';
+import { PerfFlatList } from '../components/PerfFlatList';
+import { NetworkImage } from '../components/NetworkImage';
 import pocketApi from '../api/pocket48';
 import { useI18n } from '../i18n';
 import { errorMessage, normalizeUrl } from '../utils/data';
 import { Member } from '../types';
-import { extractRankList, extractWeeks, WeekItem } from '../utils/meleeParse';
+import {
+  buildMeleeWeekList,
+  extractCharmInfo,
+  extractNextId,
+  extractRankList,
+  extractWeeks,
+  getMeleeBaseUser,
+  getMeleeContributionUser,
+  getMeleeContributionValue,
+  getMeleeRankNumber,
+  getMeleeRankValue,
+  getMeleeTopUser,
+  getMeleeUserAvatar,
+  getMeleeUserName,
+  getMeleeUserTeam,
+  matchesMeleeMember,
+  mergeMeleeRankItems,
+  WeekItem,
+} from '../utils/meleeParse';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
-import { typography } from '../theme/typography';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { Skeleton } from '../components/Skeleton';
 import { GlassSurface } from '../components/GlassSurface';
 import { useDockInset } from '../hooks/useDockInset';
 
-type ViewMode = 'week' | 'person';
+type ViewMode = 'week' | 'members' | 'contribution';
+type ScanStatus = 'idle' | 'scanning' | 'done' | 'cancelled' | 'error';
 
-const MODES: { key: ViewMode; label: string }[] = [
-  { key: 'week', label: '周榜' },
-  { key: 'person', label: '成员贡献' },
-];
-
-function pickNum(...vals: any[]): number {
-  for (const v of vals) {
-    if (v === undefined || v === null || v === '') continue;
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return 0;
+interface ScanHit {
+  week: WeekItem;
+  item: any;
+  fallbackRank: number;
 }
 
-async function withTransientRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
-  let lastErr: any;
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      return await fn();
-    } catch (e: any) {
-      lastErr = e;
-      const msg = String(e?.message || e || '');
-      const transient =
-        /timeout|timed out|超时|network|Network|failed to fetch|50[0-9]|Unexpected end|JSON/i.test(
-          msg,
-        );
-      if (!transient || i === attempts - 1) throw e;
-      await new Promise((r) => setTimeout(r, i === 0 ? 400 : 900));
-    }
+interface ScanState {
+  status: ScanStatus;
+  memberKey: string;
+  total: number;
+  done: number;
+  hits: ScanHit[];
+  error: string;
+}
+
+const INITIAL_SCAN_STATE: ScanState = {
+  status: 'idle',
+  memberKey: '',
+  total: 0,
+  done: 0,
+  hits: [],
+  error: '',
+};
+
+const SCAN_CONCURRENCY = 5;
+const MAX_SCAN_PAGES_PER_WEEK = 20;
+
+function toMemberKey(member: Member | null): string {
+  if (!member) return '';
+  return String(member.id || member.userId || member.ownerName || '');
+}
+
+function formatMeleeCount(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value >= 10000) {
+    const wan = value / 10000;
+    return `${wan >= 100 ? wan.toFixed(0) : wan.toFixed(1)}w`;
   }
-  throw lastErr;
+  return String(Math.round(value));
+}
+
+function displayMemberName(member: Member): string {
+  return String(member.ownerName || member.id || '');
+}
+
+function withTransientRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: any;
+  const run = async (): Promise<T> => {
+    for (let i = 0; i < attempts; i += 1) {
+      try {
+        return await fn();
+      } catch (e: any) {
+        lastErr = e;
+        const msg = String(e?.message || e || '');
+        const transient =
+          /timeout|timed out|超时|network|Network|failed to fetch|50[0-9]|Unexpected end|JSON/i.test(
+            msg,
+          );
+        if (!transient || i === attempts - 1) throw e;
+        await new Promise((resolve) => setTimeout(resolve, i === 0 ? 400 : 900));
+      }
+    }
+    throw lastErr;
+  };
+  return run();
+}
+
+function sortHitsDesc(hits: ScanHit[]): ScanHit[] {
+  return hits.slice().sort((a, b) => Number(b.week.weekRankId) - Number(a.week.weekRankId));
 }
 
 export default function MeleeRankScreen() {
@@ -60,215 +123,744 @@ export default function MeleeRankScreen() {
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(24, false, 'MeleeRankScreen');
+
   const [mode, setMode] = useState<ViewMode>('week');
   const [member, setMember] = useState<Member | null>(null);
+
   const [weeks, setWeeks] = useState<WeekItem[]>([]);
   const [selectedWeek, setSelectedWeek] = useState<WeekItem | null>(null);
-  const selectedWeekRef = useRef(selectedWeek);
-  selectedWeekRef.current = selectedWeek;
-  const [ranks, setRanks] = useState<any[]>([]);
-  const [personRanks, setPersonRanks] = useState<any[]>([]);
+  const [weekListLoading, setWeekListLoading] = useState(true);
+  const [weekListError, setWeekListError] = useState('');
+  const [rankItems, setRankItems] = useState<any[]>([]);
+  const [weekLoading, setWeekLoading] = useState(false);
+  const [weekRefreshing, setWeekRefreshing] = useState(false);
+  const [weekLoadingMore, setWeekLoadingMore] = useState(false);
+  const [rankError, setRankError] = useState('');
 
-  const [personTotal, setPersonTotal] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState('');
+  const [scanState, setScanState] = useState<ScanState>(INITIAL_SCAN_STATE);
+
+  const [contribution, setContribution] = useState<any[]>([]);
+  const [contributionLoading, setContributionLoading] = useState(false);
+  const [contributionRefreshing, setContributionRefreshing] = useState(false);
+  const [contributionError, setContributionError] = useState('');
+
+  const memberRef = useRef<Member | null>(null);
+  memberRef.current = member;
+  const weeksRef = useRef<WeekItem[]>([]);
+  weeksRef.current = weeks;
+  const selectedWeekRef = useRef<WeekItem | null>(null);
+  selectedWeekRef.current = selectedWeek;
+  const scanStateRef = useRef<ScanState>(INITIAL_SCAN_STATE);
+  scanStateRef.current = scanState;
+
+  const weeksPromiseRef = useRef<Promise<WeekItem[]> | null>(null);
+  const weekListReqRef = useRef(0);
+  const weekReqRef = useRef(0);
+  const moreReqRef = useRef(0);
   const nextIdRef = useRef('');
   const hasMoreRef = useRef(false);
-  const reqIdRef = useRef(0);
-  const personReqIdRef = useRef(0);
-  const moreReqIdRef = useRef(0);
 
-  const switchMode = (m: ViewMode) => {
-    if (m === mode) return;
+  const scanSeqRef = useRef(0);
+  const scanMemberKeyRef = useRef('');
 
-    personReqIdRef.current += 1;
-    moreReqIdRef.current += 1;
-    setLoadingMore(false);
-    setRanks([]);
-    setPersonRanks([]);
-    setPersonTotal(null);
-    setError('');
-    nextIdRef.current = '';
-    hasMoreRef.current = false;
-    setMode(m);
-  };
+  const personSeqRef = useRef(0);
+  const contributionMemberKeyRef = useRef('');
 
-  const loadRank = useCallback(async () => {
-    const rid = ++reqIdRef.current;
-
-    moreReqIdRef.current += 1;
-    setLoadingMore(false);
-    setLoading(true);
-    setError('');
-    try {
-      let res: any;
-      if (mode === 'week') {
-        const wk = selectedWeekRef.current;
-        res = wk
-          ? await withTransientRetry(() => pocketApi.getMeleeWeekRank(wk.weekRankId))
-          : await withTransientRetry(() => pocketApi.getMeleeRankPage());
-      } else {
-        return;
-      }
-      const data = res?.content ?? res?.data ?? res ?? {};
-
-      const ws = extractWeeks(data);
-      if (ws.length) {
-        ws.sort((a, b) => Number(b.weekRankId) - Number(a.weekRankId));
-        setWeeks((prev) => (prev.length ? prev : ws));
-
-        if (!selectedWeekRef.current) {
-          const latest = ws.reduce(
-            (a, b) => (Number(b.weekRankId) > Number(a.weekRankId) ? b : a),
-            ws[0],
-          );
-          setSelectedWeek(latest);
-        }
-      }
-      const list = extractRankList(data);
-
-      if (rid !== reqIdRef.current) return;
-      setRanks(list);
-
-      const nextId = String(data?.nextId || data?.next || '');
-      nextIdRef.current = nextId;
-      hasMoreRef.current = !!nextId && list.length > 0;
-
-      if (rid !== reqIdRef.current) return;
-    } catch (e: any) {
-      if (rid !== reqIdRef.current) return;
-      setError(errorMessage(e));
-      setRanks([]);
-    } finally {
-      if (rid === reqIdRef.current) setLoading(false);
+  const fetchWeeks = useCallback(async (force = false): Promise<WeekItem[]> => {
+    if (!force) {
+      if (weeksRef.current.length) return weeksRef.current;
+      if (weeksPromiseRef.current) return weeksPromiseRef.current;
     }
-  }, [mode]);
-
-  const loadMoreRank = useCallback(async () => {
-    if (loading || loadingMore || !hasMoreRef.current || !nextIdRef.current) return;
-    const rid = ++moreReqIdRef.current;
-    const prevNextId = nextIdRef.current;
-    const prevHasMore = hasMoreRef.current;
-    const weekKey = String(selectedWeekRef.current?.weekRankId ?? '');
-    setLoadingMore(true);
+    const task = (async () => {
+      const res = await withTransientRetry(() => pocketApi.getMeleeRankPage());
+      return buildMeleeWeekList(extractWeeks(res));
+    })();
+    weeksPromiseRef.current = task;
     try {
-      let res: any;
-      if (mode === 'week') {
-        const wk2 = selectedWeekRef.current;
-        if (String(wk2?.weekRankId ?? '') !== weekKey) return;
-        res = wk2
-          ? await withTransientRetry(() => pocketApi.getMeleeWeekRank(wk2.weekRankId, prevNextId))
-          : await withTransientRetry(() => pocketApi.getMeleeRankPage(0, prevNextId));
-      } else {
-        return;
-      }
-
-      if (rid !== moreReqIdRef.current) return;
-      const data = res?.content ?? res?.data ?? res ?? {};
-      const list = extractRankList(data);
-      const nextId = String(data?.nextId || data?.next || '');
-      setRanks((prev) => {
-        const seen = new Set(
-          prev.map((it) => String(it.userId || it.rankNum || it.resId || it.id)),
-        );
-        const fresh = list.filter((raw) => {
-          const it = raw as Record<string, unknown>;
-          return !seen.has(String(it.userId || it.rankNum || it.resId || it.id));
-        });
-        return [...prev, ...fresh];
-      });
-
-      if (nextId && nextId === String(prevNextId || '')) {
-        nextIdRef.current = '';
-        hasMoreRef.current = false;
-      } else {
-        nextIdRef.current = nextId;
-        hasMoreRef.current = !!nextId && list.length > 0;
-      }
-    } catch {
-      if (rid === moreReqIdRef.current) {
-        nextIdRef.current = prevNextId;
-        hasMoreRef.current = prevHasMore;
-      }
+      return await task;
     } finally {
-      if (rid === moreReqIdRef.current) setLoadingMore(false);
-    }
-  }, [loading, loadingMore, mode]);
-
-  const loadPerson = useCallback(async (m: Member) => {
-    const rid = ++personReqIdRef.current;
-    if (!m?.id) {
-      setPersonRanks([]);
-      setPersonTotal(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const res = await withTransientRetry(() => pocketApi.getPersonMeleeRankPage(Number(m.id)));
-      if (rid !== personReqIdRef.current) return;
-      const data = res?.content ?? res?.data ?? {};
-      const list = Array.isArray(data?.charmInfo) ? data.charmInfo : extractRankList(data);
-      setPersonRanks(list);
-
-      const total = list.reduce(
-        (sum: number, it: any) =>
-          sum + pickNum(it?.totalCharm, it?.charm, it?.charmValue, it?.total, it?.score),
-        0,
-      );
-      setPersonTotal(total);
-    } catch (e: any) {
-      if (rid !== personReqIdRef.current) return;
-      setError(errorMessage(e));
-      setPersonRanks([]);
-      setPersonTotal(null);
-    } finally {
-      if (rid === personReqIdRef.current) setLoading(false);
+      if (weeksPromiseRef.current === task) weeksPromiseRef.current = null;
     }
   }, []);
 
-  useEffect(() => {
-    if (mode !== 'week') return;
-    void loadRank();
-  }, [mode, selectedWeek, loadRank]);
+  const loadWeekRank = useCallback(
+    async (week: WeekItem, options: { refreshing?: boolean } = {}) => {
+      const token = ++weekReqRef.current;
+      moreReqRef.current += 1;
+      setWeekLoadingMore(false);
+      nextIdRef.current = '';
+      hasMoreRef.current = false;
+      setRankError('');
+      if (options.refreshing) {
+        setWeekRefreshing(true);
+      } else {
+        setWeekLoading(true);
+        setRankItems([]);
+      }
+      try {
+        const res = await withTransientRetry(() => pocketApi.getMeleeWeekRank(week.weekRankId));
+        if (token !== weekReqRef.current) return;
+        const list = extractRankList(res);
+        setRankItems(list);
+        const nextId = extractNextId(res);
+        nextIdRef.current = nextId;
+        hasMoreRef.current = !!nextId && list.length > 0;
+      } catch (e: any) {
+        if (token !== weekReqRef.current) return;
+        setRankError(errorMessage(e));
+        if (!options.refreshing) setRankItems([]);
+      } finally {
+        if (token === weekReqRef.current) {
+          setWeekLoading(false);
+          setWeekRefreshing(false);
+        }
+      }
+    },
+    [],
+  );
 
-  useEffect(() => {
-    if (mode !== 'person') return;
-    if (member) loadPerson(member);
-    else {
-      personReqIdRef.current += 1;
-      setPersonRanks([]);
-      setPersonTotal(null);
-      setLoading(false);
+  const bootWeek = useCallback(
+    async (force = false) => {
+      const token = ++weekListReqRef.current;
+      setWeekListError('');
+      if (force || !weeksRef.current.length) setWeekListLoading(true);
+      if (force && weeksRef.current.length) setWeekRefreshing(true);
+      try {
+        const built = await fetchWeeks(force);
+        if (token !== weekListReqRef.current) return;
+        setWeeks(built);
+        weeksRef.current = built;
+        const previous = selectedWeekRef.current;
+        const next =
+          (previous && built.find((week) => week.weekRankId === previous.weekRankId)) ||
+          built[0] ||
+          null;
+        setSelectedWeek(next);
+        selectedWeekRef.current = next;
+        if (next) {
+          await loadWeekRank(next, force ? { refreshing: true } : {});
+        } else {
+          setRankItems([]);
+          setWeekLoading(false);
+        }
+      } catch (e: any) {
+        if (token !== weekListReqRef.current) return;
+        setWeekListError(errorMessage(e));
+        if (!weeksRef.current.length) {
+          setWeeks([]);
+          setSelectedWeek(null);
+          setRankItems([]);
+        }
+      } finally {
+        if (token === weekListReqRef.current) {
+          setWeekListLoading(false);
+          setWeekRefreshing(false);
+        }
+      }
+    },
+    [fetchWeeks, loadWeekRank],
+  );
+
+  const loadMoreRank = useCallback(async () => {
+    if (mode !== 'week' || weekLoading || weekLoadingMore) return;
+    const week = selectedWeekRef.current;
+    const nextId = nextIdRef.current;
+    if (!week || !nextId || !hasMoreRef.current) return;
+    const token = ++moreReqRef.current;
+    const baseToken = weekReqRef.current;
+    setWeekLoadingMore(true);
+    try {
+      const res = await withTransientRetry(
+        () => pocketApi.getMeleeWeekRank(week.weekRankId, nextId),
+        2,
+      );
+      if (token !== moreReqRef.current || baseToken !== weekReqRef.current) return;
+      const list = extractRankList(res);
+      if (list.length) {
+        setRankItems((previous) => mergeMeleeRankItems(previous, list) as any[]);
+      }
+      const next = extractNextId(res);
+      if (!next || next === nextId || !list.length) {
+        nextIdRef.current = '';
+        hasMoreRef.current = false;
+      } else {
+        nextIdRef.current = next;
+        hasMoreRef.current = true;
+      }
+    } catch {
+      /* 单次加载更多失败保持原有 nextId，下滑可重试 */
+    } finally {
+      if (token === moreReqRef.current) setWeekLoadingMore(false);
     }
-  }, [mode, member, loadPerson]);
+  }, [mode, weekLoading, weekLoadingMore]);
 
-  const renderWeekChip = ({ item }: { item: WeekItem }) => {
-    const active = selectedWeek?.weekRankId === item.weekRankId;
+  const startMemberScan = useCallback(
+    async (target: Member, force = false) => {
+      const key = toMemberKey(target);
+      if (!key) return;
+      if (
+        !force &&
+        scanStateRef.current.status === 'scanning' &&
+        scanMemberKeyRef.current === key
+      ) {
+        return;
+      }
+      const token = ++scanSeqRef.current;
+      scanMemberKeyRef.current = key;
+      setScanState({
+        status: 'scanning',
+        memberKey: key,
+        total: 0,
+        done: 0,
+        hits: [],
+        error: '',
+      });
 
+      let weekList: WeekItem[];
+      try {
+        weekList = await fetchWeeks();
+      } catch (e: any) {
+        if (token !== scanSeqRef.current) return;
+        setScanState({
+          status: 'error',
+          memberKey: key,
+          total: 0,
+          done: 0,
+          hits: [],
+          error: errorMessage(e),
+        });
+        return;
+      }
+      if (token !== scanSeqRef.current) return;
+
+      const total = weekList.length;
+      if (!total) {
+        setScanState({
+          status: 'done',
+          memberKey: key,
+          total: 0,
+          done: 0,
+          hits: [],
+          error: '',
+        });
+        return;
+      }
+
+      setScanState((previous) => ({ ...previous, total }));
+      const hits: ScanHit[] = [];
+      let cursor = 0;
+      let done = 0;
+
+      const worker = async (): Promise<void> => {
+        while (token === scanSeqRef.current) {
+          const index = cursor;
+          cursor += 1;
+          if (index >= weekList.length) return;
+          const week = weekList[index];
+          try {
+            let cursorNextId = '';
+            let weekItems: any[] = [];
+            for (
+              let page = 0;
+              page < MAX_SCAN_PAGES_PER_WEEK && token === scanSeqRef.current;
+              page += 1
+            ) {
+              const res = await withTransientRetry(
+                () => pocketApi.getMeleeWeekRank(week.weekRankId, cursorNextId || undefined),
+                2,
+              );
+              if (token !== scanSeqRef.current) return;
+              const list = extractRankList(res);
+              if (list.length) {
+                weekItems = mergeMeleeRankItems(weekItems, list);
+                const hitIndex = weekItems.findIndex((item) => matchesMeleeMember(item, target));
+                if (hitIndex >= 0) {
+                  hits.push({ week, item: weekItems[hitIndex], fallbackRank: hitIndex + 1 });
+                  break;
+                }
+              }
+              const next = extractNextId(res);
+              if (!next || next === cursorNextId || !list.length) break;
+              cursorNextId = next;
+            }
+          } catch {
+            /* 单周失败不影响整体扫描 */
+          }
+          done += 1;
+          if (token !== scanSeqRef.current) return;
+          const snapshot = sortHitsDesc(hits);
+          setScanState((previous) =>
+            previous.status === 'scanning' && previous.memberKey === key
+              ? { ...previous, done, hits: snapshot }
+              : previous,
+          );
+        }
+      };
+
+      const workerCount = Math.min(SCAN_CONCURRENCY, weekList.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (token !== scanSeqRef.current) return;
+      setScanState({
+        status: 'done',
+        memberKey: key,
+        total,
+        done,
+        hits: sortHitsDesc(hits),
+        error: '',
+      });
+    },
+    [fetchWeeks],
+  );
+
+  const cancelMemberScan = useCallback(() => {
+    scanSeqRef.current += 1;
+    setScanState((previous) =>
+      previous.status === 'scanning' ? { ...previous, status: 'cancelled' } : previous,
+    );
+  }, []);
+
+  const loadContribution = useCallback(
+    async (target: Member, refresh = false) => {
+      const key = toMemberKey(target);
+      if (!key) return;
+      if (
+        !refresh &&
+        contributionMemberKeyRef.current === key &&
+        (contributionLoading || contribution.length > 0)
+      ) {
+        return;
+      }
+      const token = ++personSeqRef.current;
+      contributionMemberKeyRef.current = key;
+      setContributionError('');
+      if (refresh) {
+        setContributionRefreshing(true);
+      } else {
+        setContributionLoading(true);
+        setContribution([]);
+      }
+      try {
+        const res = await withTransientRetry(() =>
+          pocketApi.getPersonMeleeRankPage(Number(target.id)),
+        );
+        if (token !== personSeqRef.current) return;
+        setContribution(extractCharmInfo(res));
+      } catch (e: any) {
+        if (token !== personSeqRef.current) return;
+        setContributionError(errorMessage(e));
+        if (!refresh) setContribution([]);
+      } finally {
+        if (token === personSeqRef.current) {
+          setContributionLoading(false);
+          setContributionRefreshing(false);
+        }
+      }
+    },
+    [contribution.length, contributionLoading],
+  );
+
+  useEffect(() => {
+    void bootWeek();
+  }, [bootWeek]);
+
+  useEffect(
+    () => () => {
+      weekListReqRef.current += 1;
+      weekReqRef.current += 1;
+      moreReqRef.current += 1;
+      scanSeqRef.current += 1;
+      personSeqRef.current += 1;
+    },
+    [],
+  );
+
+  const rankMax = useMemo(() => {
+    let max = 1;
+    for (const item of rankItems) {
+      const value = getMeleeRankValue(item);
+      if (value > max) max = value;
+    }
+    return max;
+  }, [rankItems]);
+
+  const contributionMax = useMemo(() => {
+    let max = 1;
+    for (const item of contribution) {
+      const value = getMeleeContributionValue(item);
+      if (value > max) max = value;
+    }
+    return max;
+  }, [contribution]);
+
+  const contributionTotal = useMemo(
+    () => contribution.reduce((sum, item) => sum + getMeleeContributionValue(item), 0),
+    [contribution],
+  );
+
+  const bestScanRank = useMemo(() => {
+    let best = 0;
+    for (const hit of scanState.hits) {
+      const rank = getMeleeRankNumber(hit.item, hit.fallbackRank);
+      if (rank > 0 && (best === 0 || rank < best)) best = rank;
+    }
+    return best;
+  }, [scanState.hits]);
+
+  const modeOptions = useMemo(
+    () => [
+      { key: 'week' as ViewMode, label: t('总榜') },
+      { key: 'members' as ViewMode, label: t('历史排名') },
+      { key: 'contribution' as ViewMode, label: t('贡献榜') },
+    ],
+    [t],
+  );
+  const modeHint =
+    mode === 'week'
+      ? t('每周成员鸡腿排名')
+      : mode === 'members'
+        ? t('查询成员历届周榜排名')
+        : t('选择成员查看鸡腿贡献用户');
+
+  const selectWeek = (week: WeekItem) => {
+    if (selectedWeekRef.current?.weekRankId === week.weekRankId) return;
+    selectedWeekRef.current = week;
+    setSelectedWeek(week);
+    void loadWeekRank(week);
+  };
+
+  const handleSelectMember = (nextMember: Member) => {
+    const nextKey = toMemberKey(nextMember);
+    const previousKey = toMemberKey(memberRef.current);
+    memberRef.current = nextMember;
+    setMember(nextMember);
+    if (nextKey === previousKey) {
+      if (mode === 'members') {
+        const status = scanStateRef.current.status;
+        if (status === 'error' || status === 'cancelled') void startMemberScan(nextMember, true);
+      } else if (mode === 'contribution' && contributionError) {
+        void loadContribution(nextMember, true);
+      }
+      return;
+    }
+    if (mode === 'members') {
+      void startMemberScan(nextMember, true);
+    } else if (mode === 'contribution') {
+      void loadContribution(nextMember);
+    }
+  };
+
+  const switchMode = (nextMode: ViewMode) => {
+    if (nextMode === mode) return;
+    Keyboard.dismiss();
+    setMode(nextMode);
+    if (nextMode === 'week') {
+      if (!weeksRef.current.length) {
+        void bootWeek();
+      } else if (!selectedWeekRef.current) {
+        const latest = weeksRef.current[0];
+        selectedWeekRef.current = latest;
+        setSelectedWeek(latest);
+        void loadWeekRank(latest);
+      }
+    } else if (nextMode === 'members') {
+      const currentMember = memberRef.current;
+      if (currentMember) {
+        const status = scanStateRef.current.status;
+        if (status === 'idle' || scanStateRef.current.memberKey !== toMemberKey(currentMember)) {
+          void startMemberScan(currentMember, true);
+        }
+      }
+    } else if (nextMode === 'contribution') {
+      const currentMember = memberRef.current;
+      if (
+        currentMember &&
+        (contributionMemberKeyRef.current !== toMemberKey(currentMember) ||
+          (!contribution.length && !contributionLoading))
+      ) {
+        void loadContribution(currentMember);
+      }
+    }
+  };
+
+  const renderRankItem = useCallback(
+    ({ item, index }: { item: any; index: number }) => (
+      <RankRow item={item} index={index} max={rankMax} />
+    ),
+    [rankMax],
+  );
+
+  const renderScanHit = useCallback(({ item }: { item: ScanHit }) => <ScanHitRow hit={item} />, []);
+
+  const renderContributionItem = useCallback(
+    ({ item, index }: { item: any; index: number }) => (
+      <ContributionRow item={item} index={index} max={contributionMax} />
+    ),
+    [contributionMax],
+  );
+
+  const weekInitialLoading =
+    mode === 'week' && (weekListLoading || weekLoading) && rankItems.length === 0;
+  const weekEmpty =
+    !weekListLoading && !weekLoading && !rankError && !weekListError && rankItems.length === 0;
+
+  const contributionSkeleton = contributionLoading && contribution.length === 0;
+
+  return (
+    <View style={styles.container}>
+      <ScreenHeader title={t('鸡腿榜')} onBack={() => navigation.goBack()} />
+
+      <View style={styles.modeRow}>
+        <GlassSegmented options={modeOptions} value={mode} onChange={switchMode} />
+        <Text style={[styles.modeHint, { color: palette.labelSecondary }]}>{modeHint}</Text>
+      </View>
+
+      {mode === 'week' ? (
+        <View style={styles.flex}>
+          {weeks.length > 0 ? (
+            <WeekRail
+              weeks={weeks}
+              selectedWeekId={selectedWeek?.weekRankId ?? 0}
+              latestWeekId={weeks[0]?.weekRankId ?? 0}
+              onSelect={selectWeek}
+            />
+          ) : null}
+
+          {weekInitialLoading ? (
+            <WeekSkeleton showRail={weeks.length === 0} />
+          ) : (
+            <PerfFlatList
+              data={rankItems}
+              keyExtractor={(item: any, index: number) =>
+                String(
+                  getMeleeBaseUser(item)?.userId ||
+                    item?.resId ||
+                    item?.id ||
+                    `week-${getMeleeRankNumber(item, index + 1)}-${index}`,
+                )
+              }
+              contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset }]}
+              initialNumToRender={12}
+              maxToRenderPerBatch={12}
+              windowSize={7}
+              renderItem={renderRankItem}
+              onEndReached={loadMoreRank}
+              onEndReachedThreshold={0.35}
+              refreshControl={
+                <RefreshControl
+                  refreshing={weekRefreshing}
+                  onRefresh={() => void bootWeek(true)}
+                  tintColor={palette.tint}
+                  colors={[palette.tint]}
+                />
+              }
+              ListHeaderComponent={
+                rankItems.length > 0 ? (
+                  <>
+                    {rankError || weekListError ? (
+                      <InlineErrorBanner
+                        message={rankError || weekListError}
+                        onRetry={() => {
+                          if (weekListError) void bootWeek(true);
+                          else if (selectedWeek)
+                            void loadWeekRank(selectedWeek, { refreshing: true });
+                        }}
+                      />
+                    ) : null}
+                    <Podium ranks={rankItems.slice(0, 3)} weekName={selectedWeek?.weekRankName} />
+                  </>
+                ) : null
+              }
+              ListEmptyComponent={
+                rankError || weekListError ? (
+                  <ErrorState
+                    title={t('加载失败')}
+                    hint={rankError || weekListError}
+                    onAction={() => {
+                      if (weekListError) void bootWeek(true);
+                      else if (selectedWeek) void loadWeekRank(selectedWeek);
+                    }}
+                  />
+                ) : weekEmpty ? (
+                  <EmptyState
+                    icon="trophy-outline"
+                    title={t('暂无排名数据')}
+                    hint={weeks.length ? t('这一期没有榜单数据') : undefined}
+                  />
+                ) : null
+              }
+              ListFooterComponent={
+                rankItems.length > 0 ? (
+                  <ListFooter loadingMore={weekLoadingMore} hasMore={hasMoreRef.current} />
+                ) : null
+              }
+            />
+          )}
+        </View>
+      ) : null}
+
+      {mode === 'members' || mode === 'contribution' ? (
+        <View style={styles.pickerWrap}>
+          <MemberPicker
+            compact
+            collapsible
+            activeOnly
+            selectedMember={member}
+            onSelect={handleSelectMember}
+            placeholder={mode === 'members' ? t('搜索成员...') : t('搜索成员查看鸡腿贡献...')}
+          />
+        </View>
+      ) : null}
+
+      {mode === 'members' ? (
+        member ? (
+          <PerfFlatList
+            data={scanState.hits}
+            keyExtractor={(item: ScanHit) => String(item.week.weekRankId)}
+            contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset }]}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
+            renderItem={renderScanHit}
+            refreshControl={
+              <RefreshControl
+                refreshing={false}
+                onRefresh={() => {
+                  if (member && scanState.status !== 'scanning') {
+                    void startMemberScan(member, true);
+                  }
+                }}
+                tintColor={palette.tint}
+                colors={[palette.tint]}
+              />
+            }
+            ListHeaderComponent={
+              <MemberScanHeader
+                member={member}
+                state={scanState}
+                bestRank={bestScanRank}
+                onCancel={cancelMemberScan}
+                onRetry={() => void startMemberScan(member, true)}
+              />
+            }
+            ListEmptyComponent={
+              scanState.status === 'done' && scanState.hits.length === 0 ? (
+                <EmptyState icon="account-search-outline" title={t('未找到该成员的历史周榜记录')} />
+              ) : null
+            }
+          />
+        ) : (
+          <EmptyState icon="account-search-outline" title={t('请选择成员查看历史排名')} />
+        )
+      ) : null}
+
+      {mode === 'contribution' ? (
+        member ? (
+          contributionSkeleton ? (
+            <SkeletonRankList />
+          ) : (
+            <PerfFlatList
+              data={contribution}
+              keyExtractor={(item: any, index: number) =>
+                String(
+                  getMeleeContributionUser(item)?.userId ||
+                    getMeleeContributionUser(item)?.id ||
+                    `contribution-${index}`,
+                )
+              }
+              contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset }]}
+              initialNumToRender={12}
+              maxToRenderPerBatch={12}
+              windowSize={7}
+              renderItem={renderContributionItem}
+              refreshControl={
+                <RefreshControl
+                  refreshing={contributionRefreshing}
+                  onRefresh={() => void loadContribution(member, true)}
+                  tintColor={palette.tint}
+                  colors={[palette.tint]}
+                />
+              }
+              ListHeaderComponent={
+                contribution.length > 0 ? (
+                  <>
+                    {contributionError ? (
+                      <InlineErrorBanner
+                        message={contributionError}
+                        onRetry={() => void loadContribution(member, true)}
+                      />
+                    ) : null}
+                    <ContributionSummary
+                      member={member}
+                      total={contributionTotal}
+                      count={contribution.length}
+                    />
+                  </>
+                ) : null
+              }
+              ListEmptyComponent={
+                contributionError ? (
+                  <ErrorState
+                    title={t('加载失败')}
+                    hint={contributionError}
+                    onAction={() => void loadContribution(member, true)}
+                  />
+                ) : (
+                  <EmptyState icon="account-heart" title={t('暂无鸡腿贡献数据')} />
+                )
+              }
+            />
+          )
+        ) : (
+          <EmptyState icon="account-heart" title={t('请选择成员查看贡献榜')} />
+        )
+      ) : null}
+    </View>
+  );
+}
+
+function WeekRail({
+  weeks,
+  selectedWeekId,
+  latestWeekId,
+  onSelect,
+}: {
+  weeks: WeekItem[];
+  selectedWeekId: number;
+  latestWeekId: number;
+  onSelect: (week: WeekItem) => void;
+}) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const renderWeek = ({ item }: { item: WeekItem }) => {
+    const active = item.weekRankId === selectedWeekId;
+    const latest = item.weekRankId === latestWeekId;
     return (
       <Pressable
-        onPress={() => {
-          if (selectedWeek?.weekRankId === item.weekRankId) return;
-
-          moreReqIdRef.current += 1;
-          setLoadingMore(false);
-          setSelectedWeek(item);
-        }}
-        style={styles.weekChipWrap}
+        onPress={() => onSelect(item)}
+        accessibilityRole="button"
+        accessibilityLabel={item.weekRankName}
+        accessibilityState={{ selected: active }}
+        style={({ pressed }) => [
+          styles.weekCard,
+          {
+            backgroundColor: active ? palette.tint : palette.fill2,
+            borderColor: active ? 'rgba(255,255,255,0.22)' : palette.hairline,
+            opacity: pressed && !active ? 0.78 : 1,
+          },
+        ]}
       >
-        <View
-          pointerEvents="none"
-          style={[styles.weekChipBg, { backgroundColor: active ? palette.tint : palette.fill2 }]}
-        />
         <Text
           numberOfLines={1}
           style={[
-            typography.footnote,
-            { fontWeight: '600', color: active ? '#fff' : palette.label },
+            styles.weekKicker,
+            { color: active ? 'rgba(255,255,255,0.82)' : palette.labelSecondary },
           ]}
+        >
+          {latest ? t('最新周榜') : t('历史周榜')}
+        </Text>
+        <Text
+          numberOfLines={1}
+          style={[styles.weekTitle, { color: active ? '#FFFFFF' : palette.label }]}
         >
           {item.weekRankName}
         </Text>
@@ -276,270 +868,178 @@ export default function MeleeRankScreen() {
     );
   };
 
-  const rankMax = useMemo(() => {
-    let m = 1;
-    for (const it of ranks) {
-      const v = pickNum(it.melee, it.meleeValue, it.score, it.total, it.charm);
-      if (v > m) m = v;
-    }
-    return m;
-  }, [ranks]);
-
-  const personMax = useMemo(() => {
-    let m = 1;
-    for (const it of personRanks) {
-      const v = pickNum(it?.totalCharm, it?.charm, it?.charmValue, it?.total, it?.score);
-      if (v > m) m = v;
-    }
-    return m;
-  }, [personRanks]);
-
-  const renderRank = useCallback(
-    ({ item, index }: { item: any; index: number }) => (
-      <RankCard item={item} index={index} max={rankMax} />
-    ),
-    [rankMax],
-  );
-  const renderPerson = useCallback(
-    ({ item, index }: { item: any; index: number }) => (
-      <PersonCard item={item} index={index} max={personMax} />
-    ),
-    [personMax],
-  );
-
-  const showSkeleton = loading && ranks.length === 0 && mode !== 'person';
-  const showPersonSkeleton = loading && personRanks.length === 0 && mode === 'person';
-
   return (
-    <View style={styles.container}>
-      <ScreenHeader title={t('鸡腿榜')} onBack={() => navigation.goBack()} />
+    <PerfFlatList
+      horizontal
+      data={weeks}
+      keyExtractor={(item: WeekItem) => String(item.weekRankId)}
+      renderItem={renderWeek}
+      style={styles.weekRail}
+      contentContainerStyle={styles.weekRailContent}
+      showsHorizontalScrollIndicator={false}
+      removeClippedSubviews={false}
+      initialNumToRender={10}
+      windowSize={5}
+    />
+  );
+}
 
-      <View style={styles.modeRow}>
-        <GlassSegmented
-          options={MODES.map((m) => ({ key: m.key, label: t(m.label) }))}
-          value={mode}
-          onChange={switchMode}
-        />
-      </View>
-
-      {mode === 'person' && (
-        <MemberPicker
-          selectedMember={member}
-          onSelect={(m) => {
-            setPersonRanks([]);
-            setMember(m);
-          }}
-          placeholder={t('搜索成员查看鸡腿贡献...')}
-        />
-      )}
-
-      {weeks.length > 0 && (
-        <PerfFlatList
-          horizontal
-          data={weeks}
-          keyExtractor={(item) => String(item.weekRankId)}
-          renderItem={renderWeekChip}
-          style={styles.weekList}
-          contentContainerStyle={styles.weekListContent}
-          showsHorizontalScrollIndicator={false}
-
-          removeClippedSubviews={false}
-        />
-      )}
-
-      {error ? (
-        <ErrorState
-          title={error}
-          onAction={() => (mode === 'person' && member ? loadPerson(member) : loadRank())}
-        />
-      ) : null}
-
-      {mode === 'person' ? (
-        showPersonSkeleton ? (
-          <SkeletonRankList />
-        ) : (
-          <PerfFlatList
-            data={personRanks}
-            keyExtractor={(item: any, index: number) =>
-              String(item.userId || item.id || item.uid || item.resId || `p${index}`)
-            }
-            contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
-            initialNumToRender={12}
-            maxToRenderPerBatch={12}
-            windowSize={7}
-            renderItem={renderPerson}
-            refreshControl={
-              <RefreshControl
-                refreshing={loading}
-                onRefresh={() => (member ? loadPerson(member) : setLoading(false))}
-                tintColor={palette.tint}
-                colors={[palette.tint]}
-              />
-            }
-            ListHeaderComponent={
-              member ? (
-                <PersonSummary member={member} total={personTotal} count={personRanks.length} />
-              ) : null
-            }
-            ListEmptyComponent={
-              <EmptyState
-                icon="account-heart"
-                title={member ? t('暂无鸡腿贡献数据') : t('请选择成员查看贡献榜')}
-              />
-            }
-          />
-        )
-      ) : showSkeleton ? (
-        <SkeletonRankList />
-      ) : (
-        <PerfFlatList
-          data={ranks}
-          keyExtractor={(item: any, index: number) =>
-            String(item.userId || item.rankNum || item.resId || item.id || `r${index}`)
-          }
-          contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
-          initialNumToRender={12}
-          maxToRenderPerBatch={12}
-          windowSize={7}
-          renderItem={renderRank}
-          onEndReached={loadMoreRank}
-          onEndReachedThreshold={0.35}
-          refreshControl={
-            <RefreshControl
-              refreshing={loading}
-              onRefresh={() => loadRank()}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-            />
-          }
-          ListHeaderComponent={ranks.length >= 3 ? <Podium ranks={ranks.slice(0, 3)} /> : null}
-          ListEmptyComponent={<EmptyState icon="trophy-outline" title={t('暂无排名数据')} />}
-          ListFooterComponent={null}
-        />
-      )}
+function ListFooter({ loadingMore, hasMore }: { loadingMore: boolean; hasMore: boolean }) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  if (!loadingMore && !hasMore) {
+    return (
+      <Text style={[styles.footerText, { color: palette.labelTertiary }]}>{t('没有更多了')}</Text>
+    );
+  }
+  return (
+    <View style={styles.footerLoading}>
+      {loadingMore ? <ActivityIndicator size="small" color={palette.tint} /> : null}
+      <Text style={[styles.footerText, { color: palette.labelTertiary }]}>
+        {loadingMore ? t('加载中…') : ''}
+      </Text>
     </View>
   );
 }
 
-const Podium = React.memo(function Podium({ ranks }: { ranks: any[] }) {
+function InlineErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
   const palette = usePalette();
   const { t } = useI18n();
-  const medal = (i: number) => (i === 0 ? 'trophy' : i === 1 ? 'medal-outline' : 'medal-outline');
-  const order = [ranks[1], ranks[0], ranks[2]];
-
-  const heights = [60, 46, 36];
-  const tones = [palette.fill2, palette.tintSoft, palette.fill2];
   return (
-    <View style={{ marginBottom: 12 }}>
-      <GlassSurface
-        radius={22}
-        role="card"
-        style={[
-          styles.podiumCard,
-          { backgroundColor: 'transparent', borderColor: palette.hairline },
-        ]}
+    <View
+      style={[
+        styles.inlineError,
+        { backgroundColor: 'rgba(255,59,48,0.10)', borderColor: 'rgba(255,59,48,0.25)' },
+      ]}
+    >
+      <MaterialCommunityIcons name="alert-circle-outline" size={16} color={palette.danger} />
+      <Text style={[styles.inlineErrorText, { color: palette.danger }]} numberOfLines={2}>
+        {message}
+      </Text>
+      <Pressable
+        onPress={onRetry}
+        style={styles.actionPress}
+        accessibilityRole="button"
+        accessibilityLabel={t('重试')}
       >
-        <Text style={[styles.podiumTitle, { color: palette.label }]}>{t('领奖台')}</Text>
-        <View style={styles.podiumRow}>
-          {order.map((item: any, idx: number) => {
-            const realIndex = idx === 0 ? 1 : idx === 1 ? 0 : 2;
-            const u = item.baseUserInfo || item.userInfo || item.user || item;
-            const name = String(
-              u.userName ||
-                u.nickname ||
-                u.nickName ||
-                u.name ||
-                t('用户 {rank}', { rank: realIndex + 1 }),
-            );
-            const avatar = normalizeUrl(
-              String(u.userAvatar || u.avatar || u.headImg || u.headUrl || u.picPath || ''),
-            );
-            const melee = pickNum(item.melee, item.meleeValue, item.score, item.total, item.charm);
-            const isFirst = realIndex === 0;
-            return (
-              <View key={realIndex} style={[styles.podiumCell, { flex: isFirst ? 1.15 : 1 }]}>
-                <View style={[styles.podiumAvatarWrap, { backgroundColor: tones[realIndex] }]}>
-                  {avatar ? (
-                    <NetworkImage
-                      source={{ uri: avatar }}
-                      style={styles.podiumAvatar}
-                      thumbnail={160}
-                    />
-                  ) : (
-                    <MaterialCommunityIcons
-                      name="account"
-                      size={26}
-                      color={palette.labelTertiary}
-                    />
-                  )}
-                </View>
-                <MaterialCommunityIcons
-                  name={medal(realIndex) as any}
-                  size={18}
-                  color={isFirst ? palette.warning : palette.labelTertiary}
-                  style={{ marginTop: 6 }}
-                />
-                <Text
-                  style={[
-                    styles.podiumName,
-                    { color: palette.label, fontWeight: isFirst ? '800' : '600' },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {name}
-                </Text>
-                <View
-                  style={[
-                    styles.podiumBar,
-                    {
-                      height: heights[realIndex],
-                      backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.podiumMelee,
-                      { color: isFirst ? palette.tint : palette.labelSecondary },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {melee >= 10000 ? `${(melee / 10000).toFixed(1)}w` : String(melee)}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </GlassSurface>
+        <Text style={[styles.progressAction, { color: palette.tint }]}>{t('重试')}</Text>
+      </Pressable>
     </View>
+  );
+}
+
+const Podium = React.memo(function Podium({
+  ranks,
+  weekName,
+}: {
+  ranks: any[];
+  weekName?: string;
+}) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const order = [
+    { item: ranks[1], rank: 2 },
+    { item: ranks[0], rank: 1 },
+    { item: ranks[2], rank: 3 },
+  ].filter((slot) => !!slot.item);
+
+  return (
+    <GlassSurface
+      radius={radiiAlias.card}
+      role="card"
+      frostedOnly
+      tintColor={palette.surface}
+      style={[styles.podiumCard, { borderColor: palette.innerStroke }]}
+    >
+      <View style={styles.podiumHead}>
+        <Text style={[styles.podiumTitle, { color: palette.label }]}>{t('领奖台')}</Text>
+        {weekName ? (
+          <Text style={[styles.podiumWeek, { color: palette.labelTertiary }]} numberOfLines={1}>
+            {weekName}
+          </Text>
+        ) : null}
+      </View>
+      <View style={styles.podiumRow}>
+        {order.map(({ item, rank }) => {
+          const user = getMeleeBaseUser(item);
+          const name = getMeleeUserName(user) || t('用户 {rank}', { rank });
+          const avatar = normalizeUrl(getMeleeUserAvatar(user));
+          const melee = getMeleeRankValue(item);
+          const isFirst = rank === 1;
+          const avatarSize = isFirst ? 62 : 50;
+          const barHeight = rank === 1 ? 54 : rank === 2 ? 40 : 32;
+          return (
+            <View key={rank} style={[styles.podiumCell, { flex: isFirst ? 1.16 : 1 }]}>
+              <View
+                style={[
+                  styles.podiumAvatarWrap,
+                  {
+                    width: avatarSize,
+                    height: avatarSize,
+                    borderRadius: avatarSize / 2,
+                    backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
+                  },
+                ]}
+              >
+                {avatar ? (
+                  <NetworkImage
+                    source={{ uri: avatar }}
+                    style={{ width: avatarSize, height: avatarSize }}
+                    thumbnail={160}
+                  />
+                ) : (
+                  <MaterialCommunityIcons
+                    name="account"
+                    size={isFirst ? 28 : 22}
+                    color={palette.labelTertiary}
+                  />
+                )}
+              </View>
+              <MaterialCommunityIcons
+                name={isFirst ? 'trophy' : 'medal-outline'}
+                size={isFirst ? 20 : 16}
+                color={isFirst ? palette.warning : palette.labelTertiary}
+                style={styles.podiumMedal}
+              />
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+                style={[
+                  styles.podiumName,
+                  { color: palette.label, fontWeight: isFirst ? '800' : '600' },
+                ]}
+              >
+                {name}
+              </Text>
+              <View
+                style={[
+                  styles.podiumBar,
+                  {
+                    height: barHeight,
+                    backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
+                  },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.podiumMelee,
+                    { color: isFirst ? palette.tint : palette.labelSecondary },
+                  ]}
+                >
+                  {formatMeleeCount(melee)}
+                </Text>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    </GlassSurface>
   );
 });
 
-function SkeletonRankList() {
-  return (
-    <View style={styles.list}>
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <GlassSurface
-          radius={22}
-          role="card"
-          key={i}
-          style={[styles.rankCard, { backgroundColor: 'transparent' }]}
-        >
-          <Skeleton width={30} height={30} radius={10} style={{ marginRight: 10 }} />
-          <Skeleton width={44} height={44} radius={22} style={{ marginRight: 10 }} />
-          <View style={[styles.rankInfo, { gap: 6 }]}>
-            <Skeleton width="55%" height={14} radius={6} />
-            <Skeleton width="80%" height={4} radius={2} />
-          </View>
-          <Skeleton width={52} height={14} radius={6} />
-        </GlassSurface>
-      ))}
-    </View>
-  );
-}
-
-const RankCard = React.memo(function RankCard({
+const RankRow = React.memo(function RankRow({
   item,
   index,
   max,
@@ -550,147 +1050,311 @@ const RankCard = React.memo(function RankCard({
 }) {
   const palette = usePalette();
   const { t } = useI18n();
-  const rankNum = Number(item.rankNum || item.rank || item.no || index + 1);
-  const u = item.baseUserInfo || item.userInfo || item.user || item;
-  const topU = item.topUserInfo || item.topUser || {};
-  const name = String(u.nickname || u.starName || u.userName || u.nickName || u.name || '');
-  const avatar = normalizeUrl(
-    String(u.userAvatar || u.avatar || u.headImg || u.headUrl || u.picPath || ''),
-  );
-  const topUser = String(topU.userName || topU.nickname || '');
-  const melee = pickNum(item.melee, item.meleeValue, item.score, item.total, item.charm);
+  const rankNum = getMeleeRankNumber(item, index + 1);
+  const user = getMeleeBaseUser(item);
+  const topUser = getMeleeTopUser(item);
+  const name = getMeleeUserName(user) || t('用户 {rank}', { rank: rankNum });
+  const avatar = normalizeUrl(getMeleeUserAvatar(user));
+  const team = getMeleeUserTeam(user);
+  const topName = getMeleeUserName(topUser) || t('匿名用户');
+  const melee = getMeleeRankValue(item);
   const isTop = rankNum <= 3;
-
-  const pct = max > 0 ? Math.max(2, Math.min(100, (melee / max) * 100)) : 2;
+  const percent = max > 0 ? Math.max(2, Math.min(100, (melee / max) * 100)) : 2;
 
   return (
     <GlassSurface
       radius={radiiAlias.card}
       role="card"
       frostedOnly
-      style={[
-        styles.rankCard,
-        { backgroundColor: 'transparent', borderColor: palette.innerStroke },
-      ]}
+      tintColor={palette.surface}
+      style={[styles.rankCard, { borderColor: palette.innerStroke }]}
     >
-      <View
-        style={[
-          styles.rankBadge,
-          isTop ? { backgroundColor: palette.tint } : { backgroundColor: palette.fill2 },
-        ]}
-      >
-        <Text
+      <View style={styles.rankTopRow}>
+        <View
           style={[
-            styles.rankBadgeText,
+            styles.rankBadge,
             {
-              color: isTop ? palette.onTint : palette.labelSecondary,
-              fontSize: isTop ? 16 : 14,
-              fontWeight: isTop ? '900' : '800',
+              backgroundColor:
+                rankNum === 1 ? palette.tint : isTop ? palette.tintSoft : palette.fill2,
             },
           ]}
         >
-          {rankNum}
-        </Text>
-      </View>
-      {avatar ? (
-        <NetworkImage
-          source={{ uri: avatar }}
-          style={[styles.avatar, { backgroundColor: palette.fill2 }]}
-          thumbnail={96}
-        />
-      ) : (
-        <View style={[styles.avatar, styles.avatarPlaceholder, { backgroundColor: palette.fill3 }]}>
-          <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
+          <Text
+            style={[
+              styles.rankBadgeText,
+              {
+                color:
+                  rankNum === 1 ? palette.onTint : isTop ? palette.tint : palette.labelSecondary,
+                fontSize: isTop ? 15 : 13,
+              },
+            ]}
+          >
+            {rankNum}
+          </Text>
         </View>
-      )}
-      <View style={styles.rankInfo}>
-        <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
-          {name || t('用户 {rank}', { rank: rankNum })}
-        </Text>
-        {topUser ? (
-          <View style={styles.rankMetaRow}>
-            <MaterialCommunityIcons name="crown" size={12} color={palette.warning} />
-            <Text style={[styles.rankMeta, { color: palette.labelSecondary }]} numberOfLines={1}>
-              {t('榜首: {topUser}', { topUser })}
+        {avatar ? (
+          <NetworkImage
+            source={{ uri: avatar }}
+            style={[styles.avatar, { backgroundColor: palette.fill2 }]}
+            thumbnail={96}
+          />
+        ) : (
+          <View
+            style={[styles.avatar, styles.avatarPlaceholder, { backgroundColor: palette.fill3 }]}
+          >
+            <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
+          </View>
+        )}
+        <View style={styles.rankInfo}>
+          <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
+            {name}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.rankMetaRow}>
+        {team ? (
+          <View style={[styles.teamPill, { backgroundColor: palette.fill3 }]}>
+            <Text style={[styles.teamText, { color: palette.labelSecondary }]} numberOfLines={1}>
+              {team}
             </Text>
           </View>
         ) : null}
-        <View style={[styles.miniTrack, { backgroundColor: palette.fill3 }]}>
-          <View style={[styles.miniFill, { backgroundColor: palette.tint, width: `${pct}%` }]} />
+        <MaterialCommunityIcons name="crown" size={11} color={palette.warning} />
+        <Text style={[styles.rankMeta, { color: palette.labelSecondary }]} numberOfLines={1}>
+          {t('榜首: {topUser}', { topUser: topName })}
+        </Text>
+        <View style={styles.meleeWrap}>
+          <MaterialCommunityIcons name="food-drumstick-outline" size={15} color={palette.tint} />
+          <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
+            {formatMeleeCount(melee)}
+          </Text>
         </View>
       </View>
-      <View style={styles.meleeWrap}>
-        <MaterialCommunityIcons name="food-drumstick-outline" size={16} color={palette.tint} />
-
-        <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
-          {melee >= 10000 ? `${(melee / 10000).toFixed(1)}w` : String(melee)}
-        </Text>
+      <View style={[styles.miniTrack, { backgroundColor: palette.fill3 }]}>
+        <View style={[styles.miniFill, { backgroundColor: palette.tint, width: `${percent}%` }]} />
       </View>
     </GlassSurface>
   );
 });
 
-const PersonSummary = React.memo(function PersonSummary({
+function StatCell({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+  const palette = usePalette();
+  return (
+    <View style={styles.statCell}>
+      <Text style={[styles.statLabel, { color: palette.labelSecondary }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text
+        style={[styles.statValue, { color: accent ? palette.tint : palette.label }]}
+        numberOfLines={1}
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+function MemberIdentity({ member }: { member: Member }) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const avatar = normalizeUrl(member.avatar || '');
+  const team = Array.from(new Set([member.groupName, member.team].filter(Boolean))).join(' · ');
+  return (
+    <View style={styles.memberHeader}>
+      {avatar ? (
+        <NetworkImage
+          source={{ uri: avatar }}
+          style={[styles.memberAvatar, { backgroundColor: palette.fill2 }]}
+          thumbnail={96}
+        />
+      ) : (
+        <View
+          style={[
+            styles.memberAvatar,
+            styles.avatarPlaceholder,
+            { backgroundColor: palette.tintSoft },
+          ]}
+        >
+          <MaterialCommunityIcons name="account" size={20} color={palette.tint} />
+        </View>
+      )}
+      <View style={styles.memberMeta}>
+        <Text style={[styles.memberKicker, { color: palette.labelSecondary }]} numberOfLines={1}>
+          {t('查询成员')}
+        </Text>
+        <Text style={[styles.memberName, { color: palette.label }]} numberOfLines={1}>
+          {displayMemberName(member)}
+        </Text>
+        {team ? (
+          <Text style={[styles.memberSub, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {team}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function MemberScanHeader({
+  member,
+  state,
+  bestRank,
+  onCancel,
+  onRetry,
+}: {
+  member: Member;
+  state: ScanState;
+  bestRank: number;
+  onCancel: () => void;
+  onRetry: () => void;
+}) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const progress = state.total > 0 ? Math.min(1, state.done / state.total) : 0;
+  return (
+    <View style={styles.headerStack}>
+      <GlassSurface
+        radius={radiiAlias.card}
+        role="card"
+        frostedOnly
+        tintColor={palette.surface}
+        style={[styles.summaryCard, { borderColor: palette.innerStroke }]}
+      >
+        <MemberIdentity member={member} />
+        <View style={styles.statRow}>
+          <StatCell label={t('历史周榜')} value={String(state.total)} />
+          <StatCell label={t('命中次数')} value={String(state.hits.length)} />
+          <StatCell
+            label={t('最高排名')}
+            value={bestRank > 0 ? t('第 {rank} 名', { rank: bestRank }) : '--'}
+            accent
+          />
+        </View>
+      </GlassSurface>
+
+      {state.status === 'scanning' ? (
+        <GlassSurface
+          radius={radiiAlias.cardCompact}
+          role="card"
+          frostedOnly
+          tintColor={palette.surface}
+          style={[styles.progressCard, { borderColor: palette.innerStroke }]}
+        >
+          <View style={styles.progressHead}>
+            <ActivityIndicator size="small" color={palette.tint} />
+            <Text
+              style={[styles.progressText, { color: palette.labelSecondary }]}
+              numberOfLines={2}
+            >
+              {t('正在查询历史周榜… {done}/{total}', {
+                done: state.done,
+                total: state.total || '--',
+              })}
+            </Text>
+            <Pressable
+              onPress={onCancel}
+              style={styles.actionPress}
+              accessibilityRole="button"
+              accessibilityLabel={t('取消')}
+            >
+              <Text style={[styles.progressAction, { color: palette.tint }]}>{t('取消')}</Text>
+            </Pressable>
+          </View>
+          <View style={[styles.progressTrack, { backgroundColor: palette.fill3 }]}>
+            <View
+              style={[
+                styles.progressFill,
+                { backgroundColor: palette.tint, width: `${Math.max(3, progress * 100)}%` },
+              ]}
+            />
+          </View>
+        </GlassSurface>
+      ) : null}
+
+      {state.status === 'cancelled' || state.status === 'error' ? (
+        <View style={[styles.inlineNotice, { backgroundColor: palette.fill2 }]}>
+          <Text
+            style={[styles.inlineNoticeText, { color: palette.labelSecondary }]}
+            numberOfLines={2}
+          >
+            {state.status === 'cancelled' ? t('已取消扫描') : state.error || t('加载失败')}
+          </Text>
+          <Pressable
+            onPress={onRetry}
+            style={styles.actionPress}
+            accessibilityRole="button"
+            accessibilityLabel={state.status === 'cancelled' ? t('重新扫描') : t('重试')}
+          >
+            <Text style={[styles.progressAction, { color: palette.tint }]}>
+              {state.status === 'cancelled' ? t('重新扫描') : t('重试')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const ScanHitRow = React.memo(function ScanHitRow({ hit }: { hit: ScanHit }) {
+  const palette = usePalette();
+  const { t } = useI18n();
+  const rank = getMeleeRankNumber(hit.item, hit.fallbackRank);
+  const melee = getMeleeRankValue(hit.item);
+  return (
+    <GlassSurface
+      radius={radiiAlias.cardCompact}
+      role="card"
+      frostedOnly
+      tintColor={palette.surface}
+      style={[styles.hitRow, { borderColor: palette.innerStroke }]}
+    >
+      <Text style={[styles.hitWeekText, { color: palette.label }]} numberOfLines={1}>
+        {hit.week.weekRankName}
+      </Text>
+      <View style={styles.hitBottomRow}>
+        <Text style={[styles.hitRank, { color: palette.labelSecondary }]}>
+          {rank > 0 ? t('第 {rank} 名', { rank }) : '--'}
+        </Text>
+        <View style={styles.meleeWrap}>
+          <MaterialCommunityIcons name="food-drumstick-outline" size={14} color={palette.tint} />
+          <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
+            {formatMeleeCount(melee)}
+          </Text>
+        </View>
+      </View>
+    </GlassSurface>
+  );
+});
+
+function ContributionSummary({
   member,
   total,
   count,
 }: {
   member: Member;
-  total: number | null;
+  total: number;
   count: number;
 }) {
   const palette = usePalette();
   const { t } = useI18n();
-  const name = String(member.ownerName || member.id || '');
   return (
-    <View style={{ marginBottom: 10 }}>
-      <GlassSurface
-        radius={22}
-        role="card"
-        style={[
-          styles.podiumCard,
-          { backgroundColor: 'transparent', borderColor: palette.hairline },
-        ]}
-      >
-        <View style={styles.personSummaryRow}>
-          <View style={styles.personSummaryCell}>
-            <Text style={[styles.personSummaryLabel, { color: palette.labelSecondary }]}>
-              {t('查询成员')}
-            </Text>
-            <Text style={[styles.personSummaryValue, { color: palette.label }]} numberOfLines={1}>
-              {name}
-            </Text>
-          </View>
-          <View style={styles.personSummaryCell}>
-            <Text style={[styles.personSummaryLabel, { color: palette.labelSecondary }]}>
-              {t('总贡献值')}
-            </Text>
-            <View style={styles.personSummaryValueRow}>
-              <MaterialCommunityIcons name="food-drumstick" size={16} color={palette.tint} />
-              <Text style={[styles.personSummaryValue, { color: palette.tint }]}>
-                {total == null
-                  ? '--'
-                  : total >= 10000
-                    ? `${(total / 10000).toFixed(1)}w`
-                    : String(total)}
-              </Text>
-            </View>
-          </View>
-          <View style={styles.personSummaryCell}>
-            <Text style={[styles.personSummaryLabel, { color: palette.labelSecondary }]}>
-              {t('贡献人数')}
-            </Text>
-            <Text style={[styles.personSummaryValue, { color: palette.label }]}>
-              {String(count)}
-            </Text>
-          </View>
-        </View>
-      </GlassSurface>
-    </View>
+    <GlassSurface
+      radius={radiiAlias.card}
+      role="card"
+      frostedOnly
+      tintColor={palette.surface}
+      style={[styles.summaryCard, { borderColor: palette.innerStroke }]}
+    >
+      <MemberIdentity member={member} />
+      <View style={styles.statRow}>
+        <StatCell label={t('总贡献值')} value={formatMeleeCount(total)} accent />
+        <StatCell label={t('贡献人数')} value={String(count)} />
+      </View>
+    </GlassSurface>
   );
-});
+}
 
-const PersonCard = React.memo(function PersonCard({
+const ContributionRow = React.memo(function ContributionRow({
   item,
   index,
   max,
@@ -701,145 +1365,246 @@ const PersonCard = React.memo(function PersonCard({
 }) {
   const palette = usePalette();
   const { t } = useI18n();
-  const u = item.userInfo || item.baseUserInfo || item.user || item;
-  const name = String(u.nickname || u.realNickName || u.userName || u.nickName || u.name || '');
-  const avatar = normalizeUrl(
-    String(
-      u.avatar ||
-        u.userAvatar ||
-        u.headImg ||
-        u.headUrl ||
-        u.picPath ||
-        item.userAvatar ||
-        item.avatar ||
-        item.headImg ||
-        '',
-    ),
-  );
-  const userId = String(u.userId || u.id || item.userId || item.uid || '');
-  const charm = pickNum(
-    item.totalCharm,
-    item.charm,
-    item.charmValue,
-    item.total,
-    item.score,
-    item.melee,
-  );
-  const rankNum = Number(item.rankNum || item.rank || 0) || index + 1;
-  const privacy = !!item.privacy;
+  const user = getMeleeContributionUser(item);
+  const rankNum = getMeleeRankNumber(item, index + 1);
+  const name = getMeleeUserName(user) || t('匿名用户');
+  const avatar = normalizeUrl(getMeleeUserAvatar(user));
+  const userId = String(user.userId || user.id || '');
+  const privacy = !!item?.privacy || !!item?.isPrivacy;
+  const charm = getMeleeContributionValue(item);
   const isTop = rankNum <= 3;
-
-  const pct = max > 0 ? Math.max(2, Math.min(100, (charm / max) * 100)) : 2;
+  const percent = max > 0 ? Math.max(2, Math.min(100, (charm / max) * 100)) : 2;
 
   return (
     <GlassSurface
       radius={radiiAlias.card}
       role="card"
       frostedOnly
-      style={[
-        styles.rankCard,
-        { backgroundColor: 'transparent', borderColor: palette.innerStroke },
-      ]}
+      tintColor={palette.surface}
+      style={[styles.rankCard, { borderColor: palette.innerStroke }]}
     >
-      <View
-        style={[
-          styles.rankBadge,
-          isTop ? { backgroundColor: palette.tint } : { backgroundColor: palette.fill2 },
-        ]}
-      >
-        <Text
+      <View style={styles.rankTopRow}>
+        <View
           style={[
-            styles.rankBadgeText,
+            styles.rankBadge,
             {
-              color: isTop ? palette.onTint : palette.labelSecondary,
-              fontSize: isTop ? 16 : 14,
-              fontWeight: isTop ? '900' : '800',
+              backgroundColor:
+                rankNum === 1 ? palette.tint : isTop ? palette.tintSoft : palette.fill2,
             },
           ]}
         >
-          {rankNum}
-        </Text>
-      </View>
-      {avatar ? (
-        <NetworkImage
-          source={{ uri: avatar }}
-          style={[styles.avatar, { backgroundColor: palette.fill2 }]}
-          thumbnail={96}
-        />
-      ) : (
-        <View style={[styles.avatar, styles.avatarPlaceholder, { backgroundColor: palette.fill3 }]}>
-          <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
+          <Text
+            style={[
+              styles.rankBadgeText,
+              {
+                color:
+                  rankNum === 1 ? palette.onTint : isTop ? palette.tint : palette.labelSecondary,
+                fontSize: isTop ? 15 : 13,
+              },
+            ]}
+          >
+            {rankNum}
+          </Text>
         </View>
-      )}
-      <View style={styles.rankInfo}>
-        <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
-          {name || t('未知用户')}
-        </Text>
-        <Text style={[styles.rankMeta, { color: palette.labelSecondary }]} numberOfLines={1}>
-          {t('ID: {id}', { id: userId })}
+        {avatar ? (
+          <NetworkImage
+            source={{ uri: avatar }}
+            style={[styles.avatar, { backgroundColor: palette.fill2 }]}
+            thumbnail={96}
+          />
+        ) : (
+          <View
+            style={[styles.avatar, styles.avatarPlaceholder, { backgroundColor: palette.fill3 }]}
+          >
+            <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
+          </View>
+        )}
+        <View style={styles.rankInfo}>
+          <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
+            {name}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.rankMetaRow}>
+        <Text
+          style={[styles.contributionMeta, { color: palette.labelSecondary }]}
+          numberOfLines={1}
+        >
+          {t('用户 ID')}: {userId || '--'}
           {privacy ? t(' · 隐私用户') : ''}
         </Text>
-        <View style={[styles.miniTrack, { backgroundColor: palette.fill3 }]}>
-          <View style={[styles.miniFill, { backgroundColor: palette.tint, width: `${pct}%` }]} />
+        <View style={styles.meleeWrap}>
+          <MaterialCommunityIcons name="food-drumstick-outline" size={15} color={palette.tint} />
+          <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
+            {formatMeleeCount(charm)}
+          </Text>
         </View>
       </View>
-      <View style={styles.meleeWrap}>
-        <MaterialCommunityIcons name="food-drumstick-outline" size={16} color={palette.tint} />
-        <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
-          {charm >= 10000 ? `${(charm / 10000).toFixed(1)}w` : String(charm)}
-        </Text>
+      <View style={[styles.miniTrack, { backgroundColor: palette.fill3 }]}>
+        <View style={[styles.miniFill, { backgroundColor: palette.tint, width: `${percent}%` }]} />
       </View>
     </GlassSurface>
   );
 });
 
-const WEEK_CHIP_H = 32;
+function WeekSkeleton({ showRail = true }: { showRail?: boolean }) {
+  const palette = usePalette();
+  return (
+    <View style={styles.skeletonWrap}>
+      {showRail ? (
+        <View style={styles.weekSkeletonRail}>
+          {[0, 1, 2].map((index) => (
+            <View key={index} style={styles.weekSkeletonCell}>
+              <Skeleton height={58} radius={16} />
+            </View>
+          ))}
+        </View>
+      ) : null}
+      <View style={[styles.skeletonPodium, { backgroundColor: palette.surface }]}>
+        <Skeleton width="30%" height={14} radius={6} />
+        <View style={styles.skeletonPodiumRow}>
+          {[0, 1, 2].map((index) => (
+            <View key={index} style={styles.skeletonPodiumCell}>
+              <Skeleton width={index === 1 ? 62 : 50} height={index === 1 ? 62 : 50} radius={31} />
+              <Skeleton width="70%" height={11} radius={5} style={{ marginTop: 8 }} />
+              <Skeleton
+                width="100%"
+                height={index === 1 ? 54 : 38}
+                radius={12}
+                style={{ marginTop: 8 }}
+              />
+            </View>
+          ))}
+        </View>
+      </View>
+      <View style={{ gap: 6 }}>
+        {[0, 1, 2].map((index) => (
+          <View key={index} style={[styles.skeletonRow, { backgroundColor: palette.surface }]}>
+            <Skeleton width={28} height={28} radius={9} />
+            <Skeleton width={42} height={42} radius={21} />
+            <View style={styles.skeletonRowInfo}>
+              <Skeleton width="62%" height={13} radius={6} />
+              <Skeleton width="82%" height={4} radius={2} style={{ marginTop: 8 }} />
+            </View>
+            <Skeleton width={48} height={13} radius={6} />
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function SkeletonRankList() {
+  const palette = usePalette();
+  return (
+    <View style={styles.skeletonWrap}>
+      <View style={{ gap: 6 }}>
+        {[0, 1, 2, 3, 4, 5].map((index) => (
+          <View key={index} style={[styles.skeletonRow, { backgroundColor: palette.surface }]}>
+            <Skeleton width={28} height={28} radius={9} />
+            <Skeleton width={42} height={42} radius={21} />
+            <View style={styles.skeletonRowInfo}>
+              <Skeleton width="58%" height={13} radius={6} />
+              <Skeleton width="80%" height={4} radius={2} style={{ marginTop: 8 }} />
+            </View>
+            <Skeleton width={48} height={13} radius={6} />
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
-  modeRow: { paddingHorizontal: 16, marginBottom: 10 },
+  flex: { flex: 1 },
+  modeRow: { paddingHorizontal: 16, marginBottom: 8 },
+  modeHint: {
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 6,
+    paddingHorizontal: 2,
+    fontFamily: fontFamily.system,
+  },
 
-  weekList: { height: 44, marginBottom: 6 },
-  weekListContent: { paddingHorizontal: 16, alignItems: 'center', gap: 8 },
-
-  weekChipWrap: {
-    height: WEEK_CHIP_H,
-    paddingHorizontal: 14,
-    alignItems: 'center',
+  weekRail: { height: 66, marginBottom: 8, flexGrow: 0 },
+  weekRailContent: { paddingHorizontal: 16, alignItems: 'center', gap: 8 },
+  weekCard: {
+    width: 140,
+    height: 58,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     justifyContent: 'center',
   },
+  weekKicker: { fontSize: 10, lineHeight: 13, fontWeight: '700' },
+  weekTitle: { fontSize: 12, lineHeight: 16, fontWeight: '700', marginTop: 2 },
 
-  weekChipBg: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    height: WEEK_CHIP_H,
-    borderRadius: WEEK_CHIP_H / 2,
+  listContent: { paddingHorizontal: 16, paddingTop: 2, flexGrow: 1 },
+
+  rankCard: {
+    borderRadius: radiiAlias.card,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    marginBottom: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: 'transparent',
   },
-  list: { padding: 14 },
+  rankTopRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  rankBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  rankBadgeText: { fontWeight: '900' },
+  avatar: { width: 44, height: 44, borderRadius: radiiAlias.avatar, flexShrink: 0 },
+  avatarPlaceholder: { alignItems: 'center', justifyContent: 'center' },
+  rankInfo: { flex: 1, minWidth: 0 },
+  rankName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700', flexShrink: 1 },
+  teamPill: {
+    flexShrink: 0,
+    maxWidth: 64,
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  teamText: { fontSize: 9.5, lineHeight: 12, fontWeight: '700' },
+  rankMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 7 },
+  rankMeta: { fontSize: 11, lineHeight: 14, flex: 1 },
+  miniTrack: { height: 4, borderRadius: 2, overflow: 'hidden', marginTop: 6, width: '100%' },
+  miniFill: { height: 4, borderRadius: 2 },
+  meleeWrap: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
+  meleeValue: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '800' },
+
   podiumCard: {
     borderRadius: radiiAlias.card,
     padding: 14,
-    marginBottom: 4,
+    marginBottom: 8,
     borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: 'transparent',
   },
-  podiumTitle: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700', marginBottom: 10 },
+  podiumHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 12,
+  },
+  podiumTitle: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '800' },
+  podiumWeek: { fontSize: 11, flexShrink: 1, textAlign: 'right' },
   podiumRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
   podiumCell: { alignItems: 'center', minWidth: 0 },
-  podiumAvatarWrap: {
-    width: 64,
-    height: 64,
-    borderRadius: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  podiumAvatar: { width: 64, height: 64, borderRadius: 36 },
+  podiumAvatarWrap: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  podiumMedal: { marginTop: 5 },
   podiumName: {
-    fontSize: 12,
+    fontSize: 11,
+    lineHeight: 14,
     fontFamily: fontFamily.system,
-    marginTop: 4,
+    marginTop: 3,
     width: '100%',
     textAlign: 'center',
   },
@@ -848,42 +1613,115 @@ const styles = StyleSheet.create({
     width: '100%',
     borderRadius: 12,
     alignItems: 'center',
-
     justifyContent: 'center',
-    minHeight: 40,
+    minHeight: 30,
   },
-  podiumMelee: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '800', maxWidth: '92%' },
+  podiumMelee: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    maxWidth: '92%',
+    textAlign: 'center',
+  },
 
-  personSummaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  personSummaryCell: { flex: 1, minWidth: 0 },
-  personSummaryLabel: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
-  personSummaryValue: { fontSize: 15, fontWeight: '800', marginTop: 3 },
-  personSummaryValueRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 },
-  rankCard: {
+  pickerWrap: { paddingHorizontal: 16, paddingBottom: 4 },
+  summaryCard: {
+    borderRadius: radiiAlias.card,
+    padding: 14,
+    marginBottom: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: 'transparent',
+  },
+  memberHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  memberAvatar: { width: 42, height: 42, borderRadius: 21, flexShrink: 0 },
+  memberMeta: { flex: 1, minWidth: 0 },
+  memberKicker: { fontSize: 10.5, lineHeight: 14, fontWeight: '600' },
+  memberName: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '700' },
+  memberSub: { fontSize: 11, marginTop: 2 },
+  statRow: { flexDirection: 'row', alignItems: 'stretch', gap: 8, marginTop: 12 },
+  statCell: { flex: 1, minWidth: 0 },
+  statLabel: { fontSize: 10.5, lineHeight: 14, fontWeight: '600' },
+  statValue: { fontSize: 15, lineHeight: 20, fontWeight: '800', marginTop: 2 },
+
+  headerStack: { marginBottom: 2 },
+  progressCard: {
+    borderRadius: radiiAlias.cardCompact,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: 'transparent',
+  },
+  progressHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  progressText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16 },
+  progressAction: { fontSize: 12, fontWeight: '700' },
+  actionPress: { minWidth: 44, minHeight: 32, alignItems: 'center', justifyContent: 'center' },
+  progressTrack: { height: 5, borderRadius: 3, overflow: 'hidden', marginTop: 8 },
+  progressFill: { height: 5, borderRadius: 3 },
+  inlineNotice: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: radiiAlias.card,
-    padding: 12,
-    marginBottom: 5,
+    justifyContent: 'space-between',
+    gap: 8,
+    borderRadius: radiiAlias.cardCompact,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 8,
+  },
+  inlineNoticeText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16 },
+
+  hitRow: {
+    borderRadius: radiiAlias.cardCompact,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 6,
     borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: 'transparent',
   },
-  rankBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
+  hitWeekText: { fontSize: 13, lineHeight: 17, fontWeight: '700' },
+  hitBottomRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 5,
   },
-  rankBadgeText: { fontWeight: '900' },
-  avatar: { width: 44, height: 44, borderRadius: radiiAlias.avatar, marginRight: 10 },
-  avatarPlaceholder: { alignItems: 'center', justifyContent: 'center' },
-  rankInfo: { flex: 1, minWidth: 0 },
-  rankName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '600' },
-  rankMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 2 },
-  rankMeta: { fontSize: 12, marginTop: 2, flex: 1 },
-  miniTrack: { height: 4, borderRadius: 2, overflow: 'hidden', marginTop: 6 },
-  miniFill: { height: 4, borderRadius: 2 },
-  meleeWrap: { flexDirection: 'row', alignItems: 'center', gap: 3, marginLeft: 8 },
-  meleeValue: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '800' },
+  hitRank: { fontSize: 12, fontWeight: '600' },
+
+  contributionMeta: { fontSize: 11, lineHeight: 14, flex: 1, minWidth: 0 },
+
+  footerText: { fontSize: 12, textAlign: 'center', paddingVertical: 12 },
+  footerLoading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  inlineError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: radiiAlias.cardCompact,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 8,
+  },
+  inlineErrorText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16 },
+
+  skeletonWrap: { paddingHorizontal: 16, paddingTop: 2 },
+  weekSkeletonRail: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  weekSkeletonCell: { flex: 1 },
+  skeletonPodium: {
+    borderRadius: radiiAlias.card,
+    padding: 14,
+    marginBottom: 8,
+  },
+  skeletonPodiumRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 14 },
+  skeletonPodiumCell: { flex: 1, alignItems: 'center' },
+  skeletonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    borderRadius: radiiAlias.card,
+    paddingHorizontal: 11,
+    paddingVertical: 11,
+    marginBottom: 6,
+  },
+  skeletonRowInfo: { flex: 1, minWidth: 0 },
 });

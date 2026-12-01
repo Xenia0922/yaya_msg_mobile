@@ -370,6 +370,23 @@ function withDownloadWrite<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const urlEnqueueChains = new Map<string, Promise<unknown>>();
+function withUrlEnqueueLock<T>(url: string, fn: () => Promise<T>): Promise<T> {
+  const prev = urlEnqueueChains.get(url) ?? Promise.resolve();
+  const run = prev.then(fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  urlEnqueueChains.set(url, settled);
+  void settled.then(() => {
+    if (urlEnqueueChains.get(url) === settled) {
+      urlEnqueueChains.delete(url);
+    }
+  });
+  return run;
+}
+
 const activeDownloadIds = new Set<string>();
 const activeCancelHandlers = new Map<string, () => Promise<void> | void>();
 const activePauseHandlers = new Map<string, () => Promise<void> | void>();
@@ -631,6 +648,8 @@ function executeDownloadTask(
         ...(dmMeta.danmakuCount ? { danmakuCount: dmMeta.danmakuCount } : {}),
       };
       await updateItem(item.id, pausedPatch);
+      // 新任务暂停后不会再继续下载；必须把被它替换掉的旧完成记录恢复回来，否则旧文件会失去引用成为孤儿。
+      await restoreReplacedItems();
       return { ...item, ...pausedPatch } as DownloadItem;
     };
 
@@ -830,6 +849,14 @@ function executeDownloadTask(
             );
           });
         }
+        if (pauseRequested) {
+          await stopProgress();
+          return await persistPausedState();
+        }
+        if (cancelled) {
+          await stopProgress();
+          throw new Error('下载已取消');
+        }
         const hlsRes = await NativeModules.HlsDownloader.downloadToMp4(
           item.id,
           url,
@@ -858,6 +885,7 @@ function executeDownloadTask(
             : undefined;
 
         const runResumableOnce = async (resumeToken?: string) => {
+          if (pauseRequested || cancelled) return null;
           const progressCb = (p: any) => {
             updateProgress(p?.totalBytesWritten || 0, p?.totalBytesExpectedToWrite || 0);
           };
@@ -865,6 +893,7 @@ function executeDownloadTask(
             ? createDownloadResumable(url, localUri, { headers }, progressCb, resumeToken)
             : createDownloadResumable(url, localUri, { headers }, progressCb);
           resumable = dl;
+          if (pauseRequested || cancelled) return null;
           return dl.downloadAsync();
         };
 
@@ -912,6 +941,14 @@ function executeDownloadTask(
         return await finalizeDownload(savedUri, item.name);
       }
 
+      if (pauseRequested) {
+        await stopProgress();
+        return await persistPausedState();
+      }
+      if (cancelled) {
+        await stopProgress();
+        throw new Error('下载已取消');
+      }
       const { uri: downloadedUri } = await FileSystem.downloadAsync(url, localUri, { headers });
       await stopProgress();
       return await finalizeDownload(downloadedUri || localUri, item.name);
@@ -1023,11 +1060,14 @@ export async function enqueueDownload(params: {
     ...(rm?.danmakuUrl ? { danmakuUrl: rm.danmakuUrl } : {}),
   };
 
-  // 替换同 URL 旧任务时保留旧完成记录的离线文件，失败时可回滚；未完成的旧任务直接清理临时数据。
-  let replaced: DownloadItem[] = [];
-  await withDownloadWrite(async () => {
-    const existing = await loadDownloadItemsForWrite();
-    replaced = existing.filter((old) => old.url === url);
+  // 同 URL 入队串行化：避免极速并发两次 enqueueDownload 都在锁外读到旧快照而互相漏取消，产生孤儿任务。
+  // 回调只包装到 executeDownloadTask 完成同步注册并返回 { promise }，绝不直接 return Promise，否则锁会拖到下载结束。
+  const { promise } = await withUrlEnqueueLock(url, async () => {
+    // 替换同 URL 旧任务时保留旧完成记录的离线文件，失败/暂停时可回滚；未完成的旧任务直接清理临时数据。
+    // 读取旧记录、取消并等待旧任务、清理临时文件都必须在写锁外完成：
+    // 旧任务失败/取消收尾会调用 updateItem → withDownloadWrite，若在锁内等待旧任务结束，会与其互相等待造成死锁。
+    const existing = await loadDownloadItems();
+    const replaced = existing.filter((old) => old.url === url);
 
     for (const old of replaced) {
       const cancelOld = activeCancelHandlers.get(old.id);
@@ -1046,18 +1086,34 @@ export async function enqueueDownload(params: {
         }
       }
     }
-    const latest = await loadDownloadItemsForWrite();
-    await saveDownloadItems([item, ...latest.filter((old) => old.url !== url)]);
-  });
 
-  const localUri = `${DOWNLOAD_DIR}${item.id}-${item.name}`;
-  return executeDownloadTask(item, {
-    localUri,
-    replaced: replaced.filter((old) => old.status === 'done'),
-    danmakuItems: params.danmakuItems,
-    resolveDanmaku: params.resolveDanmaku,
-    onProgress: params.onProgress,
+    let replacedDone: DownloadItem[] = [];
+    await withDownloadWrite(async () => {
+      // 合并「取消前快照」与「写锁前最新快照」中的 done 记录：旧替换任务被取消时可能刚恢复了更早的 done 记录。
+      const latest = await loadDownloadItemsForWrite();
+      const doneById = new Map<string, DownloadItem>();
+      for (const old of replaced) {
+        if (old.status === 'done') doneById.set(old.id, old);
+      }
+      for (const old of latest) {
+        if (old.url === url && old.status === 'done') doneById.set(old.id, old);
+      }
+      replacedDone = Array.from(doneById.values());
+      await saveDownloadItems([item, ...latest.filter((old) => old.url !== url)]);
+    });
+
+    const localUri = `${DOWNLOAD_DIR}${item.id}-${item.name}`;
+    return {
+      promise: executeDownloadTask(item, {
+        localUri,
+        replaced: replacedDone,
+        danmakuItems: params.danmakuItems,
+        resolveDanmaku: params.resolveDanmaku,
+        onProgress: params.onProgress,
+      }),
+    };
   });
+  return promise;
 }
 
 export async function pauseDownloadItem(id: string): Promise<void> {
@@ -1093,6 +1149,7 @@ export async function resumeDownloadItem(
   }
 
   let target: DownloadItem | undefined;
+  let replacedDone: DownloadItem[] = [];
   await withDownloadWrite(async () => {
     const items = await loadDownloadItemsForWrite();
     target = items.find((entry) => entry.id === id);
@@ -1101,9 +1158,16 @@ export async function resumeDownloadItem(
     if (isHlsStreamUrl(target.url) && !NativeModules.HlsDownloader?.downloadToMp4) {
       throw new Error('当前平台暂不支持 HLS 录播流（m3u8）直接下载');
     }
-    const next = items.map((entry) =>
-      entry.id === id ? { ...entry, status: 'queued' as const, error: undefined } : entry,
+    // 暂停阶段可能恢复过同 URL 的旧 done 记录；继续下载时必须重新接管为 replaced，成功后清理旧文件与旧记录。
+    replacedDone = items.filter(
+      (entry) => entry.id !== target!.id && entry.url === target!.url && entry.status === 'done',
     );
+    const replacedIds = new Set(replacedDone.map((entry) => entry.id));
+    const next = items
+      .filter((entry) => !replacedIds.has(entry.id))
+      .map((entry) =>
+        entry.id === id ? { ...entry, status: 'queued' as const, error: undefined } : entry,
+      );
     target = next.find((entry) => entry.id === id);
     await saveDownloadItems(next);
   });
@@ -1118,6 +1182,7 @@ export async function resumeDownloadItem(
   const localUri = target.localUri || `${DOWNLOAD_DIR}${target.id}-${target.name}`;
   return executeDownloadTask(target, {
     localUri,
+    replaced: replacedDone,
     danmakuItems: options?.danmakuItems,
     resolveDanmaku: options?.resolveDanmaku,
     onProgress: options?.onProgress,

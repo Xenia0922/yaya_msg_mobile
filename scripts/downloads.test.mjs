@@ -159,6 +159,14 @@ vm.runInNewContext(compiled, {
 });
 const api = moduleObject.exports;
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 data = [
   { id: 'old', url: 'https://example.test/old', status: 'done', localUri: 'file:///mock/old' },
 ];
@@ -414,4 +422,189 @@ assert.equal(mediaCreatedAssets.length, 3, '下载目录导出失败时视频应
 assert.ok(videoFallback.galleryUri);
 publicDownloadFails = false;
 
-console.log('  ✓ 下载凭证边界、并发清理、断点续传/暂停、重启恢复与相册去重正确');
+// ---- 回归：替换“正在下载”的同 URL 旧任务不能死锁 ----
+// 旧任务失败收尾会走 updateItem → withDownloadWrite；替换流程若在写锁内等待旧任务结束就会互相等待。
+data = [];
+const replaceActiveUrl = 'https://example.test/replace-active.mp4';
+let replaceActiveStarted;
+const replaceActiveStartedPromise = new Promise((resolve) => {
+  replaceActiveStarted = resolve;
+});
+let releaseReplaceActive;
+let resumableAttempts = 0;
+filesystem.createDownloadResumable = (url, uri) => {
+  resumableAttempts += 1;
+  if (url === replaceActiveUrl && resumableAttempts === 1) {
+    return {
+      downloadAsync: async () => {
+        replaceActiveStarted();
+        await new Promise((resolve) => {
+          releaseReplaceActive = resolve;
+        });
+        throw Object.assign(new Error('download cancelled'), { code: 'ECANCEL' });
+      },
+      pauseAsync: async () => {
+        releaseReplaceActive?.();
+        return {};
+      },
+    };
+  }
+  return { downloadAsync: async () => ({ uri, status: 200 }) };
+};
+const firstActiveDownload = api.enqueueDownload({
+  url: replaceActiveUrl,
+  type: 'video',
+  name: 'first.mp4',
+});
+await replaceActiveStartedPromise;
+const replacementResult = await withTimeout(
+  api.enqueueDownload({
+    url: replaceActiveUrl,
+    type: 'video',
+    name: 'second.mp4',
+  }),
+  2000,
+  '替换正在下载的同 URL 任务超时（疑似死锁）',
+);
+await firstActiveDownload.catch(() => undefined);
+assert.equal(replacementResult.status, 'done', '替换正在下载的任务后新任务应正常完成');
+const replaceActiveRecords = data.filter((item) => item.url === replaceActiveUrl);
+assert.equal(replaceActiveRecords.length, 1, '替换完成后同 URL 应只保留新任务记录');
+assert.equal(replaceActiveRecords[0].id, replacementResult.id);
+
+// ---- 回归：替换完成后新任务在排队阶段被暂停，旧完成记录与旧文件必须保留 ----
+const replacePausedUrl = 'https://example.test/replace-paused.mp4';
+data = [
+  {
+    id: 'replace-paused-old',
+    url: replacePausedUrl,
+    name: 'old.mp4',
+    type: 'video',
+    status: 'done',
+    progress: 1,
+    localUri: 'file:///mock/replace-paused-old.mp4',
+    createdAt: 1,
+  },
+];
+deletedPaths.length = 0;
+const blockerReleases = [];
+filesystem.createDownloadResumable = (url, uri) => {
+  if (url.startsWith('https://example.test/blocker-')) {
+    return {
+      downloadAsync: async () => {
+        await new Promise((resolve) => {
+          blockerReleases.push(resolve);
+        });
+        return { uri, status: 200 };
+      },
+    };
+  }
+  return { downloadAsync: async () => ({ uri, status: 200 }) };
+};
+const blockerOne = api.enqueueDownload({
+  url: 'https://example.test/blocker-1',
+  type: 'video',
+  name: 'blocker-1.mp4',
+});
+const blockerTwo = api.enqueueDownload({
+  url: 'https://example.test/blocker-2',
+  type: 'video',
+  name: 'blocker-2.mp4',
+});
+while (blockerReleases.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+
+const pausedReplacementPromise = api.enqueueDownload({
+  url: replacePausedUrl,
+  type: 'video',
+  name: 'new.mp4',
+});
+let pausedReplacementId = null;
+for (let attempt = 0; attempt < 200 && !pausedReplacementId; attempt += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const queued = data.find(
+    (item) => item.url === replacePausedUrl && item.id !== 'replace-paused-old',
+  );
+  if (queued) pausedReplacementId = queued.id;
+}
+assert.ok(pausedReplacementId, '替换任务应写入排队记录');
+assert.equal(
+  data.filter((item) => item.url.startsWith('https://example.test/blocker-')).length,
+  2,
+  '替换写入不得丢失其他并发任务记录',
+);
+await api.pauseDownloadItem(pausedReplacementId);
+const pausedReplacementResult = await pausedReplacementPromise;
+assert.equal(pausedReplacementResult.status, 'paused', '排队阶段暂停的替换任务应保持 paused');
+const oldAfterPause = data.find((item) => item.id === 'replace-paused-old');
+assert.ok(oldAfterPause, '暂停替换任务后旧完成记录必须恢复');
+assert.equal(oldAfterPause.status, 'done');
+assert.equal(oldAfterPause.localUri, 'file:///mock/replace-paused-old.mp4');
+assert.ok(
+  !deletedPaths.includes('file:///mock/replace-paused-old.mp4'),
+  '暂停替换任务时不得删除旧完成文件',
+);
+assert.equal(
+  data.filter((item) => item.url === replacePausedUrl).length,
+  2,
+  '旧完成记录与新暂停记录应共存',
+);
+for (const release of blockerReleases) release();
+await Promise.all([blockerOne.catch(() => undefined), blockerTwo.catch(() => undefined)]);
+
+// 继续执行该暂停的替换任务：完成后必须清理旧记录与旧完成文件，仅保留新任务且优先命中新文件
+const resumedReplacement = await api.resumeDownloadItem(pausedReplacementId);
+assert.equal(resumedReplacement.status, 'done', '继续替换任务应完成为 done');
+const afterResumeRecords = data.filter((item) => item.url === replacePausedUrl);
+assert.equal(afterResumeRecords.length, 1, '恢复并完成后同 URL 应只保留新记录');
+assert.equal(afterResumeRecords[0].id, pausedReplacementId);
+assert.equal((await api.findDownloadByUrl(replacePausedUrl))?.id, pausedReplacementId);
+assert.ok(
+  deletedPaths.includes('file:///mock/replace-paused-old.mp4'),
+  '新替换任务继续完成后必须清理旧完成文件',
+);
+
+// ---- 回归：同 URL 极速并发调用两次 enqueueDownload 时应串行替换，不遗留孤儿任务 ----
+data = [];
+const concurrentUrl = 'https://example.test/concurrent-same-url.mp4';
+let concurrentReleaseFirst;
+filesystem.createDownloadResumable = (url, uri) => {
+  if (url === concurrentUrl && String(uri).includes('first.mp4')) {
+    return {
+      downloadAsync: async () => {
+        await new Promise((resolve) => {
+          concurrentReleaseFirst = resolve;
+        });
+        throw Object.assign(new Error('download cancelled'), { code: 'ECANCEL' });
+      },
+      pauseAsync: async () => {
+        concurrentReleaseFirst?.();
+        return {};
+      },
+    };
+  }
+  return { downloadAsync: async () => ({ uri, status: 200 }) };
+};
+const concurrentFirst = api.enqueueDownload({
+  url: concurrentUrl,
+  type: 'video',
+  name: 'first.mp4',
+});
+const concurrentSecond = api.enqueueDownload({
+  url: concurrentUrl,
+  type: 'video',
+  name: 'second.mp4',
+});
+const concurrentSecondRes = await withTimeout(
+  concurrentSecond,
+  2000,
+  '同 URL 极速并发 enqueueDownload 超时',
+);
+await concurrentFirst.catch(() => undefined);
+assert.equal(concurrentSecondRes.status, 'done');
+const concurrentRecords = data.filter((item) => item.url === concurrentUrl);
+assert.equal(concurrentRecords.length, 1, '同 URL 并发入队最终只能保留一条记录');
+assert.equal(concurrentRecords[0].id, concurrentSecondRes.id);
+
+console.log(
+  '  ✓ 下载凭证边界、并发清理、断点续传/暂停、重启恢复、相册去重、替换死锁与暂停恢复正确',
+);

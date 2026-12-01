@@ -118,6 +118,49 @@ internal class OnMicStreamHub {
     }
   }
 
+  /**
+   * Marks the feed ready for audio codecs that carry their format in every FLV audio tag header
+   * instead of an out-of-band sequence header (MP3). The existing AAC path through
+   * [publishSequenceHeader] is untouched.
+   *
+   * @param configTagBytes optional extra tag that late-joining subscribers must receive before
+   * live audio tags. MP3 passes `null`: its format (sound format / sample rate / channel layout)
+   * is repeated in each audio tag, so replaying a stale audio frame would inject an old timestamp.
+   * @return true when the feed is ready and [HubDataSource] subscribers can attach.
+   */
+  fun publishAudioConfig(configTagBytes: ByteArray? = null): Boolean {
+    val readyNotifyUrl: String?
+    val sid: String
+    var ready: Boolean
+    synchronized(lock) {
+      if (configTagBytes != null && configTagBytes.isNotEmpty()) {
+        val copy = configTagBytes.copyOf()
+        latestSeqHeaderTag = copy
+        for (sub in subscribers) {
+          sub.offer(copy)
+        }
+      }
+      if (!feedReady && preamble != null && activeUrls.isNotEmpty()) {
+        feedReady = true
+        sid = activeSessionId
+        readyNotifyUrl = activeUrls.firstOrNull()
+      } else {
+        sid = ""
+        readyNotifyUrl = null
+      }
+      ready = feedReady
+    }
+    if (readyNotifyUrl != null) {
+      for (listener in listeners) {
+        try {
+          listener.onHubReady(sid, readyNotifyUrl)
+        } catch (_: Throwable) {
+        }
+      }
+    }
+    return ready
+  }
+
   fun publishLiveTag(rawTagBytes: ByteArray) {
     if (rawTagBytes.isEmpty()) return
     synchronized(lock) {

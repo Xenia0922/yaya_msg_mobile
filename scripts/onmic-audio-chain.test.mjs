@@ -694,6 +694,10 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
     '../constants': { APP_VERSION: '2.9.1' },
     '../constants/channel': { IS_PLUS_BUILD: false },
     '../services/settings': { DEFAULT_SETTINGS: {} },
+    '../utils/appUpdate': {
+      fetchLatestUpdateManifest: async () => null,
+      UPDATE_DOWNLOAD_PAGE: 'https://seine48.com/',
+    },
     '../utils/updateCache': {
       evaluateUpdateFromCache: () => ({}),
       isNewerVersion: () => false,

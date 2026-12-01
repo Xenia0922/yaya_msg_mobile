@@ -965,6 +965,35 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       if (outputMp4.exists()) outputMp4.delete()
       remuxWithLegacyMediaMuxer(inputFile, outputMp4, hintDurationSec, control, onProgress)
     }
+    // Media3/MediaMuxer both hard-code a 48 kHz audio media timescale. Rewrite the audio stts
+    // in the real sample-rate timescale so 44.1 kHz AAC frames stay 1024 samples instead of
+    // accumulating a rounded 1115/48 kHz tick per frame (A/V drift on long replays).
+    val sampleRate = probeAudioSampleRate(outputMp4)
+    if (sampleRate > 0) {
+      Mp4AudioTimescale.normalize(outputMp4, sampleRate)
+    }
+  }
+
+  private fun probeAudioSampleRate(file: File): Int {
+    val extractor = MediaExtractor()
+    return try {
+      extractor.setDataSource(file.absolutePath)
+      for (i in 0 until extractor.trackCount) {
+        val format = extractor.getTrackFormat(i)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+        if (mime.startsWith("audio/") && format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+          return format.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: 0
+        }
+      }
+      0
+    } catch (_: Throwable) {
+      0
+    } finally {
+      try {
+        extractor.release()
+      } catch (_: Throwable) {
+      }
+    }
   }
 
   @OptIn(UnstableApi::class)
@@ -1040,6 +1069,7 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       val epochShiftUs = HashMap<Int, Long>()
       val lastRawPtsUs = HashMap<Int, Long>()
       val lastAudioOutPtsUs = HashMap<Int, Long>()
+      val lastAudioSourcePtsUs = HashMap<Int, Long>()
       val preKeyAudioQueue = ArrayList<BufferedSample>(32)
 
       var seenVideoKeyframe = !hasVideoTrack
@@ -1092,11 +1122,20 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         val origin = basePtsUs ?: continuousPts.also { basePtsUs = it }
         var relPts = (continuousPts - origin).coerceAtLeast(0L)
         if (!isVideo) {
-          val prevAudio = lastAudioOutPtsUs[muxTrack] ?: -1L
-          if (prevAudio >= 0L && relPts <= prevAudio) {
-            relPts = prevAudio + 1_000L
-          }
+          // AAC frames are 1024 samples each: advance by a fixed sample-rate-derived step
+          // instead of adding 1 ms on every timestamp-rounding collision (which accumulated
+          // into ~0.57 s of A/V drift over a 30-minute recording). The first frame keeps its
+          // source PTS so audio and video share the same base PTS.
+          val audioSampleRate = audioSampleRates[srcTrack] ?: AacAdts.DEFAULT_SAMPLE_RATE
+          val sourceRelPts = relPts
+          relPts = AudioPtsTimeline.nextPtsUs(
+            previousOutputPtsUs = lastAudioOutPtsUs[muxTrack] ?: -1L,
+            previousSourcePtsUs = lastAudioSourcePtsUs[muxTrack] ?: -1L,
+            sourcePtsUs = sourceRelPts,
+            sampleRate = audioSampleRate,
+          )
           lastAudioOutPtsUs[muxTrack] = relPts
+          lastAudioSourcePtsUs[muxTrack] = sourceRelPts
         }
 
         codecInfo.set(0, sampleLen, relPts, codecFlags)
@@ -1299,6 +1338,7 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       val maxPtsUs = HashMap<Int, Long>()
       val lastRawPtsUs = HashMap<Int, Long>()
       val lastAudioOutPtsUs = HashMap<Int, Long>()
+      val lastAudioSourcePtsUs = HashMap<Int, Long>()
       var basePtsUs: Long? = null
       var sampleCount = 0L
 
@@ -1326,11 +1366,20 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         val origin = basePtsUs ?: adjPts.also { basePtsUs = it }
         var relPts = (adjPts - origin).coerceAtLeast(0L)
         if (!isVideo) {
-          val prevAudio = lastAudioOutPtsUs[muxTrack] ?: -1L
-          if (prevAudio >= 0L && relPts <= prevAudio) {
-            relPts = prevAudio + 1_000L
-          }
+          // AAC frames are 1024 samples each: advance by a fixed sample-rate-derived step
+          // instead of adding 1 ms on every timestamp-rounding collision (which accumulated
+          // into ~0.57 s of A/V drift over a 30-minute recording). The first frame keeps its
+          // source PTS so audio and video share the same base PTS.
+          val audioSampleRate = audioSampleRates[srcTrack] ?: AacAdts.DEFAULT_SAMPLE_RATE
+          val sourceRelPts = relPts
+          relPts = AudioPtsTimeline.nextPtsUs(
+            previousOutputPtsUs = lastAudioOutPtsUs[muxTrack] ?: -1L,
+            previousSourcePtsUs = lastAudioSourcePtsUs[muxTrack] ?: -1L,
+            sourcePtsUs = sourceRelPts,
+            sampleRate = audioSampleRate,
+          )
           lastAudioOutPtsUs[muxTrack] = relPts
+          lastAudioSourcePtsUs[muxTrack] = sourceRelPts
         }
 
         info.set(0, sampleLen, relPts, codecFlags)
@@ -1348,6 +1397,9 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
             sampleBytes.limit(sampleLen)
             activeMuxer.writeSampleData(muxTrack, sampleBytes, info)
             sampleCount++
+            // Keep the audio clock in sync with the retried (bumped) timestamp so the next
+            // fixed-step frame stays strictly increasing.
+            if (!isVideo) lastAudioOutPtsUs[muxTrack] = info.presentationTimeUs
           } catch (_: Throwable) {
             Log.w(TAG, "Drop malformed sample on track $muxTrack: ${writeEx.message}")
           }

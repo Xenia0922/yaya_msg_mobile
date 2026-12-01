@@ -5,16 +5,18 @@ import { AppSettings, Member } from '../types';
 import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { DEFAULT_SETTINGS } from '../services/settings';
+import { fetchLatestUpdateManifest, UPDATE_DOWNLOAD_PAGE } from '../utils/appUpdate';
 import {
   UpdateCache,
   evaluateUpdateFromCache,
   isNewerVersion,
+  isSameVersion,
   localTodayKey,
   parseUpdateCache,
   shouldPromptDailyUpdate,
 } from '../utils/updateCache';
 
-export { localTodayKey, parseUpdateCache, isNewerVersion };
+export { localTodayKey, parseUpdateCache, isNewerVersion, isSameVersion };
 
 interface SettingsState {
   settings: AppSettings;
@@ -238,7 +240,6 @@ const GITHUB_RELEASES_URL =
 
 const GITHUB_RELEASES_PAGE = 'https://github.com/Xenia0922/yaya_msg_mobile/releases/latest';
 
-const UPDATE_DOWNLOAD_PAGE = 'https://gnz48.tech/app/';
 const UPDATE_TIMEOUT = 8000;
 
 const UPDATE_LAST_CHECK_KEY = 'yaya_update_last_check';
@@ -376,33 +377,54 @@ export const useUpdateStore = create<UpdateState>((set) => ({
     try {
       let tag = '';
       let notes = '';
-      try {
-        const res = await Promise.race([
-          fetch(GITHUB_RELEASES_URL, {
-            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'yaya-msg-mobile' },
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('timeout')), UPDATE_TIMEOUT),
-          ),
-        ]);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data: any = parseMaybeJson(await res.text());
-        tag = String(data.tag_name || data.name || '');
-        notes = typeof data.body === 'string' ? data.body.trim() : '';
-      } catch {
-        const UA =
-          'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36';
-        const page = await Promise.race([
-          fetch(GITHUB_RELEASES_PAGE, { headers: { 'User-Agent': UA } }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('timeout')), UPDATE_TIMEOUT + 2000),
-          ),
-        ]);
-        if (!page.ok) throw new Error(`HTTP ${page.status}`);
-        const finalUrl = page.url || GITHUB_RELEASES_PAGE;
-        const tagMatch = finalUrl.match(/\/releases\/tag\/([^/?#]+)/);
-        tag = tagMatch ? decodeURIComponent(tagMatch[1]) : '';
-        if (!tag) throw new Error('page missing tag');
+      const r2Manifest = await fetchLatestUpdateManifest(6000, { bypassCache: force });
+      if (r2Manifest?.version) {
+        tag = r2Manifest.version;
+        notes = r2Manifest.notes;
+      }
+
+      const r2HasNewer = !!tag && isNewerVersion(tag, APP_VERSION);
+      const r2Aligned = !!tag && isSameVersion(tag, APP_VERSION);
+      // 优先走 R2 清单实现国内直连秒开；R2 拉取失败、R2 版本落后于本机、或手动检查时再回退 GitHub。
+      if (!r2HasNewer && (!tag || force || !r2Aligned)) {
+        try {
+          let ghTag = '';
+          let ghNotes = '';
+          try {
+            const res = await Promise.race([
+              fetch(GITHUB_RELEASES_URL, {
+                headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'yaya-msg-mobile' },
+              }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('timeout')), UPDATE_TIMEOUT),
+              ),
+            ]);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data: any = parseMaybeJson(await res.text());
+            ghTag = String(data.tag_name || data.name || '');
+            ghNotes = typeof data.body === 'string' ? data.body.trim() : '';
+          } catch {
+            const UA =
+              'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36';
+            const page = await Promise.race([
+              fetch(GITHUB_RELEASES_PAGE, { headers: { 'User-Agent': UA } }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('timeout')), UPDATE_TIMEOUT + 2000),
+              ),
+            ]);
+            if (!page.ok) throw new Error(`HTTP ${page.status}`);
+            const finalUrl = page.url || GITHUB_RELEASES_PAGE;
+            const tagMatch = finalUrl.match(/\/releases\/tag\/([^/?#]+)/);
+            ghTag = tagMatch ? decodeURIComponent(tagMatch[1]) : '';
+            if (!ghTag) throw new Error('page missing tag');
+          }
+          if (ghTag && (!tag || isNewerVersion(ghTag, tag))) {
+            tag = ghTag;
+            notes = ghNotes;
+          }
+        } catch (ghErr) {
+          if (!tag) throw ghErr;
+        }
       }
 
       const has = !!tag && isNewerVersion(tag, APP_VERSION);

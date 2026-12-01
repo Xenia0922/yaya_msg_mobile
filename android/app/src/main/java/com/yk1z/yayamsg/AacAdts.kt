@@ -134,3 +134,61 @@ object AacAdts {
     )
   }
 }
+
+/**
+ * Fixed-step audio presentation timeline shared by both HLS remux implementations.
+ *
+ * Every ADTS AAC access unit carries [AacAdts.FRAME_SAMPLES] PCM samples, so a continuous
+ * stream must advance by exactly `1024 / sampleRate` seconds per frame. MediaExtractor reports
+ * microsecond timestamps that are rounded (and MPEG-TS timestamps are quantised to 1/90000 s),
+ * so the measured gap between neighbouring frames can be a few microseconds below the nominal
+ * frame duration. The old remuxer "fixed" every such collision by adding a fixed 1 ms, which
+ * accumulated into ~0.57 s of audio/video drift over a 30-minute recording. Snapping every
+ * continuous frame to the nominal step removes that accumulation while still honouring genuine
+ * discontinuities (a gap larger than 1.5 frame durations keeps the source PTS).
+ */
+internal object AudioPtsTimeline {
+  /** Nominal duration of one 1024-sample AAC frame in microseconds. */
+  fun frameStepUs(sampleRate: Int): Long {
+    val rate = if (sampleRate > 0) sampleRate else AacAdts.DEFAULT_SAMPLE_RATE
+    return 1_024L * 1_000_000L / rate
+  }
+
+  /**
+   * Returns the output PTS for the next audio frame.
+   *
+   * @param previousOutputPtsUs PTS of the previously written audio frame, or a negative value
+   *   for the very first frame. The first frame keeps its source PTS so audio and video share
+   *   the same base PTS.
+   * @param previousSourcePtsUs source PTS of the previous audio frame, or a negative value when
+   *   it is unknown. Gap detection uses the source cadence rather than the written cadence:
+   *   stream encoder clocks may legitimately run a few microseconds per frame faster or slower
+   *   than the AAC sample clock, and comparing against the written PTS would accumulate that
+   *   skew until it looked like a real gap.
+   * @param sourcePtsUs source PTS relative to that common base PTS.
+   */
+  fun nextPtsUs(
+    previousOutputPtsUs: Long,
+    previousSourcePtsUs: Long,
+    sourcePtsUs: Long,
+    sampleRate: Int,
+  ): Long {
+    if (previousOutputPtsUs < 0L) return sourcePtsUs
+    val stepUs = frameStepUs(sampleRate)
+    val gapUs = if (previousSourcePtsUs >= 0L) {
+      sourcePtsUs - previousSourcePtsUs
+    } else {
+      sourcePtsUs - previousOutputPtsUs
+    }
+    return if (gapUs < stepUs * 3L / 2L) {
+      previousOutputPtsUs + stepUs
+    } else {
+      // Keep the source discontinuity, but never go backwards on the written timeline.
+      maxOf(sourcePtsUs, previousOutputPtsUs + stepUs)
+    }
+  }
+
+  /** Convenience overload for callers that only track the written timeline. */
+  fun nextPtsUs(previousOutputPtsUs: Long, sourcePtsUs: Long, sampleRate: Int): Long =
+    nextPtsUs(previousOutputPtsUs, -1L, sourcePtsUs, sampleRate)
+}

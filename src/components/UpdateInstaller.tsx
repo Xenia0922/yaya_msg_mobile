@@ -22,7 +22,7 @@ import {
   onApkProgress,
   openInstallPermissionSettings,
 } from '../native/ApkUpdater';
-import { buildApkAsset, findSelfHostedUrl } from '../utils/appUpdate';
+import { buildApkAsset, resolveApkDownloadUrls } from '../utils/appUpdate';
 import { formatReleaseNotesForDisplay } from '../utils/updateCache';
 import { IS_PLUS_BUILD } from '../constants/channel';
 
@@ -128,15 +128,9 @@ export default function UpdateInstaller({
     downloadInFlightRef.current = true;
     try {
       setPhase('checking');
-      const a = buildApkAsset(version, abiRef.current, IS_PLUS_BUILD ? 'plus' : 'public');
-
-      let primary = a.primaryUrl;
-      let fallback = a.fallbackUrl;
-      const selfUrl = await findSelfHostedUrl(a.assetName);
-      if (selfUrl) {
-        fallback = primary;
-        primary = selfUrl;
-      }
+      const flavor = IS_PLUS_BUILD ? 'plus' : 'public';
+      const a = buildApkAsset(version, abiRef.current, flavor);
+      const { primaryUrl, fallbackUrl } = await resolveApkDownloadUrls(a, version, flavor);
       setPhase('downloading');
       setPercent(0);
       setReceived(0);
@@ -149,7 +143,7 @@ export default function UpdateInstaller({
         setTotal(tot);
         setPercent(tot > 0 ? Math.min(100, Math.round((rec / tot) * 100)) : 0);
       });
-      const path = await downloadApk(primary, fallback, a.fileName);
+      const path = await downloadApk(primaryUrl, fallbackUrl, a.fileName);
       apkPathRef.current = path;
       cleanup();
       setPhase('installing');

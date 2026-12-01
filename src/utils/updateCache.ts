@@ -48,6 +48,17 @@ function parseVersion(v: string): number[] {
     .filter((n) => !Number.isNaN(n));
 }
 
+export function isSameVersion(aVersion: string, bVersion: string): boolean {
+  const a = parseVersion(aVersion);
+  const b = parseVersion(bVersion);
+  if (!a.length || !b.length) return false;
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    if ((a[i] || 0) !== (b[i] || 0)) return false;
+  }
+  return true;
+}
+
 export function isNewerVersion(candidate: string, current: string): boolean {
   const a = parseVersion(candidate);
   const b = parseVersion(current);
