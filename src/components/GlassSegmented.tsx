@@ -409,7 +409,7 @@ const styles = StyleSheet.create({
   pillPos: { position: 'absolute', left: 3, top: 3 },
   cell: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   labelWrap: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
-  optDot: { width: 6, height: 6, borderRadius: 3 },
+  optDot: { width: 6, height: 6, borderRadius: 3, borderCurve: 'continuous' },
   label: {
     fontSize: 14,
     lineHeight: 18,
@@ -672,6 +672,7 @@ export function GlassSegmentedScroll<T extends string>({
               width: 22,
               borderTopRightRadius: height / 2,
               borderBottomRightRadius: height / 2,
+              borderCurve: 'continuous',
             }}
           />
         ) : null}

@@ -191,4 +191,44 @@ assert.equal(
   '达到深度扫描上限时暂停，由用户手动点续查或上划继续',
 );
 
+// 无限连续扫描（targetMatchCount = Infinity / <= 0）不因命中 15 条就中断
+assert.equal(
+  shouldSearchAutoContinue({
+    query: '晚安',
+    matchCount: 120,
+    targetMatchCount: Number.POSITIVE_INFINITY,
+    pagesScannedInBurst: 25,
+    maxPagesPerBurst: ROOM_SEARCH_BURST_PAGES,
+    hasMore: true,
+    nextTime: 12345,
+  }),
+  true,
+  '连续全史扫描模式命中超过 15 条后仍应继续扫更早历史',
+);
+assert.equal(
+  shouldSearchAutoContinue({
+    query: '晚安',
+    matchCount: 120,
+    targetMatchCount: Number.POSITIVE_INFINITY,
+    pagesScannedInBurst: 25,
+    hasMore: true,
+    nextTime: 12345,
+    pausedByUser: true,
+  }),
+  false,
+  '连续全史扫描模式下用户暂停仍应立即停止',
+);
+assert.equal(
+  shouldSearchAutoContinue({
+    query: '晚安',
+    matchCount: 120,
+    targetMatchCount: Number.POSITIVE_INFINITY,
+    pagesScannedInBurst: ROOM_SEARCH_BURST_PAGES,
+    hasMore: true,
+    nextTime: 12345,
+  }),
+  false,
+  '达到单轮最大页数保护上限时应暂停防止无限请求',
+);
+
 console.log('房间持续刷新、历史翻页与搜索自动加载策略测试通过');

@@ -1,14 +1,22 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Platform, Animated, Easing } from 'react-native';
+import { View, Text, StyleSheet, Platform, Animated, Easing, Keyboard } from 'react-native';
 import Video from 'react-native-video';
+import pocketApi from '../api/pocket48';
 import { Member } from '../types';
 import MemberPicker from '../components/MemberPicker';
 import ScreenHeader from '../components/ScreenHeader';
+import { RoomGateCard } from '../components/RoomGateCard';
 import { useI18n } from '../i18n';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { RootStackParamList } from '../navigation/types';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
-import { useUiStore } from '../store';
+import { useMemberStore, useUiStore } from '../store';
+import { useSystemInsets } from '../hooks/useSafeAreaInsets';
+import {
+  isRoomChannelMissingError,
+  isRoomPermissionDeniedError,
+  type RoomGateInfo,
+} from '../utils/roomGate';
 import { isRecordingForMember, useOnMicRecordStore } from '../store/onMicRecordStore';
 import { startOnMicRecordingSession, stopOnMicRecordingSession } from '../services/onMicRecorder';
 import { ScalePressable } from '../components/Motion';
@@ -55,12 +63,19 @@ export default function RoomRadioScreen() {
   const { t } = useI18n();
   const route = useRoute<RouteProp<RootStackParamList, 'RoomRadioScreen'>>();
   const navigation = useNavigation<any>();
+  const insets = useSystemInsets();
   const showToast = useUiStore((s) => s.showToast);
   const [selectedMember, setSelectedMember] = useState<Member | null>(route.params?.member || null);
   const [radioUrl, setRadioUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState('');
   const [loadError, setLoadError] = useState('');
+  const [roomGate, setRoomGate] = useState<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
+  const roomGateRef = useRef<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
+  roomGateRef.current = roomGate;
+  const [roomGateAnswer, setRoomGateAnswer] = useState('');
+  const [roomGateSubmitting, setRoomGateSubmitting] = useState(false);
+  const [roomGateError, setRoomGateError] = useState('');
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [roomMode, setRoomMode] = useState<'big' | 'small'>(route.params?.initialMode || 'big');
@@ -186,9 +201,26 @@ export default function RoomRadioScreen() {
   };
 
   const startRadio = async (
-    member: Member,
+    inputMember: Member,
     opts: { instantUrl?: string; mode?: 'big' | 'small' } = {},
   ) => {
+    const storeHit = useMemberStore
+      .getState()
+      .members.find((m) => String(m.id || '') === String(inputMember.id || ''));
+    const member: Member = storeHit
+      ? {
+          ...inputMember,
+          channelId:
+            storeHit.channelId && storeHit.channelId !== '0'
+              ? storeHit.channelId
+              : inputMember.channelId,
+          yklzId: storeHit.yklzId && storeHit.yklzId !== '0' ? storeHit.yklzId : inputMember.yklzId,
+          serverId:
+            storeHit.serverId && storeHit.serverId !== '0'
+              ? storeHit.serverId
+              : inputMember.serverId,
+        }
+      : inputMember;
     const mode = opts.mode ?? roomModeRef.current;
     const reqId = startReqRef.current + 1;
     startReqRef.current = reqId;
@@ -200,6 +232,10 @@ export default function RoomRadioScreen() {
     setLoading(true);
     setStatus(t('获取电台地址...'));
     setLoadError('');
+    setRoomGate(null);
+    setRoomGateAnswer('');
+    setRoomGateError('');
+    setRoomGateSubmitting(false);
 
     if (opts.instantUrl) {
       applyStreamUrl(opts.instantUrl, member, mode);
@@ -239,6 +275,65 @@ export default function RoomRadioScreen() {
       }
     } catch (error: any) {
       if (reqId !== startReqRef.current) return;
+      if (mode === 'small' && isRoomChannelMissingError(error)) {
+        const latestHit = useMemberStore
+          .getState()
+          .members.find((m) => String(m.id || '') === String(member.id || ''));
+        if (latestHit) {
+          setSelectedMember((prev) =>
+            prev && String(prev.id) === String(latestHit.id)
+              ? {
+                  ...prev,
+                  channelId: latestHit.channelId || prev.channelId,
+                  yklzId: latestHit.yklzId,
+                  serverId: latestHit.serverId || prev.serverId,
+                }
+              : prev,
+          );
+        }
+        setRoomGate({ kind: 'missing', message: errorMessage(error), status: 500 });
+        setLoadError('');
+        setStatus('');
+        return;
+      }
+      if (mode === 'small' && isRoomPermissionDeniedError(error)) {
+        const latestHit = useMemberStore
+          .getState()
+          .members.find((m) => String(m.id || '') === String(member.id || ''));
+        const latestSmallCid = String(latestHit?.yklzId || member.yklzId || '').trim();
+        if (latestHit) {
+          setSelectedMember((prev) =>
+            prev && String(prev.id) === String(latestHit.id)
+              ? {
+                  ...prev,
+                  channelId: latestHit.channelId || prev.channelId,
+                  yklzId: latestHit.yklzId,
+                  serverId: latestHit.serverId || prev.serverId,
+                }
+              : prev,
+          );
+        }
+        const gate = latestSmallCid
+          ? await pocketApi.getRoomGateInfo(latestSmallCid).catch(() => ({
+              kind: 'forbidden' as const,
+              message: errorMessage(error),
+              status: 403,
+            }))
+          : ({
+              kind: 'forbidden' as const,
+              message: errorMessage(error),
+              status: 403,
+            } as Exclude<RoomGateInfo, { kind: 'open' }>);
+        if (reqId !== startReqRef.current) return;
+        setRoomGate(
+          gate.kind === 'open'
+            ? { kind: 'forbidden', message: errorMessage(error), status: 403 }
+            : gate,
+        );
+        setLoadError('');
+        setStatus('');
+        return;
+      }
       if (error?.code === 'NO_CHANNEL') {
         setLoadError(t('该成员缺少房间映射（channelId），已尝试自动解析仍未成功'));
         setStatus(t('获取失败：{error}', { error: t('缺少房间映射') }));
@@ -262,6 +357,10 @@ export default function RoomRadioScreen() {
     setRadioUrl('');
     radioUrlRef.current = '';
     setStatus(t('已停止'));
+    setRoomGate(null);
+    setRoomGateAnswer('');
+    setRoomGateError('');
+    setRoomGateSubmitting(false);
     if (ownsForegroundRef.current) {
       ownsForegroundRef.current = false;
       setRadioForegroundActive(false);
@@ -270,6 +369,32 @@ export default function RoomRadioScreen() {
     releaseAudioFocus('radio');
     if (isRecordingThis) {
       showToast(t('已停止收听，录音仍在后台继续'));
+    }
+  };
+
+  const handleSubmitRoomGateAnswer = async () => {
+    const gate = roomGateRef.current;
+    const member = selectedMemberRef.current;
+    if (!gate || gate.kind !== 'question' || !member || roomGateSubmitting) return;
+    const answer = roomGateAnswer.trim();
+    if (!answer) {
+      setRoomGateError(t('请先输入暗号答案'));
+      return;
+    }
+    setRoomGateSubmitting(true);
+    setRoomGateError('');
+    try {
+      await pocketApi.verifyRoomQuestionAnswer(gate.questionId, answer);
+      Keyboard.dismiss();
+      setRoomGate(null);
+      setRoomGateAnswer('');
+      setRoomGateError('');
+      showToast(t('验证成功，正在获取小房间电台'));
+      void startRadio(member, { mode: 'small' });
+    } catch (err) {
+      setRoomGateError(errorMessage(err));
+    } finally {
+      setRoomGateSubmitting(false);
     }
   };
 
@@ -549,281 +674,301 @@ export default function RoomRadioScreen() {
           </View>
         ) : null}
 
-        <View style={styles.scroll}>
-          <GlassSurface
-            radius={22}
-            role="card"
-            style={[
-              styles.playerCard,
-              { backgroundColor: 'transparent', borderColor: palette.hairline },
-              shadows.sm,
-            ]}
-          >
-            {selectedMember ? (
-              <View style={styles.coverWrap}>
-                {playing || isRecordingThis ? (
-                  <Animated.View
-                    pointerEvents="none"
-                    style={[
-                      styles.spinRing,
-                      {
-                        borderColor: isRecordingThis ? palette.danger : palette.tint,
-                        transform: [{ rotate: spinRotate }],
-                      },
-                    ]}
+        {roomGate && !loading ? (
+          <RoomGateCard
+            gate={roomGate}
+            answer={roomGateAnswer}
+            onChangeAnswer={(v) => {
+              setRoomGateAnswer(v);
+              if (roomGateError) setRoomGateError('');
+            }}
+            submitting={roomGateSubmitting}
+            error={roomGateError}
+            onSubmitAnswer={() => void handleSubmitRoomGateAnswer()}
+            onRetry={() => selectedMember && void startRadio(selectedMember, { mode: 'small' })}
+            onBackToBig={() => {
+              setRoomMode('big');
+              if (selectedMember) void startRadio(selectedMember, { mode: 'big' });
+            }}
+            bottomPadding={Math.max(24, insets.bottom + 24)}
+          />
+        ) : (
+          <View style={styles.scroll}>
+            <GlassSurface
+              radius={22}
+              role="card"
+              style={[
+                styles.playerCard,
+                { backgroundColor: 'transparent', borderColor: palette.hairline },
+                shadows.sm,
+              ]}
+            >
+              {selectedMember ? (
+                <View style={styles.coverWrap}>
+                  {playing || isRecordingThis ? (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.spinRing,
+                        {
+                          borderColor: isRecordingThis ? palette.danger : palette.tint,
+                          transform: [{ rotate: spinRotate }],
+                        },
+                      ]}
+                    />
+                  ) : null}
+                  <NetworkImage
+                    source={{ uri: selectedMember.avatar }}
+                    style={[styles.cover, { backgroundColor: palette.fill3 }]}
+                    resizeMode="cover"
                   />
-                ) : null}
-                <NetworkImage
-                  source={{ uri: selectedMember.avatar }}
-                  style={[styles.cover, { backgroundColor: palette.fill3 }]}
-                  resizeMode="cover"
-                />
-                {isRecordingThis ? (
-                  <View style={[styles.audioBadge, { backgroundColor: palette.danger }]}>
-                    <MaterialCommunityIcons name="record-circle" size={12} color="#FFFFFF" />
-                    <Text style={[styles.audioBadgeText, { color: '#FFFFFF' }]}>
-                      {formatVoiceTime(recElapsedMs / 1000)}
-                    </Text>
-                  </View>
-                ) : playing ? (
-                  <View style={[styles.audioBadge, { backgroundColor: palette.tint }]}>
-                    <MaterialCommunityIcons name="headphones" size={12} color={palette.onTint} />
-                    <Text style={[styles.audioBadgeText, { color: palette.onTint }]}>
-                      {t('纯音频')}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : (
-              <View
-                style={[
-                  styles.cover,
-                  styles.coverPlaceholder,
-                  { backgroundColor: palette.tintSoft },
-                ]}
-              >
-                <MaterialCommunityIcons name="radio" size={44} color={palette.tint} />
-              </View>
-            )}
-
-            <Text style={[styles.playerTitle, { color: palette.label }]} numberOfLines={1}>
-              {selectedMember?.ownerName || t('选择成员')}
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.labelSecondary }]} numberOfLines={1}>
-              {subtitle}
-            </Text>
-
-            {loading ? (
-              <View style={styles.inlineLoading}>
-                <CenterSpinner text={t('正在获取电台地址…')} />
-              </View>
-            ) : null}
-
-            {!loading && loadError ? (
-              <ErrorState
-                title={t('获取失败')}
-                hint={loadError}
-                onAction={() => selectedMember && startRadio(selectedMember)}
-                style={styles.inlineError}
-              />
-            ) : null}
-
-            {!loading && !loadError && !selectedMember ? (
-              <EmptyState
-                icon="broadcast"
-                title={t('搜索并选择成员')}
-                hint={t('选择成员获取房间上麦音频')}
-                style={styles.inlineEmpty}
-              />
-            ) : null}
-
-            {!loading && !loadError && selectedMember && !radioUrl ? (
-              <View style={styles.emptyActionRow}>
-                <ScalePressable
-                  onPress={() => startRadio(selectedMember!)}
-                  pressedScale={0.96}
-                  style={[styles.fetchBtn, { backgroundColor: palette.tint }]}
-                  activeOpacity={0.85}
+                  {isRecordingThis ? (
+                    <View style={[styles.audioBadge, { backgroundColor: palette.danger }]}>
+                      <MaterialCommunityIcons name="record-circle" size={12} color="#FFFFFF" />
+                      <Text style={[styles.audioBadgeText, { color: '#FFFFFF' }]}>
+                        {formatVoiceTime(recElapsedMs / 1000)}
+                      </Text>
+                    </View>
+                  ) : playing ? (
+                    <View style={[styles.audioBadge, { backgroundColor: palette.tint }]}>
+                      <MaterialCommunityIcons name="headphones" size={12} color={palette.onTint} />
+                      <Text style={[styles.audioBadgeText, { color: palette.onTint }]}>
+                        {t('纯音频')}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              ) : (
+                <View
+                  style={[
+                    styles.cover,
+                    styles.coverPlaceholder,
+                    { backgroundColor: palette.tintSoft },
+                  ]}
                 >
-                  <MaterialCommunityIcons
-                    name="play"
-                    size={20}
-                    color={palette.onTint}
-                    style={{ marginRight: 6 }}
-                  />
-                  <Text style={[styles.fetchBtnText, { color: palette.onTint }]}>
-                    {t('开始播放')}
-                  </Text>
-                </ScalePressable>
-                {Platform.OS === 'android' ? (
+                  <MaterialCommunityIcons name="radio" size={44} color={palette.tint} />
+                </View>
+              )}
+
+              <Text style={[styles.playerTitle, { color: palette.label }]} numberOfLines={1}>
+                {selectedMember?.ownerName || t('选择成员')}
+              </Text>
+              <Text style={[styles.subtitle, { color: palette.labelSecondary }]} numberOfLines={1}>
+                {subtitle}
+              </Text>
+
+              {loading ? (
+                <View style={styles.inlineLoading}>
+                  <CenterSpinner text={t('正在获取电台地址…')} />
+                </View>
+              ) : null}
+
+              {!loading && loadError ? (
+                <ErrorState
+                  title={t('获取失败')}
+                  hint={loadError}
+                  onAction={() => selectedMember && startRadio(selectedMember)}
+                  style={styles.inlineError}
+                />
+              ) : null}
+
+              {!loading && !loadError && !selectedMember ? (
+                <EmptyState
+                  icon="broadcast"
+                  title={t('搜索并选择成员')}
+                  hint={t('选择成员获取房间上麦音频')}
+                  style={styles.inlineEmpty}
+                />
+              ) : null}
+
+              {!loading && !loadError && selectedMember && !radioUrl ? (
+                <View style={styles.emptyActionRow}>
                   <ScalePressable
-                    onPress={() => void handleToggleRecord()}
-                    disabled={recBusy}
+                    onPress={() => startRadio(selectedMember!)}
                     pressedScale={0.96}
-                    style={[
-                      styles.fetchBtn,
-                      {
-                        backgroundColor: isRecordingThis ? palette.danger : palette.fill2,
-                      },
-                    ]}
+                    style={[styles.fetchBtn, { backgroundColor: palette.tint }]}
                     activeOpacity={0.85}
                   >
                     <MaterialCommunityIcons
-                      name={isRecordingThis ? 'stop-circle' : 'record-circle-outline'}
-                      size={19}
-                      color={isRecordingThis ? '#FFFFFF' : palette.danger}
+                      name="play"
+                      size={20}
+                      color={palette.onTint}
                       style={{ marginRight: 6 }}
                     />
-                    <Text
-                      style={[
-                        styles.fetchBtnText,
-                        { color: isRecordingThis ? '#FFFFFF' : palette.label },
-                      ]}
-                    >
-                      {isRecordingThis ? t('停止录制') : t('开始后台录制')}
-                    </Text>
-                  </ScalePressable>
-                ) : null}
-              </View>
-            ) : null}
-
-            {radioUrl ? (
-              <>
-                <View style={styles.controlsRow}>
-                  <ScalePressable
-                    onPress={toggleRadioPlaying}
-                    pressedScale={0.9}
-                    style={[styles.primaryCtrl, { backgroundColor: palette.tint, ...shadows.sm }]}
-                    activeOpacity={0.8}
-                    accessibilityRole="button"
-                  >
-                    <MaterialCommunityIcons
-                      name={playing ? 'pause' : 'play'}
-                      size={26}
-                      color={palette.onTint}
-                    />
-                  </ScalePressable>
-                  <ScalePressable
-                    onPress={() => startRadio(selectedMember!)}
-                    pressedScale={0.9}
-                    style={[styles.secondaryCtrl, { backgroundColor: palette.fill2 }]}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons name="replay" size={20} color={palette.label} />
-                    <Text style={[styles.secondaryCtrlText, { color: palette.label }]}>
-                      {t('重播')}
-                    </Text>
-                  </ScalePressable>
-                  <ScalePressable
-                    onPress={() => setMuted((v) => !v)}
-                    pressedScale={0.9}
-                    style={[styles.secondaryCtrl, { backgroundColor: palette.fill2 }]}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons
-                      name={muted ? 'volume-off' : 'volume-high'}
-                      size={20}
-                      color={palette.label}
-                    />
-                    <Text style={[styles.secondaryCtrlText, { color: palette.label }]}>
-                      {muted ? t('已静音') : t('静音')}
+                    <Text style={[styles.fetchBtnText, { color: palette.onTint }]}>
+                      {t('开始播放')}
                     </Text>
                   </ScalePressable>
                   {Platform.OS === 'android' ? (
                     <ScalePressable
                       onPress={() => void handleToggleRecord()}
                       disabled={recBusy}
-                      pressedScale={0.9}
+                      pressedScale={0.96}
                       style={[
-                        styles.recCtrl,
+                        styles.fetchBtn,
                         {
-                          backgroundColor: isRecordingThis
-                            ? palette.danger
-                            : 'rgba(255,59,48,0.12)',
+                          backgroundColor: isRecordingThis ? palette.danger : palette.fill2,
                         },
                       ]}
-                      activeOpacity={0.75}
+                      activeOpacity={0.85}
                     >
                       <MaterialCommunityIcons
                         name={isRecordingThis ? 'stop-circle' : 'record-circle-outline'}
                         size={19}
                         color={isRecordingThis ? '#FFFFFF' : palette.danger}
+                        style={{ marginRight: 6 }}
                       />
                       <Text
                         style={[
-                          styles.secondaryCtrlText,
-                          { color: isRecordingThis ? '#FFFFFF' : palette.danger },
+                          styles.fetchBtnText,
+                          { color: isRecordingThis ? '#FFFFFF' : palette.label },
                         ]}
                       >
-                        {isRecordingThis ? t('停止录制') : t('录制')}
+                        {isRecordingThis ? t('停止录制') : t('开始后台录制')}
                       </Text>
                     </ScalePressable>
                   ) : null}
-                  <ScalePressable
-                    onPress={stopRadio}
-                    pressedScale={0.9}
-                    style={[styles.secondaryCtrl, { backgroundColor: palette.fill2 }]}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons name="stop" size={20} color={palette.label} />
-                    <Text style={[styles.secondaryCtrlText, { color: palette.label }]}>
-                      {t('停止')}
-                    </Text>
-                  </ScalePressable>
-
-                  <ScalePressable
-                    onPress={toCapsule}
-                    pressedScale={0.9}
-                    style={[styles.secondaryCtrl, { backgroundColor: palette.tintSoft }]}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons name="microphone" size={20} color={palette.tint} />
-                    <Text style={[styles.secondaryCtrlText, { color: palette.tint }]}>
-                      {t('胶囊')}
-                    </Text>
-                  </ScalePressable>
                 </View>
-                {playing ? (
-                  useNativeLiveExo && LiveExoView ? (
-                    <LiveExoView
-                      style={styles.hiddenPlayer}
-                      url={radioUrl}
-                      audioOnly
-                      paused={!playing}
-                      muted={muted}
-                      key={radioUrl}
-                      onSize={() => {
-                        setStatus(t('正在播放'));
-                      }}
-                      onError={(e: any) =>
-                        handlePlaybackError(String(e?.nativeEvent?.message || 'playback error'))
-                      }
-                    />
-                  ) : (
-                    <Video
-                      source={{ uri: radioUrl, headers: buildPocketHeaders() }}
-                      style={styles.hiddenPlayer}
-                      paused={!playing}
-                      muted={muted}
-                      controls={false}
-                      ignoreSilentSwitch="ignore"
-                      playInBackground
-                      playWhenInactive
-                      onLoad={() => setStatus(t('正在播放'))}
-                      onError={(e: any) => handlePlaybackError(JSON.stringify(e?.error || e))}
-                      onEnd={() => {
-                        setStatus(t('上麦已结束'));
-                        setPlaying(false);
-                        setRadioForegroundActive(false);
-                        releaseAudioFocus('radio');
-                      }}
-                    />
-                  )
-                ) : null}
-              </>
-            ) : null}
-          </GlassSurface>
-        </View>
+              ) : null}
+
+              {radioUrl ? (
+                <>
+                  <View style={styles.controlsRow}>
+                    <ScalePressable
+                      onPress={toggleRadioPlaying}
+                      pressedScale={0.9}
+                      style={[styles.primaryCtrl, { backgroundColor: palette.tint, ...shadows.sm }]}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                    >
+                      <MaterialCommunityIcons
+                        name={playing ? 'pause' : 'play'}
+                        size={26}
+                        color={palette.onTint}
+                      />
+                    </ScalePressable>
+                    <ScalePressable
+                      onPress={() => startRadio(selectedMember!)}
+                      pressedScale={0.9}
+                      style={[styles.secondaryCtrl, { backgroundColor: palette.fill2 }]}
+                      activeOpacity={0.7}
+                    >
+                      <MaterialCommunityIcons name="replay" size={20} color={palette.label} />
+                      <Text style={[styles.secondaryCtrlText, { color: palette.label }]}>
+                        {t('重播')}
+                      </Text>
+                    </ScalePressable>
+                    <ScalePressable
+                      onPress={() => setMuted((v) => !v)}
+                      pressedScale={0.9}
+                      style={[styles.secondaryCtrl, { backgroundColor: palette.fill2 }]}
+                      activeOpacity={0.7}
+                    >
+                      <MaterialCommunityIcons
+                        name={muted ? 'volume-off' : 'volume-high'}
+                        size={20}
+                        color={palette.label}
+                      />
+                      <Text style={[styles.secondaryCtrlText, { color: palette.label }]}>
+                        {muted ? t('已静音') : t('静音')}
+                      </Text>
+                    </ScalePressable>
+                    {Platform.OS === 'android' ? (
+                      <ScalePressable
+                        onPress={() => void handleToggleRecord()}
+                        disabled={recBusy}
+                        pressedScale={0.9}
+                        style={[
+                          styles.recCtrl,
+                          {
+                            backgroundColor: isRecordingThis
+                              ? palette.danger
+                              : 'rgba(255,59,48,0.12)',
+                          },
+                        ]}
+                        activeOpacity={0.75}
+                      >
+                        <MaterialCommunityIcons
+                          name={isRecordingThis ? 'stop-circle' : 'record-circle-outline'}
+                          size={19}
+                          color={isRecordingThis ? '#FFFFFF' : palette.danger}
+                        />
+                        <Text
+                          style={[
+                            styles.secondaryCtrlText,
+                            { color: isRecordingThis ? '#FFFFFF' : palette.danger },
+                          ]}
+                        >
+                          {isRecordingThis ? t('停止录制') : t('录制')}
+                        </Text>
+                      </ScalePressable>
+                    ) : null}
+                    <ScalePressable
+                      onPress={stopRadio}
+                      pressedScale={0.9}
+                      style={[styles.secondaryCtrl, { backgroundColor: palette.fill2 }]}
+                      activeOpacity={0.7}
+                    >
+                      <MaterialCommunityIcons name="stop" size={20} color={palette.label} />
+                      <Text style={[styles.secondaryCtrlText, { color: palette.label }]}>
+                        {t('停止')}
+                      </Text>
+                    </ScalePressable>
+
+                    <ScalePressable
+                      onPress={toCapsule}
+                      pressedScale={0.9}
+                      style={[styles.secondaryCtrl, { backgroundColor: palette.tintSoft }]}
+                      activeOpacity={0.7}
+                    >
+                      <MaterialCommunityIcons name="microphone" size={20} color={palette.tint} />
+                      <Text style={[styles.secondaryCtrlText, { color: palette.tint }]}>
+                        {t('胶囊')}
+                      </Text>
+                    </ScalePressable>
+                  </View>
+                  {playing ? (
+                    useNativeLiveExo && LiveExoView ? (
+                      <LiveExoView
+                        style={styles.hiddenPlayer}
+                        url={radioUrl}
+                        audioOnly
+                        paused={!playing}
+                        muted={muted}
+                        key={radioUrl}
+                        onSize={() => {
+                          setStatus(t('正在播放'));
+                        }}
+                        onError={(e: any) =>
+                          handlePlaybackError(String(e?.nativeEvent?.message || 'playback error'))
+                        }
+                      />
+                    ) : (
+                      <Video
+                        source={{ uri: radioUrl, headers: buildPocketHeaders() }}
+                        style={styles.hiddenPlayer}
+                        paused={!playing}
+                        muted={muted}
+                        controls={false}
+                        ignoreSilentSwitch="ignore"
+                        playInBackground
+                        playWhenInactive
+                        onLoad={() => setStatus(t('正在播放'))}
+                        onError={(e: any) => handlePlaybackError(JSON.stringify(e?.error || e))}
+                        onEnd={() => {
+                          setStatus(t('上麦已结束'));
+                          setPlaying(false);
+                          setRadioForegroundActive(false);
+                          releaseAudioFocus('radio');
+                        }}
+                      />
+                    )
+                  ) : null}
+                </>
+              ) : null}
+            </GlassSurface>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -848,6 +993,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 16,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   otherRecText: {
@@ -860,6 +1006,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   otherRecBtnText: {
     fontSize: 11,
@@ -873,6 +1020,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   statusText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
   scroll: { flex: 1, paddingHorizontal: 16, paddingTop: 8 },
@@ -905,6 +1053,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   audioBadgeText: { fontSize: 10, fontFamily: fontFamily.system, fontWeight: '700' },
   playerTitle: { fontSize: 18, fontWeight: '700', marginTop: 16 },
@@ -927,6 +1076,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 22,
     paddingVertical: 11,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   fetchBtnText: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700' },
   controlsRow: {
@@ -941,6 +1091,7 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -952,6 +1103,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     height: 40,
     borderRadius: 20,
+    borderCurve: 'continuous',
   },
   recCtrl: {
     flexDirection: 'row',
@@ -961,6 +1113,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     height: 40,
     borderRadius: 20,
+    borderCurve: 'continuous',
   },
   secondaryCtrlText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
   hiddenPlayer: { position: 'absolute', width: 1, height: 1, opacity: 0 },

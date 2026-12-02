@@ -55,7 +55,31 @@ async function worker() {
       if (detail?.status !== 200 || !Array.isArray(channels) || !channels[0]?.channelId) {
         failures++;
       } else {
-        rooms.push({ id, serverId: String(serverId), channelId: String(channels[0].channelId), yklzId: channels[1]?.channelId ? String(channels[1].channelId) : '' });
+        const bigCid = String(channels[0].channelId);
+        const rawOthers = channels
+          .slice(1)
+          .filter((c) => /^\d+$/.test(String(c?.channelId || '')) && String(c.channelId) !== bigCid);
+        const activeOthers = rawOthers.filter(
+          (c) => c?.isDelete !== 1 && c?.isDelete !== true && c?.deleted !== true && c?.delFlag !== 1 && c?.delFlag !== true,
+        );
+        const smallPool = activeOthers.length ? activeOthers : rawOthers;
+        let pickedSmall = smallPool[0] || null;
+        for (let idx = 1; idx < smallPool.length; idx += 1) {
+          const cur = smallPool[idx];
+          const bt = Number(pickedSmall?.createTime || pickedSmall?.ctime || 0);
+          const ct = Number(cur?.createTime || cur?.ctime || 0);
+          if (Number.isFinite(bt) && Number.isFinite(ct) && bt > 0 && ct > 0 && bt !== ct) {
+            if (ct > bt) pickedSmall = cur;
+          } else if (Number(cur.channelId) > Number(pickedSmall.channelId)) {
+            pickedSmall = cur;
+          }
+        }
+        rooms.push({
+          id,
+          serverId: String(serverId),
+          channelId: bigCid,
+          yklzId: pickedSmall?.channelId ? String(pickedSmall.channelId) : '',
+        });
       }
     } catch { failures++; }
     if ((index + 1) % 50 === 0) console.log(`已检查 ${index + 1}/${entries.length} 个服务器`);

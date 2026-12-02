@@ -1,10 +1,12 @@
 package com.yk1z.yayamsg;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
@@ -29,6 +31,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -99,6 +102,7 @@ public class YayaExoService extends Service {
   private String nextUrl = "", nextTrackId = "", nextTitle = "", nextArtist = "", nextAlbum = "", nextArt = "";
   private String prevUrl = "", prevTrackId = "", prevTitle = "", prevArtist = "", prevAlbum = "", prevArt = "";
   private int nextIndexHint = -1, prevIndexHint = -1;
+  private String lastFullPrecachedNextUrl = "";
 
   private static class TrackMeta {
     final String url;
@@ -143,6 +147,13 @@ public class YayaExoService extends Service {
       }
       boolean playing = isPlaying();
       boolean buffering = exo.getPlaybackState() == Player.STATE_BUFFERING;
+      if (playing && currentRepeat != Player.REPEAT_MODE_ONE && exo.hasNextMediaItem()) {
+        long durationMs = exo.getDuration();
+        long posMs = Math.max(0L, exo.getCurrentPosition());
+        if (durationMs > 30_000L && durationMs - posMs <= 15_000L) {
+          precacheNextFullInPlayer();
+        }
+      }
       emitProgress();
       long now = android.os.SystemClock.elapsedRealtime();
       if (playing || buffering || now - lastPushStateTimeMs >= 1500L) {
@@ -248,6 +259,18 @@ public class YayaExoService extends Service {
     }
   }
 
+  private void precacheNextFullInPlayer() {
+    if (exo == null || currentRepeat == Player.REPEAT_MODE_ONE) return;
+    if (!exo.hasNextMediaItem()) return;
+    int nextIdx = exo.getNextMediaItemIndex();
+    if (nextIdx < 0 || nextIdx >= exo.getMediaItemCount()) return;
+    String nextUri = mediaUrlOf(exo.getMediaItemAt(nextIdx));
+    if (nextUri == null || nextUri.isEmpty()) return;
+    if (nextUri.equals(lastFullPrecachedNextUrl)) return;
+    lastFullPrecachedNextUrl = nextUri;
+    MusicCacheManager.precacheFullTrackAsync(getApplicationContext(), nextUri, currentHeaders);
+  }
+
   private void stopServiceCleanly() {
     stopPolling();
     MusicCacheManager.cancelPrecache();
@@ -327,10 +350,16 @@ public class YayaExoService extends Service {
     try {
       artLoader.execute(() -> {
         if (!url.equals(artRequestUrl) || !url.equals(artPath)) return;
-        boolean useRef = needsPocketReferer(url);
-        byte[] data = fetchImageBytes(url, useRef);
-        if (data == null && useRef) {
-          data = fetchImageBytes(url, false);
+        byte[] data = MusicCacheManager.readCachedArt(getApplicationContext(), url);
+        if (data == null) {
+          boolean useRef = needsPocketReferer(url);
+          data = fetchImageBytes(url, useRef);
+          if (data == null && useRef) {
+            data = fetchImageBytes(url, false);
+          }
+          if (data != null) {
+            MusicCacheManager.writeCachedArt(getApplicationContext(), url, data);
+          }
         }
         if (data == null) {
           Log.w("YayaExo", "downloadArt failed url=" + url);
@@ -394,6 +423,9 @@ public class YayaExoService extends Service {
   private void applyTrackMeta(TrackMeta meta) {
     if (meta == null) return;
     boolean trackChanged = !meta.url.equals(lastTrackUrl) || !meta.trackId.equals(lastTrackId);
+    if (trackChanged) {
+      lastFullPrecachedNextUrl = "";
+    }
     title = meta.title;
     artist = meta.artist;
     album = meta.album;
@@ -520,7 +552,30 @@ public class YayaExoService extends Service {
       DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
           .setConstantBitrateSeekingEnabled(true)
           .setConstantBitrateSeekingAlwaysEnabled(true);
+      ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+      ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+      if (am != null) am.getMemoryInfo(mi);
+      long totalMb = mi.totalMem > 0L ? (mi.totalMem / (1024L * 1024L)) : 0L;
+      boolean lowRam = (am != null && am.isLowRamDevice()) || mi.lowMemory;
+      int maxBufferMs;
+      int targetBufferBytes;
+      if (totalMb >= 8000L && !lowRam) {
+        maxBufferMs = 600_000;
+        targetBufferBytes = 64 * 1024 * 1024;
+      } else if (totalMb >= 5500L && !lowRam) {
+        maxBufferMs = 420_000;
+        targetBufferBytes = 36 * 1024 * 1024;
+      } else {
+        maxBufferMs = 240_000;
+        targetBufferBytes = 16 * 1024 * 1024;
+      }
+      DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+          .setBufferDurationsMs(50_000, maxBufferMs, 1_500, 3_000)
+          .setTargetBufferBytes(targetBufferBytes)
+          .setPrioritizeTimeOverSizeThresholds(false)
+          .build();
       exo = new ExoPlayer.Builder(this, new DefaultMediaSourceFactory(ds, extractors))
+          .setLoadControl(loadControl)
           .setRenderersFactory(new DefaultRenderersFactory(this)
               .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER))
           .setAudioAttributes(new AudioAttributes.Builder()

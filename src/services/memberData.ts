@@ -579,9 +579,18 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
       const e = getRoomMapEntry(String(m.id));
       if (!e) continue;
       if (e.verifiedAt && e.channelId && e.serverId) {
+        const remoteMatchesServer = String(m.serverId || '') === String(e.serverId);
+        const remoteHasLargerSmall =
+          remoteMatchesServer &&
+          /^[1-9]\d*$/.test(String(m.yklzId || '')) &&
+          (!e.yklzId || Number(m.yklzId) > Number(e.yklzId));
+        const remoteIsNewerSmall =
+          remoteHasLargerSmall &&
+          ((lastDbSourceUpdatedAt > 0 && e.verifiedAt < lastDbSourceUpdatedAt) ||
+            (lastDbSourceUpdatedAt === 0 && Date.now() - e.verifiedAt > 10 * 60 * 1000));
         m.channelId = e.channelId;
         m.serverId = e.serverId;
-        if (e.yklzId) m.yklzId = e.yklzId;
+        if (e.yklzId && !remoteIsNewerSmall) m.yklzId = e.yklzId;
         overlayPatched += 1;
         continue;
       }

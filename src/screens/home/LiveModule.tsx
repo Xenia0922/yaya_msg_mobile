@@ -159,6 +159,7 @@ function AnimatedDots({
           height: 6,
           width: 16,
           borderRadius: 3,
+          borderCurve: 'continuous',
           backgroundColor: active ? color : idle,
           transform: [{ scaleX: sx }],
         }}

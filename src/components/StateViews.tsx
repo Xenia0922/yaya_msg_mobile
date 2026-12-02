@@ -80,6 +80,7 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 36,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,

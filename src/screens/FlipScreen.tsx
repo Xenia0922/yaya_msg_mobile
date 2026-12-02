@@ -36,6 +36,16 @@ import { logInfo } from '../utils/runtimeLog';
 import { formatTimestamp, toMs } from '../utils/format';
 import { computeFlipDeadlineMs } from '../utils/flipDeadline';
 import {
+  loadFlipDrafts,
+  saveFlipDrafts,
+  getFlipDraft,
+  upsertFlipDraft,
+  removeFlipDraft,
+  type FlipDraftEntry,
+} from '../services/flipDrafts';
+import { syncFlipDeadlineReminders } from '../services/flipReminder';
+import { cancelAllLocalReminders } from '../native/LocalReminder';
+import {
   appendFlipPage,
   buildFlipQuickMemberGroups,
   collectDirectFlipIds,
@@ -55,9 +65,7 @@ import {
   type SyncedFlipEntry,
 } from '../utils/flipPmSync';
 import {
-  clearFlipSyncEntries,
   peekFlipSyncEntries,
-  pruneFlipSyncEntries,
   readFlipSyncEntries,
   recordSyncedFlipOperation,
   subscribeFlipSync,
@@ -66,13 +74,10 @@ import {
   readFlipCache,
   writeFlipCache,
   clearFlipCache,
-  pruneFlipCaches,
   type FlipCacheSnapshot,
 } from '../services/flipCache';
 import {
-  clearFlipRecentTargets,
   peekFlipRecentTargets,
-  pruneFlipRecentTargets,
   readFlipRecentTargets,
   recordFlipRecentTarget,
 } from '../services/flipRecentTargets';
@@ -446,8 +451,14 @@ export default function FlipScreen() {
   const sendRecentSeqRef = useRef(0);
   const members = useMemberStore((state) => state.members);
   const p48Token = useSettingsStore((state) => state.settings.p48Token || '');
+  const flipReminderEnabled = useSettingsStore(
+    (state) => state.settings.yaya_flip_deadline_reminder !== false,
+  );
   tokenRef.current = p48Token;
   const prevTokenRef = useRef(p48Token);
+  const draftsRef = useRef<Record<string, FlipDraftEntry>>({});
+  const [draftRestoredMemberId, setDraftRestoredMemberId] = useState('');
+  const reminderSigRef = useRef('');
   const insets = useSafeAreaInsets();
   const listBottomInset = useDockInset(24, false, 'FlipScreen');
   const [playingAnswerUrl, setPlayingAnswerUrl] = useState('');
@@ -692,17 +703,11 @@ export default function FlipScreen() {
 
   useEffect(() => {
     const trimmed = String(p48Token || '').trim();
-    const prevToken = String(prevTokenRef.current || '').trim();
     const tokenChanged = prevTokenRef.current !== p48Token;
     if (tokenChanged) {
       prevTokenRef.current = p48Token;
       priceRequestRef.current += 1;
-      // 清除旧账号快照
-      if (prevToken && prevToken !== trimmed) {
-        void clearFlipCache(prevToken);
-        void clearFlipRecentTargets(prevToken);
-        void clearFlipSyncEntries(prevToken);
-      }
+      // 保留各账号按 tokenHash 隔离的本地翻牌持久化缓存，仅重置当前页面内存状态，避免切号后丢失缓存。
       // 使换号前仍在途的请求失效，旧请求不得再清 loading 锁
       loadingSeqRef.current += 1;
       sendRecentSeqRef.current += 1;
@@ -736,10 +741,6 @@ export default function FlipScreen() {
       syncEntriesRef.current = peekFlipSyncEntries(trimmed);
       setOperatingFlipId('');
     }
-    // 清理其它账号遗留的翻牌快照（首屏进入也执行一次），保留当前 token 的快照
-    void pruneFlipCaches(trimmed);
-    void pruneFlipRecentTargets(trimmed);
-    void pruneFlipSyncEntries(trimmed);
     if (!trimmed) {
       cacheHydrateRef.current = null;
       syncEntriesRef.current = [];
@@ -811,6 +812,70 @@ export default function FlipScreen() {
   }, [p48Token]);
 
   useEffect(() => {
+    const trimmed = String(p48Token || '').trim();
+    if (!trimmed) {
+      draftsRef.current = {};
+      setDraftRestoredMemberId('');
+      reminderSigRef.current = '';
+      void cancelAllLocalReminders();
+      return;
+    }
+    let alive = true;
+    void loadFlipDrafts(trimmed).then((map) => {
+      if (alive && String(tokenRef.current || '').trim() === trimmed) {
+        draftsRef.current = map;
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [p48Token]);
+
+  useEffect(() => {
+    const trimmed = String(p48Token || '').trim();
+    if (mode !== 'send' || !trimmed || !selectedMember?.id) return;
+    const memberId = String(selectedMember.id);
+    const timer = setTimeout(() => {
+      const next = upsertFlipDraft(draftsRef.current, {
+        memberId,
+        content,
+        answerType,
+        privacyType,
+        cost,
+      });
+      draftsRef.current = next;
+      void saveFlipDrafts(trimmed, next);
+      if (!content.trim() && draftRestoredMemberId === memberId) {
+        setDraftRestoredMemberId('');
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [
+    mode,
+    p48Token,
+    selectedMember?.id,
+    content,
+    answerType,
+    privacyType,
+    cost,
+    draftRestoredMemberId,
+  ]);
+
+  useEffect(() => {
+    const trimmed = String(p48Token || '').trim();
+    if (!trimmed) return;
+    const pendingSig = flips
+      .filter((f) => Number(f.status) === 1 && !(Number(f.answerTime) > 0))
+      .map((f) => `${f.questionId || ''}:${f.qtime || f.createTime || ''}`)
+      .slice(0, 25)
+      .join('|');
+    const sig = `${trimmed.slice(-8)}|${flipReminderEnabled ? '1' : '0'}|${pendingSig}`;
+    if (sig === reminderSigRef.current) return;
+    reminderSigRef.current = sig;
+    void syncFlipDeadlineReminders(flips, flipReminderEnabled);
+  }, [flips, flipReminderEnabled, p48Token]);
+
+  useEffect(() => {
     if (mode !== 'send') return;
     pocketApi
       .getUserMoney()
@@ -836,11 +901,14 @@ export default function FlipScreen() {
 
   const selectMemberForPrice = async (member: Member) => {
     const requestId = ++priceRequestRef.current;
+    const draft = getFlipDraft(draftsRef.current, member.id);
     setSelectedMember(member);
     setPrices([]);
     setAnswerType(null);
-    setPrivacyType('1');
+    setPrivacyType(draft?.privacyType || '1');
     setCost('');
+    setContent(draft?.content || '');
+    setDraftRestoredMemberId(draft ? String(member.id) : '');
     setStatus('');
     if (!useSettingsStore.getState().settings.p48Token) {
       setStatusError(true);
@@ -909,6 +977,12 @@ export default function FlipScreen() {
         answerType,
       });
       setContent('');
+      setDraftRestoredMemberId('');
+      if (submitToken) {
+        const nextDrafts = removeFlipDraft(draftsRef.current, targetMember.id);
+        draftsRef.current = nextDrafts;
+        void saveFlipDrafts(submitToken, nextDrafts);
+      }
       flashStatus(t('发送成功，已提交到口袋翻牌'));
       if (submitToken && String(tokenRef.current || '').trim() === submitToken) {
         void recordFlipRecentTarget(submitToken, targetMember).then((next) => {
@@ -2029,6 +2103,33 @@ export default function FlipScreen() {
                   <MaterialCommunityIcons name="pencil-outline" size={18} color={palette.tint} />
                 </View>
                 <Text style={[styles.groupLabel, { color: palette.label }]}>{t('翻牌内容')}</Text>
+                {selectedMember &&
+                draftRestoredMemberId === String(selectedMember.id) &&
+                content.trim() ? (
+                  <View style={styles.draftRowRight}>
+                    <View style={[styles.draftBadge, { backgroundColor: palette.tintSoft }]}>
+                      <Text style={[styles.draftBadgeText, { color: palette.tint }]}>
+                        {t('已恢复草稿')}
+                      </Text>
+                    </View>
+                    <ScalePressable
+                      onPress={() => {
+                        setContent('');
+                        setDraftRestoredMemberId('');
+                        const tok = String(tokenRef.current || '').trim();
+                        if (tok && selectedMember?.id) {
+                          const next = removeFlipDraft(draftsRef.current, selectedMember.id);
+                          draftsRef.current = next;
+                          void saveFlipDrafts(tok, next);
+                        }
+                      }}
+                    >
+                      <Text style={[styles.draftClearText, { color: palette.labelTertiary }]}>
+                        {t('清空草稿')}
+                      </Text>
+                    </ScalePressable>
+                  </View>
+                ) : null}
               </View>
               <TextInput
                 style={[styles.textArea, { backgroundColor: palette.fill2, color: palette.label }]}
@@ -2348,7 +2449,6 @@ export default function FlipScreen() {
                   {(() => {
                     const qid = collectDirectFlipIds(flip)[0] || '';
                     const opMode = qid ? getFlipOperationMode(flip.status) : null;
-                    if (!(hasVoiceAnswer && copyableAnswer) && !opMode) return null;
                     const isWithdraw = opMode === 'withdraw';
                     const isOperatingThis = Boolean(qid && operatingFlipId === qid);
                     const opColor = isWithdraw ? palette.danger : palette.labelSecondary;
@@ -2413,6 +2513,7 @@ export default function FlipScreen() {
                       url={answerUrl}
                       duration={ansDur}
                       fullWidth
+                      asrScene="flip"
                       onFallbackPlay={() => {
                         logFlipAnswer(flip);
                         setPlayingAnswerUrl((prev) => (prev === answerUrl ? '' : answerUrl));
@@ -2756,6 +2857,7 @@ export default function FlipScreen() {
                   width: 38,
                   height: 4,
                   borderRadius: 2,
+                  borderCurve: 'continuous',
                   backgroundColor: palette.fill3,
                   alignSelf: 'center',
                   marginBottom: 10,
@@ -2872,6 +2974,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginVertical: 6,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   groupRowTop: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
@@ -2879,6 +2982,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 20,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 8,
@@ -2891,6 +2995,7 @@ const styles = StyleSheet.create({
     minHeight: 120,
     padding: 12,
     borderRadius: radiiAlias.input,
+    borderCurve: 'continuous',
     fontSize: 14,
     fontFamily: fontFamily.system,
     lineHeight: 20,
@@ -2906,6 +3011,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 12,
     borderRadius: radiiAlias.input,
+    borderCurve: 'continuous',
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
@@ -2931,6 +3037,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginVertical: 5,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   statsMetricRow: {
@@ -2946,6 +3053,7 @@ const styles = StyleSheet.create({
   distTrack: {
     height: 8,
     borderRadius: 4,
+    borderCurve: 'continuous',
     flexDirection: 'row',
     overflow: 'hidden',
     gap: 2,
@@ -2964,8 +3072,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
-  distDot: { width: 7, height: 7, borderRadius: 3.5 },
+  distDot: { width: 7, height: 7, borderRadius: 3.5, borderCurve: 'continuous' },
   distLegendLabel: { fontSize: 12, fontFamily: fontFamily.system },
   distLegendCount: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
   funEntryDivider: { height: StyleSheet.hairlineWidth, marginTop: 12, marginBottom: 10 },
@@ -2983,6 +3092,7 @@ const styles = StyleSheet.create({
   syncScopeBar: {
     marginTop: 10,
     borderRadius: 12,
+    borderCurve: 'continuous',
     paddingHorizontal: 10,
     paddingVertical: 8,
     flexDirection: 'row',
@@ -2996,6 +3106,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   syncScopeBtnText: { fontSize: 11.5, fontFamily: fontFamily.system, fontWeight: '700' },
   statsGroup: {
@@ -3003,6 +3114,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginVertical: 5,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   rankHeadRow: {
@@ -3019,6 +3131,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 7,
     borderRadius: 12,
+    borderCurve: 'continuous',
   },
   rankNo: {
     minWidth: 16,
@@ -3031,6 +3144,7 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -3039,8 +3153,8 @@ const styles = StyleSheet.create({
   rankTopLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   rankName: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '600', flex: 1 },
   rankMetaText: { fontSize: 11, fontFamily: fontFamily.system, marginLeft: 8 },
-  rankBarTrack: { height: 4, borderRadius: 2, overflow: 'hidden' },
-  rankBarFill: { height: '100%', borderRadius: 2 },
+  rankBarTrack: { height: 4, borderRadius: 2, borderCurve: 'continuous', overflow: 'hidden' },
+  rankBarFill: { height: '100%', borderRadius: 2, borderCurve: 'continuous' },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3065,12 +3179,14 @@ const styles = StyleSheet.create({
     height: 30,
     paddingHorizontal: 11,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   typeFilterDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
+    borderCurve: 'continuous',
   },
   typeFilterText: {
     fontSize: 12,
@@ -3093,6 +3209,7 @@ const styles = StyleSheet.create({
     height: 32,
     paddingHorizontal: 12,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   memberFilterActiveWrap: {
@@ -3101,6 +3218,7 @@ const styles = StyleSheet.create({
     height: 32,
     maxWidth: 184,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
@@ -3117,6 +3235,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 10,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -3143,6 +3262,7 @@ const styles = StyleSheet.create({
     maxHeight: '72%',
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 14,
@@ -3157,6 +3277,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3169,12 +3290,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 10,
     borderRadius: 12,
+    borderCurve: 'continuous',
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   sheetAvatar: {
     width: 34,
     height: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -3188,6 +3311,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginVertical: 4,
     borderRadius: radiiAlias.card,
+    borderCurve: 'continuous',
   },
   cardTop: {
     flexDirection: 'row',
@@ -3202,11 +3326,26 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   tagRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap' },
-  typeTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radii.xs },
+  typeTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.xs,
+    borderCurve: 'continuous',
+  },
   typeTagText: { fontSize: 11, fontWeight: '700' },
-  privacyTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radii.xs },
+  privacyTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.xs,
+    borderCurve: 'continuous',
+  },
   privacyTagText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radii.xs },
+  statusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.xs,
+    borderCurve: 'continuous',
+  },
   statusBadgeText: { fontSize: 11, fontWeight: '700' },
   cardMemberRow: {
     flexDirection: 'row',
@@ -3233,6 +3372,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     minHeight: 22,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3251,6 +3391,7 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -3262,6 +3403,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 5,
+    borderCurve: 'continuous',
   },
   qaBadgeText: {
     fontSize: 10,
@@ -3281,6 +3423,7 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     borderRadius: 12,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingLeft: 13,
     paddingRight: 11,
@@ -3304,6 +3447,7 @@ const styles = StyleSheet.create({
   qaAnswerText: { fontSize: 14.5, fontFamily: fontFamily.system, lineHeight: 22, flex: 1 },
   qaQuestionQuote: {
     borderRadius: 10,
+    borderCurve: 'continuous',
     paddingHorizontal: 10,
     paddingVertical: 8,
     gap: 4,
@@ -3319,6 +3463,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 1.5,
     borderRadius: 4,
+    borderCurve: 'continuous',
   },
   qaQuestionBadgeText: {
     fontSize: 10,
@@ -3336,6 +3481,7 @@ const styles = StyleSheet.create({
     height: 32,
     paddingHorizontal: 10,
     borderRadius: 16,
+    borderCurve: 'continuous',
   },
   answerPlayText: {
     fontSize: 12,
@@ -3347,6 +3493,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3359,6 +3506,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderRadius: 10,
+    borderCurve: 'continuous',
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
@@ -3385,5 +3533,26 @@ const styles = StyleSheet.create({
     marginTop: 12,
     marginBottom: 2,
     paddingHorizontal: 16,
+  },
+  draftRowRight: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  draftBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+  draftBadgeText: {
+    fontSize: 10.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  draftClearText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
   },
 });

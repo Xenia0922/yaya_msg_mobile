@@ -11,8 +11,13 @@ let settingsLoadFailed = false;
 
 const unmigratedSecretFields = new Set<SecretField>();
 
-type SecretField = 'p48Token' | 'bilibiliCookie' | 'meet48Auth';
-const SECRET_FIELDS: SecretField[] = ['p48Token', 'bilibiliCookie', 'meet48Auth'];
+type SecretField = 'p48Token' | 'bilibiliCookie' | 'meet48Auth' | 'yaya_asr_cloud_api_key';
+const SECRET_FIELDS: SecretField[] = [
+  'p48Token',
+  'bilibiliCookie',
+  'meet48Auth',
+  'yaya_asr_cloud_api_key',
+];
 
 function encodeSecret(v: unknown): string {
   if (v == null) return '';
@@ -80,6 +85,22 @@ export const DEFAULT_SETTINGS: AppSettings = {
   yaya_live_bubble_name: '',
   yaya_pm_unread_badge: true,
   yaya_room_list_time: true,
+  yaya_room_cache_limit_mb: 50,
+  yaya_qchat_small_room_cache_enabled: false,
+  yaya_qchat_small_room_cache_scope: 'idol',
+  yaya_voice_autoplay_next: false,
+  yaya_asr_mode: 'off',
+  yaya_asr_local_model: 'zipformer-small',
+  yaya_asr_language: 'auto',
+  yaya_asr_cloud_provider: 'siliconflow',
+  yaya_asr_cloud_base_url: '',
+  yaya_asr_cloud_model: '',
+  yaya_asr_cloud_api_key: '',
+  yaya_asr_cloud_block_private: true,
+  yaya_asr_cloud_consent_version: 0,
+  yaya_flip_deadline_reminder: true,
+  yaya_auto_checkin_all_accounts: false,
+  yaya_auto_checkin_batch_last_date: '',
 
   home_modules_order: [],
   home_modules_hidden: [],

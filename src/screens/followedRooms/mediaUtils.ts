@@ -84,6 +84,7 @@ const PLAY_URL_FIELDS = [
   'mediaUrl',
   'filePath',
   'imageUrl',
+  'imgUrl',
   'imagePath',
   'picPath',
   'picturePath',
@@ -100,6 +101,7 @@ const PLAY_URL_FIELDS = [
   'content.livePlayStreamPath',
   'content.url',
   'content.imageUrl',
+  'content.imgUrl',
   'content.imagePath',
   'content.picPath',
   'data.playStreamPath',
@@ -114,6 +116,7 @@ const PLAY_URL_FIELDS = [
   'data.livePlayStreamPath',
   'data.url',
   'data.imageUrl',
+  'data.imgUrl',
   'data.imagePath',
   'data.picPath',
 ];
@@ -291,7 +294,12 @@ export function isLiveStreamUrl(url: string): boolean {
   return lower.startsWith('rtmp://') || lower.includes('.flv') || lower.includes('.m3u8');
 }
 
-export function classifyMedia(url: string, msgType: string, text: string): MediaType {
+export function classifyMedia(
+  url: string,
+  msgType: string,
+  text: string,
+  meta?: WireRecord | null,
+): MediaType {
   const upperType = String(msgType || '').toUpperCase();
   if (
     upperType === 'AUDIO' ||
@@ -310,9 +318,25 @@ export function classifyMedia(url: string, msgType: string, text: string): Media
   if (
     /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(url) ||
     upperType.includes('IMAGE') ||
+    upperType.includes('PIC') ||
     upperType.includes('EXPRESS')
   )
     return 'image';
+
+  const metaExt = String(meta?.ext || '')
+    .trim()
+    .replace(/^\./, '')
+    .toLowerCase();
+  if (/^(mp4|mov|m4v|3gp|mkv|webm)$/.test(metaExt)) return 'video';
+  if (/^(mp3|m4a|aac|amr|wav|ogg|opus)$/.test(metaExt)) return 'audio';
+  if (/^(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(metaExt)) return 'image';
+
+  const w = Number(meta?.w ?? meta?.imgWidth ?? meta?.width ?? 0) || 0;
+  const h = Number(meta?.h ?? meta?.imgHeight ?? meta?.height ?? 0) || 0;
+  const dur = Number(meta?.dur ?? meta?.duration ?? 0) || 0;
+  if (w > 0 && h > 0 && !(dur > 0)) return 'image';
+  if (w > 0 && h > 0 && dur > 0) return 'video';
+  if (dur > 0 && !(w > 0)) return 'audio';
 
   const lower = `${url} ${msgType} ${text}`.toLowerCase();
   if (lower.includes('live') || lower.includes('playback') || lower.includes('replay'))

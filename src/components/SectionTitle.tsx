@@ -58,11 +58,12 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 7,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 7,
   },
-  dot: { width: 3, height: 16, borderRadius: 1.5, marginRight: 8 },
+  dot: { width: 3, height: 16, borderRadius: 1.5, borderCurve: 'continuous', marginRight: 8 },
   title: {
     fontSize: 13,
     fontFamily: fontFamily.system,

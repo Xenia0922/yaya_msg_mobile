@@ -99,6 +99,7 @@ function EqualizerBars({
             width: 3,
             height: size,
             borderRadius: 1.5,
+            borderCurve: 'continuous',
             backgroundColor: color,
             transform: [{ scaleY: v }],
           }}
@@ -262,7 +263,10 @@ const TrackRow = React.memo(function TrackRow({
       activeOpacity={0.7}
       onPress={() => onPlay(item)}
       onLongPress={() => onOpenMenu(item)}
-      style={[styles.trackRow, active && { backgroundColor: tintSoftColor, borderRadius: 14 }]}
+      style={[
+        styles.trackRow,
+        active && { backgroundColor: tintSoftColor, borderRadius: 14, borderCurve: 'continuous' },
+      ]}
     >
       {showTrackNumber ? (
         <View style={styles.trackNumBox}>
@@ -1201,6 +1205,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     height: 36,
     borderRadius: 18,
+    borderCurve: 'continuous',
   },
   playAllText: {
     fontSize: 13,
@@ -1215,6 +1220,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
   },
   shuffleText: {
     fontSize: 12,
@@ -1244,6 +1250,7 @@ const styles = StyleSheet.create({
     width: 50,
     height: 50,
     borderRadius: 10,
+    borderCurve: 'continuous',
     overflow: 'hidden',
   },
   rowActiveOverlay: {
@@ -1350,6 +1357,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     height: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
   },
   albumHeroPrimaryText: {
     fontSize: 12,
@@ -1363,6 +1371,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
   },
   albumHeroSubText: {
     fontSize: 12,
@@ -1377,6 +1386,7 @@ const styles = StyleSheet.create({
   actionSheet: {
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
+    borderCurve: 'continuous',
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 18,
   },
@@ -1384,6 +1394,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
+    borderCurve: 'continuous',
     alignSelf: 'center',
     marginTop: 10,
     marginBottom: 12,

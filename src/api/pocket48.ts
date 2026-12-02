@@ -3,6 +3,12 @@ import { generatePa, generatePaAsync, getWasmError, initWasm, invalidatePaCache 
 import { requestJson, xhrPost, fetchWithTimeout } from '../utils/network';
 import { unwrapList, normalizeUrl, parseMaybeJson, pickText } from '../utils/data';
 import { normalizePocketToken } from '../utils/pocketToken';
+import {
+  isRoomChannelMissingError,
+  isRoomPermissionDeniedError,
+  parseRoomGateResponse,
+  type RoomGateInfo,
+} from '../utils/roomGate';
 import type { ApiEnvelope, WireRecord } from '../types';
 import {
   BASE,
@@ -15,7 +21,6 @@ import {
   createPocketAndroidHeaders,
   createPocketLoginHeaders,
   createPocketProfileHeaders,
-  createSeineHeaders,
   createSeineIosHeaders,
   createWeiboHeaders,
   ensureDeviceId,
@@ -73,7 +78,13 @@ function assertPocketOk<T = ApiEnvelope>(
     invalidatePaCache();
   }
   const status = (data as ApiEnvelope | null | undefined)?.status ?? (data as ApiEnvelope)?.code;
-  throw new Error(status !== undefined ? `${detail} (${status})` : detail);
+  const err = new Error(status !== undefined ? `${detail} (${status})` : detail) as Error & {
+    apiStatus?: number;
+    rawMessage?: string;
+  };
+  if (typeof status === 'number') err.apiStatus = status;
+  err.rawMessage = detail;
+  throw err;
 }
 
 const emptyDeviceTokens = new Set<string>();
@@ -89,6 +100,7 @@ async function createSignedHeaders(
   patch: HeadersMap = {},
   preservePatch = false,
   deviceIdOverride?: string,
+  profile: 'pocket48' | 'seine48' = 'pocket48',
 ) {
   await initWasm();
   const pa = await generatePaAsync();
@@ -102,7 +114,7 @@ async function createSignedHeaders(
     ...patch,
   };
 
-  if (token && !preservePatch && !patch['X-Custom-Device-Type']) {
+  if (token && !preservePatch && (profile === 'seine48' || !patch['X-Custom-Device-Type'])) {
     const resolvedDeviceOverride =
       deviceIdOverride !== undefined
         ? deviceIdOverride
@@ -110,7 +122,7 @@ async function createSignedHeaders(
           ? ''
           : undefined;
     const profileHeaders = await createPocketProfileHeaders(
-      'pocket48',
+      profile,
       token,
       pa,
       resolvedDeviceOverride,
@@ -134,6 +146,7 @@ async function rawPost(
     signed?: boolean;
     timeout?: number;
     deviceIdOverride?: string;
+    profile?: 'pocket48' | 'seine48';
   } = {},
 ): Promise<ApiEnvelope> {
   const token = options.token ?? tokenFromStore();
@@ -149,6 +162,7 @@ async function rawPost(
           options.headers || {},
           !!options.preserveHeaders,
           options.deviceIdOverride,
+          options.profile || 'pocket48',
         );
   const res = await xhrPost(url, data, headers, options.timeout);
   if (
@@ -164,6 +178,7 @@ async function rawPost(
       options.headers || {},
       false,
       '',
+      options.profile || 'pocket48',
     );
     const retryRes = await xhrPost(url, data, retryHeaders, options.timeout);
     if (responseOk(retryRes)) {
@@ -183,6 +198,8 @@ async function pocketPost(
   url: string,
   data: unknown,
   options: {
+    token?: string;
+    deviceIdOverride?: string;
     tokenRequired?: boolean;
     modern?: boolean;
     headers?: HeadersMap;
@@ -190,16 +207,24 @@ async function pocketPost(
     fallback?: string;
     signed?: boolean;
     timeout?: number;
+    profile?: 'pocket48' | 'seine48';
   } = {},
 ): Promise<ApiEnvelope> {
-  const token = options.tokenRequired === false ? '' : requireToken();
+  const token =
+    options.token !== undefined
+      ? String(options.token).trim()
+      : options.tokenRequired === false
+        ? ''
+        : requireToken();
   const res = await rawPost(url, data, {
     token,
+    deviceIdOverride: options.deviceIdOverride,
     modern: options.modern,
     headers: options.headers,
     preserveHeaders: options.preserveHeaders,
     signed: options.signed !== false,
     timeout: options.timeout,
+    profile: options.profile,
   });
   return assertPocketOk(res, options.fallback, options.tokenRequired !== false);
 }
@@ -253,6 +278,17 @@ function collectServerIdsForChannel(
 
 async function resolveServerIds(channelId: string): Promise<string[]> {
   const ids: string[] = [];
+  const cleanCid = String(channelId || '').trim();
+  if (cleanCid) {
+    const storeMembers = useMemberStore.getState?.()?.members || [];
+    const hit = storeMembers.find(
+      (m) => String(m?.channelId || '') === cleanCid || String(m?.yklzId || '') === cleanCid,
+    );
+    if (hit) {
+      pushUniqueId(ids, hit.serverId);
+      if (ids.length > 0) return ids;
+    }
+  }
   try {
     const res = await pocketPost(`${BASE}/im/api/v1/im/team/room/info`, {
       channelId: String(channelId),
@@ -334,6 +370,9 @@ async function tryPocketPost(
         },
       };
     } catch (error: unknown) {
+      if (isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error)) {
+        throw error;
+      }
       const msg = error instanceof Error ? error.message : String(error);
       errors.push(`${attempt.label}: ${msg}`);
       if (attempt.tokenRequired !== false && isPocketAuthError(msg)) {
@@ -623,12 +662,13 @@ export const pocketApi = {
     throw new Error(String(source.message || source.msg || `上传失败 HTTP ${response.status}`));
   },
 
-  async checkIn() {
+  async checkIn(opts?: { token?: string; deviceIdOverride?: string }) {
     const res = await rawPost(
       `${BASE}/user/api/v1/checkin`,
       {},
       {
-        token: requireToken(),
+        token: opts?.token !== undefined ? String(opts.token).trim() : requireToken(),
+        deviceIdOverride: opts?.deviceIdOverride,
         modern: true,
         headers: { 'P-Sign-Type': 'V0' },
         signed: true,
@@ -656,11 +696,13 @@ export const pocketApi = {
     );
   },
 
-  async getCheckinToday() {
+  async getCheckinToday(opts?: { token?: string; deviceIdOverride?: string }) {
     return pocketPost(
       `${BASE}/user/api/v1/checkin/check/today`,
       {},
       {
+        token: opts?.token,
+        deviceIdOverride: opts?.deviceIdOverride,
         modern: true,
         fallback: '获取今日签到状态失败',
       },
@@ -955,6 +997,35 @@ export const pocketApi = {
     );
   },
 
+  async getRoomGateInfo(channelId: string): Promise<RoomGateInfo> {
+    const token = requireToken();
+    const res = await rawPost(
+      `${BASE}/im/api/v1/im/team/room/info`,
+      { channelId: String(channelId) },
+      { token },
+    );
+    const detail = responseMessage(res, '');
+    if (res && isPocketAuthError(detail)) {
+      throw new Error(detail);
+    }
+    return parseRoomGateResponse(res);
+  },
+
+  async verifyRoomQuestionAnswer(questionId: string, answer: string) {
+    const qid = String(questionId || '').trim();
+    const ans = String(answer || '').trim();
+    if (!qid) throw new Error('缺少验证问题 ID');
+    if (!ans) throw new Error('请输入暗号答案');
+    return pocketPost(
+      `${BASE}/im/api/v1/team/channel/question/answer/verify`,
+      {
+        questionId: qid,
+        answer: ans,
+      },
+      { fallback: '暗号验证失败' },
+    );
+  },
+
   async getRoomMeta(
     channelId: string | number,
     fallbackChannelId?: string | number,
@@ -1097,7 +1168,7 @@ export const pocketApi = {
       const fb = await tryRoomInfo(fbCid).catch(() => ({ name: '', bg: '', ok: false }));
       fallbackOk = fb.ok;
       if (fb.name || fb.bg) recordSibling(fbCid, fb.name, fb.bg);
-      if (fb.bg) meta = { name: meta.name || fb.name, bg: fb.bg };
+      if (fb.bg) meta = { name: meta.name, bg: fb.bg };
     }
 
     const ok = primary.ok || seineOk || fallbackOk;
@@ -2340,7 +2411,7 @@ export const pocketApi = {
       {
         serverId: Number(serverId),
       },
-      { fallback: '获取频道详情失败', headers: createSeineHeaders() },
+      { fallback: '获取频道详情失败', profile: 'seine48' },
     );
   },
 

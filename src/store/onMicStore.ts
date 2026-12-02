@@ -5,6 +5,7 @@ import { logInfo, logWarn } from '../utils/runtimeLog';
 import { hydrateRoomMap, getRoomMapEntry } from '../services/roomMapCache';
 import { getTaskBudget, waitForIdleSlot, wakeIdleWaiters } from '../services/perfScheduler';
 import type { VoiceEvent } from '../services/pocketNim/voiceEvent';
+import { isRoomChannelMissingError, isRoomPermissionDeniedError } from '../utils/roomGate';
 
 const SNAPSHOT_KEY = 'yaya_onmic_snapshot_v1';
 
@@ -497,9 +498,14 @@ export const useOnMicStore = create<OnMicState>((set, get) => ({
                 'onMic',
               );
             }
-          } catch {
+          } catch (err) {
             st.done += 1;
-            st.failed += 1;
+            const softSmallDenied =
+              t.roomType === 'small' &&
+              (isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err));
+            if (!softSmallDenied) {
+              st.failed += 1;
+            }
           } finally {
             probedAt[t.memberId] = Date.now();
             round.lastProgress = Date.now();
@@ -624,8 +630,15 @@ export const useOnMicStore = create<OnMicState>((set, get) => ({
               serverId: t.serverId,
             });
             return { task: t, ok: true, parsed: parseVoiceOperateHit(res) };
-          } catch {
-            return { task: t, ok: false, parsed: { onAir: false, streamUrl: '', micCount: 0 } };
+          } catch (err) {
+            const softSmallDenied =
+              t.roomType === 'small' &&
+              (isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err));
+            return {
+              task: t,
+              ok: softSmallDenied,
+              parsed: { onAir: false, streamUrl: '', micCount: 0 },
+            };
           }
         }),
       );

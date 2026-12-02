@@ -10,6 +10,13 @@ import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { saveSettings } from '../services/settings';
 import { setPipEnabled } from '../utils/pip';
 import { exoClearCache, exoGetCacheStats, exoSetCacheLimitMb } from '../native/RadioExo';
+import { clearRoomCache, getRoomCacheStats, pruneRoomCache } from '../services/roomMessageCache';
+import { clearFlipCache } from '../services/flipCache';
+import { runBatchCheckinAllAccounts } from '../services/autoCheckin';
+import { cancelAllLocalReminders } from '../native/LocalReminder';
+import { showDialog } from '../components/AppDialog';
+import { clearVoiceAsrCache, getVoiceAsrCacheStats } from '../services/voiceAsr';
+import { VoiceAsrSettingsSection } from '../components/VoiceAsrSettingsSection';
 import ScreenHeader from '../components/ScreenHeader';
 import { ScalePressable } from '../components/Motion';
 import RuntimeLogViewer from '../components/RuntimeLogViewer';
@@ -108,12 +115,30 @@ export default function UsagePreferencesScreen() {
   const [logVisible, setLogVisible] = useState(false);
   const [cacheUsedBytes, setCacheUsedBytes] = useState(0);
   const [clearingCache, setClearingCache] = useState(false);
+  const [roomCacheStats, setRoomCacheStats] = useState({
+    totalBytes: 0,
+    roomCount: 0,
+    messageCount: 0,
+  });
+  const [clearingRoomCache, setClearingRoomCache] = useState(false);
+  const [clearingFlipCache, setClearingFlipCache] = useState(false);
+  const [asrCacheStats, setAsrCacheStats] = useState({ count: 0, bytes: 0 });
+  const [clearingAsrCache, setClearingAsrCache] = useState(false);
+  const [batchCheckinBusy, setBatchCheckinBusy] = useState(false);
   const bottomInset = useDockInset(24, false, 'UsagePreferences');
 
   const refreshCacheStats = useCallback(async () => {
-    const stats = await exoGetCacheStats();
+    const [stats, roomStats, asrStats] = await Promise.all([
+      exoGetCacheStats(),
+      settings.p48Token
+        ? getRoomCacheStats(settings.p48Token)
+        : Promise.resolve({ totalBytes: 0, roomCount: 0, messageCount: 0 }),
+      getVoiceAsrCacheStats().catch(() => ({ count: 0, bytes: 0 })),
+    ]);
     setCacheUsedBytes(stats.usedBytes);
-  }, []);
+    setRoomCacheStats(roomStats);
+    setAsrCacheStats(asrStats);
+  }, [settings.p48Token]);
 
   useFocusEffect(
     useCallback(() => {
@@ -126,21 +151,43 @@ export default function UsagePreferencesScreen() {
     [100, 300, 500, 1024].reduce((best, cand) =>
       Math.abs(cand - cacheLimitMb) < Math.abs(best - cacheLimitMb) ? cand : best,
     ) || 300;
+  const rawRoomCap = Number(settings.yaya_room_cache_limit_mb ?? 50);
+  const normalizedRoomCap = [0, 20, 50, 100, 200, 500].reduce((best, cand) =>
+    Math.abs(cand - rawRoomCap) < Math.abs(best - rawRoomCap) ? cand : best,
+  );
 
-  const update = async (key: string, value: any, extra: any = {}) => {
-    const patch: Record<string, any> = { [key]: value, ...extra };
+  const update = useCallback(
+    async (
+      key: string,
+      value: any,
+      extra: any = {},
+      opts?: { silent?: boolean; silentSuccess?: boolean },
+    ): Promise<boolean> => {
+      const patch: Record<string, any> = { [key]: value, ...extra };
+      const currentSettings = useSettingsStore.getState().settings;
+      const previous: Record<string, any> = {};
+      for (const k of Object.keys(patch)) previous[k] = (currentSettings as any)[k];
+      setSettings(patch);
+      try {
+        await saveSettings(patch);
+        if (!opts?.silent && !opts?.silentSuccess) {
+          showToast(t('设置已保存'));
+        }
+        return true;
+      } catch (error: any) {
+        setSettings(previous as any);
+        if (!opts?.silent) {
+          showToast(t('保存失败：{msg}', { msg: error?.message || String(error) }));
+        }
+        return false;
+      }
+    },
+    [setSettings, showToast, t],
+  );
 
-    const previous: Record<string, any> = {};
-    for (const k of Object.keys(patch)) previous[k] = (settings as any)[k];
-    setSettings(patch);
-    try {
-      await saveSettings(patch);
-      showToast(t('设置已保存'));
-    } catch (error: any) {
-      setSettings(previous as any);
-      showToast(t('保存失败：{msg}', { msg: error?.message || String(error) }));
-    }
-  };
+  const handleAsrPluginChanged = useCallback(() => {
+    void refreshCacheStats();
+  }, [refreshCacheStats]);
 
   const orderedHomeModules = orderHomeModules(settings.home_modules_order);
   const toggleHomeModule = (key: HomeModuleKey, visible: boolean) => {
@@ -220,6 +267,23 @@ export default function UsagePreferencesScreen() {
               />
               <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
                 {t('开启后在房间列表行尾展示大、小房间最新一条消息时间')}
+              </Text>
+            </View>
+            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            <View style={styles.innerPad}>
+              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
+                {t('房间语音自动连播')}
+              </Text>
+              <ChipRow
+                options={[
+                  { label: t('关'), value: false as any },
+                  { label: t('开'), value: true as any },
+                ]}
+                value={Boolean(settings.yaya_voice_autoplay_next)}
+                onChange={(v) => update('yaya_voice_autoplay_next', v)}
+              />
+              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                {t('在房间中点击一条语音后，播放完毕自动连播同房间的下一条语音')}
               </Text>
             </View>
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
@@ -339,10 +403,87 @@ export default function UsagePreferencesScreen() {
                   })}
                 </Text>
               ) : null}
+              <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginTop: 12 }]}>
+                {t('启动时全部已存账号自动签到')}
+              </Text>
+              <ChipRow
+                options={[
+                  { label: t('关'), value: false as any },
+                  { label: t('开'), value: true as any },
+                ]}
+                value={Boolean(settings.yaya_auto_checkin_all_accounts)}
+                onChange={(v) => update('yaya_auto_checkin_all_accounts', v)}
+              />
+              <View style={styles.cacheActionRow}>
+                <ScalePressable
+                  onPress={async () => {
+                    if (batchCheckinBusy) return;
+                    setBatchCheckinBusy(true);
+                    try {
+                      const summary = await runBatchCheckinAllAccounts();
+                      if (!summary.total) {
+                        showToast(t('暂无可签到的已登录或已存账号'));
+                        return;
+                      }
+                      const lines = summary.items.map(
+                        (item) =>
+                          `• ${item.label}: ${
+                            item.status === 'success'
+                              ? t('签到成功')
+                              : item.status === 'already'
+                                ? t('今日已签')
+                                : item.message
+                          }`,
+                      );
+                      showDialog(
+                        t('全号签到结果'),
+                        `${t('成功 {s} · 已签 {a} · 失败 {f}', {
+                          s: summary.successCount,
+                          a: summary.alreadyCount,
+                          f: summary.failedCount,
+                        })}\n\n${lines.join('\n')}`,
+                      );
+                    } finally {
+                      setBatchCheckinBusy(false);
+                    }
+                  }}
+                  disabled={batchCheckinBusy}
+                  pressedScale={0.96}
+                  style={[
+                    styles.clearCacheBtn,
+                    { backgroundColor: palette.fill2, opacity: batchCheckinBusy ? 0.55 : 1 },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="check-all" size={15} color={palette.tint} />
+                  <Text style={[styles.clearCacheText, { color: palette.tint }]}>
+                    {batchCheckinBusy ? t('批量签到中…') : t('立即全部账号签到')}
+                  </Text>
+                </ScalePressable>
+              </View>
+            </View>
+            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            <View style={styles.innerPad}>
+              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
+                {t('翻牌 7 天到期前本地提醒')}
+              </Text>
+              <ChipRow
+                options={[
+                  { label: t('关'), value: false as any },
+                  { label: t('开'), value: true as any },
+                ]}
+                value={settings.yaya_flip_deadline_reminder !== false}
+                onChange={(v) => {
+                  void update('yaya_flip_deadline_reminder', v);
+                  if (!v) void cancelAllLocalReminders();
+                }}
+              />
+              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                {t('开启后将在待回复翻牌到期前 24 小时与 3 小时通过系统通知提醒')}
+              </Text>
             </View>
           </Section>
 
-          <Section title={t('音乐')} icon="music-note-outline">
+          <Section title={t('存储与缓存')} icon="database-outline">
             <View style={styles.innerPad}>
               <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
                 {t('底部迷你播放栏')}
@@ -368,7 +509,7 @@ export default function UsagePreferencesScreen() {
             <View style={styles.innerPad}>
               <View style={styles.cacheHeaderRow}>
                 <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}>
-                  {t('自动缓存上限')}
+                  {t('音乐自动缓存上限')}
                 </Text>
                 <Text style={[styles.cacheUsageText, { color: palette.tint }]}>
                   {t('已用 {used}', { used: formatCacheBytes(cacheUsedBytes) })}
@@ -426,7 +567,145 @@ export default function UsagePreferencesScreen() {
                 </ScalePressable>
               </View>
             </View>
+            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            <View style={styles.innerPad}>
+              <View style={styles.cacheHeaderRow}>
+                <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}>
+                  {t('房间消息本地缓存')}
+                </Text>
+                <Text style={[styles.cacheUsageText, { color: palette.tint }]}>
+                  {t('{rooms} 房 · {msgs} 条 · {used}', {
+                    rooms: roomCacheStats.roomCount,
+                    msgs: roomCacheStats.messageCount,
+                    used: formatCacheBytes(roomCacheStats.totalBytes),
+                  })}
+                </Text>
+              </View>
+              <View style={{ marginTop: 8 }}>
+                <ChipRow
+                  options={[
+                    { label: t('关'), value: 0 },
+                    { label: '20 MB', value: 20 },
+                    { label: '50 MB', value: 50 },
+                    { label: '100 MB', value: 100 },
+                    { label: '200 MB', value: 200 },
+                    { label: '500 MB', value: 500 },
+                  ]}
+                  value={normalizedRoomCap}
+                  onChange={async (v) => {
+                    await update('yaya_room_cache_limit_mb', v);
+                    if (settings.p48Token) {
+                      await pruneRoomCache(settings.p48Token, v);
+                      await refreshCacheStats();
+                    }
+                  }}
+                />
+              </View>
+              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                {t('自动缓存已读房间消息与列表预览，冷启动秒开并在超出上限后按 LRU 自动清理')}
+              </Text>
+              <View style={[styles.cacheActionRow, { gap: 10, flexWrap: 'wrap' }]}>
+                <ScalePressable
+                  onPress={async () => {
+                    if (clearingRoomCache || !settings.p48Token) return;
+                    setClearingRoomCache(true);
+                    try {
+                      await clearRoomCache(settings.p48Token);
+                      await refreshCacheStats();
+                      showToast(t('已清理房间消息缓存'));
+                    } finally {
+                      setClearingRoomCache(false);
+                    }
+                  }}
+                  disabled={clearingRoomCache || !settings.p48Token}
+                  pressedScale={0.96}
+                  style={[
+                    styles.clearCacheBtn,
+                    {
+                      backgroundColor: palette.fill2,
+                      opacity: clearingRoomCache || !settings.p48Token ? 0.55 : 1,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="trash-can-outline"
+                    size={15}
+                    color={palette.label}
+                  />
+                  <Text style={[styles.clearCacheText, { color: palette.label }]}>
+                    {clearingRoomCache ? t('清理中…') : t('清理房间消息缓存')}
+                  </Text>
+                </ScalePressable>
+                <ScalePressable
+                  onPress={async () => {
+                    if (clearingFlipCache || !settings.p48Token) return;
+                    setClearingFlipCache(true);
+                    try {
+                      await clearFlipCache(settings.p48Token);
+                      showToast(t('已清理翻牌本地快照'));
+                    } finally {
+                      setClearingFlipCache(false);
+                    }
+                  }}
+                  disabled={clearingFlipCache || !settings.p48Token}
+                  pressedScale={0.96}
+                  style={[
+                    styles.clearCacheBtn,
+                    {
+                      backgroundColor: palette.fill2,
+                      opacity: clearingFlipCache || !settings.p48Token ? 0.55 : 1,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="broom" size={15} color={palette.label} />
+                  <Text style={[styles.clearCacheText, { color: palette.label }]}>
+                    {clearingFlipCache ? t('清理中…') : t('清理翻牌缓存')}
+                  </Text>
+                </ScalePressable>
+                <ScalePressable
+                  onPress={async () => {
+                    if (clearingAsrCache) return;
+                    setClearingAsrCache(true);
+                    try {
+                      await clearVoiceAsrCache();
+                      await refreshCacheStats();
+                      showToast(t('已清理语音转文字缓存'));
+                    } finally {
+                      setClearingAsrCache(false);
+                    }
+                  }}
+                  disabled={clearingAsrCache}
+                  pressedScale={0.96}
+                  style={[
+                    styles.clearCacheBtn,
+                    {
+                      backgroundColor: palette.fill2,
+                      opacity: clearingAsrCache ? 0.55 : 1,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="text-box-remove-outline"
+                    size={15}
+                    color={palette.label}
+                  />
+                  <Text style={[styles.clearCacheText, { color: palette.label }]}>
+                    {clearingAsrCache
+                      ? t('清理中…')
+                      : t('清理转写缓存 ({count} 条 · {size})', {
+                          count: asrCacheStats.count,
+                          size: formatCacheBytes(asrCacheStats.bytes),
+                        })}
+                  </Text>
+                </ScalePressable>
+              </View>
+            </View>
           </Section>
+
+          <VoiceAsrSettingsSection
+            onUpdateSetting={update}
+            onPluginChanged={handleAsrPluginChanged}
+          />
         </ScrollView>
       </View>
       <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
@@ -449,6 +728,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 7,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },

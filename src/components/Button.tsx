@@ -35,6 +35,67 @@ const SIZE_MAP: Record<ButtonSize, { padH: number; padV: number; font: number; r
   lg: { padH: 20, padV: 12, font: 16, radius: 999 },
 };
 
+const OUTER_LAYOUT_KEYS = new Set<string>([
+  'flex',
+  'flexGrow',
+  'flexShrink',
+  'flexBasis',
+  'alignSelf',
+  'width',
+  'minWidth',
+  'maxWidth',
+  'margin',
+  'marginTop',
+  'marginBottom',
+  'marginLeft',
+  'marginRight',
+  'marginHorizontal',
+  'marginVertical',
+  'position',
+  'top',
+  'right',
+  'bottom',
+  'left',
+  'zIndex',
+]);
+
+function splitButtonStyle(style?: StyleProp<ViewStyle>): {
+  outerLayout: ViewStyle | undefined;
+  innerVisual: ViewStyle | undefined;
+  stretchInner: boolean;
+} {
+  if (!style) return { outerLayout: undefined, innerVisual: undefined, stretchInner: false };
+  const flat = StyleSheet.flatten(style) as Record<string, unknown> | undefined;
+  if (!flat || typeof flat !== 'object') {
+    return { outerLayout: undefined, innerVisual: undefined, stretchInner: false };
+  }
+  const outer: Record<string, unknown> = {};
+  const inner: Record<string, unknown> = {};
+  let hasOuter = false;
+  let hasInner = false;
+  for (const [k, v] of Object.entries(flat)) {
+    if (v === undefined) continue;
+    if (OUTER_LAYOUT_KEYS.has(k)) {
+      outer[k] = v;
+      hasOuter = true;
+    } else {
+      inner[k] = v;
+      hasInner = true;
+    }
+  }
+  const stretchInner = Boolean(
+    outer.flex !== undefined ||
+    outer.flexGrow !== undefined ||
+    outer.width !== undefined ||
+    outer.minWidth !== undefined,
+  );
+  return {
+    outerLayout: hasOuter ? (outer as ViewStyle) : undefined,
+    innerVisual: hasInner ? (inner as ViewStyle) : undefined,
+    stretchInner,
+  };
+}
+
 export function Button({
   title,
   onPress,
@@ -50,6 +111,8 @@ export function Button({
   const palette = usePalette();
   const s = SIZE_MAP[size];
   const dim = !!disabled || !!loading;
+  const { outerLayout, innerVisual, stretchInner } = splitButtonStyle(style);
+  const shouldStretch = Boolean(fullWidth || stretchInner);
 
   const labelColor =
     variant === 'filled' ? '#fff' : variant === 'tinted' ? palette.tint : palette.label;
@@ -70,18 +133,20 @@ export function Button({
     </View>
   );
 
-  const box: StyleProp<ViewStyle> = [
+  const baseBox: ViewStyle = {
+    paddingHorizontal: s.padH,
+    paddingVertical: s.padV,
+    borderRadius: s.radius,
+    borderCurve: 'continuous',
+  };
+
+  const surfaceBox: StyleProp<ViewStyle> = [
     styles.box,
-    {
-      paddingHorizontal: s.padH,
-      paddingVertical: s.padV,
-      borderRadius: s.radius,
-      borderCurve: 'continuous',
-    },
-    fullWidth ? styles.full : null,
+    baseBox,
+    shouldStretch ? styles.full : null,
     variant === 'filled' ? { backgroundColor: palette.tint } : null,
     dim ? styles.dim : null,
-    style,
+    innerVisual,
   ];
 
   if (variant === 'tinted') {
@@ -89,12 +154,12 @@ export function Button({
       <Pressable
         onPress={onPress}
         disabled={dim}
-        style={fullWidth ? styles.full : undefined}
+        style={[fullWidth ? styles.full : null, outerLayout]}
         accessibilityRole="button"
         accessibilityLabel={title}
         accessibilityState={{ disabled: dim, busy: !!loading }}
       >
-        <GlassSurface role="chip" radius={s.radius} style={box} interactive={!dim}>
+        <GlassSurface role="chip" radius={s.radius} style={surfaceBox} interactive={!dim}>
           {inner}
         </GlassSurface>
       </Pressable>
@@ -106,12 +171,12 @@ export function Button({
       <Pressable
         onPress={onPress}
         disabled={dim}
-        style={fullWidth ? styles.full : undefined}
+        style={[fullWidth ? styles.full : null, outerLayout]}
         accessibilityRole="button"
         accessibilityLabel={title}
         accessibilityState={{ disabled: dim, busy: !!loading }}
       >
-        <SquircleView radius={s.radius} style={box}>
+        <SquircleView radius={s.radius} style={surfaceBox}>
           {inner}
         </SquircleView>
       </Pressable>
@@ -122,7 +187,7 @@ export function Button({
     <Pressable
       onPress={onPress}
       disabled={dim}
-      style={box}
+      style={[styles.box, baseBox, fullWidth ? styles.full : null, dim ? styles.dim : null, style]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={{ disabled: dim, busy: !!loading }}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { RouteProp, useRoute } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
@@ -9,6 +9,7 @@ import { PerfFlatList } from '../components/PerfFlatList';
 import { NetworkImage } from '../components/NetworkImage';
 import MemberPicker from '../components/MemberPicker';
 import ZoomImageModal from '../components/ZoomImageModal';
+import { RoomGateCard } from '../components/RoomGateCard';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { ScalePressable } from '../components/Motion';
 import { Skeleton } from '../components/Skeleton';
@@ -18,6 +19,7 @@ import { buildPocketHeaders } from '../player/resolve/streamResolver';
 
 import pocketApi from '../api/pocket48';
 import { enqueueDownload } from '../services/downloads';
+import { refreshMemberRoomMapping } from '../services/roomMapCache';
 import { useMemberStore, useUiStore } from '../store';
 import { useI18n } from '../i18n';
 import type { RootStackParamList } from '../navigation/types';
@@ -25,6 +27,11 @@ import { shareRemoteImage } from '../services/shareImage';
 import { errorMessage, normalizeUrl, parseMaybeJson, pickText, unwrapList } from '../utils/data';
 import { formatDuration } from '../utils/format';
 import { normalizeImageHost } from '../utils/imageThumb';
+import {
+  isRoomChannelMissingError,
+  isRoomPermissionDeniedError,
+  type RoomGateInfo,
+} from '../utils/roomGate';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
 import { typography } from '../theme/typography';
 import type { Member } from '../types';
@@ -212,13 +219,45 @@ export default function RoomAlbumScreen() {
   const [error, setError] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
   const [playing, setPlaying] = useState<AlbumItem | null>(null);
+  const [roomGate, setRoomGate] = useState<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
+  const roomGateRef = useRef<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
+  roomGateRef.current = roomGate;
+  const [roomGateAnswer, setRoomGateAnswer] = useState('');
+  const [roomGateSubmitting, setRoomGateSubmitting] = useState(false);
+  const [roomGateError, setRoomGateError] = useState('');
 
   const reqRef = useRef(0);
   const busyRef = useRef(false);
   const cursorRef = useRef(0);
+  const missingRetriedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setMember((prev) => {
+      if (!prev) return prev;
+      const hit = members.find(
+        (m) =>
+          String(m.id || '') === String(prev.id || '') ||
+          (!!prev.channelId && String(m.channelId || '') === String(prev.channelId)),
+      );
+      if (!hit) return prev;
+      const nextCid = hit.channelId || prev.channelId;
+      const nextYklz = hit.yklzId || prev.yklzId;
+      const nextSid = hit.serverId || prev.serverId;
+      if (nextCid === prev.channelId && nextYklz === prev.yklzId && nextSid === prev.serverId) {
+        return prev;
+      }
+      return { ...prev, ...hit, channelId: nextCid, yklzId: nextYklz, serverId: nextSid };
+    });
+  }, [members]);
 
   const load = useCallback(
     async (target: Member, roomMode: RoomMode, append: boolean) => {
+      if (!append) {
+        setRoomGate(null);
+        setRoomGateAnswer('');
+        setRoomGateError('');
+        setRoomGateSubmitting(false);
+      }
       const channelId = roomMode === 'small' ? target.yklzId : target.channelId;
       if (!channelId) {
         ++reqRef.current;
@@ -253,6 +292,78 @@ export default function RoomAlbumScreen() {
         setHasMore(page.length > 0 && advanced);
       } catch (e) {
         if (rid !== reqRef.current) return;
+        const tryRefreshMissingSmall = async (): Promise<boolean> => {
+          const targetId = String(target.id || '').trim();
+          const retryKey = `${targetId}:${String(channelId)}`;
+          if (!targetId || missingRetriedRef.current.has(retryKey)) {
+            return false;
+          }
+          missingRetriedRef.current.add(retryKey);
+          const probed = await refreshMemberRoomMapping(target, {
+            force: true,
+            droppedYklzId: String(channelId),
+          }).catch(() => null);
+          if (rid !== reqRef.current) return true;
+          if (probed?.yklzId && probed.yklzId !== String(channelId)) {
+            const patchedMember: Member = {
+              ...target,
+              serverId: probed.serverId || target.serverId,
+              channelId: probed.channelId || target.channelId,
+              yklzId: probed.yklzId,
+            };
+            setMember((prev) =>
+              prev && String(prev.id || '') === targetId ? { ...prev, ...patchedMember } : prev,
+            );
+            void loadRef.current(patchedMember, 'small', false);
+            return true;
+          }
+          if (probed?.clearedYklz) {
+            setMember((prev) =>
+              prev && String(prev.id || '') === targetId
+                ? {
+                    ...prev,
+                    serverId: probed.serverId || prev.serverId,
+                    channelId: probed.channelId || prev.channelId,
+                    yklzId: '',
+                  }
+                : prev,
+            );
+          }
+          return false;
+        };
+
+        if (roomMode === 'small' && isRoomChannelMissingError(e)) {
+          if (await tryRefreshMissingSmall()) return;
+          if (rid !== reqRef.current) return;
+          setRoomGate({ kind: 'missing', message: errorMessage(e), status: 500 });
+          setError('');
+          if (!append) setItems([]);
+          setHasMore(false);
+          return;
+        }
+
+        if (roomMode === 'small' && isRoomPermissionDeniedError(e)) {
+          const gate = await pocketApi.getRoomGateInfo(String(channelId)).catch(() => ({
+            kind: 'forbidden' as const,
+            message: errorMessage(e),
+            status: 403,
+          }));
+          if (rid !== reqRef.current) return;
+          if (gate.kind === 'missing') {
+            if (await tryRefreshMissingSmall()) return;
+            if (rid !== reqRef.current) return;
+            setRoomGate(gate);
+          } else if (gate.kind !== 'open') {
+            setRoomGate(gate);
+          } else {
+            setRoomGate({ kind: 'forbidden', message: errorMessage(e), status: 403 });
+          }
+          setError('');
+          if (!append) setItems([]);
+          setHasMore(false);
+          return;
+        }
+
         setError(errorMessage(e));
         if (!append) setItems([]);
         setHasMore(false);
@@ -272,6 +383,11 @@ export default function RoomAlbumScreen() {
       setMode('big');
       setItems([]);
       setHasMore(false);
+      setError('');
+      setRoomGate(null);
+      setRoomGateAnswer('');
+      setRoomGateError('');
+      setRoomGateSubmitting(false);
       cursorRef.current = 0;
       load(next, 'big', false);
     },
@@ -296,6 +412,10 @@ export default function RoomAlbumScreen() {
     setMode(initialMode);
     setItems([]);
     setHasMore(false);
+    setRoomGate(null);
+    setRoomGateAnswer('');
+    setRoomGateError('');
+    setRoomGateSubmitting(false);
     cursorRef.current = 0;
     void loadRef.current(resolvedRouteMember, initialMode, false);
   }, [resolvedRouteMember, routeInitialMode, lockedMember]);
@@ -306,11 +426,42 @@ export default function RoomAlbumScreen() {
       setMode(next);
       setItems([]);
       setHasMore(false);
+      setError('');
+      setRoomGate(null);
+      setRoomGateAnswer('');
+      setRoomGateError('');
+      setRoomGateSubmitting(false);
       cursorRef.current = 0;
       load(member, next, false);
     },
     [member, mode, load],
   );
+
+  const handleSubmitRoomGateAnswer = useCallback(async () => {
+    const gate = roomGateRef.current;
+    if (!gate || gate.kind !== 'question' || !member || roomGateSubmitting) return;
+    const answer = roomGateAnswer.trim();
+    if (!answer) {
+      setRoomGateError(t('请先输入暗号答案'));
+      return;
+    }
+    setRoomGateSubmitting(true);
+    setRoomGateError('');
+    try {
+      await pocketApi.verifyRoomQuestionAnswer(gate.questionId, answer);
+      Keyboard.dismiss();
+      setRoomGate(null);
+      setRoomGateAnswer('');
+      setRoomGateError('');
+      showToast(t('验证成功，正在加载小房间相册'));
+      cursorRef.current = 0;
+      void load(member, 'small', false);
+    } catch (err) {
+      setRoomGateError(errorMessage(err));
+    } finally {
+      setRoomGateSubmitting(false);
+    }
+  }, [load, member, roomGateAnswer, roomGateSubmitting, showToast, t]);
 
   const refresh = useCallback(() => {
     if (!member) return;
@@ -450,7 +601,12 @@ export default function RoomAlbumScreen() {
   const displayMemberName = String(member?.ownerName || '').trim();
   const headerTitle =
     lockedMember && displayMemberName ? `${displayMemberName} · ${t('房间相册')}` : t('房间相册');
-  const showTopControls = !lockedMember || !!member?.yklzId || (!!member && items.length > 0);
+  const showTopControls =
+    !lockedMember ||
+    !!member?.yklzId ||
+    mode === 'small' ||
+    !!roomGate ||
+    (!!member && items.length > 0);
 
   return (
     <View style={styles.container}>
@@ -478,7 +634,7 @@ export default function RoomAlbumScreen() {
               placeholder={t('输入成员名搜索，如“柏欣妤”')}
             />
           ) : null}
-          {member?.yklzId ? (
+          {member?.yklzId || mode === 'small' ? (
             <GlassSegmented options={modeOptions} value={mode} onChange={switchMode} />
           ) : null}
           {member && items.length > 0 ? (
@@ -501,6 +657,21 @@ export default function RoomAlbumScreen() {
           icon="account-search-outline"
           title={t('先选一位成员')}
           hint={t('在上方搜索框输入成员名（支持拼音），点选后即可浏览 TA 的房间相册')}
+        />
+      ) : roomGate && !loading ? (
+        <RoomGateCard
+          gate={roomGate}
+          answer={roomGateAnswer}
+          onChangeAnswer={(v) => {
+            setRoomGateAnswer(v);
+            if (roomGateError) setRoomGateError('');
+          }}
+          submitting={roomGateSubmitting}
+          error={roomGateError}
+          onSubmitAnswer={() => void handleSubmitRoomGateAnswer()}
+          onRetry={refresh}
+          onBackToBig={() => switchMode('big')}
+          bottomPadding={Math.max(24, gridBottomInset)}
         />
       ) : error ? (
         <ErrorState title={t('加载失败')} hint={error} onAction={refresh} />
@@ -609,6 +780,7 @@ const styles = StyleSheet.create({
     marginTop: -20,
     marginLeft: -20,
     borderRadius: 20,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(0,0,0,0.42)',

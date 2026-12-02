@@ -1037,6 +1037,7 @@ const styles = StyleSheet.create({
     maxHeight: '84%',
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -1045,6 +1046,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
+    borderCurve: 'continuous',
     alignSelf: 'center',
     marginBottom: 10,
   },
@@ -1065,6 +1067,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1082,6 +1085,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: 12,
+    borderCurve: 'continuous',
   },
   scopeText: { fontSize: 12, fontFamily: fontFamily.system, flex: 1 },
   loadAllBtn: {
@@ -1089,12 +1093,13 @@ const styles = StyleSheet.create({
     height: 28,
     paddingHorizontal: 10,
     borderRadius: 999,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
   loadAllText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
 
-  sectionCard: { padding: 13, borderRadius: 16 },
+  sectionCard: { padding: 13, borderRadius: 16, borderCurve: 'continuous' },
   sectionHeadLine: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1109,6 +1114,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -1136,6 +1142,7 @@ const styles = StyleSheet.create({
   stackedBar: {
     height: 7,
     borderRadius: 3.5,
+    borderCurve: 'continuous',
     flexDirection: 'row',
     overflow: 'hidden',
     gap: 2,
@@ -1143,7 +1150,7 @@ const styles = StyleSheet.create({
   stackedSeg: { height: '100%' },
   legendRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  legendDot: { width: 7, height: 7, borderRadius: 3.5 },
+  legendDot: { width: 7, height: 7, borderRadius: 3.5, borderCurve: 'continuous' },
   legendText: { fontSize: 11, fontFamily: fontFamily.system },
 
   extraTotalsRow: {
@@ -1185,6 +1192,7 @@ const styles = StyleSheet.create({
     width: '48.5%',
     padding: 10,
     borderRadius: 12,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     gap: 4,
   },
@@ -1203,6 +1211,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1216,7 +1225,12 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
-  nearTag: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
+  nearTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
   nearTagText: { fontSize: 10, fontFamily: fontFamily.system, fontWeight: '700' },
 
   slotLegend: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1227,8 +1241,8 @@ const styles = StyleSheet.create({
   slotName: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
   slotRange: { fontSize: 10, fontFamily: fontFamily.system },
   slotBarsCol: { flex: 1, gap: 3 },
-  slotTrack: { height: 5, borderRadius: 2.5, overflow: 'hidden' },
-  slotBarFill: { height: '100%', borderRadius: 2.5 },
+  slotTrack: { height: 5, borderRadius: 2.5, borderCurve: 'continuous', overflow: 'hidden' },
+  slotBarFill: { height: '100%', borderRadius: 2.5, borderCurve: 'continuous' },
   slotCountCol: {
     width: 44,
     textAlign: 'right',
@@ -1245,7 +1259,7 @@ const styles = StyleSheet.create({
     paddingTop: 2,
   },
   weekdayBarWrap: { height: 52, justifyContent: 'flex-end', width: '100%', alignItems: 'center' },
-  weekdayBar: { width: 14, borderRadius: 4 },
+  weekdayBar: { width: 14, borderRadius: 4, borderCurve: 'continuous' },
   weekdayLabel: { fontSize: 11, fontFamily: fontFamily.system },
 
   monthChartRow: {
@@ -1258,6 +1272,6 @@ const styles = StyleSheet.create({
   monthCol: { flex: 1, alignItems: 'center', gap: 4 },
   monthVal: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
   monthBarWrap: { height: 68, justifyContent: 'flex-end', width: '100%', alignItems: 'center' },
-  monthBar: { width: 16, borderRadius: 5 },
+  monthBar: { width: 16, borderRadius: 5, borderCurve: 'continuous' },
   monthLabel: { fontSize: 11, fontFamily: fontFamily.system },
 });

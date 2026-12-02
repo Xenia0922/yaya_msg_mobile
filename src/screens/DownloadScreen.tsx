@@ -4,8 +4,10 @@ import {
   AppState,
   Modal,
   Platform,
+  Pressable,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   useWindowDimensions,
   View,
@@ -32,6 +34,8 @@ import { useDockInset } from '../hooks/useDockInset';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
+import { isMediaTrimAvailable, trimMp4Clip, type MediaTrimResult } from '../native/MediaTrim';
+import { formatClockMs, parseClockToMs, validateTrimWindow } from '../utils/mediaTrim';
 import PlayerScreen from '../player';
 import { usePlayerStore } from '../player/store/playerStore';
 import {
@@ -136,6 +140,61 @@ export default function DownloadScreen() {
   const [danmakuProfile, setDanmakuProfile] = useState<UserProfileTarget | null>(null);
   const playingTaskRef = useRef(playingTask);
   playingTaskRef.current = playingTask;
+
+  const [trimTask, setTrimTask] = useState<DownloadItem | null>(null);
+  const [trimStartText, setTrimStartText] = useState('00:00');
+  const [trimEndText, setTrimEndText] = useState('01:00');
+  const [trimBusy, setTrimBusy] = useState(false);
+  const [trimResult, setTrimResult] = useState<MediaTrimResult | null>(null);
+
+  const openTrimModal = useCallback((task: DownloadItem) => {
+    const durSec = Number(task.durationSec || 0);
+    const defaultEndMs = durSec > 1 ? Math.min(60_000, Math.round(durSec * 1000)) : 60_000;
+    setTrimTask(task);
+    setTrimStartText('00:00');
+    setTrimEndText(formatClockMs(defaultEndMs));
+    setTrimBusy(false);
+    setTrimResult(null);
+  }, []);
+
+  const shiftTrimInput = useCallback(
+    (which: 'start' | 'end', deltaMs: number) => {
+      const getter = which === 'start' ? trimStartText : trimEndText;
+      const setter = which === 'start' ? setTrimStartText : setTrimEndText;
+      const cur = parseClockToMs(getter) ?? 0;
+      const next = Math.max(0, cur + deltaMs);
+      setter(formatClockMs(next));
+    },
+    [trimEndText, trimStartText],
+  );
+
+  const runTrimExport = useCallback(async () => {
+    if (!trimTask || trimBusy) return;
+    const srcUri = trimTask.localUri || trimTask.publicUri;
+    if (!srcUri) {
+      showToast(t('未找到本地视频文件'));
+      return;
+    }
+    const durMs =
+      Number(trimTask.durationSec || 0) > 0
+        ? Math.round(Number(trimTask.durationSec || 0) * 1000)
+        : undefined;
+    const v = validateTrimWindow(parseClockToMs(trimStartText), parseClockToMs(trimEndText), durMs);
+    if (!v.ok) {
+      showToast(t(v.reason));
+      return;
+    }
+    setTrimBusy(true);
+    try {
+      const res = await trimMp4Clip(srcUri, v.startMs, v.endMs, trimTask.name);
+      setTrimResult(res);
+      showToast(res.publicUri ? t('切片已导出至系统下载目录') : t('切片导出成功'));
+    } catch (e: any) {
+      showToast(t('切片失败：{msg}', { msg: String(e?.message || e || '') }));
+    } finally {
+      setTrimBusy(false);
+    }
+  }, [trimTask, trimBusy, trimStartText, trimEndText, showToast, t]);
 
   const listBottomInset = useDockInset(24, false, 'DownloadScreen');
   const danmakuClock = usePlayerStore((s) => (showDanmakuList && playingTask ? s.position : 0));
@@ -1091,6 +1150,20 @@ export default function DownloadScreen() {
                   </ScalePressable>
 
                   <View style={styles.replayActions}>
+                    {task.status === 'done' &&
+                    Platform.OS === 'android' &&
+                    isMediaTrimAvailable &&
+                    (task.localUri || task.publicUri) ? (
+                      <ScalePressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('无损切片导出')}
+                        onPress={() => openTrimModal(task)}
+                        style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <MaterialCommunityIcons name="content-cut" size={16} color={palette.tint} />
+                      </ScalePressable>
+                    ) : null}
                     {task.status === 'done' && Platform.OS === 'android' && !task.publicUri ? (
                       <ScalePressable
                         accessibilityRole="button"
@@ -1378,6 +1451,21 @@ export default function DownloadScreen() {
                 </ScalePressable>
 
                 <View style={styles.taskActions}>
+                  {task.status === 'done' &&
+                  Platform.OS === 'android' &&
+                  isMediaTrimAvailable &&
+                  isVideo &&
+                  (task.localUri || task.publicUri) ? (
+                    <ScalePressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t('无损切片导出')}
+                      onPress={() => openTrimModal(task)}
+                      style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <MaterialCommunityIcons name="content-cut" size={16} color={palette.tint} />
+                    </ScalePressable>
+                  ) : null}
                   {task.status === 'done' && Platform.OS === 'android' && !task.publicUri ? (
                     <ScalePressable
                       accessibilityRole="button"
@@ -1504,6 +1592,139 @@ export default function DownloadScreen() {
           </View>
         </Modal>
       ) : null}
+
+      <Modal
+        visible={Boolean(trimTask)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (!trimBusy) setTrimTask(null);
+        }}
+      >
+        <View style={styles.trimShade}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              if (!trimBusy) setTrimTask(null);
+            }}
+          />
+          <View
+            style={[
+              styles.trimSheet,
+              { backgroundColor: palette.surface, paddingBottom: Math.max(insets.bottom, 18) },
+            ]}
+          >
+            <View style={styles.trimHeader}>
+              <Text style={[styles.trimTitle, { color: palette.label }]}>{t('无损切片导出')}</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  if (!trimBusy) setTrimTask(null);
+                }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons name="close" size={20} color={palette.labelSecondary} />
+              </TouchableOpacity>
+            </View>
+            {trimTask ? (
+              <Text style={[styles.trimSub, { color: palette.labelSecondary }]} numberOfLines={2}>
+                {stripMediaExtension(trimTask.name)}
+              </Text>
+            ) : null}
+            <View style={styles.trimFieldRow}>
+              <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
+                {t('开始时间')}
+              </Text>
+              <View style={styles.trimInputGroup}>
+                <ScalePressable
+                  onPress={() => shiftTrimInput('start', -10_000)}
+                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+                >
+                  <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
+                </ScalePressable>
+                <TextInput
+                  style={[
+                    styles.trimInput,
+                    { color: palette.label, backgroundColor: palette.fill2 },
+                  ]}
+                  value={trimStartText}
+                  onChangeText={setTrimStartText}
+                  placeholder="00:00"
+                  placeholderTextColor={palette.labelTertiary}
+                />
+                <ScalePressable
+                  onPress={() => shiftTrimInput('start', 10_000)}
+                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+                >
+                  <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
+                </ScalePressable>
+              </View>
+            </View>
+            <View style={styles.trimFieldRow}>
+              <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
+                {t('结束时间')}
+              </Text>
+              <View style={styles.trimInputGroup}>
+                <ScalePressable
+                  onPress={() => shiftTrimInput('end', -10_000)}
+                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+                >
+                  <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
+                </ScalePressable>
+                <TextInput
+                  style={[
+                    styles.trimInput,
+                    { color: palette.label, backgroundColor: palette.fill2 },
+                  ]}
+                  value={trimEndText}
+                  onChangeText={setTrimEndText}
+                  placeholder="01:00"
+                  placeholderTextColor={palette.labelTertiary}
+                />
+                <ScalePressable
+                  onPress={() => shiftTrimInput('end', 10_000)}
+                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+                >
+                  <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
+                </ScalePressable>
+              </View>
+            </View>
+            <Text style={[styles.trimHint, { color: palette.labelTertiary }]}>
+              {t('直接重封装原流音视频轨，不重编码；实际起点会自动对齐最近关键帧')}
+            </Text>
+            {trimResult ? (
+              <View style={[styles.trimResultBox, { backgroundColor: palette.tintSoft }]}>
+                <Text style={[styles.trimResultText, { color: palette.tint }]} numberOfLines={2}>
+                  {trimResult.fileName} · {formatBytes(trimResult.sizeBytes)}
+                </Text>
+                <TouchableOpacity
+                  style={[styles.trimShareBtn, { backgroundColor: palette.tint }]}
+                  onPress={() => {
+                    void Sharing.shareAsync(trimResult.cacheUri, { mimeType: 'video/mp4' }).catch(
+                      () => {},
+                    );
+                  }}
+                >
+                  <Text style={styles.trimShareText}>{t('分享切片')}</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+            <TouchableOpacity
+              style={[
+                styles.trimExportBtn,
+                { backgroundColor: palette.tint, opacity: trimBusy ? 0.65 : 1 },
+              ]}
+              disabled={trimBusy}
+              onPress={() => void runTrimExport()}
+            >
+              {trimBusy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.trimExportText}>{t('开始无损导出')}</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1519,6 +1740,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 14,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   crossNoticeText: { flex: 1, fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
@@ -1564,6 +1786,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     padding: 10,
     borderRadius: radii.lg,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   replayMainTap: {
@@ -1594,6 +1817,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.54)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1605,6 +1829,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 2,
     borderRadius: 6,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.68)',
   },
   replayDurText: {
@@ -1629,6 +1854,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
   },
   replayPillText: { fontSize: 10.5, fontFamily: fontFamily.system, fontWeight: '600' },
   replayActions: {
@@ -1644,12 +1870,14 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     padding: 12,
     borderRadius: radii.lg,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   audioCard: {
     marginBottom: 8,
     padding: 12,
     borderRadius: radii.lg,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
@@ -1661,13 +1889,20 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
+    borderCurve: 'continuous',
     marginRight: 12,
   },
   audioBarWrap: {
     width: '100%',
   },
   taskMainTap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
-  taskThumb: { width: 48, height: 48, borderRadius: 12, marginRight: 12 },
+  taskThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    marginRight: 12,
+  },
   taskThumbIcon: { alignItems: 'center', justifyContent: 'center' },
   taskBody: { flex: 1, minWidth: 0 },
   taskName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '600' },
@@ -1676,10 +1911,11 @@ const styles = StyleSheet.create({
     height: 4,
     marginTop: 8,
     borderRadius: 2,
+    borderCurve: 'continuous',
     overflow: 'hidden',
     backgroundColor: 'transparent',
   },
-  progressFill: { height: 4, borderRadius: 2 },
+  progressFill: { height: 4, borderRadius: 2, borderCurve: 'continuous' },
   taskMetaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
   taskStatus: { fontSize: 11, fontFamily: fontFamily.system, flex: 1 },
   taskPercent: { fontSize: 11, fontWeight: '800' },
@@ -1688,6 +1924,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1703,6 +1940,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(255,255,255,0.16)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1728,6 +1966,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 999,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(255,255,255,0.14)',
   },
   imgActionText: {
@@ -1735,5 +1974,125 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: fontFamily.system,
     fontWeight: '600',
+  },
+  trimShade: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'flex-end',
+  },
+  trimSheet: {
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderCurve: 'continuous',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+  },
+  trimHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  trimTitle: {
+    fontSize: 16,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  trimSub: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    marginBottom: 14,
+  },
+  trimFieldRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+    gap: 10,
+  },
+  trimFieldLabel: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    minWidth: 64,
+  },
+  trimInputGroup: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  trimStepBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+  },
+  trimStepText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  trimInput: {
+    flex: 1,
+    height: 38,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    paddingHorizontal: 10,
+    textAlign: 'center',
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  trimHint: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    lineHeight: 16,
+    marginBottom: 12,
+  },
+  trimResultBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    marginBottom: 12,
+  },
+  trimResultText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  trimShareBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+  },
+  trimShareText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  trimExportBtn: {
+    height: 44,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  trimExportText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
   },
 });

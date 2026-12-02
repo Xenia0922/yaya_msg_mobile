@@ -92,9 +92,15 @@ export default function RoomFlipQuestion({
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 9, borderLeftWidth: 3, borderRadius: 9, marginBottom: 7 },
+  card: {
+    padding: 9,
+    borderLeftWidth: 3,
+    borderRadius: 9,
+    borderCurve: 'continuous',
+    marginBottom: 7,
+  },
   header: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  avatar: { width: 20, height: 20, borderRadius: 10 },
+  avatar: { width: 20, height: 20, borderRadius: 10, borderCurve: 'continuous' },
   name: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
   question: { marginTop: 4, fontSize: 13, lineHeight: 18 },
 });

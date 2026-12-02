@@ -724,6 +724,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 999,
+    borderCurve: 'continuous',
     marginLeft: 6,
   },
   recBarBtnText: {
@@ -795,6 +796,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
+    borderCurve: 'continuous',
     backgroundColor: '#ccc',
   },
   avatarFallback: {
@@ -831,6 +833,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   followBadgeText: {
     fontSize: 10,
@@ -850,6 +853,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
     gap: 3,
   },
   tagText: {

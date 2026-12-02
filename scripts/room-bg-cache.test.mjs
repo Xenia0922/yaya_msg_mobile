@@ -249,6 +249,10 @@ assert.equal(clearedBg.bg, '', '权威无背景更新应允许清空背景');
 
 // 3. Test pocket48.getRoomMeta small-room fallback & failure semantics
 const pocketToken = loadTs('../src/utils/pocketToken.ts', {});
+const roomCacheLogic = loadTs('../src/utils/roomCacheLogic.ts', {});
+const roomGate = loadTs('../src/utils/roomGate.ts', {
+  './roomCacheLogic': roomCacheLogic,
+});
 const pocketHeaders = loadTs('../src/api/pocketHeaders.ts', {
   '../store': { useSettingsStore: { getState: () => ({ settings: { p48Token: 'tok' } }) } },
   '../utils/pocketToken': pocketToken,
@@ -276,6 +280,7 @@ const pocketApi = loadTs('../src/api/pocket48.ts', {
   },
   '../utils/data': dataUtils,
   '../utils/pocketToken': pocketToken,
+  '../utils/roomGate': roomGate,
   './pocketHeaders': pocketHeaders,
 }).pocketApi;
 
@@ -419,6 +424,36 @@ apiResponder = async () => {
 const failedMeta = await pocketApi.getRoomMeta('small-2', 'big-1', '9001');
 assert.equal(failedMeta.ok, false);
 assert.equal(failedMeta.bgAuthoritative, false);
+
+// Case E: gated small room falls back to big room bg only, never inheriting big room name
+apiResponder = async (url, body) => {
+  if (url.endsWith('/im/api/v1/im/team/room/info')) {
+    if (body.channelId === 'small-locked') {
+      return {
+        status: 2001,
+        success: false,
+        message: '{"questionId":"1","question":"暗号"}',
+      };
+    }
+    if (body.channelId === 'big-1') {
+      return {
+        status: 200,
+        success: true,
+        content: {
+          channelInfo: {
+            channelId: 'big-1',
+            channelName: '大房间名',
+            bgImg: 'http://source2.48.cn/big-only.jpg',
+          },
+        },
+      };
+    }
+  }
+  return { status: 404 };
+};
+const lockedMeta = await pocketApi.getRoomMeta('small-locked', 'big-1', '9001');
+assert.equal(lockedMeta.name, '', '门禁小房间不得把大房间名字缓存成小房间名字');
+assert.equal(lockedMeta.bg, 'https://source1.48.cn/big-only.jpg');
 
 // 4. Test followedIds snapshot cache (round-trip, token isolation, 150-entry cap)
 const followedIds = loadTs('../src/services/followedIds.ts', {

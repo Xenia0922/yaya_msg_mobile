@@ -133,8 +133,8 @@ android {
         // minSdk 26（Android 8）：兜底兼容 HarmonyOS 2/3/4 全系（基座 Android 8-10）及更老 Android 机型
         minSdkVersion Math.max(rootProject.ext.minSdkVersion as int, 26)
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3000020
-        versionName "2.11.1"
+        versionCode 3000021
+        versionName "2.12"
 
         // ABI 统一由下方 splits.abi 控制（默认 64 位：arm64-v8a + x86_64；可用
         // -Pyaya.abis=... 显式覆盖，例如 armeabi-v7a）。
@@ -276,7 +276,7 @@ tasks.matching { it.name == 'stripReleaseDebugSymbols' }.configureEach { t ->
         def stripped = 0
         outRoot.eachDir { abiDir ->
             abiDir.eachFile { f ->
-                if (f.name.endsWith('.so') && !f.name.startsWith('libZego') && f.length() > 4 * 1024 * 1024) {
+                if (f.name.endsWith('.so') && !f.name.startsWith('libZego') && !f.name.startsWith('libsherpa') && f.length() > 4 * 1024 * 1024) {
                     try {
                         exec { commandLine stripExe.absolutePath, '--strip-unneeded', f.absolutePath }
                         stripped++
@@ -290,7 +290,43 @@ tasks.matching { it.name == 'stripReleaseDebugSymbols' }.configureEach { t ->
     }
 }
 
+def sherpaAarFile = file('libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar')
+def sherpaAarSha256 = '7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4'
+if (!sherpaAarFile.exists()) {
+    sherpaAarFile.parentFile.mkdirs()
+    def tmpAar = file("${sherpaAarFile.absolutePath}.tmp")
+    def urls = [
+        'https://dl.seine48.com/plugins/asr/sherpa-onnx-static-link-onnxruntime-2.0.3.aar',
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar'
+    ]
+    Exception lastErr = null
+    for (u in urls) {
+        try {
+            println "[sherpa-onnx] Downloading AAR from ${u}..."
+            new URL(u).withInputStream { ins -> tmpAar.withOutputStream { out -> out << ins } }
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            tmpAar.withInputStream { ins ->
+                byte[] buf = new byte[65536]
+                int r
+                while ((r = ins.read(buf)) > 0) md.update(buf, 0, r)
+            }
+            def got = md.digest().collect { String.format('%02x', it) }.join('')
+            if (got != sherpaAarSha256) {
+                throw new GradleException("sherpa-onnx AAR SHA-256 mismatch: expected ${sherpaAarSha256}, got ${got}")
+            }
+            tmpAar.renameTo(sherpaAarFile)
+            lastErr = null
+            break
+        } catch (Exception ex) {
+            lastErr = ex
+            tmpAar.delete()
+        }
+    }
+    if (!sherpaAarFile.exists() && lastErr != null) throw lastErr
+}
+
 dependencies {
+    implementation(files('libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar'))
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
     // 手动链接（自动链接漏掉）：聊天库内部要用它的原生 SafeAreaProvider

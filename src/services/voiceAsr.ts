@@ -1,0 +1,548 @@
+import * as FileSystem from 'expo-file-system/legacy';
+import { create } from 'zustand';
+import { ROOM_MEDIA_HEADERS } from '../native/MediaProbe';
+import {
+  type AsrTranscribePhase,
+  cleanupAsrTempFile,
+  getAsrPluginStatus,
+  isLocalAsrAvailable,
+  prepareAudioForCloud,
+  subscribeAsrTranscribeProgress,
+  transcribeLocalAudio,
+} from '../native/LocalAsr';
+import { useSettingsStore } from '../store';
+import {
+  type AsrScene,
+  cleanAsrTranscript,
+  evaluateAsrPermission,
+  normalizeAsrLanguage,
+  resolveActiveLocalAsrModel,
+  resolveCloudAsrEndpoint,
+  resolveCloudAsrLanguageParam,
+  resolveLocalAsrEngine,
+} from '../utils/asrRules';
+import { tokenHash } from '../utils/tokenHash';
+
+export const ASR_MANIFEST_URL = 'https://dl.seine48.com/plugins/asr/manifest.json';
+
+export interface AsrPluginModelMeta {
+  id: string;
+  name: string;
+  engine: 'qwen3-asr' | 'firered-ctc' | 'sensevoice' | 'zipformer-ctc' | 'ct-transformer';
+  tier: 'flagship' | 'fast' | 'quality' | 'light' | 'punctuation';
+  role?: 'asr' | 'punctuation';
+  url: string;
+  sha256: string;
+  sizeBytes: number;
+  minRamMb: number;
+  modelFile: string;
+  tokensFile: string;
+  description: string;
+}
+
+export interface AsrManifest {
+  version: number;
+  updatedAt: string;
+  models: AsrPluginModelMeta[];
+}
+
+export const FALLBACK_ASR_MANIFEST: AsrManifest = {
+  version: 2,
+  updatedAt: '2026-12-01',
+  models: [
+    {
+      id: 'qwen3-asr-0.6b-int8',
+      name: '旗舰语义大模型 (Qwen3-ASR 0.6B)',
+      engine: 'qwen3-asr',
+      tier: 'flagship',
+      role: 'asr',
+      url: 'https://dl.seine48.com/plugins/asr/qwen3-asr-0.6b-int8-20260325.zip',
+      sha256: 'a3b01fb672528ad1a758d96bc26629a2193328165d588c3092941bf875e0396e',
+      sizeBytes: 845161494,
+      minRamMb: 10240,
+      modelFile: 'encoder.int8.onnx',
+      tokensFile: 'tokenizer',
+      description:
+        '30 语种 + 22 种中文方言，原生流畅标点 + 大模型上下文语义纠错（建议 ≥12GB 内存旗舰机使用）',
+    },
+    {
+      id: 'firered-asr2-ctc-int8',
+      name: '极速高精度中文模型 (FireRedASR2 CTC)',
+      engine: 'firered-ctc',
+      tier: 'fast',
+      role: 'asr',
+      url: 'https://dl.seine48.com/plugins/asr/firered-asr2-ctc-zh-en-int8-20260225.zip',
+      sha256: '3d76d36bf3db663769e82a3da5eb871c26165b53b0fa0fb341a61ba9ad7701d7',
+      sizeBytes: 520863330,
+      minRamMb: 6144,
+      modelFile: 'model.int8.onnx',
+      tokensFile: 'tokens.txt',
+      description:
+        '小红书 SOTA 中文 + 19 方言声学模型，非自回归 CTC 13 秒语音仅约 1~2 秒（建议配合下方标点恢复插件）',
+    },
+    {
+      id: 'zipformer-small',
+      name: '轻量中文流式模型 (Zipformer Small)',
+      engine: 'zipformer-ctc',
+      tier: 'light',
+      role: 'asr',
+      url: 'https://dl.seine48.com/plugins/asr/zipformer-small-ctc-zh-int8-20250401.zip',
+      sha256: '353dc2306e350ab58963b34ddb1bc0cdf7596f41084650374c79a41208ea17d0',
+      sizeBytes: 20422994,
+      minRamMb: 4096,
+      modelFile: 'model.int8.onnx',
+      tokensFile: 'tokens.txt',
+      description:
+        '约 25 MB · 体积小、内存占用较低（仍建议 ≥4GB 内存设备启用，中文日常短语音可用）',
+    },
+    {
+      id: 'sensevoice-int8',
+      name: '高清多语种模型 (SenseVoice Int8)',
+      engine: 'sensevoice',
+      tier: 'quality',
+      role: 'asr',
+      url: 'https://dl.seine48.com/plugins/asr/sensevoice-multilingual-int8-20250909.zip',
+      sha256: '93ed1471c51ac4ea8b62b63804290bb84317f4d940f06e0ad470d0915416cc06',
+      sizeBytes: 164200927,
+      minRamMb: 6144,
+      modelFile: 'model.int8.onnx',
+      tokensFile: 'tokens.txt',
+      description:
+        '识别率更佳，支持中/英/日/韩/粤与自动标点；加载约占 550MB+ 内存，仅建议高配设备开启',
+    },
+    {
+      id: 'punct-ct-transformer',
+      name: '中文标点恢复插件 (CT-Transformer)',
+      engine: 'ct-transformer',
+      tier: 'punctuation',
+      role: 'punctuation',
+      url: 'https://dl.seine48.com/plugins/asr/punct-ct-transformer-zh-en-int8-20240412.zip',
+      sha256: 'ca1c31070181242344f189ee9cb70e2aa0dc7857d97a0b7528ec9557f7f50827',
+      sizeBytes: 62031049,
+      minRamMb: 4096,
+      modelFile: 'model.int8.onnx',
+      tokensFile: '',
+      description:
+        '自动为 FireRedASR2 / SenseVoice / Zipformer 离线转写结果补全中文标点（，。！？），独立轻巧易安装',
+    },
+  ],
+};
+
+export interface TranscriptCacheEntry {
+  url: string;
+  text: string;
+  engine: 'local' | 'cloud';
+  modelId?: string;
+  elapsedMs?: number;
+  updatedAt: number;
+}
+
+export interface AsrLiveProgress {
+  phase: AsrTranscribePhase;
+  chunkIndex: number;
+  totalChunks: number;
+  partialText: string;
+}
+
+const CACHE_FILENAME = 'voice_asr_cache_v1.json';
+const MAX_CACHE_ENTRIES = 1500;
+
+interface VoiceAsrStoreState {
+  loaded: boolean;
+  transcriptsByUrl: Record<string, TranscriptCacheEntry>;
+  loadingByUrl: Record<string, boolean>;
+  errorByUrl: Record<string, string>;
+  progressByUrl: Record<string, AsrLiveProgress>;
+  hydrate: () => Promise<void>;
+  setLoading: (url: string, loading: boolean) => void;
+  setError: (url: string, msg: string) => void;
+  setProgress: (url: string, progress: AsrLiveProgress | null) => void;
+  saveTranscript: (
+    url: string,
+    text: string,
+    engine: 'local' | 'cloud',
+    modelId?: string,
+    elapsedMs?: number,
+  ) => void;
+  clearAll: () => Promise<void>;
+}
+
+function cacheFilePath(): string | null {
+  const base = FileSystem.documentDirectory;
+  if (!base) return null;
+  return `${base}${CACHE_FILENAME}`;
+}
+
+let cacheWriteChain: Promise<unknown> = Promise.resolve();
+let hydratedOnce = false;
+let hydratePromise: Promise<void> | null = null;
+let nativeProgressSubscribed = false;
+
+function ensureNativeProgressListener(): void {
+  if (nativeProgressSubscribed) return;
+  nativeProgressSubscribed = true;
+  subscribeAsrTranscribeProgress((ev) => {
+    const u = String(ev?.audioUrl || '').trim();
+    if (!u || !useVoiceAsrStore.getState().loadingByUrl[u]) return;
+    const partialText = cleanAsrTranscript(ev?.partialText || '');
+    useVoiceAsrStore.getState().setProgress(u, {
+      phase: ev.phase,
+      chunkIndex: Number(ev.chunkIndex) || 0,
+      totalChunks: Number(ev.totalChunks) || 0,
+      partialText,
+    });
+  });
+}
+
+function persistTranscriptMap(map: Record<string, TranscriptCacheEntry>): void {
+  const path = cacheFilePath();
+  if (!path) return;
+  const entries = Object.values(map)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_CACHE_ENTRIES);
+  cacheWriteChain = cacheWriteChain
+    .catch(() => undefined)
+    .then(() => FileSystem.writeAsStringAsync(path, JSON.stringify({ version: 1, entries })))
+    .catch(() => undefined);
+}
+
+export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
+  loaded: false,
+  transcriptsByUrl: {},
+  loadingByUrl: {},
+  errorByUrl: {},
+  progressByUrl: {},
+
+  hydrate: async () => {
+    if (hydratedOnce) return;
+    if (hydratePromise) return hydratePromise;
+    hydratePromise = (async () => {
+      try {
+        const path = cacheFilePath();
+        if (path) {
+          const info = await FileSystem.getInfoAsync(path);
+          if (info.exists) {
+            const raw = await FileSystem.readAsStringAsync(path);
+            const parsed = JSON.parse(raw) as { entries?: TranscriptCacheEntry[] };
+            if (Array.isArray(parsed?.entries)) {
+              const map: Record<string, TranscriptCacheEntry> = {};
+              for (const item of parsed.entries) {
+                const u = String(item?.url || '').trim();
+                if (!u || !item?.text) continue;
+                map[u] = {
+                  url: u,
+                  text: String(item.text),
+                  engine: item.engine === 'cloud' ? 'cloud' : 'local',
+                  ...(typeof item.modelId === 'string' && item.modelId.trim()
+                    ? { modelId: item.modelId.trim() }
+                    : {}),
+                  ...(typeof item.elapsedMs === 'number' &&
+                  Number.isFinite(item.elapsedMs) &&
+                  item.elapsedMs > 0
+                    ? { elapsedMs: Math.round(item.elapsedMs) }
+                    : {}),
+                  updatedAt: Number(item.updatedAt) || Date.now(),
+                };
+              }
+              set({ transcriptsByUrl: map, loaded: true });
+              hydratedOnce = true;
+              return;
+            }
+          }
+        }
+      } catch {}
+      set({ loaded: true });
+      hydratedOnce = true;
+    })();
+    try {
+      await hydratePromise;
+    } finally {
+      hydratePromise = null;
+    }
+  },
+
+  setLoading: (url, loading) => {
+    set((s) => {
+      const next = { ...s.loadingByUrl };
+      if (loading) next[url] = true;
+      else delete next[url];
+      return { loadingByUrl: next };
+    });
+  },
+
+  setError: (url, msg) => {
+    set((s) => {
+      const next = { ...s.errorByUrl };
+      if (msg) next[url] = msg;
+      else delete next[url];
+      return { errorByUrl: next };
+    });
+  },
+
+  setProgress: (url, progress) => {
+    set((s) => {
+      const next = { ...s.progressByUrl };
+      if (progress) next[url] = progress;
+      else delete next[url];
+      return { progressByUrl: next };
+    });
+  },
+
+  saveTranscript: (url, text, engine, modelId, elapsedMs) => {
+    const clean = String(url || '').trim();
+    if (!clean) return;
+    const entry: TranscriptCacheEntry = {
+      url: clean,
+      text,
+      engine,
+      ...(modelId ? { modelId } : {}),
+      ...(typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs > 0
+        ? { elapsedMs: Math.round(elapsedMs) }
+        : {}),
+      updatedAt: Date.now(),
+    };
+    const nextMap = { ...get().transcriptsByUrl, [clean]: entry };
+    const nextErr = { ...get().errorByUrl };
+    delete nextErr[clean];
+    set({ transcriptsByUrl: nextMap, errorByUrl: nextErr });
+    persistTranscriptMap(nextMap);
+  },
+
+  clearAll: async () => {
+    set({ transcriptsByUrl: {}, errorByUrl: {}, progressByUrl: {} });
+    const path = cacheFilePath();
+    if (path) {
+      await FileSystem.deleteAsync(path, { idempotent: true }).catch(() => {});
+    }
+  },
+}));
+
+export async function fetchAsrManifest(force = false): Promise<AsrManifest> {
+  try {
+    const res = await fetch(
+      force ? `${ASR_MANIFEST_URL}?t=${Date.now()}` : ASR_MANIFEST_URL,
+      force ? { cache: 'no-store' } : undefined,
+    );
+    if (!res.ok) return FALLBACK_ASR_MANIFEST;
+    const data = (await res.json()) as Partial<AsrManifest>;
+    if (!data || !Array.isArray(data.models) || data.models.length === 0) {
+      return FALLBACK_ASR_MANIFEST;
+    }
+    return {
+      version: Number(data.version) || 1,
+      updatedAt: String(data.updatedAt || FALLBACK_ASR_MANIFEST.updatedAt),
+      models: data.models as AsrPluginModelMeta[],
+    };
+  } catch {
+    return FALLBACK_ASR_MANIFEST;
+  }
+}
+
+export async function getVoiceAsrCacheStats(): Promise<{
+  count: number;
+  bytes: number;
+}> {
+  await useVoiceAsrStore.getState().hydrate();
+  const count = Object.keys(useVoiceAsrStore.getState().transcriptsByUrl).length;
+  const path = cacheFilePath();
+  let bytes = 0;
+  if (path) {
+    try {
+      const info = await FileSystem.getInfoAsync(path);
+      if (info.exists && typeof (info as any).size === 'number') {
+        bytes = (info as any).size;
+      }
+    } catch {}
+  }
+  return { count, bytes };
+}
+
+export async function clearVoiceAsrCache(): Promise<void> {
+  await useVoiceAsrStore.getState().clearAll();
+}
+
+const inflightRequests = new Map<string, Promise<TranscriptCacheEntry>>();
+
+async function requestCloudTranscription(
+  audioUrl: string,
+  endpoint: string,
+  model: string,
+  apiKey: string,
+  language?: string,
+): Promise<string> {
+  let preparedPath = '';
+  try {
+    // 先在本地转码为标准 16kHz 单声道 WAV，确保 .amr 语音也可被所有第三方 ASR 接收；
+    // 请求仅携带单条音频二进制与模型名，绝不附带口袋48 Token、用户信息或翻牌问题文本。
+    const prepared = await prepareAudioForCloud(audioUrl, ROOM_MEDIA_HEADERS);
+    preparedPath = prepared.filePath;
+    const cloudLang = resolveCloudAsrLanguageParam(language);
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const form = new FormData();
+      form.append('file', {
+        uri: prepared.fileUri,
+        type: prepared.mimeType || 'audio/wav',
+        name: `${tokenHash(audioUrl)}.wav`,
+      } as any);
+      form.append('model', model);
+      form.append('response_format', 'json');
+      if (cloudLang) {
+        form.append('language', cloudLang);
+      }
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 45000);
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: form,
+          signal: ctrl.signal,
+        });
+        const rawText = await resp.text();
+        if (!resp.ok) {
+          let msg = `云端识别失败 (${resp.status})`;
+          try {
+            const parsed = JSON.parse(rawText);
+            const errMsg = parsed?.error?.message || parsed?.message;
+            if (errMsg) msg = String(errMsg);
+          } catch {}
+          const err = new Error(msg) as Error & { retryable?: boolean };
+          err.retryable = resp.status === 429 || resp.status >= 500;
+          throw err;
+        }
+        let recognized = rawText;
+        try {
+          const parsed = JSON.parse(rawText);
+          if (typeof parsed?.text === 'string') recognized = parsed.text;
+          else if (typeof parsed?.result === 'string') recognized = parsed.result;
+        } catch {}
+        return cleanAsrTranscript(recognized);
+      } catch (err: any) {
+        const isAbortOrNetwork =
+          err?.retryable === true ||
+          (err?.retryable === undefined &&
+            !(err instanceof Error && /\((4\d\d)\)/.test(err.message)));
+        lastErr = err instanceof Error ? err : new Error(String(err || '云端识别失败'));
+        if (attempt === 0 && isAbortOrNetwork) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 900));
+          continue;
+        }
+        throw lastErr;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastErr || new Error('云端识别失败');
+  } finally {
+    if (preparedPath) {
+      await cleanupAsrTempFile(preparedPath);
+    }
+  }
+}
+
+export async function transcribeVoiceUrl(params: {
+  url: string;
+  scene: AsrScene;
+  force?: boolean;
+}): Promise<TranscriptCacheEntry> {
+  const cleanUrl = String(params.url || '').trim();
+  if (!cleanUrl) throw new Error('语音地址无效');
+
+  const store = useVoiceAsrStore.getState();
+  await store.hydrate();
+
+  if (!params.force) {
+    const cached = useVoiceAsrStore.getState().transcriptsByUrl[cleanUrl];
+    if (cached && cached.text) return cached;
+  }
+
+  const inflight = inflightRequests.get(cleanUrl);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const startedAt = Date.now();
+    useVoiceAsrStore.getState().setError(cleanUrl, '');
+    useVoiceAsrStore.getState().setProgress(cleanUrl, null);
+    useVoiceAsrStore.getState().setLoading(cleanUrl, true);
+    try {
+      const settings = useSettingsStore.getState().settings;
+      const perm = evaluateAsrPermission(settings, params.scene);
+      if (!perm.allowed) {
+        throw new Error(perm.message);
+      }
+
+      let finalText = '';
+      let usedModelId = '';
+      let elapsedMs = 0;
+      if (perm.engine === 'local') {
+        ensureNativeProgressListener();
+        const configuredModelId = String(settings.yaya_asr_local_model || '').trim();
+        let modelId = configuredModelId || 'zipformer-small';
+        if (isLocalAsrAvailable) {
+          const pluginStatus = await getAsrPluginStatus().catch(() => null);
+          if (pluginStatus && Array.isArray(pluginStatus.installedModels)) {
+            const resolvedId = resolveActiveLocalAsrModel(
+              configuredModelId,
+              pluginStatus.installedModels,
+              FALLBACK_ASR_MANIFEST.models,
+            );
+            if (!resolvedId) {
+              throw new Error('请先在「使用偏好 → 语音转文字」下载至少一个本地语音识别模型');
+            }
+            modelId = resolvedId;
+            if (resolvedId !== settings.yaya_asr_local_model) {
+              useSettingsStore.getState().setSettings({ yaya_asr_local_model: resolvedId });
+            }
+          }
+        }
+        const engineType = resolveLocalAsrEngine(modelId);
+        const asrLanguage = normalizeAsrLanguage(settings.yaya_asr_language);
+        const res = await transcribeLocalAudio(modelId, engineType, cleanUrl, ROOM_MEDIA_HEADERS, {
+          hotwords: '',
+          enablePunctuation: true,
+          language: asrLanguage,
+        });
+        usedModelId = String(res.modelId || modelId).trim() || modelId;
+        elapsedMs = Number(res.elapsedMs) > 0 ? Number(res.elapsedMs) : Date.now() - startedAt;
+        finalText = cleanAsrTranscript(res.text);
+      } else {
+        const { endpoint, model } = resolveCloudAsrEndpoint(settings);
+        usedModelId = model;
+        const apiKey = String(settings.yaya_asr_cloud_api_key || '').trim();
+        finalText = await requestCloudTranscription(
+          cleanUrl,
+          endpoint,
+          model,
+          apiKey,
+          settings.yaya_asr_language,
+        );
+        elapsedMs = Date.now() - startedAt;
+      }
+
+      if (!finalText) {
+        throw new Error('未识别出有效文字（音频可能过短、静音或噪音较大）');
+      }
+
+      useVoiceAsrStore
+        .getState()
+        .saveTranscript(cleanUrl, finalText, perm.engine, usedModelId, elapsedMs);
+      return useVoiceAsrStore.getState().transcriptsByUrl[cleanUrl];
+    } catch (err: any) {
+      const msg = String(err?.message || err || '转文字失败');
+      useVoiceAsrStore.getState().setError(cleanUrl, msg);
+      throw err;
+    } finally {
+      useVoiceAsrStore.getState().setProgress(cleanUrl, null);
+      useVoiceAsrStore.getState().setLoading(cleanUrl, false);
+      inflightRequests.delete(cleanUrl);
+    }
+  })();
+
+  inflightRequests.set(cleanUrl, task);
+  return task;
+}

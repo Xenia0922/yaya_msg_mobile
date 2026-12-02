@@ -36,6 +36,16 @@ const senderProfileCache = new WeakMap<object, SenderProfile>();
 const messageKeyCache = new WeakMap<object, string>();
 const messageSearchHaystackCache = new WeakMap<object, string>();
 
+function pickNonZeroSenderId(objs: unknown[], paths: string[]): string {
+  for (const obj of objs) {
+    for (const path of paths) {
+      const val = pickText(obj, [path]).trim();
+      if (val && val !== '0') return val;
+    }
+  }
+  return '';
+}
+
 export function senderProfile(item: RoomMessageWire, _room: Member): SenderProfile {
   if (!item) return { id: '', name: t('未知用户'), avatar: '' };
   if (typeof item === 'object') {
@@ -55,19 +65,23 @@ export function senderProfile(item: RoomMessageWire, _room: Member): SenderProfi
     (body as any)?.fromUser,
   ].filter((v): v is WireRecord => !!v && typeof v === 'object');
   const direct = (keys: string[]) => firstTextFrom([item, body], keys);
-  const id =
-    String(extUser.userId ?? extUser.id ?? '').trim() ||
-    direct([
-      'senderUserId',
-      'senderId',
-      'fromUserId',
-      'fromAccount',
-      'sender.userId',
-      'sender.id',
-      'message.senderId',
-    ]) ||
-    firstTextFrom(senderContainers, ['userId', 'id', 'uid', 'account']) ||
-    direct(['userId', 'uid', 'account']);
+  const rawId =
+    pickNonZeroSenderId([extUser], ['userId', 'id']) ||
+    pickNonZeroSenderId(
+      [item, body],
+      [
+        'senderUserId',
+        'senderId',
+        'fromUserId',
+        'fromAccount',
+        'sender.userId',
+        'sender.id',
+        'message.senderId',
+      ],
+    ) ||
+    pickNonZeroSenderId(senderContainers, ['userId', 'id', 'uid', 'account']) ||
+    pickNonZeroSenderId([item, body], ['userId', 'uid', 'account']);
+  const id = rawId && rawId !== '0' ? rawId : '';
   const name =
     String(extUser.nickName || extUser.nickname || '').trim() ||
     firstTextFrom(senderContainers, ['nickName', 'nickname', 'userName', 'name']) ||
@@ -78,7 +92,7 @@ export function senderProfile(item: RoomMessageWire, _room: Member): SenderProfi
     direct(['senderAvatar', 'sender.avatar', 'sender.headImg', 'user.avatar', 'user.headImg']);
 
   const res: SenderProfile = {
-    id: String(id || '').trim(),
+    id,
     name: name || (id ? t('用户 {id}', { id }) : t('未知用户')),
     avatar: normalizeUrl(String(avatar || '').trim()),
   };
@@ -228,6 +242,7 @@ export function collectRoomMessageIds(item: RoomMessageWire): string[] {
   if (!item || typeof item !== 'object') return [];
   const rawIds = [
     item.msgIdClient,
+    item.msgidClient,
     item.clientMsgId,
     item.uuid,
     item.msgUuid,
@@ -235,15 +250,25 @@ export function collectRoomMessageIds(item: RoomMessageWire): string[] {
     item.messageId,
     item.id,
     item.msgIdServer,
+    item.msgidServer,
   ];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of rawIds) {
     if (raw === undefined || raw === null) continue;
     const val = String(raw).trim();
-    if (!val || seen.has(val)) continue;
-    seen.add(val);
-    out.push(val);
+    if (!val) continue;
+    if (!seen.has(val)) {
+      seen.add(val);
+      out.push(val);
+    }
+    if (/^[0-9a-f-]{32,36}$/i.test(val)) {
+      const compact = val.replace(/-/g, '').toLowerCase();
+      if (compact.length === 32 && !seen.has(compact)) {
+        seen.add(compact);
+        out.push(compact);
+      }
+    }
   }
   return out;
 }
@@ -258,10 +283,12 @@ export function messageKey(item: RoomMessageWire) {
     item.id ||
     item.msgId ||
     item.messageId ||
+    item.msgidClient ||
     item.msgIdClient ||
     item.clientMsgId ||
     item.uuid ||
     item.msgUuid ||
+    item.msgidServer ||
     item.msgIdServer;
   let computed: string;
   if (direct) {
@@ -340,6 +367,40 @@ export function buildRoomMetaSearchHaystack(room?: Member | null): string {
   return `${room.ownerName || ''}\u0001${room.team || ''}\u0001${room.groupName || ''}`.toLowerCase();
 }
 
+const GIFT_LIVE_MATCH_WINDOW_MS = 8000;
+const PLACEHOLDER_SENDER_RE = /^用户\s+\d+$/;
+
+interface GiftDedupSig {
+  senderId: string;
+  senderName: string;
+  giftName: string;
+  giftNum: number;
+  timeMs: number;
+}
+
+function cleanGiftSenderName(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s || s === t('未知用户') || PLACEHOLDER_SENDER_RE.test(s)) return '';
+  return s;
+}
+
+function sameGiftSender(a: GiftDedupSig, b: GiftDedupSig): boolean {
+  if (a.senderId && b.senderId) return a.senderId === b.senderId;
+  if (a.senderName && b.senderName) return a.senderName === b.senderName;
+  return false;
+}
+
+function extractGiftDedupSig(item: RoomMessageWire): GiftDedupSig | null {
+  const gift = roomGiftInfo(item);
+  if (!gift || !gift.name) return null;
+  const profile = senderProfile(item, {} as Member);
+  const senderId = profile.id;
+  const senderName = cleanGiftSenderName(profile.name);
+  const timeMs = getMessageTime(item);
+  if ((!senderId && !senderName) || !timeMs) return null;
+  return { senderId, senderName, giftName: gift.name, giftNum: gift.num, timeMs };
+}
+
 export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMessageWire[]): T[] {
   const cleanPrevRaw = prev.filter(Boolean);
   if (cleanPrevRaw.length !== prev.length) diagnoseUndefined(prev, 'MERGE_PREV');
@@ -361,27 +422,126 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
   const cleanNext = cleanNextRaw.filter(
     (item) => !isHiddenControlMessage(item) && !matchesDeletedMessageId(item, deletedIds),
   );
-  if (cleanNext.length === 0 && !removedFromPrev) return prev;
+  if (cleanNext.length === 0 && !removedFromPrev && cleanPrev.length <= 1) return prev;
 
-  const seen = new Set<string>();
-  const registerSeen = (item: RoomMessageWire) => {
-    seen.add(messageKey(item));
-    collectRoomMessageIds(item).forEach((id) => seen.add(id));
+  const merged: T[] = [];
+  const slotMeta: Array<{
+    isLive: boolean;
+    paired: boolean;
+    sig: GiftDedupSig | null;
+  }> = [];
+  const idToIndex = new Map<string, number>();
+
+  const collectIds = (item: RoomMessageWire): string[] => {
+    const out = [messageKey(item), ...collectRoomMessageIds(item)];
+    return Array.from(new Set(out.filter(Boolean)));
   };
-  const hasSeen = (item: RoomMessageWire) =>
-    seen.has(messageKey(item)) || collectRoomMessageIds(item).some((id) => seen.has(id));
 
-  cleanPrev.forEach(registerSeen);
-  const merged = [...cleanPrev];
-  let added = 0;
-  for (let i = 0; i < cleanNext.length; i += 1) {
-    const item = cleanNext[i];
-    if (hasSeen(item)) continue;
-    registerSeen(item);
+  const registerIds = (ids: string[], index: number) => {
+    for (let i = 0; i < ids.length; i += 1) {
+      idToIndex.set(ids[i], index);
+    }
+  };
+
+  let changed = removedFromPrev;
+
+  const processItem = (item: RoomMessageWire, isIncomingBatch: boolean) => {
+    const ids = collectIds(item);
+    let existingIdx = -1;
+    for (let i = 0; i < ids.length; i += 1) {
+      const hit = idToIndex.get(ids[i]);
+      if (hit !== undefined) {
+        existingIdx = hit;
+        break;
+      }
+    }
+    const incomingLive = Boolean(item.__live);
+    if (existingIdx >= 0) {
+      if (slotMeta[existingIdx].isLive && !incomingLive) {
+        merged[existingIdx] = item as T;
+        slotMeta[existingIdx] = {
+          isLive: false,
+          paired: true,
+          sig: extractGiftDedupSig(item),
+        };
+        registerIds(ids, existingIdx);
+        changed = true;
+      } else {
+        registerIds(ids, existingIdx);
+        if (!isIncomingBatch) {
+          // cleanPrev 自身存在重复消息时触发自愈归并
+          changed = true;
+        }
+      }
+      return;
+    }
+
+    const sig = extractGiftDedupSig(item);
+    if (sig) {
+      let bestIdx = -1;
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (let j = 0; j < slotMeta.length; j += 1) {
+        const meta = slotMeta[j];
+        if (!meta.sig) continue;
+        if (
+          !sameGiftSender(meta.sig, sig) ||
+          meta.sig.giftName !== sig.giftName ||
+          meta.sig.giftNum !== sig.giftNum
+        ) {
+          continue;
+        }
+        const diff = Math.abs(meta.sig.timeMs - sig.timeMs);
+        const crossSourceMatch =
+          !meta.paired && meta.isLive !== incomingLive && diff <= GIFT_LIVE_MATCH_WINDOW_MS;
+        const exactSameSourceEcho =
+          meta.isLive === incomingLive && diff === 0 && sig.timeMs % 1000 !== 0;
+        if (!crossSourceMatch && !exactSameSourceEcho) continue;
+        const score = diff + (meta.isLive === incomingLive ? 0.5 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = j;
+        }
+      }
+      if (bestIdx >= 0) {
+        if (!incomingLive && slotMeta[bestIdx].isLive) {
+          merged[bestIdx] = item as T;
+          slotMeta[bestIdx] = {
+            isLive: false,
+            paired: true,
+            sig,
+          };
+          registerIds(ids, bestIdx);
+          changed = true;
+        } else {
+          if (slotMeta[bestIdx].isLive !== incomingLive) {
+            slotMeta[bestIdx].paired = true;
+          }
+          registerIds(ids, bestIdx);
+          if (!isIncomingBatch) changed = true;
+        }
+        return;
+      }
+    }
+
+    const nextIdx = merged.length;
     merged.push(item as T);
-    added += 1;
+    slotMeta.push({
+      isLive: incomingLive,
+      paired: false,
+      sig,
+    });
+    registerIds(ids, nextIdx);
+    if (isIncomingBatch) changed = true;
+  };
+
+  for (let i = 0; i < cleanPrev.length; i += 1) {
+    processItem(cleanPrev[i], false);
   }
-  if (added === 0 && !removedFromPrev) return prev;
+  for (let i = 0; i < cleanNext.length; i += 1) {
+    processItem(cleanNext[i], true);
+  }
+
+  if (!changed) return prev;
   return sortMessagesNewestFirst(merged);
 }
 

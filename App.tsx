@@ -63,8 +63,18 @@ import Video from 'react-native-video';
 import {
   ensureGlobalQChatConnection,
   pauseQChatSession,
+  resolveQChatMessageType,
   subscribeRoomChannelsBatch,
 } from './src/services/pocketNim/qchat';
+import {
+  flushQChatSmallRoomCache,
+  markQChatCacheDeleted,
+  queueQChatSmallRoomMessage,
+} from './src/services/qchatRoomCache';
+import { extractDeletedMessageIds, isDeletedMessage } from './src/utils/data';
+import type { Member } from './src/types';
+import { peekNimCredentials } from './src/services/pocketNim/credentials';
+import { getNimSessionEpoch, subscribeNimSession } from './src/services/pocketNim/session';
 import { onQChatMessage } from './src/native/PocketNimQChat';
 import { parseVoiceEvent } from './src/services/pocketNim/voiceEvent';
 import { useOnMicStore } from './src/store/onMicStore';
@@ -1098,14 +1108,70 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
   );
 }
 
+interface QChatMemberIndex {
+  membersRef: Member[];
+  smallChannelMap: Map<string, Member>;
+  memberIdSet: Set<string>;
+}
+
+let cachedQChatMemberIndex: QChatMemberIndex | null = null;
+
+function getQChatMemberIndex(members: Member[]): QChatMemberIndex {
+  if (cachedQChatMemberIndex && cachedQChatMemberIndex.membersRef === members) {
+    return cachedQChatMemberIndex;
+  }
+  const smallChannelMap = new Map<string, Member>();
+  const memberIdSet = new Set<string>();
+  for (const member of members) {
+    const smallCid = String(member.yklzId || '').trim();
+    if (smallCid && smallCid !== '0') smallChannelMap.set(smallCid, member);
+    for (const rawId of [member.id, member.userId, member.memberId]) {
+      const id = String(rawId || '').trim();
+      if (id) memberIdSet.add(id);
+    }
+  }
+  cachedQChatMemberIndex = { membersRef: members, smallChannelMap, memberIdSet };
+  return cachedQChatMemberIndex;
+}
+
 function QChatGlobalBridge({ ready }: { ready: boolean }) {
   const p48Token = useSettingsStore((s) => s.settings.p48Token);
   const membersLoaded = useMemberStore((s) => s.membersLoaded);
+  const cacheEnabled = useSettingsStore(
+    (s) => s.settings.yaya_qchat_small_room_cache_enabled === true,
+  );
+  const cacheScope = useSettingsStore((s) =>
+    s.settings.yaya_qchat_small_room_cache_scope === 'all' ? 'all' : 'idol',
+  );
+  const cacheLimitMb = useSettingsStore((s) => Number(s.settings.yaya_room_cache_limit_mb ?? 50));
+  const cacheConfigRef = useRef<{
+    enabled: boolean;
+    scope: 'idol' | 'all';
+    limitMb: number;
+    token: string;
+  }>({
+    enabled: cacheEnabled,
+    scope: cacheScope === 'all' ? 'all' : 'idol',
+    limitMb: cacheLimitMb,
+    token: String(p48Token || '').trim(),
+  });
+  cacheConfigRef.current = {
+    enabled: cacheEnabled,
+    scope: cacheScope === 'all' ? 'all' : 'idol',
+    limitMb: cacheLimitMb,
+    token: String(p48Token || '').trim(),
+  };
+  const [nimEpoch, setNimEpoch] = useState(getNimSessionEpoch);
   const bgPauseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pausedByBgRef = useRef(false);
 
+  useEffect(() => subscribeNimSession(setNimEpoch), []);
+
   useEffect(() => {
-    if (!ready || !p48Token) return;
+    if (!ready || !p48Token) {
+      if (ready && !p48Token) pauseQChatSession('未登录口袋账号');
+      return;
+    }
     let disposed = false;
 
     const subscribeFollowedRooms = (ids: Set<string>) => {
@@ -1137,31 +1203,71 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
 
     const offMsg = onQChatMessage((message) => {
       try {
+        const channelIdStr = String(message.channelId || '').trim();
+        const rawAtt = message.attachment || '';
+        const rawExt = message.ext || '';
+        const cacheConfig = cacheConfigRef.current;
+        const memberIdx =
+          cacheConfig.enabled && cacheConfig.token && channelIdStr
+            ? getQChatMemberIndex(useMemberStore.getState().members)
+            : null;
+        const smallMember = memberIdx ? memberIdx.smallChannelMap.get(channelIdStr) : undefined;
+        const isVoiceCandidate =
+          message.type === 100 ||
+          rawAtt.includes('TEAM_VOICE') ||
+          rawAtt.includes('VOICE_OPERATE') ||
+          rawExt.includes('TEAM_VOICE') ||
+          rawExt.includes('VOICE_OPERATE');
+        if (!isVoiceCandidate && !smallMember) return;
+
         let ext: Record<string, any> = {};
         try {
-          ext = message.ext ? JSON.parse(message.ext) : {};
+          ext = rawExt ? JSON.parse(rawExt) : {};
         } catch {}
         let attachment: Record<string, any> = {};
         try {
-          attachment = message.attachment ? JSON.parse(message.attachment) : {};
+          attachment = rawAtt ? JSON.parse(rawAtt) : {};
         } catch {}
-        const voiceEvent = parseVoiceEvent({
+        const liveMessage = {
           uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
+          msgIdClient: message.msgIdClient || '',
+          msgIdServer: message.msgIdServer || '',
           serverId: Number(message.serverId) || 0,
           channelId: Number(message.channelId) || 0,
           fromAccount: message.fromAccount,
           fromNick: message.fromNick || String(ext?.user?.nickName || ''),
           time: message.time || Date.now(),
           text: message.body || String(ext?.text || ''),
-          messageType: String(attachment.messageType || ext.messageType || 'TEXT'),
+          messageType: resolveQChatMessageType(message, attachment, ext),
           attachment,
           ext,
-        });
-        if (voiceEvent) useOnMicStore.getState().applyVoiceEvent(voiceEvent);
+        };
+        if (isVoiceCandidate) {
+          const voiceEvent = parseVoiceEvent(liveMessage);
+          if (voiceEvent) useOnMicStore.getState().applyVoiceEvent(voiceEvent);
+        }
+
+        if (smallMember && cacheConfig.enabled && cacheConfig.token && memberIdx) {
+          if (isDeletedMessage(liveMessage)) {
+            const delIds = extractDeletedMessageIds(liveMessage);
+            if (delIds.length) markQChatCacheDeleted(delIds);
+            return;
+          }
+          queueQChatSmallRoomMessage({
+            token: cacheConfig.token,
+            member: smallMember,
+            message: liveMessage,
+            scope: cacheConfig.scope,
+            limitMb: cacheConfig.limitMb,
+            memberIds: memberIdx.memberIdSet,
+            selfAccount: peekNimCredentials()?.accid || '',
+          });
+        }
       } catch {}
     });
 
-    if (AppState.currentState === 'active') void connectAndSubscribe();
+    // 切号（p48Token / nimEpoch 变更）后绕过 10s 登录冷却立即建连并重订房间。
+    if (AppState.currentState === 'active') void connectAndSubscribe(true);
 
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active') {
@@ -1173,6 +1279,7 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
         pausedByBgRef.current = false;
         void connectAndSubscribe(fromBgPause);
       } else if (next === 'background') {
+        void flushQChatSmallRoomCache();
         if (bgPauseTimer.current) clearTimeout(bgPauseTimer.current);
         bgPauseTimer.current = setTimeout(() => {
           bgPauseTimer.current = null;
@@ -1192,7 +1299,7 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
         bgPauseTimer.current = null;
       }
     };
-  }, [ready, p48Token, membersLoaded]);
+  }, [ready, p48Token, membersLoaded, nimEpoch]);
 
   return null;
 }

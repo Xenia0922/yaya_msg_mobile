@@ -1,6 +1,12 @@
 import pocketApi from '../api/pocket48';
+import { listSavedAccounts } from './accountVault';
 import { saveSettings } from './settings';
 import { useSettingsStore } from '../store';
+import {
+  dedupeCheckinAccounts,
+  runBatchCheckin,
+  type BatchCheckinSummary,
+} from '../utils/batchCheckin';
 
 function todayKey() {
   const d = new Date();
@@ -60,6 +66,55 @@ function isCheckedToday(res: any) {
   );
 }
 
+async function maybeAutoBatchCheckin(today: string) {
+  const { settings } = useSettingsStore.getState();
+  if (!settings.yaya_auto_checkin_all_accounts) return;
+  if (settings.yaya_auto_checkin_batch_last_date === today) return;
+  try {
+    await runBatchCheckinAllAccounts();
+  } catch {}
+}
+
+export async function runBatchCheckinAllAccounts(): Promise<BatchCheckinSummary> {
+  const { settings, setSettings } = useSettingsStore.getState();
+  const saved = await listSavedAccounts().catch(() => []);
+  const accounts = dedupeCheckinAccounts(
+    settings.p48Token || '',
+    settings.yaya_send_nickname || '当前账号',
+    saved,
+    settings.p48DeviceId,
+  );
+  if (!accounts.length) {
+    return { total: 0, successCount: 0, alreadyCount: 0, failedCount: 0, items: [] };
+  }
+
+  const summary = await runBatchCheckin(accounts, {
+    delayMs: 350,
+    checkToday: async (acc) => {
+      const stateRes = await pocketApi
+        .getCheckinToday({ token: acc.token, deviceIdOverride: acc.deviceId })
+        .catch(() => null);
+      return isCheckedToday(stateRes);
+    },
+    doCheckin: async (acc) => {
+      const res: any = await pocketApi.checkIn({
+        token: acc.token,
+        deviceIdOverride: acc.deviceId,
+      });
+      return {
+        already: Boolean(res?.alreadyChecked),
+        message: res?.alreadyChecked ? '今日已经签到过了' : res?.message || res?.msg || '签到成功',
+      };
+    },
+  });
+
+  const today = todayKey();
+  const patch = { yaya_auto_checkin_batch_last_date: today };
+  setSettings(patch);
+  await saveSettings(patch);
+  return summary;
+}
+
 export async function runAutoCheckinIfNeeded() {
   const { settings, setSettings } = useSettingsStore.getState();
   if (!settings.yaya_auto_checkin_enabled || !settings.p48Token)
@@ -73,6 +128,7 @@ export async function runAutoCheckinIfNeeded() {
     settings.yaya_auto_checkin_last_date === today &&
     settings.yaya_auto_checkin_last_user === user
   ) {
+    await maybeAutoBatchCheckin(today);
     return { skipped: true, alreadyChecked: true, message: '今日已自动签到过' };
   }
 
@@ -84,6 +140,7 @@ export async function runAutoCheckinIfNeeded() {
     };
     setSettings(patch);
     await saveSettings(patch);
+    await maybeAutoBatchCheckin(today);
     return { skipped: true, alreadyChecked: true, message: '今日已经签到过了' };
   }
 
@@ -105,5 +162,6 @@ export async function runAutoCheckinIfNeeded() {
   };
   setSettings(patch);
   await saveSettings(patch);
+  await maybeAutoBatchCheckin(today);
   return { success: true, message };
 }

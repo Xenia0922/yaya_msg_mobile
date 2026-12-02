@@ -93,6 +93,11 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   failText: { fontSize: 13, fontFamily: fontFamily.system },
-  retryBtn: { paddingHorizontal: 20, paddingVertical: 8, borderRadius: 20 },
+  retryBtn: {
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderCurve: 'continuous',
+  },
   retryText: { fontSize: 13, fontWeight: '700' },
 });

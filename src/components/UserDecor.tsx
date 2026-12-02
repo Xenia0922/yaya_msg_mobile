@@ -41,6 +41,7 @@ function LevelChip({ level, size }: { level?: number | string; size: number }) {
         height: size * 1.35,
         paddingHorizontal: size * 0.5,
         borderRadius: size * 0.75,
+        borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: 'rgba(255,111,145,0.55)',
         backgroundColor: 'rgba(255,111,145,0.12)',
@@ -155,7 +156,14 @@ export const AvatarWithFrame = React.memo(function AvatarWithFrame({
       {resolvedAvatar && !avatarFailed ? (
         <NetworkImage
           source={{ uri: resolvedAvatar }}
-          style={{ width: size, height: size, borderRadius: size / 2 }}
+          style={
+            {
+              width: size,
+              height: size,
+              borderRadius: size / 2,
+              borderCurve: 'continuous',
+            } as any
+          }
           thumbnail={AVATAR_THUMB_WIDTH}
           fallback={false}
           onError={() => setAvatarFailed(true)}
@@ -168,6 +176,7 @@ export const AvatarWithFrame = React.memo(function AvatarWithFrame({
               width: size,
               height: size,
               borderRadius: size / 2,
+              borderCurve: 'continuous',
               backgroundColor: fallbackBg || 'rgba(128,128,128,0.25)',
             },
           ]}

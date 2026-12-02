@@ -146,7 +146,9 @@ const METADATA_BODY_KEYS = new Set([
   'type',
   'msgId',
   'msgIdClient',
+  'msgidClient',
   'msgIdServer',
+  'msgidServer',
   'clientMsgId',
   'uuid',
   'msgUuid',
@@ -167,7 +169,66 @@ const METADATA_BODY_KEYS = new Set([
   'timestamp',
   'msgTime',
   'time',
+  'size',
+  'w',
+  'h',
+  'width',
+  'height',
+  'ext',
+  'md5',
+  'dur',
+  'duration',
+  'sen',
+  'url',
+  'imgUrl',
+  'imageUrl',
+  'voiceUrl',
+  'audioUrl',
+  'videoUrl',
+  'imgWidth',
+  'imgHeight',
+  'imgSize',
+  'fileSize',
+  'mimeType',
+  'scene',
+  'uploadUrl',
+  'user',
+  'sender',
+  'fromUser',
+  'userInfo',
 ]);
+
+/**
+ * 根据无后缀云信 NOSDN 附件元数据（ext / 宽高 / 时长）推断媒体类型。
+ */
+export function inferAttachmentMediaKind(body: any): 'image' | 'audio' | 'video' | '' {
+  if (!body || typeof body !== 'object') return '';
+  const url = pickText(body, [
+    'url',
+    'message.url',
+    'msg.url',
+    'audioUrl',
+    'videoUrl',
+    'imageUrl',
+    'imgUrl',
+  ]);
+  if (!url) return '';
+  const extStr = String(body.ext || '')
+    .trim()
+    .replace(/^\./, '')
+    .toLowerCase();
+  if (/^(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(extStr)) return 'image';
+  if (/^(mp3|m4a|aac|amr|wav|ogg|opus)$/.test(extStr)) return 'audio';
+  if (/^(mp4|mov|m4v|3gp|mkv|webm)$/.test(extStr)) return 'video';
+
+  const w = Number(body.w ?? body.imgWidth ?? body.width ?? 0) || 0;
+  const h = Number(body.h ?? body.imgHeight ?? body.height ?? 0) || 0;
+  const dur = Number(body.dur ?? body.duration ?? 0) || 0;
+  if (w > 0 && h > 0 && !(dur > 0)) return 'image';
+  if (w > 0 && h > 0 && dur > 0) return 'video';
+  if (dur > 0 && !(w > 0)) return 'audio';
+  return '';
+}
 
 function extractMessageTypes(...sources: any[]): string[] {
   const out: string[] = [];
@@ -304,6 +365,7 @@ export function extractDeletedMessageIds(item: any): string[] {
   ];
   const keys = [
     'msgIdClient',
+    'msgidClient',
     'delMsgIdClient',
     'deleteMsgIdClient',
     'deleteMsgId',
@@ -317,6 +379,7 @@ export function extractDeletedMessageIds(item: any): string[] {
     'uuid',
     'msgUuid',
     'msgIdServer',
+    'msgidServer',
     'id',
   ];
   const seen = new Set<string>();
@@ -357,6 +420,10 @@ function messageTextRaw(item: any): string {
   const type = String(
     item?.msgType || body?.msgType || body?.messageType || body?.type || '',
   ).toUpperCase();
+  const inferredMediaKind =
+    !body?.replyInfo && !body?.giftReplyInfo && !body?.giftInfo
+      ? inferAttachmentMediaKind(body)
+      : '';
 
   if (
     type === 'AUDIO' ||
@@ -368,7 +435,8 @@ function messageTextRaw(item: any): string {
     type === 'LIVEPUSH' ||
     type === 'SHARE_LIVE' ||
     type === 'EXPRESSIMAGE' ||
-    type === 'EXPRESS'
+    type === 'EXPRESS' ||
+    inferredMediaKind !== ''
   ) {
     if (body && typeof body === 'object') {
       const caption =
@@ -547,7 +615,19 @@ export function messagePreviewText(item: any): string {
   if (type === 'IMAGE') return translate('[图片消息]');
   if (type === 'EXPRESSIMAGE' || type === 'EXPRESS') return translate('[表情]');
   if (type === 'LIVEPUSH' || type === 'SHARE_LIVE') return translate('[直播消息]');
-  const url = pickText(body, ['url', 'message.url', 'msg.url', 'audioUrl', 'videoUrl', 'imageUrl']);
+  const url = pickText(body, [
+    'url',
+    'message.url',
+    'msg.url',
+    'audioUrl',
+    'videoUrl',
+    'imageUrl',
+    'imgUrl',
+  ]);
+  const inferredKind = inferAttachmentMediaKind(body);
+  if (inferredKind === 'audio') return translate('[语音消息]');
+  if (inferredKind === 'video') return translate('[视频消息]');
+  if (inferredKind === 'image') return translate('[图片消息]');
   if (url) {
     if (/\.(mp3|m4a|aac|amr|wav)(\?|$)/i.test(url)) return translate('[语音消息]');
     if (/\.(mp4|mov|m4v|3gp)(\?|$)/i.test(url)) return translate('[视频消息]');

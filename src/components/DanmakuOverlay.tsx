@@ -1,5 +1,5 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
-import { Animated, StyleSheet, useWindowDimensions } from 'react-native';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Easing, StyleSheet, useWindowDimensions } from 'react-native';
 import { DanmakuItem } from '../utils/danmaku';
 import { useDanmakuSettings } from '../store/danmakuSettings';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 const BASE_DURATION = 7000;
 const SAFE_GAP = 600;
 
-const SEEK_FORWARD_MS = 1500;
+const SEEK_FORWARD_MS = 3500;
 
 const MAX_ACTIVE = 40;
 
@@ -16,6 +16,30 @@ interface ActiveDanmaku {
   text: string;
   lane: number;
   anim: Animated.Value;
+}
+
+function stopDanmakuAnimations(items: ActiveDanmaku[]) {
+  items.forEach((a) => {
+    try {
+      a.anim.stopAnimation();
+    } catch {}
+  });
+}
+
+function pickLeastLoadedLane(lanes: number[], laneCount: number): number {
+  let lane = 0;
+  for (let i = 1; i < laneCount; i++) {
+    if ((lanes[i] ?? 0) < (lanes[lane] ?? 0)) lane = i;
+  }
+  return lane;
+}
+
+function appendActiveDanmaku(prev: ActiveDanmaku[], next: ActiveDanmaku[]): ActiveDanmaku[] {
+  const merged = [...prev, ...next];
+  if (merged.length <= MAX_ACTIVE) return merged;
+  const overflow = merged.length - MAX_ACTIVE;
+  stopDanmakuAnimations(merged.slice(0, overflow));
+  return merged.slice(overflow);
 }
 
 const Bullet = memo(function Bullet({
@@ -31,7 +55,11 @@ const Bullet = memo(function Bullet({
   anim: Animated.Value;
   width: number;
 }) {
-  const translateX = anim.interpolate({ inputRange: [0, 1], outputRange: [w, -w * 0.72] });
+  const travelLeft = Math.max(w * 0.85, text.length * fs + 48);
+  const translateX = useMemo(
+    () => anim.interpolate({ inputRange: [0, 1], outputRange: [w, -travelLeft] }),
+    [anim, travelLeft, w],
+  );
   return (
     <Animated.Text
       style={[styles.bullet, { top, fontSize: fs, transform: [{ translateX }], color: '#ffffff' }]}
@@ -62,9 +90,21 @@ export function DanmakuOverlay({
 }: DanmakuOverlayProps) {
   const { enabled, opacity: sOpacity, speed, area, fontSize } = useDanmakuSettings();
   const [active, setActive] = useState<ActiveDanmaku[]>([]);
+  const activeRef = useRef<ActiveDanmaku[]>([]);
+  activeRef.current = active;
   const lastTime = useRef(0);
-  const laneFreeAt = useRef<number[]>([]);
+  const replayLaneFreeAt = useRef<number[]>([]);
+  const liveLaneFreeAt = useRef<number[]>([]);
   const counter = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopDanmakuAnimations(activeRef.current);
+      activeRef.current = [];
+    };
+  }, []);
   const { width, height: screenH } = useWindowDimensions();
 
   const insets = useSafeAreaInsets();
@@ -78,23 +118,28 @@ export function DanmakuOverlay({
     laneCount = Math.max(6, Math.floor(((screenH - topOffset) * 0.55) / rowH));
 
   useEffect(() => {
-    if (laneFreeAt.current.length !== laneCount) laneFreeAt.current = new Array(laneCount).fill(0);
+    if (replayLaneFreeAt.current.length !== laneCount) {
+      replayLaneFreeAt.current = new Array(laneCount).fill(0);
+    }
+    if (liveLaneFreeAt.current.length !== laneCount) {
+      liveLaneFreeAt.current = new Array(laneCount).fill(0);
+    }
   }, [laneCount]);
 
   useEffect(() => {
-    if (!visible || !enabled || !danmaku.length) {
+    if (!visible || !enabled) {
       lastTime.current = currentTime;
 
       setActive((prev) => {
-        if (prev.length)
-          prev.forEach((a) => {
-            try {
-              a.anim.stopAnimation();
-            } catch {}
-          });
+        if (prev.length) stopDanmakuAnimations(prev);
         return [];
       });
-      laneFreeAt.current = laneFreeAt.current.map(() => 0);
+      replayLaneFreeAt.current = replayLaneFreeAt.current.map(() => 0);
+      liveLaneFreeAt.current = liveLaneFreeAt.current.map(() => 0);
+      return;
+    }
+    if (!danmaku.length) {
+      lastTime.current = currentTime;
       return;
     }
     const from = lastTime.current;
@@ -106,15 +151,10 @@ export function DanmakuOverlay({
 
     if (deltaMs > SEEK_FORWARD_MS) {
       setActive((prev) => {
-        if (prev.length)
-          prev.forEach((a) => {
-            try {
-              a.anim.stopAnimation();
-            } catch {}
-          });
+        if (prev.length) stopDanmakuAnimations(prev);
         return [];
       });
-      laneFreeAt.current = laneFreeAt.current.map(() => 0);
+      replayLaneFreeAt.current = replayLaneFreeAt.current.map(() => 0);
       return;
     }
 
@@ -124,24 +164,26 @@ export function DanmakuOverlay({
     const duration = BASE_DURATION / (speed > 0 ? speed : 1);
 
     const newOnes: ActiveDanmaku[] = spawned.map((d) => {
-      let lane = 0;
-      for (let i = 1; i < laneCount; i++) {
-        if (laneFreeAt.current[i] < laneFreeAt.current[lane]) lane = i;
-      }
+      const lane = pickLeastLoadedLane(replayLaneFreeAt.current, laneCount);
 
-      const laneDelay = Math.max(0, (laneFreeAt.current[lane] - to) * 1000);
+      const laneDelay = Math.max(0, ((replayLaneFreeAt.current[lane] ?? 0) - to) * 1000);
 
       const entryDelay = live ? 0 : Math.max(0, (d.time - from) * 1000);
       const startDelay = Math.max(laneDelay, entryDelay);
 
-      laneFreeAt.current[lane] = to + (startDelay + duration + SAFE_GAP) / 1000;
+      replayLaneFreeAt.current[lane] = to + (startDelay + duration + SAFE_GAP) / 1000;
 
       const anim = new Animated.Value(0);
-      Animated.sequence([
-        Animated.delay(startDelay),
-        Animated.timing(anim, { toValue: 1, duration, easing: (t) => t, useNativeDriver: true }),
-      ]).start(() => {
-        setActive((prev) => prev.filter((a) => a.anim !== anim));
+      Animated.timing(anim, {
+        toValue: 1,
+        duration,
+        delay: Math.round(startDelay),
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (mountedRef.current && finished) {
+          setActive((prev) => prev.filter((a) => a.anim !== anim));
+        }
       });
       return {
         key: `d${counter.current++}`,
@@ -150,7 +192,7 @@ export function DanmakuOverlay({
         anim,
       };
     });
-    setActive((prev) => [...prev, ...newOnes].slice(-MAX_ACTIVE));
+    setActive((prev) => appendActiveDanmaku(prev, newOnes));
   }, [currentTime, visible, enabled, danmaku, laneCount, speed, live]);
 
   const seenLive = useRef<Set<string>>(new Set());
@@ -167,23 +209,25 @@ export function DanmakuOverlay({
     const duration = BASE_DURATION / (speed > 0 ? speed : 1);
     const now = Date.now() / 1000;
     const newOnes: ActiveDanmaku[] = fresh.map((d) => {
-      let lane = 0;
-      for (let i = 1; i < laneCount; i++) {
-        if (laneFreeAt.current[i] < laneFreeAt.current[lane]) lane = i;
-      }
-      const laneDelay = Math.max(0, (laneFreeAt.current[lane] - now) * 1000);
-      laneFreeAt.current[lane] = now + (laneDelay + duration + SAFE_GAP) / 1000;
+      const lane = pickLeastLoadedLane(liveLaneFreeAt.current, laneCount);
+      const laneDelay = Math.max(0, ((liveLaneFreeAt.current[lane] ?? 0) - now) * 1000);
+      liveLaneFreeAt.current[lane] = now + (laneDelay + duration + SAFE_GAP) / 1000;
 
       const anim = new Animated.Value(0);
-      Animated.sequence([
-        Animated.delay(laneDelay),
-        Animated.timing(anim, { toValue: 1, duration, easing: (t) => t, useNativeDriver: true }),
-      ]).start(() => {
-        setActive((prev) => prev.filter((a) => a.anim !== anim));
+      Animated.timing(anim, {
+        toValue: 1,
+        duration,
+        delay: Math.round(laneDelay),
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (mountedRef.current && finished) {
+          setActive((prev) => prev.filter((a) => a.anim !== anim));
+        }
       });
       return { key: `L${counter.current++}`, text: d.text, lane, anim };
     });
-    setActive((prev) => [...prev, ...newOnes].slice(-MAX_ACTIVE));
+    setActive((prev) => appendActiveDanmaku(prev, newOnes));
   }, [liveItems, visible, enabled, laneCount, speed]);
 
   if (!visible || !enabled) return null;

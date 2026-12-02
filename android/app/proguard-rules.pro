@@ -39,3 +39,7 @@
 # ---- ZEGO Express SDK（云握手音视频） ----
 -keep class im.zego.** { *; }
 -dontwarn im.zego.**
+
+# ---- sherpa-onnx（本地离线语音转文字插件） ----
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**

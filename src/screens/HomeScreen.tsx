@@ -109,6 +109,7 @@ const TOOL_CHIPS: NavItem[] = [
   { title: '上麦', desc: '', route: 'OnMicScreen', icon: ICONS.OnMic },
   { title: '下载', desc: '', route: 'DownloadScreen', icon: ICONS.Download },
   { title: '公演', desc: '', route: 'OpenLiveScreen', icon: ICONS.OpenLive },
+  { title: '行程', desc: '', route: 'TripScheduleScreen', icon: ICONS.Trip },
   { title: 'B站', desc: '', route: 'BilibiliLiveScreen', icon: ICONS.Bilibili },
   { title: '鸡腿榜', desc: '', route: 'MeleeRankScreen', icon: ICONS.MeleeRank },
   { title: '相册', desc: '', route: 'RoomAlbumScreen', icon: ICONS.RoomAlbum },

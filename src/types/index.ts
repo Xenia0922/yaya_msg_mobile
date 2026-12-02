@@ -160,9 +160,13 @@ export interface RoomMessageWire {
   id?: string | number;
   msgId?: string | number;
   messageId?: string | number;
+  msgIdClient?: string;
+  msgidClient?: string;
   clientMsgId?: string;
   uuid?: string;
   msgUuid?: string;
+  msgIdServer?: string | number;
+  msgidServer?: string | number;
   msgTime?: number | string;
   messageTime?: number | string;
   ctime?: number | string;
@@ -496,6 +500,38 @@ export interface AppSettings {
   yaya_pm_unread_badge: boolean;
 
   yaya_room_list_time?: boolean;
+
+  yaya_room_cache_limit_mb: number;
+
+  yaya_qchat_small_room_cache_enabled?: boolean;
+
+  yaya_qchat_small_room_cache_scope?: 'idol' | 'all';
+
+  yaya_voice_autoplay_next: boolean;
+
+  yaya_asr_mode: 'off' | 'local' | 'cloud';
+
+  yaya_asr_local_model: string;
+
+  yaya_asr_language?: 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko';
+
+  yaya_asr_cloud_provider: 'siliconflow' | 'groq' | 'custom';
+
+  yaya_asr_cloud_base_url: string;
+
+  yaya_asr_cloud_model: string;
+
+  yaya_asr_cloud_api_key: string;
+
+  yaya_asr_cloud_block_private: boolean;
+
+  yaya_asr_cloud_consent_version: number;
+
+  yaya_flip_deadline_reminder?: boolean;
+
+  yaya_auto_checkin_all_accounts?: boolean;
+
+  yaya_auto_checkin_batch_last_date?: string;
 
   home_modules_order: string[];
 

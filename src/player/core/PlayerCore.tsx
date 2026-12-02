@@ -128,11 +128,27 @@ export function PlayerCore({
     [setDuration, setState, onVideoSize],
   );
 
+  const abSeekAtRef = useRef(0);
   const handleProgress = useCallback(
     (t: number) => {
+      const st = usePlayerStore.getState();
+      if (
+        source?.kind !== 'live' &&
+        st.abLoopStart != null &&
+        st.abLoopEnd != null &&
+        st.abLoopEnd > st.abLoopStart + 0.5 &&
+        t >= st.abLoopEnd
+      ) {
+        const now = Date.now();
+        if (now - abSeekAtRef.current > 400) {
+          abSeekAtRef.current = now;
+          st.setSeekTarget(st.abLoopStart);
+          return;
+        }
+      }
       if (state !== 'paused') setPosition(t);
     },
-    [state, setPosition],
+    [state, setPosition, source?.kind],
   );
 
   const switchToWeb = useCallback(() => {

@@ -8,13 +8,13 @@ export const ROOM_AT_BOTTOM_OFFSET = 60;
 
 export const ROOM_SEARCH_DEBOUNCE_MS = 220;
 
-export const ROOM_LOAD_MORE_COOLDOWN_MS = 260;
+export const ROOM_LOAD_MORE_COOLDOWN_MS = 180;
 
 export const ROOM_SEARCH_MIN_HITS = 15;
 
-export const ROOM_SEARCH_BURST_PAGES = 80;
+export const ROOM_SEARCH_BURST_PAGES = 200;
 
-export const ROOM_SEARCH_PAGE_DELAY_MS = 220;
+export const ROOM_SEARCH_PAGE_DELAY_MS = 160;
 
 export const ROOM_SEARCH_MAX_CONSECUTIVE_ERRORS = 2;
 
@@ -63,7 +63,7 @@ export function shouldAutoLoadMoreOnScroll(params: {
   if (params.contentHeight <= params.layoutHeight) return false;
   if (params.offsetY <= 20) return false;
   const remaining = Math.max(0, params.contentHeight - params.layoutHeight - params.offsetY);
-  const triggerThreshold = Math.max(360, params.layoutHeight * 0.7);
+  const triggerThreshold = Math.max(520, params.layoutHeight * 1.1);
   return remaining <= triggerThreshold;
 }
 
@@ -82,6 +82,9 @@ export function shouldSearchAutoContinue(params: {
   if (!params.hasMore || params.nextTime <= 0) return false;
   const maxPages = params.maxPagesPerBurst ?? ROOM_SEARCH_BURST_PAGES;
   if (params.pagesScannedInBurst >= maxPages) return false;
+  if (params.targetMatchCount <= 0 || !Number.isFinite(params.targetMatchCount)) {
+    return true;
+  }
   return params.matchCount < params.targetMatchCount;
 }
 

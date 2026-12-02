@@ -72,6 +72,7 @@ const styles = StyleSheet.create({
     width: THUMB_SIZE,
     height: THUMB_SIZE,
     borderRadius: THUMB_SIZE / 2,
+    borderCurve: 'continuous',
     backgroundColor: '#FFFFFF',
     ...Platform.select({
       ios: {
@@ -87,5 +88,6 @@ const styles = StyleSheet.create({
   thumbInner: {
     flex: 1,
     borderRadius: THUMB_SIZE / 2,
+    borderCurve: 'continuous',
   },
 });

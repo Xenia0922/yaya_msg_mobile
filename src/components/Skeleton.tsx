@@ -46,6 +46,7 @@ export function Skeleton({
           width: width as any,
           height,
           borderRadius: radius,
+          borderCurve: 'continuous',
           backgroundColor: palette.fill3,
           opacity,
         },

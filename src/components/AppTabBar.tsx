@@ -436,6 +436,7 @@ const styles = StyleSheet.create({
     bottom: BAR_PAD,
     left: BAR_PAD,
     borderRadius: INNER_RADIUS,
+    borderCurve: 'continuous',
   },
   cell: {
     alignItems: 'center',
@@ -443,6 +444,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 4,
     borderRadius: INNER_RADIUS,
+    borderCurve: 'continuous',
   },
   cellIcon: { alignItems: 'center', justifyContent: 'center' },
   badgeDot: {
@@ -452,6 +454,7 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 4.5,
+    borderCurve: 'continuous',
     backgroundColor: '#FF3B30',
     borderWidth: 1.5,
   },

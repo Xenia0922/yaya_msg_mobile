@@ -39,6 +39,8 @@ import { buildReplayDownloadName } from '../utils/hlsParse';
 import { extractReplayDownloadMeta, fetchReplayDanmakuItems } from '../services/replayDanmaku';
 import { errorMessage, normalizeUrl, parseMaybeJson, pickText, unwrapList } from '../utils/data';
 import { formatTimestamp } from '../utils/format';
+import { insertCalendarEvent, isCalendarExportAvailable } from '../native/CalendarExport';
+import { buildOpenLiveCalendarPayload } from '../utils/calendarExport';
 import { usePalette, fontFamily } from '../theme';
 import { GlassSurface } from '../components/GlassSurface';
 
@@ -562,23 +564,48 @@ export default function OpenLiveScreen() {
                     <Text style={[styles.time, { color: palette.labelSecondary }]}>
                       {formatTimestamp(item.msgTime)}
                     </Text>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      onPress={(event) => {
-                        event.stopPropagation();
-                        void showParticipants(item);
-                      }}
-                      style={[styles.badge, { backgroundColor: palette.tintSoft }]}
-                    >
-                      <MaterialCommunityIcons
-                        name="account-group-outline"
-                        size={12}
-                        color={palette.tint}
-                      />
-                      <Text style={[styles.badgeText, { color: palette.tint }]}>
-                        {t('参与成员')}
-                      </Text>
-                    </TouchableOpacity>
+                    <View style={styles.footRight}>
+                      {item.msgTime > 0 && isCalendarExportAvailable ? (
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          accessibilityLabel={t('加入日历')}
+                          onPress={(event) => {
+                            event.stopPropagation();
+                            const payload = buildOpenLiveCalendarPayload(item);
+                            if (!payload) return;
+                            void insertCalendarEvent(payload).catch((err) =>
+                              useUiStore
+                                .getState()
+                                .showToast(t('打开日历失败：{msg}', { msg: errorMessage(err) })),
+                            );
+                          }}
+                          style={[styles.badge, { backgroundColor: palette.fill2 }]}
+                        >
+                          <MaterialCommunityIcons
+                            name="calendar-plus"
+                            size={12}
+                            color={palette.labelSecondary}
+                          />
+                        </TouchableOpacity>
+                      ) : null}
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={(event) => {
+                          event.stopPropagation();
+                          void showParticipants(item);
+                        }}
+                        style={[styles.badge, { backgroundColor: palette.tintSoft }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="account-group-outline"
+                          size={12}
+                          color={palette.tint}
+                        />
+                        <Text style={[styles.badgeText, { color: palette.tint }]}>
+                          {t('参与成员')}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 </View>
                 <MaterialCommunityIcons
@@ -625,6 +652,7 @@ export default function OpenLiveScreen() {
                 width: 38,
                 height: 4,
                 borderRadius: 2,
+                borderCurve: 'continuous',
                 backgroundColor: palette.fill3,
                 alignSelf: 'center',
                 marginBottom: 10,
@@ -696,9 +724,10 @@ const styles = StyleSheet.create({
     padding: 12,
     marginVertical: 4,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  cover: { width: 56, height: 56, borderRadius: 14 },
+  cover: { width: 56, height: 56, borderRadius: 14, borderCurve: 'continuous' },
   coverPlaceholder: { alignItems: 'center', justifyContent: 'center' },
   cardBody: { flex: 1, minWidth: 0, paddingLeft: 12 },
   cardTitle: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700', lineHeight: 20 },
@@ -709,6 +738,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginTop: 6,
   },
+  footRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   time: { fontSize: 11, fontFamily: fontFamily.system },
   badge: {
     flexDirection: 'row',
@@ -717,6 +751,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   badgeText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
   chevron: { marginLeft: 6 },
@@ -726,6 +761,7 @@ const styles = StyleSheet.create({
     margin: 16,
     minHeight: 44,
     borderRadius: 18,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -736,12 +772,13 @@ const styles = StyleSheet.create({
     minHeight: 160,
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
+    borderCurve: 'continuous',
     padding: 18,
   },
   participantsHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
   participantsMessage: { textAlign: 'center', marginVertical: 24 },
   participantRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 },
-  participantAvatar: { width: 36, height: 36, borderRadius: 18 },
+  participantAvatar: { width: 36, height: 36, borderRadius: 18, borderCurve: 'continuous' },
   skeletonWrap: { padding: 4 },
   skeletonCard: {
     flexDirection: 'row',
@@ -749,6 +786,7 @@ const styles = StyleSheet.create({
     padding: 12,
     marginVertical: 4,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
 });

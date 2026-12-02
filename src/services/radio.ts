@@ -1,9 +1,10 @@
 import pocketApi from '../api/pocket48';
-import { resolveMemberRooms } from './roomMapCache';
+import { refreshMemberRoomMapping, resolveMemberRooms } from './roomMapCache';
 import { pickText } from '../utils/data';
 import { useMemberStore } from '../store';
 import type { Member } from '../types';
 import { isRtmpUrl } from '../player/resolve/streamResolver';
+import { isRoomChannelMissingError, isRoomPermissionDeniedError } from '../utils/roomGate';
 
 export function isRtmpRadioUrl(url: string): boolean {
   return isRtmpUrl(url);
@@ -67,7 +68,7 @@ export async function fetchMemberRadioStream(
     }
   }
 
-  const primaryChannelId = mode === 'small' ? smallId : bigId;
+  let primaryChannelId = mode === 'small' ? smallId : bigId;
   const altMode: 'big' | 'small' = mode === 'small' ? 'big' : 'small';
   const altChannelId = altMode === 'small' ? smallId : bigId;
 
@@ -86,7 +87,54 @@ export async function fetchMemberRadioStream(
     throw err;
   }
 
-  const res = await pocketApi.operateRoomVoice({ channelId: primaryChannelId, serverId });
+  let res: any = null;
+  let primaryErr: unknown = null;
+  try {
+    res = await pocketApi.operateRoomVoice({ channelId: primaryChannelId, serverId });
+  } catch (err) {
+    primaryErr = err;
+    if (mode === 'small' && isRoomChannelMissingError(err)) {
+      const probed = await refreshMemberRoomMapping(member, {
+        force: true,
+        droppedYklzId: primaryChannelId,
+      }).catch(() => null);
+      const nextSmall = validChannelId(probed?.yklzId);
+      if (nextSmall && nextSmall !== primaryChannelId) {
+        smallId = nextSmall;
+        primaryChannelId = nextSmall;
+        if (probed?.serverId) serverId = String(probed.serverId).trim();
+        try {
+          res = await pocketApi.operateRoomVoice({ channelId: primaryChannelId, serverId });
+          primaryErr = null;
+        } catch (retryErr) {
+          primaryErr = retryErr;
+        }
+      }
+    }
+  }
+
+  if (primaryErr) {
+    if (
+      mode === 'small' &&
+      (isRoomPermissionDeniedError(primaryErr) || isRoomChannelMissingError(primaryErr))
+    ) {
+      if (opts?.allowFallbackMode && altChannelId) {
+        const altRes = await pocketApi.operateRoomVoice({ channelId: altChannelId, serverId });
+        const altUrl = extractStreamUrl(altRes);
+        if (altUrl) {
+          return {
+            url: altUrl,
+            mode: altMode,
+            channelId: altChannelId,
+            serverId,
+          };
+        }
+      }
+      throw primaryErr;
+    }
+    throw primaryErr;
+  }
+
   const primaryUrl = extractStreamUrl(res);
   if (primaryUrl || !opts?.allowFallbackMode || !altChannelId) {
     return {

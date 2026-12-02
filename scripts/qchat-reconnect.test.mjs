@@ -119,6 +119,7 @@ function loadQChatWithMock() {
     '../../native/PocketNimQChat': qchatNativeMock,
     './credentials': {
       loadNimCredentials: async () => ({ accid: state.accid, token: state.token }),
+      peekNimCredentials: () => ({ accid: state.accid, token: state.token }),
       loadSelfProfile: async () => ({
         userId: '9001',
         nickName: '测试粉丝',
@@ -274,6 +275,8 @@ function loadQChatWithMock() {
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(received.length, 1);
     assert.equal(received[0].text, '恢复后的实时消息');
+    assert.equal(received[0].msgIdClient, 'c-1');
+    assert.equal(received[0].msgIdServer, 's-1');
     off();
   }
 
@@ -295,6 +298,169 @@ function loadQChatWithMock() {
     );
     assert.match(clientKt, /isTransientNimError/);
     assert.match(clientKt, /qchatLinkSeq/);
+  }
+
+  // 7. 账号切换场景：即便未经手动 reset，只要凭证变为新 accid 应先断开旧长连并用新 accid 建连
+  {
+    const { qchat, state, calls } = loadQChatWithMock();
+    await qchat.ensureGlobalQChatConnection(true);
+    assert.equal(calls.filter((c) => c.op === 'connect' && c.accid === 'acc-1').length, 1);
+
+    calls.length = 0;
+    state.accid = 'acc-2';
+    state.token = 'tok-2';
+    const ok2 = await qchat.ensureGlobalQChatConnection(true);
+    assert.equal(ok2, true);
+    assert.ok(
+      calls.some((c) => c.op === 'disconnect'),
+      '切号检测到 accid 变化时应断开旧连接',
+    );
+    assert.equal(
+      calls.filter((c) => c.op === 'connect' && c.accid === 'acc-2').length,
+      1,
+      '切号后应立刻使用新 accid 建立长连',
+    );
+  }
+
+  // 8. 串门/原生 QChat 媒体类型映射：type=1/2/3 与无后缀 NOSDN 附件应正确解析为 IMAGE/AUDIO/VIDEO
+  {
+    const { qchat, state, emitMessage } = loadQChatWithMock();
+    state.connected = true;
+    state.nimConnected = true;
+    state.nativeState = 'connected';
+    const received = [];
+    const off = await qchat.observeRoomMessages((msgs) => received.push(...msgs));
+    const now = Date.now();
+    const visitingExt = JSON.stringify({
+      module: 'QCHAT',
+      channelRole: '3',
+      user: { userId: 89653513, nickName: 'SNH48-谭思慧', roleId: 3 },
+    });
+
+    emitMessage({
+      serverId: '2312098',
+      channelId: '2770185',
+      fromAccount: '20221009034056_idr46zdqlz1pk21',
+      fromNick: 'SNH48-谭思慧',
+      time: now,
+      type: 1,
+      msgType: 'IMAGE',
+      body: '',
+      attachment: JSON.stringify({
+        size: 63422,
+        ext: 'jpg',
+        w: 971,
+        h: 1109,
+        url: 'https://kd48-nosdn.yunxinsvr.com/NDA5MzEwOA==/bmltYV8xMTMz',
+      }),
+      ext: visitingExt,
+      msgIdClient: 'visit-img-1',
+      msgIdServer: 'srv-visit-1',
+    });
+    emitMessage({
+      serverId: '2312098',
+      channelId: '2770185',
+      fromAccount: 'acc-star',
+      fromNick: '成员A',
+      time: now + 1,
+      type: 2,
+      msgType: 'AUDIO',
+      body: '',
+      attachment: JSON.stringify({
+        ext: 'aac',
+        dur: 4200,
+        url: 'https://kd48-nosdn.yunxinsvr.com/NDA5MzEwOA==/audio_hash',
+      }),
+      ext: visitingExt,
+      msgIdClient: 'visit-aud-1',
+      msgIdServer: 'srv-visit-2',
+    });
+    emitMessage({
+      serverId: '2312098',
+      channelId: '2770185',
+      fromAccount: 'acc-star',
+      fromNick: '成员A',
+      time: now + 2,
+      type: 3,
+      msgType: 'VIDEO',
+      body: '',
+      attachment: JSON.stringify({
+        ext: 'mp4',
+        w: 720,
+        h: 1280,
+        dur: 5000,
+        url: 'https://kd48-nosdn.yunxinsvr.com/NDA5MzEwOA==/video_hash',
+      }),
+      ext: visitingExt,
+      msgIdClient: 'visit-vid-1',
+      msgIdServer: 'srv-visit-3',
+    });
+    emitMessage({
+      serverId: '2312098',
+      channelId: '2770185',
+      fromAccount: 'acc-star',
+      fromNick: '成员A',
+      time: now + 3,
+      type: 100,
+      msgType: 'qchatCustom',
+      body: JSON.stringify({ replyInfo: { replyName: '粉丝', replyText: '晚安' } }),
+      attachment: JSON.stringify({ messageType: 'REPLY' }),
+      ext: visitingExt,
+      msgIdClient: 'custom-reply-1',
+      msgIdServer: 'srv-visit-4',
+    });
+    emitMessage({
+      serverId: '2312098',
+      channelId: '2770185',
+      fromAccount: 'acc-star',
+      fromNick: '成员A',
+      time: now + 4,
+      type: 0,
+      msgType: 'text',
+      body: '连多拍一张都懒之',
+      attachment: '',
+      ext: visitingExt,
+      msgIdClient: 'plain-text-1',
+      msgIdServer: 'srv-visit-5',
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(received.length, 5);
+    assert.equal(received[0].messageType, 'IMAGE');
+    assert.equal(received[1].messageType, 'AUDIO');
+    assert.equal(received[2].messageType, 'VIDEO');
+    assert.equal(received[3].messageType, 'REPLY');
+    assert.equal(received[4].messageType, 'TEXT');
+
+    assert.equal(
+      qchat.resolveQChatMessageType(
+        { type: 0, msgType: '0' },
+        { url: 'https://kd48-nosdn.yunxinsvr.com/x', ext: '.JPG' },
+        {},
+      ),
+      'IMAGE',
+    );
+    assert.equal(
+      qchat.resolveQChatMessageType(
+        { type: 100, msgType: 'qchatCustom' },
+        {},
+        { messageType: 'EXPRESSIMAGE' },
+      ),
+      'EXPRESSIMAGE',
+    );
+    assert.equal(
+      qchat.resolveQChatMessageType(
+        { type: 100, msgType: 'qchatCustom' },
+        { messageType: 'TEAM_VOICE' },
+        {},
+      ),
+      'TEAM_VOICE',
+    );
+    assert.equal(
+      qchat.resolveQChatMessageType({ type: 100, msgType: 'qchatCustom' }, {}, {}),
+      'TEXT',
+    );
+    off();
   }
 
   console.log('QChat 断线恢复与成员房间连接防竞态测试通过');

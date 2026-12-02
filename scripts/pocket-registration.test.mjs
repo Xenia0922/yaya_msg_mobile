@@ -46,6 +46,10 @@ const storageMock = {
   default: { getItem: async () => null, setItem: async () => {} },
 };
 const pocketToken = load('../src/utils/pocketToken.ts', {}).exports;
+const roomCacheLogic = load('../src/utils/roomCacheLogic.ts', {}).exports;
+const roomGate = load('../src/utils/roomGate.ts', {
+  './roomCacheLogic': roomCacheLogic,
+}).exports;
 const pocketHeaders = load('../src/api/pocketHeaders.ts', {
   '../store': { useSettingsStore: { getState: () => ({ settings: mockedSettings }) } },
   '../utils/pocketToken': pocketToken,
@@ -62,6 +66,7 @@ const api = load('../src/api/pocket48.ts', {
   },
   '../utils/data': {},
   '../utils/pocketToken': pocketToken,
+  '../utils/roomGate': roomGate,
   './pocketHeaders': pocketHeaders,
   '@react-native-async-storage/async-storage': storageMock,
 }).exports.pocketApi;
@@ -110,6 +115,7 @@ const apiWithFallback = load('../src/api/pocket48.ts', {
   },
   '../utils/data': {},
   '../utils/pocketToken': pocketToken,
+  '../utils/roomGate': roomGate,
   './pocketHeaders': pocketHeaders,
   '@react-native-async-storage/async-storage': storageMock,
 }).exports.pocketApi;

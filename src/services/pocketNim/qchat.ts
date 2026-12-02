@@ -11,9 +11,9 @@ import {
   qchatSubscribeBatch,
   onQChatMessage,
   onQChatStatus,
+  type QChatNativeMessage,
 } from '../../native/PocketNimQChat';
-import { loadSelfProfile } from './credentials';
-import { loadNimCredentials } from './credentials';
+import { loadNimCredentials, loadSelfProfile, peekNimCredentials } from './credentials';
 import { logInfo, logWarn } from '../../utils/runtimeLog';
 import { NimModule } from './types';
 import type { NimSelfProfile } from './types';
@@ -212,6 +212,21 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
   const creds = await loadNimCredentials();
   if (!creds) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
 
+  if (qchatLastRequestedAccid && qchatLastRequestedAccid !== creds.accid) {
+    logInfo(
+      `[nim] 检测到云信账号切换 (${maskAccid(qchatLastRequestedAccid)} -> ${maskAccid(creds.accid)})，清理旧连接`,
+      'nim',
+    );
+    qchatGeneration += 1;
+    qchatNativeLogins = new Map();
+    qchatLiveState = 'idle';
+    qchatLoginCooldownUntil = 0;
+    subscribedInSession.clear();
+    try {
+      qchatDisconnect();
+    } catch {}
+  }
+
   if (!force) {
     const existing = qchatNativeLogins.get(creds.accid);
     if (existing) return existing;
@@ -276,8 +291,12 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
       if (timeout) clearTimeout(timeout);
     }
 
-    if (generation !== qchatGeneration) {
-      logInfo('[nim] native qchat connect finished after session reset → discard', 'nim');
+    const latestCreds = peekNimCredentials();
+    if (generation !== qchatGeneration || (latestCreds && latestCreds.accid !== creds.accid)) {
+      logInfo(
+        '[nim] native qchat connect finished after session reset or account change → discard',
+        'nim',
+      );
       try {
         qchatDisconnect();
       } catch {}
@@ -380,10 +399,10 @@ export interface RoomSticker {
   vip: boolean;
 }
 
-async function runQChatSendWithRetry(
+async function runQChatSendWithRetry<T>(
   actionLabel: string,
-  performSend: () => Promise<void>,
-): Promise<void> {
+  performSend: () => Promise<T>,
+): Promise<T> {
   try {
     await ensureQChatNativeLogin(false, true);
   } catch (loginError: any) {
@@ -396,14 +415,13 @@ async function runQChatSendWithRetry(
   }
 
   try {
-    await performSend();
-    return;
+    return await performSend();
   } catch (error: any) {
     const detail = String(error?.message || error || '');
     logWarn(`[nim] qchat ${actionLabel}失败，重连后重试：${detail}`, 'nim');
     await ensureQChatNativeLogin(true, true);
     try {
-      await performSend();
+      return await performSend();
     } catch (retryError: any) {
       throw new Error(
         `${actionLabel}失败（已重连重试）：${String(retryError?.message || retryError || detail)}`,
@@ -495,9 +513,9 @@ export async function sendRoomTextMessage(
   target: RoomMessageTarget,
   text: string,
   reply?: RoomReplyInfo | null,
-): Promise<void> {
+): Promise<string> {
   const body = String(text || '').trim();
-  if (!body) return;
+  if (!body) return '';
 
   const content = reply?.replyMessageId
     ? JSON.stringify({
@@ -529,9 +547,7 @@ export async function sendRoomTextMessage(
   if (!isPocketNimQChatAvailable()) {
     throw new Error('房间发言需要云信圈组通道，当前构建未包含该原生模块');
   }
-  await runQChatSendWithRetry('房间消息发送', () =>
-    qchatSend(serverId, channelId, content, ext).then(() => undefined),
-  );
+  return runQChatSendWithRetry('房间消息发送', () => qchatSend(serverId, channelId, content, ext));
 }
 
 export async function deleteRoomMessage(params: {
@@ -553,6 +569,8 @@ export async function deleteRoomMessage(params: {
 
 export interface RoomLiveMessage {
   uuid: string;
+  msgIdClient?: string;
+  msgIdServer?: string;
   serverId: number;
   channelId: number;
   fromAccount: string;
@@ -563,6 +581,71 @@ export interface RoomLiveMessage {
   attachment?: Record<string, any>;
 
   ext: Record<string, any>;
+}
+
+const QCHAT_GENERIC_WRAPPER_TYPES = new Set(['', 'CUSTOM', 'QCHATCUSTOM', '100', '0']);
+const QCHAT_NATIVE_TYPE_MAP: Record<number, string> = {
+  1: 'IMAGE',
+  2: 'AUDIO',
+  3: 'VIDEO',
+  6: 'FILE',
+};
+const QCHAT_STRING_TYPE_MAP: Record<string, string> = {
+  IMAGE: 'IMAGE',
+  '1': 'IMAGE',
+  AUDIO: 'AUDIO',
+  '2': 'AUDIO',
+  VIDEO: 'VIDEO',
+  '3': 'VIDEO',
+  FILE: 'FILE',
+  '6': 'FILE',
+};
+
+/**
+ * 解析云信 QChat 消息的业务类型，兼容原生图片/语音/视频消息及无后缀 NOSDN 附件。
+ */
+export function resolveQChatMessageType(
+  message: Pick<QChatNativeMessage, 'type' | 'msgType'>,
+  attachment: Record<string, any>,
+  ext: Record<string, any>,
+): string {
+  const candidates = [attachment?.messageType, attachment?.msgType, ext?.messageType, ext?.msgType];
+  for (const raw of candidates) {
+    const upper = String(raw || '')
+      .trim()
+      .toUpperCase();
+    if (upper && !QCHAT_GENERIC_WRAPPER_TYPES.has(upper)) return upper;
+  }
+
+  const mappedNumeric = QCHAT_NATIVE_TYPE_MAP[Number(message?.type)];
+  if (mappedNumeric) return mappedNumeric;
+
+  const mappedString =
+    QCHAT_STRING_TYPE_MAP[
+      String(message?.msgType || '')
+        .trim()
+        .toUpperCase()
+    ];
+  if (mappedString) return mappedString;
+
+  if (typeof attachment?.url === 'string' && attachment.url.trim()) {
+    const extStr = String(attachment.ext || '')
+      .trim()
+      .replace(/^\./, '')
+      .toLowerCase();
+    if (/^(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(extStr)) return 'IMAGE';
+    if (/^(mp3|m4a|aac|amr|wav|ogg|opus)$/.test(extStr)) return 'AUDIO';
+    if (/^(mp4|mov|m4v|3gp|mkv|webm)$/.test(extStr)) return 'VIDEO';
+
+    const w = Number(attachment.w ?? attachment.imgWidth ?? attachment.width ?? 0) || 0;
+    const h = Number(attachment.h ?? attachment.imgHeight ?? attachment.height ?? 0) || 0;
+    const dur = Number(attachment.dur ?? attachment.duration ?? 0) || 0;
+    if (w > 0 && h > 0 && !(dur > 0)) return 'IMAGE';
+    if (w > 0 && h > 0 && dur > 0) return 'VIDEO';
+    if (dur > 0 && !(w > 0)) return 'AUDIO';
+  }
+
+  return 'TEXT';
 }
 
 export async function observeRoomMessages(
@@ -602,13 +685,15 @@ export async function observeRoomMessages(
     } catch {}
     pendingBatch.push({
       uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
+      msgIdClient: message.msgIdClient || '',
+      msgIdServer: message.msgIdServer || '',
       serverId: Number(message.serverId) || 0,
       channelId: Number(message.channelId) || 0,
       fromAccount: message.fromAccount,
       fromNick: message.fromNick || String(user.nickName || ''),
       time: message.time || Date.now(),
       text: message.body || String(ext.text || ''),
-      messageType: String(attachment.messageType || ext.messageType || 'TEXT'),
+      messageType: resolveQChatMessageType(message, attachment, ext),
       attachment,
       ext,
     });

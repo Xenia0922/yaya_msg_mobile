@@ -49,6 +49,16 @@ class MainApplication : Application(), ReactApplication {
 
       add(HlsDownloaderPackage())
 
+      add(VideoSnapshotPackage())
+
+      add(CalendarExportPackage())
+
+      add(LocalAsrPackage())
+
+      add(LocalReminderPackage())
+
+      add(MediaTrimPackage())
+
       add(ContinuousCornerPackage())
 
       add(com.yk1z.yayamsg.nim.PocketNimChatroomPackage())

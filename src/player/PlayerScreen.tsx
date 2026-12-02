@@ -1,5 +1,12 @@
-import React, { ReactNode, useEffect, useRef, useState } from 'react';
-import { DeviceEventEmitter, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
+import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  DeviceEventEmitter,
+  findNodeHandle,
+  Modal,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { usePlayerStore } from './store/playerStore';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import { PlayerCore } from './core/PlayerCore';
@@ -106,6 +113,11 @@ export function PlayerScreen({
   const detectedAspect = usePlayerStore((s) => s.detectedAspect);
   const [inPip, setInPip] = useState(false);
   const autoLandscapeRef = useRef('');
+  const captureHostRef = useRef<View | null>(null);
+  const getCaptureViewTag = useCallback(
+    () => (captureHostRef.current ? findNodeHandle(captureHostRef.current) || 0 : 0),
+    [],
+  );
   useEffect(() => {
     const sub = DeviceEventEmitter.addListener('PipEnteredChanged', (entered: boolean) => {
       setInPip(!!entered);
@@ -210,7 +222,7 @@ export function PlayerScreen({
 
   const content = (
     <View style={[styles.container, inline && !fullscreen ? styles.inline : null]}>
-      <View style={StyleSheet.absoluteFill}>
+      <View ref={captureHostRef} collapsable={false} style={StyleSheet.absoluteFill}>
         <View style={[StyleSheet.absoluteFill, { transform: mediaTransform }]}>
           <PlayerCore onVideoSize={onVideoSize} resumeAt={resumeAt} />
         </View>
@@ -231,6 +243,7 @@ export function PlayerScreen({
             inline={inline}
             onRetry={onRetry}
             barrageInput={barrageInput}
+            getCaptureViewTag={getCaptureViewTag}
           />
         )}
       </View>

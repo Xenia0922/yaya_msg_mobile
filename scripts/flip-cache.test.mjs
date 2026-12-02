@@ -244,6 +244,22 @@ const {
   assert.notEqual(hA, hB);
   assert.ok(hA.includes('_'));
 
+  // 多账号翻牌缓存互不干扰且切号不删除旧账号快照
+  await writeFlipCache('tok-acct-a', {
+    items: [makeFlip(1, { content: 'A账号翻牌' })],
+    hasMore: false,
+    pageCount: 1,
+  });
+  await writeFlipCache('tok-acct-b', {
+    items: [makeFlip(2, { content: 'B账号翻牌' })],
+    hasMore: false,
+    pageCount: 1,
+  });
+  const snapA = await readFlipCache('tok-acct-a');
+  const snapB = await readFlipCache('tok-acct-b');
+  assert.equal(snapA?.items[0]?.content, 'A账号翻牌');
+  assert.equal(snapB?.items[0]?.content, 'B账号翻牌');
+
   await clearFlipCache('tok-cap-items');
   assert.equal(await readFlipCache('tok-cap-items'), null);
 

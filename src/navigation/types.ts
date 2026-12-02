@@ -36,6 +36,7 @@ export type RootStackParamList = {
     | undefined;
   MemberDynamicScreen: undefined;
   InvoiceScreen: undefined;
+  TripScheduleScreen: undefined;
 };
 
 export type TabParamList = {

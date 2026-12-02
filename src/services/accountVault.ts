@@ -111,12 +111,12 @@ export async function switchSavedAccount(entry: SavedAccount): Promise<void> {
   const token = normalizePocketToken(entry?.token);
   if (!token) throw new Error('该账号没有 Token');
 
-  resetAccountSession('快速切号', { stopMusic: true });
   const patch = {
     p48Token: token,
     p48DeviceId: normalizePocketDeviceId(entry?.deviceId),
     p48ClientProfile: 'pocket48' as const,
   };
   useSettingsStore.getState().setSettings(patch);
+  resetAccountSession('快速切号', { stopMusic: true });
   await saveSettings(patch);
 }

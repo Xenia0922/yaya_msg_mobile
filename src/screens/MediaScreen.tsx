@@ -190,6 +190,7 @@ function LivePulseDot({ size = 7 }: { size?: number }) {
         width: size,
         height: size,
         borderRadius: size / 2,
+        borderCurve: 'continuous',
         backgroundColor: '#ff4d4f',
         marginRight: 4,
         opacity: sharedLivePulse,

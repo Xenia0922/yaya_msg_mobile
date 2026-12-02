@@ -214,10 +214,15 @@ export function qchatToRoomMessage(msg: RoomLiveMessage): RoomMessageWire {
     msg.ext?.user && typeof msg.ext.user === 'object' ? msg.ext.user : {}
   ) as WireRecord;
   const nickName = String(user.nickName || user.nickname || msg.fromNick || '');
+  const clientId = String(msg.msgIdClient || msg.uuid || '').trim();
+  const serverIdVal = String(msg.msgIdServer || '').trim();
+  const resolvedUserId = Number(user.userId || msg.attachment?.user?.userId || 0) || 0;
+  const fromAccountStr = String(msg.fromAccount || '').trim();
   return {
-    uuid: msg.uuid,
-    msgId: msg.uuid,
-    msgIdClient: msg.uuid,
+    uuid: clientId || serverIdVal || msg.uuid,
+    msgId: clientId || serverIdVal || msg.uuid,
+    ...(clientId ? { msgIdClient: clientId, msgidClient: clientId } : {}),
+    ...(serverIdVal ? { msgIdServer: serverIdVal, msgidServer: serverIdVal } : {}),
     msgTime: msg.time,
     time: msg.time,
     msgType: msg.messageType,
@@ -227,15 +232,15 @@ export function qchatToRoomMessage(msg: RoomLiveMessage): RoomMessageWire {
       text: msg.text,
       messageType: msg.messageType,
       user: {
-        userId: Number(user.userId || 0),
+        ...(resolvedUserId > 0 ? { userId: resolvedUserId } : {}),
         nickName,
         avatar: String(user.avatar || ''),
         roleId: Number(user.roleId || 0),
       },
     },
     extInfo: msg.ext,
-    fromUserId: Number(user.userId || 0),
-    senderUserId: Number(user.userId || 0),
+    ...(resolvedUserId > 0 ? { fromUserId: resolvedUserId, senderUserId: resolvedUserId } : {}),
+    ...(fromAccountStr ? { fromAccount: fromAccountStr } : {}),
     senderName: nickName,
     nickName,
     userAvatar: String(user.avatar || ''),
@@ -244,6 +249,66 @@ export function qchatToRoomMessage(msg: RoomLiveMessage): RoomMessageWire {
 
     __live: true,
   };
+}
+
+function pickNonZeroId(objects: unknown[], paths: string[]): string {
+  for (const obj of objects) {
+    for (const path of paths) {
+      const val = pickText(obj, [path]).trim();
+      if (val && val !== '0') return val;
+    }
+  }
+  return '';
+}
+
+export function isFanOrNonOwnerPreview(
+  msg: RoomMessageWire | null | undefined,
+  member?: Member | null,
+): boolean {
+  if (!msg || !member || isHiddenControlMessage(msg)) return true;
+  const ownerIds = new Set(
+    [member.id, member.userId, member.memberId]
+      .map((v) => String(v ?? '').trim())
+      .filter((s) => s && s !== '0'),
+  );
+  const ext = extraInfo(msg);
+  const body = messageBody(msg);
+  const senderObjects = [
+    ext?.user,
+    msg.user,
+    msg.sender,
+    (msg as any)?.fromUser,
+    body?.user,
+    body?.sender,
+    (body as any)?.fromUser,
+  ].filter((v) => !!v && typeof v === 'object');
+
+  const senderId =
+    pickNonZeroId(senderObjects, ['userId', 'id', 'uid', 'account']) ||
+    pickNonZeroId(
+      [msg, body],
+      ['senderUserId', 'senderId', 'fromUserId', 'fromAccount', 'userId', 'uid', 'account'],
+    );
+  if (senderId) {
+    return ownerIds.size > 0 && !ownerIds.has(senderId);
+  }
+
+  for (const obj of [msg, ext, ext?.user, body, body?.user] as WireRecord[]) {
+    if (!obj || typeof obj !== 'object') continue;
+    const rawRole = obj.roleId;
+    if (rawRole !== undefined && rawRole !== null && String(rawRole).trim() !== '') {
+      const roleStr = String(rawRole).trim();
+      if (roleStr === '0' || roleStr === '1') return true;
+    }
+  }
+
+  const msgType = String(
+    msg.msgType || msg.extMsgType || body?.msgType || body?.messageType || '',
+  ).toUpperCase();
+  if (msgType === 'GIFT_TEXT' || msgType === 'PRESENT_TEXT' || msgType === 'PRESENT_NORMAL') {
+    return true;
+  }
+  return false;
 }
 
 export function findLastMessage(
@@ -256,7 +321,10 @@ export function findLastMessage(
 
   if (bigId) {
     const exact = messages.find(
-      (msg) => String(msg.channelId || '') === bigId && !isHiddenControlMessage(msg),
+      (msg) =>
+        String(msg.channelId || '') === bigId &&
+        !isHiddenControlMessage(msg) &&
+        !isFanOrNonOwnerPreview(msg, member),
     );
     if (exact) return exact;
   }
@@ -265,6 +333,7 @@ export function findLastMessage(
     messages.find(
       (msg) =>
         !isHiddenControlMessage(msg) &&
+        !isFanOrNonOwnerPreview(msg, member) &&
         String(msg.userId || msg.ownerId || '') === String(member.id || '') &&
         (!ykid || ykid === '0' || String(msg.channelId || '') !== ykid),
     ) || null
@@ -279,8 +348,12 @@ export function findSmallLastMessage(
   const ykid = String(member.yklzId || '');
   if (!ykid || ykid === '0' || ykid === 'undefined') return null;
   return (
-    messages.find((msg) => String(msg.channelId || '') === ykid && !isHiddenControlMessage(msg)) ||
-    null
+    messages.find(
+      (msg) =>
+        String(msg.channelId || '') === ykid &&
+        !isHiddenControlMessage(msg) &&
+        !isFanOrNonOwnerPreview(msg, member),
+    ) || null
   );
 }
 

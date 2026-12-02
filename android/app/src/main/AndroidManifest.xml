@@ -48,6 +48,7 @@
     <!-- 上麦音频录制后台服务：独立流分路写盘，划掉最近任务卡片仍可保活完成录制 -->
     <service android:name=".OnMicRecorderService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaPlayback"/>
     <receiver android:name=".RadioMediaReceiver" android:exported="false"/>
+    <receiver android:name=".LocalReminderReceiver" android:exported="false"/>
     <!-- 音乐：真实 ExoPlayer + 单一 framework MediaSession（OPPO 命令全通 + 每秒通知助推刷新） -->
     <service android:name=".YayaExoService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="mediaPlayback"/>
     <!-- framework 会话的媒体键接收标记（让 ColorOS 把面板/媒体键路由给本会话） -->

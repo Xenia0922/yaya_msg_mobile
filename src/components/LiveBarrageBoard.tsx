@@ -19,6 +19,22 @@ import { usePalette, fontFamily } from '../theme';
 
 const BARRAGE_ROW_MIN_HEIGHT = 21;
 
+const barrageKeyExtractor = (item: BarrageItem) => item.id;
+
+const BarrageRow = React.memo(function BarrageRow({
+  text,
+  color,
+}: {
+  text: string;
+  color: string;
+}) {
+  return (
+    <View style={styles.row}>
+      <Text style={[styles.rowText, { color }]}>{text}</Text>
+    </View>
+  );
+});
+
 export interface LiveBarrageBoardProps {
   source: Pick<UseLiveBarrageResult, 'items' | 'status' | 'error' | 'ready' | 'send' | 'retry'>;
 
@@ -118,46 +134,23 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
   const listRef = useRef<FlatList<BarrageItem>>(null);
   const followLatestRef = useRef(true);
   const [followLatest, setFollowLatest] = useState(true);
-
-  const listItems = useMemo(() => items.slice().reverse(), [items]);
-  const lastItemId = listItems.length ? listItems[listItems.length - 1]?.id : '';
-  const scrollScheduledRef = useRef(false);
   const draggingRef = useRef(false);
-
-  const scrollToLatest = useCallback(() => {
-    if (!followLatestRef.current || !listItems.length) return;
-    if (scrollScheduledRef.current) return;
-    scrollScheduledRef.current = true;
-    requestAnimationFrame(() => {
-      scrollScheduledRef.current = false;
-      listRef.current?.scrollToEnd({ animated: false });
-    });
-  }, [listItems.length]);
 
   useEffect(() => {
     if (!items.length) {
       followLatestRef.current = true;
       setFollowLatest(true);
-      return;
     }
-    scrollToLatest();
-  }, [items.length, lastItemId, scrollToLatest]);
+  }, [items.length]);
 
   const updateScrollStickiness = useCallback((e: any) => {
-    const native = e?.nativeEvent;
-    if (!native) return;
-    const { contentOffset, contentSize, layoutMeasurement } = native;
-    const contentH = Number(contentSize?.height) || 0;
-    const viewH = Number(layoutMeasurement?.height) || 0;
-    const offsetY = Number(contentOffset?.y) || 0;
-    const fitsViewport = contentH <= viewH + 8;
-    const distanceToEnd = contentH - viewH - offsetY;
-    if (fitsViewport || distanceToEnd <= 32) {
+    const offsetY = Number(e?.nativeEvent?.contentOffset?.y) || 0;
+    if (offsetY <= 24) {
       if (!followLatestRef.current) {
         followLatestRef.current = true;
         setFollowLatest(true);
       }
-    } else if (draggingRef.current && distanceToEnd > 48) {
+    } else if (draggingRef.current && offsetY > 40) {
       if (followLatestRef.current) {
         followLatestRef.current = false;
         setFollowLatest(false);
@@ -171,14 +164,8 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
 
   const handleScrollEnd = useCallback((e: any) => {
     draggingRef.current = false;
-    const native = e?.nativeEvent;
-    if (!native) return;
-    const { contentOffset, contentSize, layoutMeasurement } = native;
-    const contentH = Number(contentSize?.height) || 0;
-    const viewH = Number(layoutMeasurement?.height) || 0;
-    const offsetY = Number(contentOffset?.y) || 0;
-    const distanceToEnd = contentH - viewH - offsetY;
-    if (contentH <= viewH + 8 || distanceToEnd <= 32) {
+    const offsetY = Number(e?.nativeEvent?.contentOffset?.y) || 0;
+    if (offsetY <= 24) {
       followLatestRef.current = true;
       setFollowLatest(true);
     } else {
@@ -187,11 +174,16 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
     }
   }, []);
 
+  const handleScrollToBottom = useCallback(() => {
+    draggingRef.current = false;
+    followLatestRef.current = true;
+    setFollowLatest(true);
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+  }, []);
+
   const renderItem = useCallback(
     ({ item }: { item: BarrageItem }) => (
-      <View style={styles.row}>
-        <Text style={[styles.rowText, { color: itemColor(item.kind) }]}>{item.text}</Text>
-      </View>
+      <BarrageRow text={item.text} color={itemColor(item.kind)} />
     ),
     [itemColor],
   );
@@ -327,30 +319,33 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
   ) : (
     <>
       {header}
-      <FlatList
-        ref={listRef}
-        data={listItems}
-        renderItem={renderItem}
-        keyExtractor={(item) => item.id}
-        style={[styles.list, { height }]}
-        contentContainerStyle={[styles.listContent, { flexGrow: 1, justifyContent: 'flex-end' }]}
-        keyboardShouldPersistTaps="handled"
-        initialNumToRender={16}
-        maxToRenderPerBatch={16}
-        windowSize={5}
-        removeClippedSubviews={false}
-        onScroll={updateScrollStickiness}
-        onContentSizeChange={scrollToLatest}
-        onScrollBeginDrag={handleScrollBegin}
-        onScrollEndDrag={handleScrollEnd}
-        onMomentumScrollEnd={handleScrollEnd}
-        scrollEventThrottle={100}
-        ListEmptyComponent={
+      {items.length === 0 ? (
+        <View style={[styles.list, { height, justifyContent: 'center' }]}>
           <Text style={[styles.empty, { color: tone.tertiary }]}>
             {status === 'connected' ? t('暂无弹幕') : statusText}
           </Text>
-        }
-      />
+        </View>
+      ) : (
+        <FlatList
+          ref={listRef}
+          data={items}
+          inverted
+          renderItem={renderItem}
+          keyExtractor={barrageKeyExtractor}
+          style={[styles.list, { height }]}
+          contentContainerStyle={styles.listContent}
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={16}
+          maxToRenderPerBatch={16}
+          windowSize={5}
+          removeClippedSubviews={false}
+          onScroll={updateScrollStickiness}
+          onScrollBeginDrag={handleScrollBegin}
+          onScrollEndDrag={handleScrollEnd}
+          onMomentumScrollEnd={handleScrollEnd}
+          scrollEventThrottle={100}
+        />
+      )}
 
       {!followLatest ? (
         <TouchableOpacity
@@ -358,12 +353,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
             styles.scrollBottomBtn,
             { bottom: hideInput ? 12 : 58, backgroundColor: palette.tint },
           ]}
-          onPress={() => {
-            draggingRef.current = false;
-            followLatestRef.current = true;
-            setFollowLatest(true);
-            scrollToLatest();
-          }}
+          onPress={handleScrollToBottom}
           activeOpacity={0.85}
           accessibilityLabel={t('回到底部')}
         >
@@ -408,6 +398,7 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 8,
     borderRadius: 14,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.42)',
   },
   wrapPocket: {
@@ -420,6 +411,7 @@ const styles = StyleSheet.create({
   pocketInput: {
     minHeight: 44,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: 0,
     backgroundColor: 'rgba(20,20,24,0.48)',
     paddingHorizontal: 16,
@@ -444,6 +436,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 4,
@@ -461,6 +454,7 @@ const styles = StyleSheet.create({
     minHeight: 34,
     maxHeight: 96,
     borderRadius: 17,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -473,6 +467,7 @@ const styles = StyleSheet.create({
     height: 34,
     width: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -480,6 +475,7 @@ const styles = StyleSheet.create({
     height: 42,
     width: 42,
     borderRadius: 21,
+    borderCurve: 'continuous',
   },
   counter: {
     position: 'absolute',

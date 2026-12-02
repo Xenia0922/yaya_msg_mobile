@@ -59,6 +59,8 @@ interface PlayerState {
   danmakuOn: boolean;
   hideEnter: boolean;
   hideEffects: boolean;
+  abLoopStart: number | null;
+  abLoopEnd: number | null;
 
   open: (source: PlayerSource, meta?: PlayerMeta, danmaku?: DanmakuSource) => void;
   close: () => void;
@@ -88,6 +90,9 @@ interface PlayerState {
   toggleDanmaku: () => void;
   toggleEnter: () => void;
   toggleEffects: () => void;
+  setAbLoopStart: (t: number | null) => void;
+  setAbLoopEnd: (t: number | null) => void;
+  clearAbLoop: () => void;
 
   nextCandidate: () => boolean;
 
@@ -137,6 +142,8 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   danmakuOn: true,
   hideEnter: false,
   hideEffects: false,
+  abLoopStart: null,
+  abLoopEnd: null,
 
   open: (source, meta = { title: '' }, danmaku = { type: 'none' }) => {
     try {
@@ -166,6 +173,8 @@ export const usePlayerStore = create<PlayerState>((set) => ({
         detectedAspect: null,
         seekTarget: 0,
         danmakuOn: true,
+        abLoopStart: null,
+        abLoopEnd: null,
         openToken: s.openToken + 1,
         candidateUrls: urls,
         candidateIndex: 0,
@@ -190,6 +199,8 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       fullscreen: false,
       detectedLandscape: false,
       detectedAspect: null,
+      abLoopStart: null,
+      abLoopEnd: null,
     });
   },
 
@@ -251,6 +262,9 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       persistPrefs(s.hideEnter, hideEffects);
       return { hideEffects };
     }),
+  setAbLoopStart: (abLoopStart) => set({ abLoopStart }),
+  setAbLoopEnd: (abLoopEnd) => set({ abLoopEnd }),
+  clearAbLoop: () => set({ abLoopStart: null, abLoopEnd: null }),
   nextCandidate: () => {
     let switched = false;
     set((s) => {

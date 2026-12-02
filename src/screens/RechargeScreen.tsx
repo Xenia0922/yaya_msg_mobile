@@ -159,6 +159,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 12,
     marginTop: 8,
     borderRadius: radii.md,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   web: { flex: 1, backgroundColor: '#FFFFFF' },

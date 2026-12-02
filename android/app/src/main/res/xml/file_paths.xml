@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 应用内更新：只暴露下载目录，避免越权 -->
+<!-- 应用内更新与媒体导出：只暴露授权子目录，避免越权 -->
 <paths>
   <cache-path name="updates" path="updates/" />
+  <cache-path name="snapshots" path="snapshots/" />
+  <cache-path name="trims" path="trims/" />
 </paths>

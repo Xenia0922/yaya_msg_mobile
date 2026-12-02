@@ -2324,6 +2324,7 @@ export default function PrivateMessagesScreen() {
                 duration={media.duration}
                 onTint={mine}
                 fullWidth
+                asrScene="pm"
                 onLongPress={() => openActionSheet(msg)}
                 onFallbackPlay={() =>
                   setVideoModal({ url: media.url, kind: 'audio', title: t('语音回复') })
@@ -2387,6 +2388,7 @@ export default function PrivateMessagesScreen() {
             url={media.url}
             duration={media.duration}
             solid={mine}
+            asrScene="pm"
             onLongPress={() => openActionSheet(msg)}
             onFallbackPlay={() =>
               setVideoModal({ url: media.url, kind: 'audio', title: t('语音消息') })
@@ -2486,6 +2488,7 @@ export default function PrivateMessagesScreen() {
                 url={media.url}
                 duration={media.duration}
                 onTint={mine}
+                asrScene="pm"
                 onLongPress={() => openActionSheet(msg)}
                 onFallbackPlay={() => setVideoModal({ url: media.url, kind: 'audio' })}
                 style={hasText ? styles.mediaTopGap : undefined}
@@ -3299,23 +3302,25 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  convAvatarImg: { width: 48, height: 48, borderRadius: 24 },
+  convAvatarImg: { width: 48, height: 48, borderRadius: 24, borderCurve: 'continuous' },
 
   msgAvatarTouch: { flexShrink: 0 },
   msgAvatar: {
     width: 36,
     height: 36,
     borderRadius: 18,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   msgAvatarSpacer: { width: 36, height: 1, flexShrink: 0 },
-  headerAvatar: { width: 34, height: 34, borderRadius: 17 },
+  headerAvatar: { width: 34, height: 34, borderRadius: 17, borderCurve: 'continuous' },
   headerAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
   headerRoleBtn: {
     flexDirection: 'row',
@@ -3335,6 +3340,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3356,6 +3362,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 10,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3370,6 +3377,7 @@ const styles = StyleSheet.create({
   convPrev: { fontSize: 13, fontFamily: fontFamily.system, flex: 1 },
   badge: {
     borderRadius: 999,
+    borderCurve: 'continuous',
     minWidth: 20,
     height: 20,
     alignItems: 'center',
@@ -3387,6 +3395,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   timelineText: {
     fontSize: 11,
@@ -3448,6 +3457,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
   },
   pmFlipStatusRow: {
     flexDirection: 'row',
@@ -3468,6 +3478,7 @@ const styles = StyleSheet.create({
   flipQuoteBox: {
     borderLeftWidth: 3,
     borderRadius: 8,
+    borderCurve: 'continuous',
     paddingHorizontal: 10,
     paddingVertical: 7,
     marginBottom: 9,
@@ -3481,7 +3492,7 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
   },
   mediaTopGap: { marginTop: 8 },
-  inlineImg: { borderRadius: 14 },
+  inlineImg: { borderRadius: 14, borderCurve: 'continuous' },
   pureImageCard: {
     borderRadius: 18,
     borderCurve: 'continuous',
@@ -3511,6 +3522,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.56)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -3532,6 +3544,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 999,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.58)',
   },
   videoCoverTagText: {
@@ -3562,6 +3575,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3580,6 +3594,7 @@ const styles = StyleSheet.create({
   memberComposerCard: {
     marginHorizontal: 12,
     borderRadius: 24,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     paddingTop: 8,
@@ -3593,7 +3608,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   flipTierGroup: { flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
-  flipTierChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14 },
+  flipTierChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
   flipTierText: {
     fontSize: 12,
     fontFamily: fontFamily.system,
@@ -3601,7 +3621,12 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   flipEmptyText: { fontSize: 12, fontFamily: fontFamily.system },
-  flipRechargePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14 },
+  flipRechargePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
   flipRechargeText: {
     fontSize: 11,
     fontFamily: fontFamily.system,
@@ -3622,6 +3647,7 @@ const styles = StyleSheet.create({
     minWidth: 72,
     paddingHorizontal: 14,
     borderRadius: 19,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3635,12 +3661,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 6,
     borderRadius: 25,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
   imgPickerBtn: {
     width: 38,
     height: 38,
     borderRadius: 19,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3662,6 +3690,7 @@ const styles = StyleSheet.create({
     minWidth: 62,
     paddingHorizontal: 16,
     borderRadius: 19,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -3683,12 +3712,20 @@ const styles = StyleSheet.create({
   actionSheetPanel: {
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 12,
     gap: 8,
   },
-  actionHandle: { width: 38, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 4 },
+  actionHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    borderCurve: 'continuous',
+    alignSelf: 'center',
+    marginBottom: 4,
+  },
   actionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3699,14 +3736,16 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  actionAvatarImg: { width: 36, height: 36, borderRadius: 18 },
+  actionAvatarImg: { width: 36, height: 36, borderRadius: 18, borderCurve: 'continuous' },
   actionTitle: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '700', flex: 1 },
   msgTimeMetaCard: {
     borderRadius: 14,
+    borderCurve: 'continuous',
     paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 4,
@@ -3732,6 +3771,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 13,
     borderRadius: 14,
+    borderCurve: 'continuous',
   },
   actionItemText: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '600' },
   actionReorderRow: { flexDirection: 'row', gap: 8 },
@@ -3743,5 +3783,6 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 12,
     borderRadius: 14,
+    borderCurve: 'continuous',
   },
 });

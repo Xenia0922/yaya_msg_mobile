@@ -122,6 +122,13 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
       if (currentOwner !== client) return
       val msgType = when (message.type) {
         0 -> "text"
+        1 -> "IMAGE"
+        2 -> "AUDIO"
+        3 -> "VIDEO"
+        4 -> "LOCATION"
+        5 -> "NOTIFICATION"
+        6 -> "FILE"
+        10 -> "TIP"
         100 -> "qchatCustom"
         else -> message.type.toString()
       }

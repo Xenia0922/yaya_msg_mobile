@@ -13,6 +13,8 @@ import { useDockInset } from '../hooks/useDockInset';
 import { Button } from '../components/Button';
 import { NetworkImage } from '../components/NetworkImage';
 import { saveSettings } from '../services/settings';
+import { showDialog } from '../components/AppDialog';
+import { runBatchCheckinAllAccounts } from '../services/autoCheckin';
 import {
   listSavedAccounts,
   removeSavedAccount,
@@ -330,6 +332,7 @@ export default function LoginScreen() {
 
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [switchingVaultId, setSwitchingVaultId] = useState('');
+  const [batchChecking, setBatchChecking] = useState(false);
   useEffect(() => {
     void listSavedAccounts()
       .then(setSavedAccounts)
@@ -427,10 +430,10 @@ export default function LoginScreen() {
     const cleanDeviceId = normalizePocketDeviceId(deviceId);
     const prevToken = normalizePocketToken(useSettingsStore.getState().settings.p48Token);
     try {
+      setSettings({ p48Token: clean, p48DeviceId: cleanDeviceId });
       if (prevToken !== clean) {
         resetAccountSession('切换/保存口袋账号');
       }
-      setSettings({ p48Token: clean, p48DeviceId: cleanDeviceId });
       await saveSettings({ p48Token: clean, p48DeviceId: cleanDeviceId });
 
       void saveCurrentAccount()
@@ -1178,6 +1181,47 @@ export default function LoginScreen() {
             {t('还没有保存的账号，先登录再点「保存当前账号」')}
           </Text>
         )}
+        {savedAccounts.length > 0 ? (
+          <Button
+            title={batchChecking ? t('批量签到中…') : t('全部账号一键签到')}
+            variant="tinted"
+            size="sm"
+            style={{ marginTop: 12 }}
+            loading={batchChecking}
+            disabled={batchChecking}
+            onPress={async () => {
+              if (batchChecking) return;
+              setBatchChecking(true);
+              try {
+                const summary = await runBatchCheckinAllAccounts();
+                if (!summary.total) {
+                  showToast(t('暂无可签到的已登录或已存账号'));
+                  return;
+                }
+                const lines = summary.items.map(
+                  (item) =>
+                    `• ${item.label}: ${
+                      item.status === 'success'
+                        ? t('签到成功')
+                        : item.status === 'already'
+                          ? t('今日已签')
+                          : item.message
+                    }`,
+                );
+                showDialog(
+                  t('全号签到结果'),
+                  `${t('成功 {s} · 已签 {a} · 失败 {f}', {
+                    s: summary.successCount,
+                    a: summary.alreadyCount,
+                    f: summary.failedCount,
+                  })}\n\n${lines.join('\n')}`,
+                );
+              } finally {
+                setBatchChecking(false);
+              }
+            }}
+          />
+        ) : null}
       </GlassSurface>
 
       <Text style={[styles.groupLabel, { color: palette.labelSecondary }]}>{t('登录方式')}</Text>
@@ -1886,6 +1930,7 @@ const styles = StyleSheet.create({
 
   card: {
     borderRadius: radii.md,
+    borderCurve: 'continuous',
     padding: 16,
     marginBottom: 16,
     overflow: 'hidden',
@@ -1901,6 +1946,7 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1927,7 +1973,7 @@ const styles = StyleSheet.create({
   sendIdHint: { fontSize: 11, fontFamily: fontFamily.system, lineHeight: 16, marginTop: 4 },
   sendIdLabel: { fontSize: 12, fontWeight: '600' },
 
-  sendAvatarPreview: { width: 40, height: 40, borderRadius: 20 },
+  sendAvatarPreview: { width: 40, height: 40, borderRadius: 20, borderCurve: 'continuous' },
   sendIdInput: {
     marginTop: 6,
     borderRadius: 14,
@@ -1942,9 +1988,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
   },
   tokenBox: {
     borderRadius: 16,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 11,
@@ -1974,6 +2022,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     borderRadius: 14,
+    borderCurve: 'continuous',
     padding: 10,
     marginTop: 14,
   },
@@ -1991,6 +2040,7 @@ const styles = StyleSheet.create({
     width: 220,
     height: 220,
     borderRadius: 20,
+    borderCurve: 'continuous',
     backgroundColor: '#FFFFFF',
     overflow: 'hidden',
     alignItems: 'center',
@@ -2003,6 +2053,7 @@ const styles = StyleSheet.create({
     width: 220,
     height: 220,
     borderRadius: 20,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.04)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2038,6 +2089,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 12,
     borderRadius: 16,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     marginTop: 10,
     gap: 12,
@@ -2046,6 +2098,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2057,6 +2110,7 @@ const styles = StyleSheet.create({
     height: 34,
     paddingHorizontal: 12,
     borderRadius: radii.pill,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
@@ -2087,7 +2141,12 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   verifyOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  verifyOption: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: radii.pill },
+  verifyOption: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
   verifyOptionText: { fontSize: 13, fontWeight: '600' },
   agreementRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   agreementText: { fontSize: 12, fontFamily: fontFamily.system, flex: 1 },

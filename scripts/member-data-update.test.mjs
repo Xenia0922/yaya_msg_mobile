@@ -50,6 +50,7 @@ const storage = {
     for (const key of keys) values.delete(key);
   },
 };
+let roomMapEntries = new Map();
 const imports = {
   '@react-native-async-storage/async-storage': { __esModule: true, default: storage },
   '../utils/data': { parseMaybeJson: JSON.parse },
@@ -86,7 +87,7 @@ const imports = {
   './roomMapCache': {
     hydrateRoomMap: async () => {},
     seedRoomMapFromMembers() {},
-    getRoomMapEntry() {},
+    getRoomMapEntry: (id) => roomMapEntries.get(String(id)),
   },
 };
 const moduleObject = { exports: {} };
@@ -168,4 +169,46 @@ assert.ok(
   shown.every((ids) => ids.length === 10),
   '启动缓存读取不能覆盖已完成的新更新',
 );
+
+// 4. 直连上游（updatedAt=0）遇到更大 numeric yklzId 时：超过 10 分钟的旧 roomMap 不应回退，10 分钟内的新验真仍保留
+values.clear();
+const directMembers = [
+  ...members(8),
+  {
+    id: '867891',
+    ownerName: '方琪',
+    serverId: '1148118',
+    channelId: '1230636',
+    yklzId: '42062791',
+  },
+  { id: '999002', ownerName: '测试2', serverId: '2000', channelId: '2001', yklzId: '30002' },
+];
+roomMapEntries = new Map([
+  [
+    '867891',
+    {
+      channelId: '1230636',
+      serverId: '1148118',
+      yklzId: '41538066',
+      verifiedAt: Date.now() - 20 * 60 * 1000,
+    },
+  ],
+  [
+    '999002',
+    {
+      channelId: '2001',
+      serverId: '2000',
+      yklzId: '29999',
+      verifiedAt: Date.now() - 2 * 60 * 1000,
+    },
+  ],
+]);
+responses = [{ members: directMembers }];
+await api.updateMemberData();
+const savedList = JSON.parse(values.get(cacheKey)).members;
+const fqSaved = savedList.find((m) => String(m.id) === '867891');
+const freshSaved = savedList.find((m) => String(m.id) === '999002');
+assert.equal(fqSaved?.yklzId, '42062791', '直连上游的新小房间号不应被超过10分钟的旧缓存回滚');
+assert.equal(freshSaved?.yklzId, '29999', '10分钟内刚直连验真过的小房间号仍应优先保留');
+
 console.log('成员数据直连优先与镜像兜底测试通过');

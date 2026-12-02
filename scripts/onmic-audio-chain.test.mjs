@@ -123,6 +123,11 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
   },
 });
 
+const roomCacheLogic = loadTs('../src/utils/roomCacheLogic.ts', {});
+const roomGate = loadTs('../src/utils/roomGate.ts', {
+  './roomCacheLogic': roomCacheLogic,
+});
+
 {
   const kv = new Map();
   const removedKeys = [];
@@ -166,6 +171,7 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
         },
       },
       '../utils/runtimeLog': { logInfo: () => {}, logWarn: () => {} },
+      '../utils/roomGate': roomGate,
       '../services/roomMapCache': {
         hydrateRoomMap: async () => {},
         getRoomMapEntry: (id) => roomMapData[id] || null,
@@ -335,6 +341,135 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
       undefined,
       'off-air probe clears zombie entry',
     );
+
+    // Small-room 403/500 must NOT block clearing ended big-room on-mic state (no zombie entry)
+    {
+      const modA = makeStore();
+      operateResponder = async ({ channelId }) => {
+        if (channelId === '102') return { status: 200, content: { streamUrl: 'rtmp://big-102' } };
+        if (channelId === '202') {
+          throw Object.assign(new Error('暂无权限访问该频道 (403)'), { apiStatus: 403 });
+        }
+        return { status: 200, content: {} };
+      };
+      await modA.useOnMicStore.getState().probeMember({
+        memberId: 'm2',
+        name: 'B',
+        channelId: '102',
+        serverId: '2',
+        smallChannelId: '202',
+      });
+      assert.equal(modA.useOnMicStore.getState().onMic.m2?.streamUrl, 'rtmp://big-102');
+
+      // Big room goes off-air while small room returns 403 -> fresh probe clears zombie entry
+      const modB = makeStore();
+      modB.useOnMicStore.setState({
+        onMic: {
+          m2: {
+            memberId: 'm2',
+            name: 'B',
+            channelId: '102',
+            serverId: '2',
+            smallChannelId: '202',
+            hasRadio: true,
+            onMicCount: 1,
+            bigVoice: true,
+            streamUrl: 'rtmp://big-102',
+            updatedAt: Date.now(),
+          },
+        },
+      });
+      operateResponder = async ({ channelId }) => {
+        if (channelId === '202') {
+          throw Object.assign(new Error('暂无权限访问该频道 (403)'), { apiStatus: 403 });
+        }
+        return { status: 200, content: {} };
+      };
+      const clearedOnDeniedSmall = await modB.useOnMicStore.getState().probeMember({
+        memberId: 'm2',
+        name: 'B',
+        channelId: '102',
+        serverId: '2',
+        smallChannelId: '202',
+      });
+      assert.equal(clearedOnDeniedSmall, null);
+      assert.equal(
+        modB.useOnMicStore.getState().onMic.m2,
+        undefined,
+        'gated small room (403) must not trap big-room entry as zombie',
+      );
+
+      // Network timeout on small room still preserves entry conservatively
+      const modNet = makeStore();
+      modNet.useOnMicStore.setState({
+        onMic: {
+          m2: {
+            memberId: 'm2',
+            name: 'B',
+            channelId: '102',
+            serverId: '2',
+            smallChannelId: '202',
+            hasRadio: true,
+            onMicCount: 1,
+            bigVoice: true,
+            streamUrl: 'rtmp://big-102',
+            updatedAt: Date.now(),
+          },
+        },
+      });
+      operateResponder = async ({ channelId }) => {
+        if (channelId === '202') throw new Error('network timeout');
+        return { status: 200, content: {} };
+      };
+      await modNet.useOnMicStore.getState().probeMember({
+        memberId: 'm2',
+        name: 'B',
+        channelId: '102',
+        serverId: '2',
+        smallChannelId: '202',
+      });
+      assert.equal(
+        modNet.useOnMicStore.getState().onMic.m2?.streamUrl,
+        'rtmp://big-102',
+        'transient network timeout on small room keeps cached entry conservatively',
+      );
+    }
+
+    // Full scan with 500 missing small room also removes stale entry cleanly
+    mod.useOnMicStore.setState({
+      onMic: {
+        m2: {
+          memberId: 'm2',
+          name: 'B',
+          channelId: '102',
+          serverId: '2',
+          smallChannelId: '202',
+          hasRadio: true,
+          onMicCount: 1,
+          bigVoice: true,
+          streamUrl: 'rtmp://big-102',
+          updatedAt: Date.now(),
+        },
+      },
+    });
+    operateResponder = async ({ channelId }) => {
+      if (channelId === '202') {
+        throw Object.assign(new Error('频道不存在 (500)'), { apiStatus: 500 });
+      }
+      return { status: 200, content: {} };
+    };
+    scheduler.setActiveRouteName('OnMicScreen');
+    await mod.useOnMicStore
+      .getState()
+      .scan(
+        [{ memberId: 'm2', name: 'B', channelId: '102', serverId: '2', smallChannelId: '202' }],
+        { source: 'onMic', force: true },
+      );
+    assert.equal(
+      mod.useOnMicStore.getState().onMic.m2,
+      undefined,
+      'scan must clear off-air member even when small room returns 500',
+    );
   }
 
   // 2e. applyVoiceEvent: dedup + small room preservation + does NOT alter lastScan
@@ -477,26 +612,35 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
 // =========================================================================
 {
   const calls = [];
+  const refreshCalls = [];
+  let mappedResult = { channelId: '901', yklzId: '', serverId: '9' };
+  /** @type {(params: any) => Promise<any>} */
+  let operateVoiceFn = async ({ channelId }) => {
+    calls.push(channelId);
+    return channelId === '901'
+      ? { status: 200, content: { streamUrl: 'rtmp://big-901' } }
+      : { status: 200, content: {} };
+  };
   const radio = loadTs('../src/services/radio.ts', {
     '../api/pocket48': {
       __esModule: true,
       default: {
-        operateRoomVoice: async ({ channelId }) => {
-          calls.push(channelId);
-          return channelId === '901'
-            ? { status: 200, content: { streamUrl: 'rtmp://big-901' } }
-            : { status: 200, content: {} };
-        },
+        operateRoomVoice: async (params) => operateVoiceFn(params),
       },
     },
     './roomMapCache': {
-      resolveMemberRooms: async () => ({ channelId: '901', yklzId: '', serverId: '9' }),
+      resolveMemberRooms: async () => mappedResult,
+      refreshMemberRoomMapping: async (_member, opts) => {
+        refreshCalls.push(opts);
+        return { channelId: '901', yklzId: '903', serverId: '9', changed: true };
+      },
     },
     '../utils/data': { pickText: (obj, keys) => obj?.content?.streamUrl || '' },
     '../store': {
       useMemberStore: { getState: () => ({ patchMemberByUserId: () => {} }) },
     },
     '../player/resolve/streamResolver': { isRtmpUrl: (u) => /^rtmp:/i.test(u) },
+    '../utils/roomGate': roomGate,
   });
 
   await assert.rejects(
@@ -517,6 +661,57 @@ const scheduler = loadTs('../src/services/perfScheduler.ts', {
   );
   assert.equal(fallbackRes.mode, 'big');
   assert.equal(fallbackRes.url, 'rtmp://big-901');
+
+  // Stale small channel (500 频道不存在) triggers refreshMemberRoomMapping(droppedYklzId) and retries new small room
+  calls.length = 0;
+  refreshCalls.length = 0;
+  operateVoiceFn = async ({ channelId }) => {
+    calls.push(channelId);
+    if (channelId === '902') {
+      throw Object.assign(new Error('频道不存在 (500)'), { apiStatus: 500 });
+    }
+    if (channelId === '903') {
+      return { status: 200, content: { streamUrl: 'rtmp://small-903' } };
+    }
+    return { status: 200, content: {} };
+  };
+  const healedSmall = await radio.fetchMemberRadioStream(
+    { id: '90', ownerName: 'Test', channelId: '901', yklzId: '902', serverId: '9' },
+    'small',
+  );
+  assert.equal(refreshCalls[0]?.droppedYklzId, '902');
+  assert.deepEqual(calls, ['902', '903']);
+  assert.equal(healedSmall.channelId, '903');
+  assert.equal(healedSmall.url, 'rtmp://small-903');
+
+  // Gated small room (403) rethrows in strict mode, falls back to active big room under allowFallbackMode
+  calls.length = 0;
+  operateVoiceFn = async ({ channelId }) => {
+    calls.push(channelId);
+    if (channelId === '902') {
+      throw Object.assign(new Error('暂无权限访问该频道 (403)'), { apiStatus: 403 });
+    }
+    if (channelId === '901') {
+      return { status: 200, content: { streamUrl: 'rtmp://big-901' } };
+    }
+    return { status: 200, content: {} };
+  };
+  await assert.rejects(
+    () =>
+      radio.fetchMemberRadioStream(
+        { id: '90', ownerName: 'Test', channelId: '901', yklzId: '902', serverId: '9' },
+        'small',
+      ),
+    (/** @type {any} */ err) => /暂无权限访问该频道/.test(String(err?.message || '')),
+    'strict small mode must rethrow 403 permission error for gate UI',
+  );
+  const inlineFallback = await radio.fetchMemberRadioStream(
+    { id: '90', ownerName: 'Test', channelId: '901', yklzId: '902', serverId: '9' },
+    'small',
+    { allowFallbackMode: true },
+  );
+  assert.equal(inlineFallback.mode, 'big');
+  assert.equal(inlineFallback.url, 'rtmp://big-901');
 }
 
 // =========================================================================

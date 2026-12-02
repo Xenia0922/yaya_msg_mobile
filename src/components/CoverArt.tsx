@@ -96,8 +96,8 @@ export default React.memo(function CoverArt({
       : (borderRadius ?? 0);
 
   const boxStyle: any = fill
-    ? { ...StyleSheet.absoluteFillObject, borderRadius: computedRadius }
-    : { width: size, height: size, borderRadius: computedRadius };
+    ? { ...StyleSheet.absoluteFillObject, borderRadius: computedRadius, borderCurve: 'continuous' }
+    : { width: size, height: size, borderRadius: computedRadius, borderCurve: 'continuous' };
   const showImage = !!uri && !errored;
   const imageSource = React.useMemo(() => (uri ? { uri } : undefined), [uri]);
   const iconSize = fill ? 44 : Math.round((size || 0) * 0.34);
@@ -125,7 +125,10 @@ export default React.memo(function CoverArt({
       {showImage && imageSource ? (
         <NetworkImage
           source={imageSource}
-          style={[StyleSheet.absoluteFill, { borderRadius: computedRadius }]}
+          style={[
+            StyleSheet.absoluteFill,
+            { borderRadius: computedRadius, borderCurve: 'continuous' } as any,
+          ]}
           resizeMode="cover"
           thumbnail={resolvedThumb}
           fadeDuration={0}
@@ -141,5 +144,13 @@ export default React.memo(function CoverArt({
 const styles = StyleSheet.create({
   box: { overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   overlay: { position: 'absolute', left: '-30%', top: '-30%', width: '160%', height: '160%' },
-  activeDot: { position: 'absolute', right: 6, bottom: 6, width: 10, height: 10, borderRadius: 5 },
+  activeDot: {
+    position: 'absolute',
+    right: 6,
+    bottom: 6,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderCurve: 'continuous',
+  },
 });

@@ -31,7 +31,48 @@ import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultDataSource;
 import com.google.android.exoplayer2.video.VideoSize;
 
+import java.lang.ref.WeakReference;
+
 public class LiveExoView extends FrameLayout {
+  private static volatile WeakReference<LiveExoView> sActiveInstance = null;
+
+  @Nullable
+  public static LiveExoView getActiveInstance() {
+    WeakReference<LiveExoView> ref = sActiveInstance;
+    return ref != null ? ref.get() : null;
+  }
+
+  private static void markActiveInstance(@Nullable LiveExoView view) {
+    sActiveInstance = view == null ? null : new WeakReference<>(view);
+  }
+
+  private static void clearActiveInstance(LiveExoView view) {
+    WeakReference<LiveExoView> ref = sActiveInstance;
+    if (ref != null && ref.get() == view) {
+      sActiveInstance = null;
+    }
+  }
+
+  public TextureView getTextureView() {
+    return textureView;
+  }
+
+  public int getVideoWidth() {
+    return videoWidth;
+  }
+
+  public int getVideoHeight() {
+    return videoHeight;
+  }
+
+  public int getVideoUnappliedRotation() {
+    return videoUnappliedRotation;
+  }
+
+  public boolean isAudioOnlyMode() {
+    return audioOnly;
+  }
+
   private static final int MIN_BUFFER_MS = 6000;
   private static final int MAX_BUFFER_MS = 20000;
   private static final int PLAYBACK_BUFFER_MS = 1500;
@@ -221,12 +262,14 @@ public class LiveExoView extends FrameLayout {
   public void stop() {
     released = true;
     usingHubFeed = false;
+    clearActiveInstance(this);
     OnMicStreamHub.Companion.getShared().removeListener(hubListener);
     handler.removeCallbacksAndMessages(null);
     releasePlayer();
   }
 
   private void start() {
+    markActiveInstance(this);
     handler.removeCallbacksAndMessages(null);
     releasePlayer();
     videoWidth = 0;
@@ -466,6 +509,7 @@ public class LiveExoView extends FrameLayout {
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
     if (!released) {
+      markActiveInstance(this);
       OnMicStreamHub.Companion.getShared().addListener(hubListener);
     }
     Activity a = getActivity();
@@ -488,6 +532,7 @@ public class LiveExoView extends FrameLayout {
       a.getWindow().getDecorView().removeOnLayoutChangeListener(decorLayoutListener);
     }
     OnMicStreamHub.Companion.getShared().removeListener(hubListener);
+    clearActiveInstance(this);
     super.onDetachedFromWindow();
   }
 

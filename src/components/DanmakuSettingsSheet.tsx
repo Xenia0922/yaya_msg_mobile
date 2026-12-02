@@ -81,6 +81,7 @@ export default function DanmakuSettingsSheet({ visible, onClose, staticFeed = fa
               borderTopWidth: StyleSheet.hairlineWidth,
               borderTopLeftRadius: radii.sheet,
               borderTopRightRadius: radii.sheet,
+              borderCurve: 'continuous',
               paddingBottom: Math.max(18, insets.bottom + 12),
             },
           ]}
@@ -191,6 +192,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -198,6 +200,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
+    borderCurve: 'continuous',
     alignSelf: 'center',
     marginTop: 8,
     marginBottom: 4,

@@ -104,21 +104,251 @@ function persistRoomMap(): void {
   });
 }
 
-export function parseSeineDetail(content: any): {
+function isDeletedChannel(ch: any): boolean {
+  if (!ch || typeof ch !== 'object') return false;
+  return (
+    ch.isDelete === 1 ||
+    ch.isDelete === true ||
+    ch.deleted === true ||
+    ch.delFlag === 1 ||
+    ch.delFlag === true
+  );
+}
+
+function channelNumericId(ch: any): string {
+  const cid = String(ch?.channelId ?? '').trim();
+  return /^[1-9]\d*$/.test(cid) ? cid : '';
+}
+
+function pickNewestSmallChannel(others: any[]): any {
+  if (others.length === 0) return null;
+  if (others.length === 1) return others[0];
+  const active = others.filter((c) => !isDeletedChannel(c));
+  const pool = active.length > 0 ? active : others;
+  let best = pool[0];
+  for (let i = 1; i < pool.length; i += 1) {
+    const cur = pool[i];
+    const bestTime = Number(best?.createTime || best?.ctime || 0);
+    const curTime = Number(cur?.createTime || cur?.ctime || 0);
+    if (
+      Number.isFinite(bestTime) &&
+      Number.isFinite(curTime) &&
+      bestTime > 0 &&
+      curTime > 0 &&
+      bestTime !== curTime
+    ) {
+      if (curTime > bestTime) best = cur;
+      continue;
+    }
+    const bestNum = Number(channelNumericId(best));
+    const curNum = Number(channelNumericId(cur));
+    if (Number.isFinite(bestNum) && Number.isFinite(curNum) && curNum > bestNum) {
+      best = cur;
+    }
+  }
+  return best;
+}
+
+export function parseSeineDetail(
+  content: any,
+  hints?: { knownChannelId?: string },
+): {
   channelId: string;
   yklzId: string;
   serverId: string;
 } {
-  const list = Array.isArray(content?.channelInfoList) ? content.channelInfoList : [];
-  const big = list[0];
-  const small = list[1];
-  const channelId = String(big?.channelId || '');
-  const yklzId = String(small?.channelId || '');
-  const serverId = String(content?.chatServerInfo?.serverId || '');
+  const rawList = Array.isArray(content?.channelInfoList) ? content.channelInfoList : [];
+  const validList = rawList.filter((c: any) => Boolean(channelNumericId(c)));
+  const knownCid = String(hints?.knownChannelId || '').trim();
+  const big =
+    (knownCid && validList.find((c: any) => channelNumericId(c) === knownCid)) ||
+    validList[0] ||
+    null;
+  const channelId = big ? channelNumericId(big) : '';
+  const others = validList.filter((c: any) => channelNumericId(c) !== channelId);
+  const small = pickNewestSmallChannel(others);
+  const yklzId = small ? channelNumericId(small) : '';
+  const serverId = String(content?.chatServerInfo?.serverId || '').trim();
   return { channelId, yklzId, serverId };
 }
 
-export async function refreshActiveRoomMappings(): Promise<void> {
+const DEFAULT_MEMBER_REFRESH_TTL_MS = 5 * 60 * 1000;
+const inflightMemberRefresh = new Map<
+  string,
+  Promise<{
+    channelId: string;
+    yklzId: string;
+    serverId: string;
+    changed: boolean;
+    clearedYklz?: boolean;
+  } | null>
+>();
+
+export async function refreshMemberRoomMapping(
+  member: {
+    id: string | number;
+    serverId?: string | number;
+    channelId?: string | number;
+    yklzId?: string | number;
+    ownerName?: string;
+  },
+  opts: { force?: boolean; ttlMs?: number; droppedYklzId?: string } = {},
+): Promise<{
+  channelId: string;
+  yklzId: string;
+  serverId: string;
+  changed: boolean;
+  clearedYklz?: boolean;
+} | null> {
+  const token = useSettingsStore.getState().settings.p48Token;
+  const id = String(member?.id ?? '').trim();
+  if (!token || !id) return null;
+
+  await hydrateRoomMap();
+  if (useSettingsStore.getState().settings.p48Token !== token) return null;
+
+  const cleanDropped = String(opts.droppedYklzId || '').trim();
+  const ttlMs = typeof opts.ttlMs === 'number' ? opts.ttlMs : DEFAULT_MEMBER_REFRESH_TTL_MS;
+  const cached = roomMap[id];
+  if (
+    !opts.force &&
+    !cleanDropped &&
+    cached?.verifiedAt &&
+    Date.now() - cached.verifiedAt < ttlMs &&
+    /^[1-9]\d*$/.test(String(cached.channelId || '')) &&
+    /^[1-9]\d*$/.test(String(cached.serverId || ''))
+  ) {
+    return {
+      channelId: String(cached.channelId),
+      yklzId: String(cached.yklzId || ''),
+      serverId: String(cached.serverId),
+      changed: false,
+    };
+  }
+
+  const pending = inflightMemberRefresh.get(id);
+  if (pending && !opts.force && !cleanDropped) return pending;
+
+  let run: Promise<{
+    channelId: string;
+    yklzId: string;
+    serverId: string;
+    changed: boolean;
+    clearedYklz?: boolean;
+  } | null> | null = null;
+  run = (async () => {
+    try {
+      const store = useMemberStore.getState();
+      const storeMember = store.members.find((m) => String(m.id) === id);
+      const prevChannelId = String(
+        member.channelId || cached?.channelId || storeMember?.channelId || '',
+      ).trim();
+      const prevYklzId = String(
+        member.yklzId || cached?.yklzId || storeMember?.yklzId || '',
+      ).trim();
+      let sid = String(member.serverId || cached?.serverId || storeMember?.serverId || '').trim();
+      if (!/^[1-9]\d*$/.test(sid) && /^\d+$/.test(id)) {
+        try {
+          const jres: any = await pocketApi.serverJump(Number(id));
+          const jc = jres?.content || jres?.data || {};
+          const jsid = String(jc?.serverId || '').trim();
+          if (/^[1-9]\d*$/.test(jsid)) sid = jsid;
+        } catch {}
+      }
+      if (!/^[1-9]\d*$/.test(sid) || !Number.isSafeInteger(Number(sid))) return null;
+      if (useSettingsStore.getState().settings.p48Token !== token) return null;
+
+      const result = await pocketApi.getSeineServerDetail(Number(sid));
+      if (useSettingsStore.getState().settings.p48Token !== token) return null;
+      const detailContent = result?.content || result?.data || {};
+      const parsed = parseSeineDetail(detailContent, {
+        knownChannelId: /^[1-9]\d*$/.test(prevChannelId) ? prevChannelId : undefined,
+      });
+      if (
+        !/^[1-9]\d*$/.test(parsed.channelId) ||
+        (parsed.serverId && parsed.serverId !== sid) ||
+        parsed.channelId === parsed.yklzId
+      ) {
+        return null;
+      }
+
+      cacheRoomMetasFromSeineDetail(detailContent);
+      const nextChannelId = parsed.channelId;
+      const rawFallbackSameServerYklz =
+        cached?.serverId === sid
+          ? cached.yklzId
+          : String(member.serverId || storeMember?.serverId || '') === sid
+            ? prevYklzId
+            : '';
+      const fallbackSameServerYklz =
+        cleanDropped && rawFallbackSameServerYklz === cleanDropped ? '' : rawFallbackSameServerYklz;
+      const nextYklzId =
+        /^[1-9]\d*$/.test(parsed.yklzId) && parsed.yklzId !== cleanDropped
+          ? parsed.yklzId
+          : fallbackSameServerYklz || '';
+      const clearedYklz = Boolean(cleanDropped && !nextYklzId && prevYklzId === cleanDropped);
+
+      const changed =
+        nextChannelId !== prevChannelId ||
+        nextYklzId !== prevYklzId ||
+        sid !== String(cached?.serverId || member.serverId || '');
+      const now = Date.now();
+      roomMap[id] = {
+        channelId: nextChannelId,
+        yklzId: nextYklzId,
+        serverId: sid,
+        updatedAt: now,
+        verifiedAt: now,
+        yklzTriedAt: nextYklzId ? undefined : now,
+      };
+      persistRoomMap();
+
+      const liveStore = useMemberStore.getState();
+      if (typeof liveStore.patchMemberByUserId === 'function') {
+        liveStore.patchMemberByUserId(id, {
+          serverId: sid,
+          channelId: nextChannelId,
+          yklzId: nextYklzId,
+        });
+      } else {
+        liveStore.setMembers(
+          liveStore.members.map((m) =>
+            String(m.id) === id
+              ? { ...m, serverId: sid, channelId: nextChannelId, yklzId: nextYklzId }
+              : m,
+          ),
+        );
+      }
+
+      if (changed) {
+        logInfo(
+          `[roomMap] 单成员刷新 userId=${id} ${member.ownerName || ''} -> 大=${nextChannelId} 小=${nextYklzId} srv=${sid}`,
+          'roomMap',
+        );
+      }
+      return {
+        channelId: nextChannelId,
+        yklzId: nextYklzId,
+        serverId: sid,
+        changed,
+        clearedYklz,
+      };
+    } catch {
+      return null;
+    } finally {
+      if (inflightMemberRefresh.get(id) === run) {
+        inflightMemberRefresh.delete(id);
+      }
+    }
+  })();
+
+  inflightMemberRefresh.set(id, run);
+  return run;
+}
+
+export async function refreshActiveRoomMappings(
+  opts: { priorityIds?: Iterable<string> } = {},
+): Promise<void> {
   const token = useSettingsStore.getState().settings.p48Token;
   if (!token) return;
   await hydrateRoomMap();
@@ -130,11 +360,25 @@ export async function refreshActiveRoomMappings(): Promise<void> {
     return;
   }
   if (useSettingsStore.getState().settings.p48Token !== token) return;
+  const prioritySet = new Set<string>();
+  if (opts.priorityIds) {
+    for (const pid of opts.priorityIds) {
+      const clean = String(pid || '').trim();
+      if (clean) prioritySet.add(clean);
+    }
+  }
   const candidates = useMemberStore
     .getState()
     .members.filter(
       (member) => isRoomMember(member) && /^[1-9]\d*$/.test(String(servers[member.id] || '')),
     );
+  if (prioritySet.size > 0) {
+    candidates.sort((a, b) => {
+      const pa = prioritySet.has(String(a.id)) ? 0 : 1;
+      const pb = prioritySet.has(String(b.id)) ? 0 : 1;
+      return pa - pb;
+    });
+  }
   let next = 0;
   let failures = 0;
   let changed = 0;
@@ -172,7 +416,9 @@ export async function refreshActiveRoomMappings(): Promise<void> {
         const result = await pocketApi.getSeineServerDetail(Number(sid));
         if (useSettingsStore.getState().settings.p48Token !== token) return;
         const detailContent = result?.content || result?.data || {};
-        const parsed = parseSeineDetail(detailContent);
+        const parsed = parseSeineDetail(detailContent, {
+          knownChannelId: String(member.channelId || '').trim() || undefined,
+        });
         if (
           !/^[1-9]\d*$/.test(parsed.channelId) ||
           (parsed.serverId && parsed.serverId !== sid) ||
@@ -198,7 +444,8 @@ export async function refreshActiveRoomMappings(): Promise<void> {
         roomMap[String(member.id)] = entry;
         patches.set(String(member.id), entry);
         changed += 1;
-        if (changed % 20 === 0) persistRoomMap();
+        if (patches.size >= 10) flush();
+        else if (changed % 20 === 0) persistRoomMap();
       } catch {
         failures += 1;
       }

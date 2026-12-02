@@ -1,0 +1,943 @@
+package com.yk1z.yayamsg
+
+import android.app.ActivityManager
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineFireRedAsrCtcModelConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflinePunctuation
+import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
+import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig
+import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineZipformer2CtcModelConfig
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 本地离线语音转文字插件模块（基于 sherpa-onnx + Android MediaCodec 原生 PCM 解码）。
+ * - 支持 Zipformer / SenseVoice / FireRedASR2-CTC / Qwen3-ASR 0.6B 与 CT-Transformer 标点恢复；
+ * - 模型作为可按需下载/卸载的扩展包存在 `filesDir/plugins/asr/<modelId>`，不进基础包体；
+ * - 长语音自动按静音能量谷切分转写 + 60 秒空闲自动释放识别器内存，兼顾准确率与低 OOM 风险。
+ */
+class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+  override fun getName() = "LocalAsr"
+
+  private val client = OkHttpClient.Builder()
+    .connectTimeout(20, TimeUnit.SECONDS)
+    .readTimeout(300, TimeUnit.SECONDS)
+    .build()
+
+  private val asrExecutor = Executors.newSingleThreadExecutor()
+  private val idleScheduler = Executors.newSingleThreadScheduledExecutor()
+
+  private val downloadCancelFlag = AtomicBoolean(false)
+  @Volatile private var activeDownloadCall: Call? = null
+  @Volatile private var activeDownloadModelId: String = ""
+
+  private val recognizerLock = Any()
+  private var loadedModelId: String = ""
+  private var loadedEngineType: String = ""
+  private var loadedHotwordsKey: String = ""
+  private var loadedLanguageKey: String = ""
+  private var onlineRecognizer: OnlineRecognizer? = null
+  private var offlineRecognizer: OfflineRecognizer? = null
+  private var offlinePunctuation: OfflinePunctuation? = null
+  private var loadedPunctMtime: Long = 0L
+  private var idleReleaseFuture: ScheduledFuture<*>? = null
+
+  private fun pluginsRoot(): File = File(reactApplicationContext.filesDir, "plugins/asr")
+
+  private fun tmpRoot(): File = File(reactApplicationContext.cacheDir, "asr_tmp")
+
+  private fun sanitizeModelId(modelId: String): String {
+    val clean = modelId.trim()
+    if (!LocalAsrModelFiles.isValidModelId(clean)) {
+      throw IllegalArgumentException("无效的模型标识")
+    }
+    return clean
+  }
+
+  private fun folderSize(dir: File): Long {
+    if (!dir.exists()) return 0L
+    if (dir.isFile) return dir.length()
+    var sum = 0L
+    dir.listFiles()?.forEach { sum += folderSize(it) }
+    return sum
+  }
+
+  private fun releaseRecognizersLocked() {
+    idleReleaseFuture?.cancel(false)
+    idleReleaseFuture = null
+    try {
+      onlineRecognizer?.release()
+    } catch (_: Throwable) {}
+    try {
+      offlineRecognizer?.release()
+    } catch (_: Throwable) {}
+    try {
+      offlinePunctuation?.release()
+    } catch (_: Throwable) {}
+    onlineRecognizer = null
+    offlineRecognizer = null
+    offlinePunctuation = null
+    loadedModelId = ""
+    loadedEngineType = ""
+    loadedHotwordsKey = ""
+    loadedLanguageKey = ""
+    loadedPunctMtime = 0L
+  }
+
+  private fun scheduleIdleReleaseLocked() {
+    idleReleaseFuture?.cancel(false)
+    idleReleaseFuture = idleScheduler.schedule({
+      synchronized(recognizerLock) {
+        releaseRecognizersLocked()
+      }
+    }, IDLE_RELEASE_SECONDS, TimeUnit.SECONDS)
+  }
+
+  private fun readDeviceTotalRamMb(): Int {
+    return try {
+      val am = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      val mi = ActivityManager.MemoryInfo()
+      am?.getMemoryInfo(mi)
+      if (mi.totalMem > 0L) (mi.totalMem / (1024L * 1024L)).toInt() else 0
+    } catch (_: Throwable) {
+      0
+    }
+  }
+
+  private fun resolveInferenceThreads(engineType: String): Int {
+    val cores = Runtime.getRuntime().availableProcessors()
+    val totalMb = readDeviceTotalRamMb()
+    return when (engineType) {
+      "zipformer-ctc" -> min(2, max(1, cores / 2))
+      "firered-ctc", "sensevoice" -> if (cores >= 6) 4 else max(1, cores / 2)
+      else -> if (totalMb >= 10000 && cores >= 8) {
+        min(6, max(4, cores - 2))
+      } else {
+        max(2, min(4, cores / 2))
+      }
+    }
+  }
+
+  private fun emitProgress(
+    modelId: String,
+    phase: String,
+    bytesRead: Long,
+    totalBytes: Long,
+    error: String = "",
+  ) {
+    try {
+      val map = Arguments.createMap().apply {
+        putString("modelId", modelId)
+        putString("phase", phase)
+        putDouble("bytesRead", bytesRead.toDouble())
+        putDouble("totalBytes", totalBytes.toDouble())
+        val progress = if (totalBytes > 0L) min(1.0, bytesRead.toDouble() / totalBytes.toDouble()) else 0.0
+        putDouble("progress", progress)
+        if (error.isNotEmpty()) putString("error", error)
+      }
+      reactApplicationContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("AsrPluginProgress", map)
+    } catch (_: Throwable) {}
+  }
+
+  private fun emitTranscribeProgress(
+    audioUrl: String,
+    phase: String,
+    chunkIndex: Int,
+    totalChunks: Int,
+    partialText: String,
+  ) {
+    try {
+      val map = Arguments.createMap().apply {
+        putString("audioUrl", audioUrl)
+        putString("phase", phase)
+        putInt("chunkIndex", chunkIndex)
+        putInt("totalChunks", totalChunks)
+        putString("partialText", partialText)
+      }
+      reactApplicationContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("AsrTranscribeProgress", map)
+    } catch (_: Throwable) {}
+  }
+
+  @ReactMethod
+  fun addListener(@Suppress("UNUSED_PARAMETER") eventName: String) {}
+
+  @ReactMethod
+  fun removeListeners(@Suppress("UNUSED_PARAMETER") count: Int) {}
+
+  @ReactMethod
+  fun getDeviceAsrProfile(promise: Promise) {
+    try {
+      val am = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      val mi = ActivityManager.MemoryInfo()
+      am?.getMemoryInfo(mi)
+      val totalMb = if (mi.totalMem > 0L) (mi.totalMem / (1024L * 1024L)).toInt() else 0
+      val availMb = if (mi.availMem > 0L) (mi.availMem / (1024L * 1024L)).toInt() else 0
+      val cores = Runtime.getRuntime().availableProcessors()
+      val recommendedTier = when {
+        totalMb >= 11000 && cores >= 6 -> "qwen3-asr-0.6b-int8"
+        totalMb >= 7500 && cores >= 6 -> "firered-asr2-ctc-int8"
+        totalMb >= 5500 && cores >= 6 -> "sensevoice-int8"
+        totalMb >= 4000 -> "zipformer-small"
+        else -> "not-recommended"
+      }
+      val res = Arguments.createMap().apply {
+        putInt("totalRamMb", totalMb)
+        putInt("availRamMb", availMb)
+        putInt("cpuCores", cores)
+        putBoolean("lowMemory", mi.lowMemory || (totalMb in 1..3800))
+        putString("recommendedTier", recommendedTier)
+        putString("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "")
+      }
+      promise.resolve(res)
+    } catch (t: Throwable) {
+      promise.reject("ASR_PROFILE_FAILED", t.message, t)
+    }
+  }
+
+  @ReactMethod
+  fun getPluginStatus(promise: Promise) {
+    Thread {
+      try {
+        val root = pluginsRoot()
+        val arr = Arguments.createArray()
+        var total = 0L
+        if (root.isDirectory) {
+          root
+            .listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.forEach { dir ->
+              val ready = LocalAsrModelFiles.isModelDirReady(dir, dir.name)
+              val bytes = folderSize(dir)
+              total += bytes
+              arr.pushMap(
+                Arguments.createMap().apply {
+                  putString("id", dir.name)
+                  putBoolean("ready", ready)
+                  putDouble("sizeBytes", bytes.toDouble())
+                },
+              )
+            }
+        }
+        val activeId = synchronized(recognizerLock) { loadedModelId }
+        val res = Arguments.createMap().apply {
+          putArray("installedModels", arr)
+          putDouble("totalBytes", total.toDouble())
+          putString("activeLoadedModel", activeId)
+        }
+        promise.resolve(res)
+      } catch (t: Throwable) {
+        promise.reject("ASR_STATUS_FAILED", t.message, t)
+      }
+    }.start()
+  }
+
+  @ReactMethod
+  fun cancelPluginDownload(promise: Promise) {
+    downloadCancelFlag.set(true)
+    try {
+      activeDownloadCall?.cancel()
+    } catch (_: Throwable) {}
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun downloadPlugin(modelId: String, url: String, expectedSha256: String?, promise: Promise) {
+    val cleanId = try {
+      sanitizeModelId(modelId)
+    } catch (t: Throwable) {
+      promise.reject("ASR_INVALID_MODEL", t.message, t)
+      return
+    }
+    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+      promise.reject("ASR_INVALID_URL", "模型下载地址无效")
+      return
+    }
+
+    downloadCancelFlag.set(false)
+    activeDownloadModelId = cleanId
+
+    Thread {
+      val tmpDir = tmpRoot()
+      if (!tmpDir.exists()) tmpDir.mkdirs()
+      val pluginsDir = pluginsRoot()
+      if (!pluginsDir.exists()) pluginsDir.mkdirs()
+      val zipFile = File(tmpDir, "${cleanId}_${UUID.randomUUID()}.zip")
+      val stageDir = File(pluginsDir, ".staging_${cleanId}_${UUID.randomUUID()}")
+      try {
+        val req = Request.Builder().url(url).build()
+        val call = client.newCall(req)
+        activeDownloadCall = call
+
+        call.execute().use { resp ->
+          if (!resp.isSuccessful) {
+            throw IllegalStateException("模型下载失败 HTTP ${resp.code}")
+          }
+          val body = resp.body ?: throw IllegalStateException("响应体为空")
+          val totalBytes = body.contentLength()
+          val digest = MessageDigest.getInstance("SHA-256")
+          val buf = ByteArray(64 * 1024)
+          var bytesRead = 0L
+          var lastEmit = 0L
+
+          body.byteStream().use { input ->
+            FileOutputStream(zipFile).use { output ->
+              while (true) {
+                if (downloadCancelFlag.get()) {
+                  throw IllegalStateException("已取消下载")
+                }
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+                digest.update(buf, 0, n)
+                bytesRead += n
+                val now = System.currentTimeMillis()
+                if (now - lastEmit >= 120L) {
+                  lastEmit = now
+                  emitProgress(cleanId, "downloading", bytesRead, totalBytes)
+                }
+              }
+              output.flush()
+            }
+          }
+
+          emitProgress(cleanId, "verifying", bytesRead, totalBytes.coerceAtLeast(bytesRead))
+          val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+          val wantSha = expectedSha256?.trim()?.lowercase().orEmpty()
+          if (wantSha.isNotEmpty() && actualSha != wantSha) {
+            throw SecurityException("模型包 SHA-256 校验未通过，请重试下载")
+          }
+        }
+
+        emitProgress(cleanId, "extracting", 0L, 1L)
+        LocalAsrModelFiles.extractZipSafely(zipFile, stageDir)
+
+        // 兼容压缩包最外层包含单一目录的场景
+        val effectiveDir = LocalAsrModelFiles.resolveSingleNestedDirIfNeeded(stageDir, cleanId)
+        if (!LocalAsrModelFiles.isModelDirReady(effectiveDir, cleanId)) {
+          val detail = LocalAsrModelFiles.diagnoseMissingFiles(effectiveDir, cleanId)
+          throw IllegalStateException("解压后的模型文件不完整（$detail）")
+        }
+
+        val destDir = File(pluginsDir, cleanId)
+        synchronized(recognizerLock) {
+          if (loadedModelId == cleanId || cleanId == PUNCT_MODEL_ID) {
+            releaseRecognizersLocked()
+          }
+        }
+        LocalAsrModelFiles.installStagedDir(effectiveDir, destDir, cleanId)
+
+        val sizeBytes = folderSize(destDir)
+        emitProgress(cleanId, "ready", sizeBytes, sizeBytes)
+        val out = Arguments.createMap().apply {
+          putString("id", cleanId)
+          putBoolean("ready", true)
+          putDouble("sizeBytes", sizeBytes.toDouble())
+        }
+        promise.resolve(out)
+      } catch (t: Throwable) {
+        emitProgress(cleanId, "error", 0L, 0L, t.message ?: "下载失败")
+        promise.reject("ASR_DOWNLOAD_FAILED", t.message ?: "模型下载失败", t)
+      } finally {
+        activeDownloadCall = null
+        activeDownloadModelId = ""
+        try {
+          zipFile.delete()
+        } catch (_: Throwable) {}
+        try {
+          if (stageDir.exists()) stageDir.deleteRecursively()
+        } catch (_: Throwable) {}
+      }
+    }.start()
+  }
+
+  @ReactMethod
+  fun uninstallPlugin(modelId: String?, promise: Promise) {
+    val cleanId = modelId?.trim().orEmpty()
+    if (cleanId.isNotEmpty() && !LocalAsrModelFiles.isValidModelId(cleanId)) {
+      promise.reject("ASR_INVALID_MODEL", "无效的模型标识")
+      return
+    }
+    if (cleanId.isEmpty() || activeDownloadModelId == cleanId) {
+      downloadCancelFlag.set(true)
+      try {
+        activeDownloadCall?.cancel()
+      } catch (_: Throwable) {}
+    }
+
+    Thread {
+      try {
+        synchronized(recognizerLock) {
+          if (cleanId.isEmpty() || loadedModelId == cleanId || cleanId == PUNCT_MODEL_ID) {
+            releaseRecognizersLocked()
+          }
+        }
+        val root = pluginsRoot()
+        val tmp = tmpRoot()
+        val freed = if (cleanId.isEmpty()) {
+          val bytes = folderSize(root)
+          if (root.exists()) {
+            root.deleteRecursively()
+          }
+          bytes
+        } else {
+          var bytes = folderSize(File(root, cleanId))
+          if (root.isDirectory) {
+            root
+              .listFiles()
+              ?.filter { it.name.startsWith(".staging_${cleanId}_") }
+              ?.forEach { bytes += folderSize(it) }
+          }
+          LocalAsrModelFiles.cleanupModelLeftovers(root, tmp, cleanId)
+          bytes
+        }
+        promise.resolve(
+          Arguments.createMap().apply {
+            putDouble("freedBytes", freed.toDouble())
+          },
+        )
+      } catch (t: Throwable) {
+        promise.reject("ASR_UNINSTALL_FAILED", t.message, t)
+      }
+    }.start()
+  }
+
+  @ReactMethod
+  fun transcribeLocal(
+    modelId: String,
+    engineType: String,
+    audioUrl: String,
+    headers: ReadableMap?,
+    options: ReadableMap?,
+    promise: Promise,
+  ) {
+    val cleanId = try {
+      sanitizeModelId(modelId)
+    } catch (t: Throwable) {
+      promise.reject("ASR_INVALID_MODEL", t.message, t)
+      return
+    }
+    val modelDir = File(pluginsRoot(), cleanId)
+    if (!LocalAsrModelFiles.isModelDirReady(modelDir, cleanId)) {
+      promise.reject("ASR_PLUGIN_NOT_INSTALLED", "请先下载本地语音转文字插件包")
+      return
+    }
+
+    val hotwords = options?.getString("hotwords")?.trim().orEmpty()
+    val language = LocalAsrModelFiles.normalizeSenseVoiceLanguage(options?.getString("language"))
+    val enablePunctuation =
+      if (options != null && options.hasKey("enablePunctuation")) options.getBoolean("enablePunctuation") else true
+
+    asrExecutor.execute {
+      var tempAudio: File? = null
+      val startAt = System.currentTimeMillis()
+      val cleanUrl = audioUrl.trim()
+      try {
+        if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+          emitTranscribeProgress(cleanUrl, "downloading", 0, 0, "")
+        }
+        val (resolvedFile, downloaded) = resolveAudioSource(cleanUrl, headers)
+        if (downloaded) tempAudio = resolvedFile
+
+        emitTranscribeProgress(cleanUrl, "decoding", 0, 0, "")
+        val rawSamples = AudioPcmDecoder.decodeTo16kMonoFloat(resolvedFile)
+        if (rawSamples.isEmpty()) {
+          throw IllegalStateException("未检测到有效音频波形")
+        }
+        val samples = AudioPcmDecoder.preprocessSpeechPcm(rawSamples, AudioPcmDecoder.TARGET_SAMPLE_RATE)
+
+        val text = runInference(
+          modelId = cleanId,
+          engineType = engineType.trim(),
+          modelDir = modelDir,
+          samples = samples,
+          hotwords = hotwords,
+          language = language,
+          enablePunctuation = enablePunctuation,
+          audioUrl = cleanUrl,
+        )
+        val elapsedMs = System.currentTimeMillis() - startAt
+        promise.resolve(
+          Arguments.createMap().apply {
+            putString("text", text)
+            putString("modelId", cleanId)
+            putDouble("elapsedMs", elapsedMs.toDouble())
+          },
+        )
+      } catch (t: Throwable) {
+        promise.reject("ASR_LOCAL_FAILED", t.message ?: "本地语音转文字失败", t)
+      } finally {
+        try {
+          tempAudio?.delete()
+        } catch (_: Throwable) {}
+      }
+    }
+  }
+
+  @ReactMethod
+  fun prepareAudioForCloud(audioUrl: String, headers: ReadableMap?, promise: Promise) {
+    Thread {
+      var rawTemp: File? = null
+      try {
+        val (resolvedFile, downloaded) = resolveAudioSource(audioUrl, headers)
+        if (downloaded) rawTemp = resolvedFile
+
+        val rawSamples = AudioPcmDecoder.decodeTo16kMonoFloat(resolvedFile)
+        if (rawSamples.isEmpty()) {
+          throw IllegalStateException("未检测到有效音频内容")
+        }
+        val samples = AudioPcmDecoder.preprocessSpeechPcm(rawSamples, AudioPcmDecoder.TARGET_SAMPLE_RATE)
+        val wavBytes = AudioPcmDecoder.encodeFloatPcmToWavBytes(samples, AudioPcmDecoder.TARGET_SAMPLE_RATE)
+        val tmpDir = tmpRoot()
+        if (!tmpDir.exists()) tmpDir.mkdirs()
+        val wavFile = File(tmpDir, "cloud_${UUID.randomUUID()}.wav")
+        FileOutputStream(wavFile).use { it.write(wavBytes) }
+
+        promise.resolve(
+          Arguments.createMap().apply {
+            putString("fileUri", Uri.fromFile(wavFile).toString())
+            putString("filePath", wavFile.absolutePath)
+            putString("mimeType", "audio/wav")
+            putString("fileName", "voice.wav")
+            putDouble("sizeBytes", wavFile.length().toDouble())
+          },
+        )
+      } catch (t: Throwable) {
+        promise.reject("ASR_PREPARE_CLOUD_FAILED", t.message ?: "音频预处理失败", t)
+      } finally {
+        try {
+          rawTemp?.delete()
+        } catch (_: Throwable) {}
+      }
+    }.start()
+  }
+
+  @ReactMethod
+  fun cleanupTempFile(filePath: String?, promise: Promise) {
+    try {
+      val path = filePath?.trim().orEmpty()
+      if (path.isNotEmpty()) {
+        val root = tmpRoot().canonicalFile
+        val f = File(path).canonicalFile
+        if (f.path.startsWith(root.path + File.separator) && f.isFile) {
+          f.delete()
+        }
+      }
+      promise.resolve(true)
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
+  private fun normalizeEngineType(engineType: String): String {
+    return when (engineType.lowercase()) {
+      "qwen3-asr" -> "qwen3-asr"
+      "firered-ctc", "firered-asr2-ctc" -> "firered-ctc"
+      "sensevoice" -> "sensevoice"
+      else -> "zipformer-ctc"
+    }
+  }
+
+  private fun joinTranscriptChunks(chunks: List<String>): String {
+    val sb = StringBuilder()
+    for (raw in chunks) {
+      val part = raw.trim()
+      if (part.isEmpty()) continue
+      if (sb.isNotEmpty()) {
+        val prevChar = sb[sb.length - 1]
+        val nextChar = part[0]
+        val needsSpace = prevChar.isLetterOrDigit() && prevChar.code < 128 &&
+          nextChar.isLetterOrDigit() && nextChar.code < 128
+        if (needsSpace) sb.append(' ')
+      }
+      sb.append(part)
+    }
+    return sb.toString()
+  }
+
+  private fun applyPunctuationIfAvailable(rawText: String, threads: Int): String {
+    val clean = rawText.trim()
+    if (!LocalAsrModelFiles.needsPunctuationRestoration(clean)) {
+      return clean
+    }
+    val punctDir = File(pluginsRoot(), PUNCT_MODEL_ID)
+    if (!punctDir.isDirectory) return clean
+    val modelFile = LocalAsrModelFiles.findOnnxModel(punctDir) ?: return clean
+    return try {
+      val mtime = modelFile.lastModified()
+      var punct = offlinePunctuation
+      if (punct == null || loadedPunctMtime != mtime) {
+        try {
+          punct?.release()
+        } catch (_: Throwable) {}
+        val pModelCfg = OfflinePunctuationModelConfig(
+          ctTransformer = modelFile.absolutePath,
+          numThreads = min(2, threads).coerceAtLeast(1),
+          debug = false,
+          provider = "cpu",
+        )
+        punct = OfflinePunctuation(
+          assetManager = null,
+          config = OfflinePunctuationConfig(model = pModelCfg),
+        )
+        offlinePunctuation = punct
+        loadedPunctMtime = mtime
+      }
+      val segments = LocalAsrModelFiles.splitTextForPunctuation(clean, 180)
+      if (segments.isEmpty()) return clean
+      val outParts = ArrayList<String>(segments.size)
+      for (seg in segments) {
+        outParts.add(punct.addPunctuation(seg).ifBlank { seg })
+      }
+      val joined = joinTranscriptChunks(outParts).ifBlank { clean }
+      LocalAsrModelFiles.sanitizeAsrChunkText(joined).ifBlank { clean }
+    } catch (_: Throwable) {
+      clean
+    }
+  }
+
+  private fun runInference(
+    modelId: String,
+    engineType: String,
+    modelDir: File,
+    samples: FloatArray,
+    hotwords: String,
+    language: String,
+    enablePunctuation: Boolean,
+    audioUrl: String,
+  ): String {
+    synchronized(recognizerLock) {
+      idleReleaseFuture?.cancel(false)
+      idleReleaseFuture = null
+
+      val wantEngine = normalizeEngineType(engineType)
+      val hotwordsKey = if (wantEngine == "qwen3-asr") hotwords else ""
+      val languageKey = if (wantEngine == "sensevoice") LocalAsrModelFiles.normalizeSenseVoiceLanguage(language) else ""
+      val threads = resolveInferenceThreads(wantEngine)
+
+      if (
+        loadedModelId != modelId ||
+        loadedEngineType != wantEngine ||
+        loadedHotwordsKey != hotwordsKey ||
+        loadedLanguageKey != languageKey
+      ) {
+        releaseRecognizersLocked()
+        val featCfg = FeatureConfig(sampleRate = AudioPcmDecoder.TARGET_SAMPLE_RATE, featureDim = 80)
+
+        when (wantEngine) {
+          "qwen3-asr" -> {
+            val conv = LocalAsrModelFiles.findFileByPrefixAndSuffix(modelDir, "conv_frontend", ".onnx")
+              ?: throw IllegalStateException("缺少 Qwen3-ASR conv_frontend 模型文件")
+            val enc = LocalAsrModelFiles.findFileByPrefixAndSuffix(modelDir, "encoder", ".onnx")
+              ?: throw IllegalStateException("缺少 Qwen3-ASR encoder 模型文件")
+            val dec = LocalAsrModelFiles.findFileByPrefixAndSuffix(modelDir, "decoder", ".onnx")
+              ?: throw IllegalStateException("缺少 Qwen3-ASR decoder 模型文件")
+            val tokDir = File(modelDir, "tokenizer")
+            if (!LocalAsrModelFiles.hasTokenizerContent(tokDir)) {
+              throw IllegalStateException("缺少 Qwen3-ASR tokenizer 目录")
+            }
+            val qCfg = OfflineQwen3AsrModelConfig(
+              convFrontend = conv.absolutePath,
+              encoder = enc.absolutePath,
+              decoder = dec.absolutePath,
+              tokenizer = tokDir.absolutePath,
+              maxTotalLen = 1024,
+              maxNewTokens = 256,
+              temperature = 0.0f,
+              topP = 0.8f,
+              seed = 42,
+              hotwords = hotwordsKey,
+            )
+            val omCfg = OfflineModelConfig(
+              qwen3Asr = qCfg,
+              tokens = "",
+              numThreads = threads,
+              debug = false,
+              provider = "cpu",
+            )
+            offlineRecognizer = OfflineRecognizer(
+              assetManager = null,
+              config = OfflineRecognizerConfig(featConfig = featCfg, modelConfig = omCfg),
+            )
+          }
+          "firered-ctc" -> {
+            val modelFile = LocalAsrModelFiles.findOnnxModel(modelDir)
+              ?: throw IllegalStateException("缺少 FireRedASR2 模型文件")
+            val tokensFile = File(modelDir, "tokens.txt")
+            if (!tokensFile.isFile) {
+              throw IllegalStateException("缺少 FireRedASR2 tokens.txt")
+            }
+            val frCfg = OfflineFireRedAsrCtcModelConfig(model = modelFile.absolutePath)
+            val omCfg = OfflineModelConfig(
+              fireRedAsrCtc = frCfg,
+              tokens = tokensFile.absolutePath,
+              numThreads = threads,
+              debug = false,
+              provider = "cpu",
+            )
+            offlineRecognizer = OfflineRecognizer(
+              assetManager = null,
+              config = OfflineRecognizerConfig(featConfig = featCfg, modelConfig = omCfg),
+            )
+          }
+          "sensevoice" -> {
+            val modelFile = LocalAsrModelFiles.findOnnxModel(modelDir)
+              ?: throw IllegalStateException("缺少 SenseVoice 模型文件")
+            val tokensFile = File(modelDir, "tokens.txt")
+            if (!tokensFile.isFile) {
+              throw IllegalStateException("缺少 SenseVoice tokens.txt")
+            }
+            val svCfg = OfflineSenseVoiceModelConfig(
+              model = modelFile.absolutePath,
+              language = languageKey,
+              useInverseTextNormalization = true,
+            )
+            val omCfg = OfflineModelConfig(
+              senseVoice = svCfg,
+              tokens = tokensFile.absolutePath,
+              numThreads = threads,
+              debug = false,
+              provider = "cpu",
+            )
+            offlineRecognizer = OfflineRecognizer(
+              assetManager = null,
+              config = OfflineRecognizerConfig(featConfig = featCfg, modelConfig = omCfg),
+            )
+          }
+          else -> {
+            val modelFile = LocalAsrModelFiles.findOnnxModel(modelDir)
+              ?: throw IllegalStateException("缺少 Zipformer 模型文件")
+            val tokensFile = File(modelDir, "tokens.txt")
+            if (!tokensFile.isFile) {
+              throw IllegalStateException("缺少 Zipformer tokens.txt")
+            }
+            val zCfg = OnlineZipformer2CtcModelConfig(model = modelFile.absolutePath)
+            val omCfg = OnlineModelConfig(
+              zipformer2Ctc = zCfg,
+              tokens = tokensFile.absolutePath,
+              numThreads = threads,
+              debug = false,
+              provider = "cpu",
+            )
+            onlineRecognizer = OnlineRecognizer(
+              assetManager = null,
+              config = OnlineRecognizerConfig(
+                featConfig = featCfg,
+                modelConfig = omCfg,
+                enableEndpoint = false,
+              ),
+            )
+          }
+        }
+        loadedModelId = modelId
+        loadedEngineType = wantEngine
+        loadedHotwordsKey = hotwordsKey
+        loadedLanguageKey = languageKey
+      }
+
+      try {
+        val (maxChunkSec, searchWindowSec) = LocalAsrModelFiles.resolveChunkWindowSec(wantEngine)
+        val chunks = AudioPcmDecoder.splitLongAudioBySilence(
+          samples = samples,
+          sampleRate = AudioPcmDecoder.TARGET_SAMPLE_RATE,
+          maxChunkSec = maxChunkSec,
+          searchWindowSec = searchWindowSec,
+        )
+        val decodedParts = ArrayList<String>(chunks.size)
+        val totalChunks = chunks.size.coerceAtLeast(1)
+
+        if (wantEngine != "zipformer-ctc") {
+          val rec = offlineRecognizer ?: throw IllegalStateException("离线识别器初始化失败")
+          for ((idx, rawChunk) in chunks.withIndex()) {
+            emitTranscribeProgress(
+              audioUrl,
+              "transcribing",
+              idx + 1,
+              totalChunks,
+              joinTranscriptChunks(decodedParts),
+            )
+            if (chunks.size > 1 && LocalAsrModelFiles.isDigitalSilence(rawChunk)) {
+              continue
+            }
+            val chunk = if (wantEngine == "firered-ctc" || wantEngine == "sensevoice") {
+              AudioPcmDecoder.padSilence(rawChunk, 1600, 3200)
+            } else {
+              rawChunk
+            }
+            val stream = rec.createStream()
+            try {
+              stream.acceptWaveform(chunk, AudioPcmDecoder.TARGET_SAMPLE_RATE)
+              rec.decode(stream)
+              var part = LocalAsrModelFiles.sanitizeAsrChunkText(rec.getResult(stream).text)
+              if (part.isNotEmpty()) {
+                if (enablePunctuation && wantEngine != "qwen3-asr") {
+                  part = applyPunctuationIfAvailable(part, threads)
+                }
+                decodedParts.add(part)
+                emitTranscribeProgress(
+                  audioUrl,
+                  "transcribing",
+                  idx + 1,
+                  totalChunks,
+                  joinTranscriptChunks(decodedParts),
+                )
+              }
+            } finally {
+              stream.release()
+            }
+          }
+        } else {
+          val rec = onlineRecognizer ?: throw IllegalStateException("Zipformer 初始化失败")
+          for ((idx, rawChunk) in chunks.withIndex()) {
+            emitTranscribeProgress(
+              audioUrl,
+              "transcribing",
+              idx + 1,
+              totalChunks,
+              joinTranscriptChunks(decodedParts),
+            )
+            if (chunks.size > 1 && LocalAsrModelFiles.isDigitalSilence(rawChunk)) {
+              continue
+            }
+            val chunk = AudioPcmDecoder.padSilence(rawChunk, 1600, 6400)
+            val stream = rec.createStream()
+            try {
+              stream.acceptWaveform(chunk, AudioPcmDecoder.TARGET_SAMPLE_RATE)
+              stream.inputFinished()
+              while (rec.isReady(stream)) {
+                rec.decode(stream)
+              }
+              var part = LocalAsrModelFiles.sanitizeAsrChunkText(rec.getResult(stream).text)
+              if (part.isNotEmpty()) {
+                if (enablePunctuation) {
+                  part = applyPunctuationIfAvailable(part, threads)
+                }
+                decodedParts.add(part)
+                emitTranscribeProgress(
+                  audioUrl,
+                  "transcribing",
+                  idx + 1,
+                  totalChunks,
+                  joinTranscriptChunks(decodedParts),
+                )
+              }
+            } finally {
+              stream.release()
+            }
+          }
+        }
+
+        val combined = joinTranscriptChunks(decodedParts)
+        return if (enablePunctuation && LocalAsrModelFiles.needsPunctuationRestoration(combined)) {
+          applyPunctuationIfAvailable(combined, threads)
+        } else {
+          combined
+        }
+      } finally {
+        scheduleIdleReleaseLocked()
+      }
+    }
+  }
+
+  private fun resolveAudioSource(audioUrl: String, headers: ReadableMap?): Pair<File, Boolean> {
+    val clean = audioUrl.trim()
+    if (clean.startsWith("http://") || clean.startsWith("https://")) {
+      val tmpDir = tmpRoot()
+      if (!tmpDir.exists()) tmpDir.mkdirs()
+      val extGuess = clean.substringBefore('?').substringAfterLast('.', "audio").take(8)
+      val safeExt = if (Regex("^[a-zA-Z0-9]+$").matches(extGuess)) extGuess else "audio"
+      val outFile = File(tmpDir, "dl_${UUID.randomUUID()}.$safeExt")
+      val reqBuilder = Request.Builder().url(clean)
+      if (headers != null) {
+        val it = headers.keySetIterator()
+        while (it.hasNextKey()) {
+          val key = it.nextKey()
+          val valStr = headers.getString(key)
+          if (!valStr.isNullOrEmpty()) {
+            reqBuilder.header(key, valStr)
+          }
+        }
+      }
+      client.newCall(reqBuilder.build()).execute().use { resp ->
+        if (!resp.isSuccessful) {
+          throw IllegalStateException("下载语音失败 HTTP ${resp.code}")
+        }
+        val body = resp.body ?: throw IllegalStateException("语音响应为空")
+        body.byteStream().use { input ->
+          FileOutputStream(outFile).use { output ->
+            input.copyTo(output)
+          }
+        }
+      }
+      return outFile to true
+    }
+
+    val uri = Uri.parse(clean)
+    val localFile = when (uri.scheme) {
+      "file" -> File(uri.path ?: throw IllegalArgumentException("音频路径无效"))
+      null -> File(clean)
+      else -> throw IllegalArgumentException("不支持的音频地址协议")
+    }.canonicalFile
+    val allowedRoots = listOf(
+      reactApplicationContext.filesDir.canonicalFile,
+      reactApplicationContext.cacheDir.canonicalFile,
+    )
+    val inside = allowedRoots.any { root ->
+      localFile.path == root.path || localFile.path.startsWith(root.path + File.separator)
+    }
+    if (!inside || !localFile.isFile) {
+      throw SecurityException("本地音频文件不可访问或已清理")
+    }
+    return localFile to false
+  }
+
+  override fun invalidate() {
+    super.invalidate()
+    downloadCancelFlag.set(true)
+    try {
+      activeDownloadCall?.cancel()
+    } catch (_: Throwable) {}
+    synchronized(recognizerLock) {
+      releaseRecognizersLocked()
+    }
+    asrExecutor.shutdown()
+    idleScheduler.shutdown()
+  }
+
+  companion object {
+    private const val IDLE_RELEASE_SECONDS = 60L
+    private const val PUNCT_MODEL_ID = "punct-ct-transformer"
+  }
+}

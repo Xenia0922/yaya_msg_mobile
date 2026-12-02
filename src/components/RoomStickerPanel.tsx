@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
   panel: { marginHorizontal: 12 },
   tabs: { flexGrow: 0, flexShrink: 0 },
   tabContent: { alignItems: 'center', gap: 6, paddingVertical: 5 },
-  tab: { borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6 },
+  tab: { borderRadius: 14, borderCurve: 'continuous', paddingHorizontal: 10, paddingVertical: 6 },
   cell: { width: '20%', height: 62, alignItems: 'center', justifyContent: 'center' },
   emoji: { width: 32, height: 32 },
   sticker: { width: 52, height: 52 },

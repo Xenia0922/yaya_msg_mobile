@@ -11,7 +11,15 @@ const code = ts.transpileModule(source, {
 }).outputText;
 const module = { exports: {} };
 vm.runInNewContext(code, { module, exports: module.exports });
-const { parseInvoiceFeeCents, sumSelectedInvoiceCents, formatInvoiceCents } = module.exports;
+const {
+  parseInvoiceFeeCents,
+  sumSelectedInvoiceCents,
+  formatInvoiceCents,
+  canSelectInvoiceOrder,
+  resolveInvoiceOrderConfig,
+  formatInvoiceCompanyName,
+  validateInvoiceOrderSelection,
+} = module.exports;
 
 assert.equal(parseInvoiceFeeCents('68'), 6800);
 assert.equal(parseInvoiceFeeCents('¥1,234.50'), 123450);
@@ -33,4 +41,34 @@ assert.equal(formatInvoiceCents(totalCents), '1000.85');
 assert.equal(formatInvoiceCents(0), '0.00');
 assert.equal(formatInvoiceCents(-5), '0.00');
 
-console.log('发票累计金额计算测试通过');
+const configs = [
+  { companyId: 1, saleName: '上海丝芭演艺管理有限公司', defaultFlag: 1, maxFee: 100 },
+  { companyId: 2, saleName: '重庆美踏创宇人工智能科技有限公司', defaultFlag: 0, maxFee: 500 },
+];
+const o1 = { dataId: 'd1', companyId: 1, invoiceStatus: 0, invoiceNo: '', totalFee: '48.00' };
+const o2 = { dataId: 'd2', companyId: 1, invoiceStatus: 0, invoiceNo: '', totalFee: '5.00' };
+const o3 = { dataId: 'd3', companyId: 2, invoiceStatus: 0, invoiceNo: '', totalFee: '30.00' };
+const o4 = { dataId: 'd4', companyId: 1, invoiceStatus: 0, invoiceNo: '', totalFee: '60.00' };
+const oDone = {
+  dataId: 'd5',
+  companyId: 1,
+  invoiceStatus: 0,
+  invoiceNo: 'INV123',
+  totalFee: '10.00',
+};
+
+assert.equal(canSelectInvoiceOrder(o1), true);
+assert.equal(canSelectInvoiceOrder(oDone), false);
+assert.equal(resolveInvoiceOrderConfig(o3, configs)?.saleName, '重庆美踏创宇人工智能科技有限公司');
+assert.equal(formatInvoiceCompanyName(o1, configs), '上海丝芭演艺管理有限公司');
+assert.equal(
+  formatInvoiceCompanyName({ dataId: 'dx', companyId: 99 }, configs),
+  '上海丝芭演艺管理有限公司',
+);
+assert.equal(formatInvoiceCompanyName({ dataId: 'dy', companyId: 99 }, []), '主体 99');
+
+assert.equal(validateInvoiceOrderSelection([o1], o2, configs).ok, true);
+assert.equal(validateInvoiceOrderSelection([o1], o3, configs).reason, 'DIFFERENT_COMPANY');
+assert.equal(validateInvoiceOrderSelection([o1], o4, configs).reason, 'EXCEEDS_MAX_FEE');
+
+console.log('发票累计金额与开具公司校验测试通过');

@@ -75,6 +75,7 @@ export default React.memo(function QuickModule({
                     minWidth: 17,
                     height: 17,
                     borderRadius: 9,
+                    borderCurve: 'continuous',
                     backgroundColor: palette.danger,
                     alignItems: 'center',
                     justifyContent: 'center',

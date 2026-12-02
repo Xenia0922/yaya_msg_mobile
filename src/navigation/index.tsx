@@ -73,6 +73,7 @@ import DatabaseScreen from '../screens/DatabaseScreen';
 import MeleeRankScreen from '../screens/MeleeRankScreen';
 import RoomAlbumScreen from '../screens/RoomAlbumScreen';
 import InvoiceScreen from '../screens/InvoiceScreen';
+import TripScheduleScreen from '../screens/TripScheduleScreen';
 import AppToast from '../components/AppToast';
 import ErrorBoundary from '../components/ErrorBoundary';
 import { NetworkImage } from '../components/NetworkImage';
@@ -310,6 +311,12 @@ const DatabaseStackScreen = withPageMotion(DatabaseScreen, ui.motion.stackDurati
 const MeleeRankStackScreen = withPageMotion(MeleeRankScreen, ui.motion.stackDuration, 10, true);
 const RoomAlbumStackScreen = withPageMotion(RoomAlbumScreen, ui.motion.stackDuration, 10, true);
 const InvoiceStackScreen = withPageMotion(InvoiceScreen, ui.motion.stackDuration, 10, true);
+const TripScheduleStackScreen = withPageMotion(
+  TripScheduleScreen,
+  ui.motion.stackDuration,
+  10,
+  true,
+);
 
 function MainTabBar({
   state,
@@ -667,6 +674,7 @@ export default function AppNavigator() {
                 <Stack.Screen name="MeleeRankScreen" component={MeleeRankStackScreen} />
                 <Stack.Screen name="RoomAlbumScreen" component={RoomAlbumStackScreen} />
                 <Stack.Screen name="InvoiceScreen" component={InvoiceStackScreen} />
+                <Stack.Screen name="TripScheduleScreen" component={TripScheduleStackScreen} />
               </Stack.Navigator>
               <BottomNavShield theme={theme} />
             </BlurTargetSurface>

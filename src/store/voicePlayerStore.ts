@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { nextVoiceRate, type VoiceRate } from '../utils/voiceBar';
+import { findNextVoiceItem, type VoiceQueueItem } from '../utils/voicePlaylist';
+import { useSettingsStore } from './index';
 
 const MAX_CACHE_URLS = 100;
 
@@ -26,11 +28,14 @@ interface VoicePlayerState {
   seekSeq: number;
   seekTarget: number;
   retrySeq: number;
+  playlist: VoiceQueueItem[];
   positionsByUrl: Record<string, number>;
   durationsByUrl: Record<string, number>;
 
   toggle: (url: string, hintDuration?: number) => void;
   seek: (url: string, seconds: number, hintDuration?: number) => void;
+  setPlaylist: (items: VoiceQueueItem[]) => void;
+  clearPlaylist: () => void;
   cycleRate: () => void;
   stop: () => void;
   onLoaded: (url: string, dur: number) => void;
@@ -53,8 +58,17 @@ export const useVoicePlayerStore = create<VoicePlayerState>((set, get) => ({
   seekSeq: 0,
   seekTarget: 0,
   retrySeq: 0,
+  playlist: [],
   positionsByUrl: {},
   durationsByUrl: {},
+
+  setPlaylist: (items) => {
+    set({ playlist: Array.isArray(items) ? items.filter((it) => !!it?.url) : [] });
+  },
+
+  clearPlaylist: () => {
+    set({ playlist: [] });
+  },
 
   toggle: (nextUrl, hintDuration = 0) => {
     const cleanUrl = String(nextUrl || '').trim();
@@ -182,6 +196,7 @@ export const useVoicePlayerStore = create<VoicePlayerState>((set, get) => ({
       buffering: false,
       ended: false,
       error: '',
+      playlist: [],
       positionsByUrl: trimUrlRecord(nextPositions),
     });
   },
@@ -232,12 +247,40 @@ export const useVoicePlayerStore = create<VoicePlayerState>((set, get) => ({
       ...state.positionsByUrl,
       [endedUrl]: 0,
     });
+    let autoPlay = false;
+    try {
+      autoPlay = Boolean(useSettingsStore.getState().settings.yaya_voice_autoplay_next);
+    } catch {}
+    const nextItem = autoPlay ? findNextVoiceItem(state.playlist, endedUrl) : null;
+    if (nextItem && nextItem.url) {
+      const nextDur = state.durationsByUrl[nextItem.url] || Number(nextItem.duration) || 0;
+      const nextDurations =
+        nextDur > 0
+          ? trimUrlRecord({ ...state.durationsByUrl, [nextItem.url]: nextDur })
+          : state.durationsByUrl;
+      set({
+        url: nextItem.url,
+        playing: true,
+        buffering: true,
+        ended: false,
+        position: 0,
+        duration: nextDur,
+        error: '',
+        seekTarget: 0,
+        seekSeq: 0,
+        retrySeq: 0,
+        positionsByUrl: nextPositions,
+        durationsByUrl: nextDurations,
+      });
+      return;
+    }
     set({
       playing: false,
       buffering: false,
       ended: true,
       position: 0,
       seekTarget: 0,
+      playlist: [],
       positionsByUrl: nextPositions,
     });
   },

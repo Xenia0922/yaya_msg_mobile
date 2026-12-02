@@ -179,6 +179,7 @@ const styles = StyleSheet.create({
     paddingRight: 8,
     paddingVertical: 8,
     borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     ...Platform.select({
       ios: {
@@ -201,6 +202,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 12,
+    borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -211,6 +213,7 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 4.5,
+    borderCurve: 'continuous',
     backgroundColor: '#FF3B30',
     borderWidth: 1.5,
   },
@@ -229,6 +232,7 @@ const styles = StyleSheet.create({
   },
   ctaPill: {
     borderRadius: 12,
+    borderCurve: 'continuous',
     paddingHorizontal: 10,
     paddingVertical: 5,
   },

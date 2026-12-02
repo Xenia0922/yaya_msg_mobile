@@ -184,6 +184,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
+    borderCurve: 'continuous',
     borderWidth: 1.5,
   },
   badgeDot: {
@@ -193,6 +194,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
+    borderCurve: 'continuous',
     borderWidth: 1.5,
   },
   badgePill: {
@@ -202,6 +204,7 @@ const styles = StyleSheet.create({
     minWidth: 16,
     height: 16,
     borderRadius: 8,
+    borderCurve: 'continuous',
     paddingHorizontal: 3.5,
     alignItems: 'center',
     justifyContent: 'center',
