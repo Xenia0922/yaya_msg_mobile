@@ -461,6 +461,9 @@ export interface AppSettings {
   yaya_auto_checkin_enabled: boolean;
   yaya_auto_checkin_last_date: string;
   yaya_auto_checkin_last_user: string;
+  yaya_auto_area48_experience_enabled?: boolean;
+  yaya_auto_area48_experience_last_date?: string;
+  yaya_auto_area48_experience_last_user?: string;
   customBackgroundFile: string;
   customBackgroundUpdatedAt: number;
   customAppName?: string;

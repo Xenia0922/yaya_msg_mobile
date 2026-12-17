@@ -1,5 +1,4 @@
 import React, {
-  Suspense,
   startTransition,
   useCallback,
   useEffect,
@@ -165,41 +164,10 @@ const STACK_SCREEN_OPTIONS = {
 const MAIN_TAB_SCREEN_OPTIONS = {
   headerShown: false,
   lazy: false,
-  freezeOnBlur: true,
+  freezeOnBlur: false,
   animation: 'none' as const,
   sceneStyle: { backgroundColor: 'transparent' },
 } as const;
-
-const INFINITE_THENABLE = { then() {} };
-
-function TabSuspender({ freeze, children }: { freeze: boolean; children: React.ReactNode }) {
-  if (freeze) {
-    throw INFINITE_THENABLE;
-  }
-  return <>{children}</>;
-}
-
-function TabFreezeGate({ children }: { children: React.ReactNode }) {
-  const isFocused = useIsFocused();
-  const [frozen, setFrozen] = useState(false);
-
-  useEffect(() => {
-    if (isFocused) {
-      setFrozen(false);
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      setFrozen(true);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [isFocused]);
-
-  return (
-    <Suspense fallback={null}>
-      <TabSuspender freeze={!isFocused && frozen}>{children}</TabSuspender>
-    </Suspense>
-  );
-}
 
 const TopEdgeScrim = React.memo(function TopEdgeScrim({
   topScrimColors,
@@ -296,19 +264,6 @@ function withPageMotion<T extends object>(
     Screen !== BilibiliLiveScreen &&
     Screen !== NetfaceScreen;
   if (!autoKeyboard) {
-    if (!_hideTabBar) {
-      return function KeepAliveTabScreen(props: T) {
-        return (
-          <ErrorBoundary>
-            <View style={styles.screenFill}>
-              <TabFreezeGate>
-                <MemoizedScreen {...props} />
-              </TabFreezeGate>
-            </View>
-          </ErrorBoundary>
-        );
-      };
-    }
     return function StaticMotionScreen(props: T) {
       return (
         <ErrorBoundary>

@@ -266,10 +266,8 @@ export function PlayerScreen({
   useEffect(() => {
     if (!sourceUrl || openedFor.current !== sourceUrl) return;
     if (openingPending.current || openTokenAtOpen.current <= 0) return;
-    if (
-      (usePlayerStore.getState().openToken !== openTokenAtOpen.current || !storeSource) &&
-      onCloseRef.current
-    ) {
+    const live = usePlayerStore.getState();
+    if ((live.openToken !== openTokenAtOpen.current || !live.source) && onCloseRef.current) {
       openedFor.current = '';
       onCloseRef.current();
     }

@@ -2834,153 +2834,196 @@ export default function MediaScreen() {
           animationType="slide"
           statusBarTranslucent
           navigationBarTranslucent
+          supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
           onRequestClose={() => setGiftVisible(false)}
         >
-          <View style={styles.modalShade}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={() => setGiftVisible(false)} />
-            <View
-              style={[
-                styles.giftPanel,
-                {
-                  backgroundColor: 'rgba(24,24,30,0.96)',
-                  paddingBottom: Math.max(18, insets.bottom + 12),
-                },
-              ]}
-            >
-              <View style={styles.sheetHandle} />
-              <View style={styles.giftHeader}>
-                <Text style={[styles.giftTitle, { color: liveSheetPalette.label }]}>
-                  {t('直播送礼')}
-                </Text>
-                <TouchableOpacity
-                  onPress={() => setGiftVisible(false)}
-                  activeOpacity={0.7}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('关闭')}
-                  style={[styles.sheetCloseBtn, { backgroundColor: liveSheetPalette.fill2 }]}
+          {(() => {
+            const isGiftLandscape = screen.width > screen.height;
+            const giftGridMaxH = isGiftLandscape
+              ? Math.max(108, Math.round(screen.height * 0.42))
+              : Math.min(340, Math.round(screen.height * 0.42));
+            return (
+              <View style={styles.modalShade}>
+                <Pressable style={StyleSheet.absoluteFill} onPress={() => setGiftVisible(false)} />
+                <View
+                  style={[
+                    styles.giftPanel,
+                    {
+                      backgroundColor: 'rgba(24,24,30,0.96)',
+                      maxHeight: isGiftLandscape ? '92%' : '82%',
+                      paddingLeft: Math.max(16, insets.left + 12),
+                      paddingRight: Math.max(16, insets.right + 12),
+                      paddingBottom: isGiftLandscape
+                        ? Math.max(10, insets.bottom + 8)
+                        : Math.max(18, insets.bottom + 12),
+                    },
+                  ]}
                 >
-                  <MaterialCommunityIcons
-                    name="close"
-                    size={18}
-                    color={liveSheetPalette.labelSecondary}
-                  />
-                </TouchableOpacity>
-              </View>
-              <Text style={[styles.giftStatus, { color: liveSheetPalette.labelSecondary }]}>
-                {balance ? `${t('余额：{balance} 鸡腿', { balance })} · ` : ''}
-                {giftStatus}
-              </Text>
-              <ScrollView style={styles.giftGrid}>
-                <View style={styles.giftGridInner}>
-                  {gifts.map((gift) => {
-                    const active =
-                      String(selectedGift?.giftId || selectedGift?.id) ===
-                      String(gift.giftId || gift.id);
-                    return (
+                  {!isGiftLandscape ? <View style={styles.sheetHandle} /> : null}
+                  <View style={styles.giftHeader}>
+                    <Text style={[styles.giftTitle, { color: liveSheetPalette.label }]}>
+                      {t('直播送礼')}
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      {isGiftLandscape ? (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setGiftVisible(false);
+                            (navigation as any).navigate('RechargeScreen');
+                          }}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={[styles.rechargeText, { color: liveSheetPalette.tint }]}>
+                            {t('余额不足？去充值鸡腿')}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
                       <TouchableOpacity
-                        key={String(gift.giftId || gift.id)}
+                        onPress={() => setGiftVisible(false)}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('关闭')}
+                        style={[styles.sheetCloseBtn, { backgroundColor: liveSheetPalette.fill2 }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="close"
+                          size={18}
+                          color={liveSheetPalette.labelSecondary}
+                        />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                  <Text style={[styles.giftStatus, { color: liveSheetPalette.labelSecondary }]}>
+                    {balance ? `${t('余额：{balance} 鸡腿', { balance })} · ` : ''}
+                    {giftStatus}
+                  </Text>
+                  <ScrollView
+                    style={[styles.giftGrid, { maxHeight: giftGridMaxH, flexShrink: 1 }]}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    <View style={styles.giftGridInner}>
+                      {gifts.map((gift) => {
+                        const active =
+                          String(selectedGift?.giftId || selectedGift?.id) ===
+                          String(gift.giftId || gift.id);
+                        return (
+                          <TouchableOpacity
+                            key={String(gift.giftId || gift.id)}
+                            style={[
+                              styles.giftItem,
+                              isGiftLandscape && { width: '18.5%', padding: 6 },
+                              active && styles.giftItemActive,
+                              {
+                                backgroundColor: active
+                                  ? liveSheetPalette.tintSoft
+                                  : liveSheetPalette.fill2,
+                                borderColor: active
+                                  ? liveSheetPalette.tint
+                                  : liveSheetPalette.hairline,
+                              },
+                            ]}
+                            onPress={() => setSelectedGift(gift)}
+                            activeOpacity={0.85}
+                          >
+                            {giftImage(gift) ? (
+                              <NetworkImage
+                                source={{ uri: giftImage(gift) }}
+                                style={[
+                                  styles.giftImage,
+                                  isGiftLandscape && { width: 34, height: 34, marginBottom: 4 },
+                                ]}
+                                thumbnail={96}
+                              />
+                            ) : (
+                              <View
+                                style={[
+                                  styles.giftImage,
+                                  isGiftLandscape && { width: 34, height: 34, marginBottom: 4 },
+                                  { backgroundColor: liveSheetPalette.fill3 },
+                                ]}
+                              />
+                            )}
+                            <Text
+                              style={[styles.giftName, { color: liveSheetPalette.label }]}
+                              numberOfLines={1}
+                            >
+                              {giftName(gift)}
+                            </Text>
+                            <Text style={[styles.giftCost, { color: liveSheetPalette.tint }]}>
+                              {t('{count} 鸡腿', { count: giftCost(gift) })}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                  <View style={styles.giftFooter}>
+                    <TextInput
+                      style={[
+                        styles.giftNum,
+                        {
+                          color: liveSheetPalette.label,
+                          borderColor: liveSheetPalette.hairline,
+                          backgroundColor: liveSheetPalette.fill2,
+                        },
+                      ]}
+                      keyboardType="numeric"
+                      value={giftNum}
+                      maxLength={3}
+                      onChangeText={(s) => setGiftNum(String(s).replace(/\D/g, '').slice(0, 3))}
+                    />
+                    <TouchableOpacity
+                      style={[
+                        styles.sendGiftBtn,
+                        {
+                          backgroundColor:
+                            selectedGift && !giftSending
+                              ? liveSheetPalette.tint
+                              : liveSheetPalette.fill3,
+                        },
+                      ]}
+                      onPress={sendGift}
+                      disabled={!selectedGift || giftSending}
+                      activeOpacity={0.85}
+                    >
+                      <Text
                         style={[
-                          styles.giftItem,
-                          active && styles.giftItemActive,
+                          styles.sendGiftText,
                           {
-                            backgroundColor: active
-                              ? liveSheetPalette.tintSoft
-                              : liveSheetPalette.fill2,
-                            borderColor: active ? liveSheetPalette.tint : liveSheetPalette.hairline,
+                            color:
+                              selectedGift && !giftSending
+                                ? liveSheetPalette.onTint
+                                : liveSheetPalette.labelTertiary,
                           },
                         ]}
-                        onPress={() => setSelectedGift(gift)}
-                        activeOpacity={0.85}
                       >
-                        {giftImage(gift) ? (
-                          <NetworkImage
-                            source={{ uri: giftImage(gift) }}
-                            style={styles.giftImage}
-                            thumbnail={96}
-                          />
-                        ) : (
-                          <View
-                            style={[styles.giftImage, { backgroundColor: liveSheetPalette.fill3 }]}
-                          />
-                        )}
-                        <Text
-                          style={[styles.giftName, { color: liveSheetPalette.label }]}
-                          numberOfLines={1}
-                        >
-                          {giftName(gift)}
-                        </Text>
-                        <Text style={[styles.giftCost, { color: liveSheetPalette.tint }]}>
-                          {t('{count} 鸡腿', { count: giftCost(gift) })}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                        {giftSending
+                          ? t('发送中...')
+                          : selectedGift
+                            ? t('送出 · {count}', { count: selectedGiftTotal })
+                            : t('选择礼物')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  {!isGiftLandscape ? (
+                    <TouchableOpacity
+                      style={styles.rechargeBtn}
+                      onPress={() => {
+                        setGiftVisible(false);
+                        (navigation as any).navigate('RechargeScreen');
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[styles.rechargeText, { color: liveSheetPalette.tint }]}>
+                        {t('余额不足？去充值鸡腿')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
-              </ScrollView>
-              <View style={styles.giftFooter}>
-                <TextInput
-                  style={[
-                    styles.giftNum,
-                    {
-                      color: liveSheetPalette.label,
-                      borderColor: liveSheetPalette.hairline,
-                      backgroundColor: liveSheetPalette.fill2,
-                    },
-                  ]}
-                  keyboardType="numeric"
-                  value={giftNum}
-                  maxLength={3}
-
-                  onChangeText={(s) => setGiftNum(String(s).replace(/\D/g, '').slice(0, 3))}
-                />
-                <TouchableOpacity
-                  style={[
-                    styles.sendGiftBtn,
-                    {
-                      backgroundColor:
-                        selectedGift && !giftSending
-                          ? liveSheetPalette.tint
-                          : liveSheetPalette.fill3,
-                    },
-                  ]}
-                  onPress={sendGift}
-                  disabled={!selectedGift || giftSending}
-                  activeOpacity={0.85}
-                >
-                  <Text
-                    style={[
-                      styles.sendGiftText,
-                      {
-                        color:
-                          selectedGift && !giftSending
-                            ? liveSheetPalette.onTint
-                            : liveSheetPalette.labelTertiary,
-                      },
-                    ]}
-                  >
-                    {giftSending
-                      ? t('发送中...')
-                      : selectedGift
-                        ? t('送出 · {count}', { count: selectedGiftTotal })
-                        : t('选择礼物')}
-                  </Text>
-                </TouchableOpacity>
               </View>
-              <TouchableOpacity
-                style={styles.rechargeBtn}
-                onPress={() => {
-                  setGiftVisible(false);
-                  (navigation as any).navigate('RechargeScreen');
-                }}
-                activeOpacity={0.8}
-              >
-                <Text style={[styles.rechargeText, { color: liveSheetPalette.tint }]}>
-                  {t('余额不足？去充值鸡腿')}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
+            );
+          })()}
         </Modal>
         <Modal
           visible={rankVisible}

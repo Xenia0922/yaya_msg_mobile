@@ -458,6 +458,27 @@ export default function UsagePreferencesScreen() {
             </View>
           </Section>
 
+          <Section title={t('自动转赞评')} icon="star-outline">
+            <ToggleRow
+              title={t('自动转赞评')}
+              note={
+                settings.yaya_auto_area48_experience_enabled
+                  ? t('上次运行：{date}', {
+                      date: settings.yaya_auto_area48_experience_last_date || t('尚未执行'),
+                    })
+                  : undefined
+              }
+              value={Boolean(settings.yaya_auto_area48_experience_enabled)}
+              onValueChange={(v) => void update('yaya_auto_area48_experience_enabled', v)}
+            />
+            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            <View style={styles.checkinActionWrap}>
+              <Text style={[styles.inlineNote, { color: palette.labelTertiary, marginTop: 0 }]}>
+                {t('启动时自动为社区最新帖子点赞、评论和分享，每天一次')}
+              </Text>
+            </View>
+          </Section>
+
           <Section title={t('存储与缓存')} icon="database-outline">
             <View style={[styles.checkinActionWrap, { paddingTop: 14, paddingBottom: 12 }]}>
               <ScalePressable

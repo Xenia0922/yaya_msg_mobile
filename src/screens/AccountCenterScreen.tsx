@@ -25,6 +25,11 @@ import { usePalette, fontFamily, radii, spacing } from '../theme';
 import { translate, useI18n } from '../i18n';
 import pocketApi from '../api/pocket48';
 import {
+  loadArea48LastRun,
+  runArea48ExperienceAutomation,
+  type Area48LastRun,
+} from '../services/area48Experience';
+import {
   parseBadgesPayload,
   parseExpLogPayload,
   parseExpPayload,
@@ -84,11 +89,24 @@ export default function AccountCenterScreen() {
 
   const [privacyList, setPrivacyList] = useState<PrivacyEntry[]>([]);
   const [savingPrivacyType, setSavingPrivacyType] = useState<string | null>(null);
+  const [area48AutoRunning, setArea48AutoRunning] = useState(false);
+  const [area48AutoText, setArea48AutoText] = useState('');
+  const [area48LastRun, setArea48LastRun] = useState<Area48LastRun | null>(null);
 
   const reqSeqRef = useRef(0);
   const summaryLoadedTokenRef = useRef('');
   const loadedTabsRef = useRef<Set<CenterTab>>(new Set());
   const scrollRef = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void loadArea48LastRun().then((lastRun) => {
+      if (alive) setArea48LastRun(lastRun);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     reqSeqRef.current += 1;
@@ -179,7 +197,7 @@ export default function AccountCenterScreen() {
       cursor,
       !append && cursor === '0',
       PAGE_SIZE,
-      translate('应援值变动'),
+      translate('鸡翅变动'),
     );
     if (parsed.balance !== null) setSupportBalance(parsed.balance);
     setSupportNext(parsed.nextCursor);
@@ -388,6 +406,51 @@ export default function AccountCenterScreen() {
     [savingPrivacyType, showToast],
   );
 
+  const handleArea48Auto = useCallback(async () => {
+    if (area48AutoRunning) return;
+    setArea48AutoRunning(true);
+    setArea48AutoText(t('正在自动转赞评…'));
+    try {
+      const result = await runArea48ExperienceAutomation({
+        maxPosts: 1,
+        onProgress: (progress) => {
+          if (progress.phase === 'post') {
+            setArea48AutoText(
+              t('正在处理第 {index}/{total} 帖…', {
+                index: progress.index,
+                total: progress.total,
+              }),
+            );
+          }
+        },
+      });
+      if (!result.attempted) {
+        setArea48AutoText(t('今天没有可处理的社区帖子'));
+        showToast(t('今天没有可处理的社区帖子'), 'info');
+      } else {
+        if (result.items.length) {
+          setArea48LastRun({ at: Date.now(), items: result.items });
+        }
+        const text = t('已处理 {n} 帖：点赞 {likes} · 评论 {comments} · 分享 {shares}', {
+          n: result.attempted,
+          likes: result.likes,
+          comments: result.comments,
+          shares: result.shares,
+        });
+        const failNote = result.failures ? `，${t('失败 {n}', { n: result.failures })}` : '';
+        setArea48AutoText(text + failNote);
+        showToast(text + failNote, 'success');
+        void loadExpSection(reqSeqRef.current);
+      }
+    } catch (e: any) {
+      const text = e?.message || t('自动转赞评失败');
+      setArea48AutoText(text);
+      showToast(text, 'error');
+    } finally {
+      setArea48AutoRunning(false);
+    }
+  }, [area48AutoRunning, loadExpSection, showToast, t]);
+
   const tabOptions = useMemo(
     () => [
       { key: 'exp' as const, label: t('成长') },
@@ -400,7 +463,7 @@ export default function AccountCenterScreen() {
 
   const ledgerOptions = useMemo(
     () => [
-      { key: 'support' as const, label: t('应援流水') },
+      { key: 'support' as const, label: t('鸡翅流水') },
       { key: 'money' as const, label: t('鸡腿明细') },
     ],
     [t],
@@ -479,7 +542,7 @@ export default function AccountCenterScreen() {
               {t('登录后查看成长与资产')}
             </Text>
             <Text style={[styles.loginHint, { color: palette.labelSecondary }]}>
-              {t('可查看成长等级任务、鸡腿与应援值流水、徽章墙及官方隐私开关')}
+              {t('可查看成长等级任务、鸡腿与鸡翅流水、徽章墙及官方隐私开关')}
             </Text>
             <Button
               title={t('前往登录')}
@@ -517,7 +580,7 @@ export default function AccountCenterScreen() {
                   style={[styles.summaryLabel, { color: palette.labelSecondary }]}
                   numberOfLines={1}
                 >
-                  {t('应援值')}
+                  {t('鸡翅')}
                 </Text>
                 <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
                   {supportBalance !== null ? supportBalance : '--'}
@@ -692,6 +755,37 @@ export default function AccountCenterScreen() {
                     </GlassSurface>
                   </>
                 ) : null}
+
+                <SectionTitle title={t('经验任务助手')} />
+                <GlassSurface radius={22} role="card" frostedOnly style={styles.autoCard}>
+                  <Text style={[styles.autoTitle, { color: palette.label }]}>
+                    {t('自动为社区最新帖子点赞、评论和分享，获取成长经验')}
+                  </Text>
+                  <Text style={[styles.autoNote, { color: palette.labelSecondary }]}>
+                    {area48AutoText || t('一次最多处理 1 条新帖，操作间隔约 1.2 秒')}
+                  </Text>
+                  <Button
+                    title={area48AutoRunning ? t('正在自动转赞评…') : t('一键转赞评')}
+                    variant="tinted"
+                    loading={area48AutoRunning}
+                    onPress={() => void handleArea48Auto()}
+                  />
+                  {area48LastRun?.items?.length ? (
+                    <View style={styles.lastRunBox}>
+                      {area48LastRun.items.map((item) => (
+                        <Text
+                          key={item.postId}
+                          style={[styles.autoNote, { color: palette.labelTertiary }]}
+                        >
+                          {t('上次操作：{postId} · 评论「{text}」', {
+                            postId: item.postId,
+                            text: item.commentText,
+                          })}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                </GlassSurface>
               </View>
             ) : null}
 
@@ -708,7 +802,7 @@ export default function AccountCenterScreen() {
                 {ledgerKind === 'support' && supportBalance !== null ? (
                   <GlassSurface radius={18} role="card" frostedOnly style={styles.balanceBanner}>
                     <Text style={[styles.balanceLabel, { color: palette.labelSecondary }]}>
-                      {t('当前应援值余额')}
+                      {t('当前鸡翅余额')}
                     </Text>
                     <Text style={[styles.balanceValue, { color: palette.tint }]}>
                       {supportBalance}
@@ -1278,5 +1372,9 @@ const styles = StyleSheet.create({
   privacyBody: { flex: 1, gap: 2 },
   privacyName: { fontSize: 15, fontWeight: '600', fontFamily: fontFamily.system },
   privacySub: { fontSize: 12, fontFamily: fontFamily.system },
+  autoCard: { padding: 14, gap: 8 },
+  autoTitle: { fontSize: 14, fontWeight: '600', fontFamily: fontFamily.system },
+  autoNote: { fontSize: 12, lineHeight: 17, fontFamily: fontFamily.system },
+  lastRunBox: { gap: 2 },
   emptyBox: { paddingVertical: 32 },
 });

@@ -236,7 +236,7 @@ export function parseSupportLogPayload(
   prevCursor: string,
   isFirstPage: boolean,
   pageSize = 20,
-  fallbackTitle = '应援值变动',
+  fallbackTitle = '鸡翅变动',
 ): { balance: number | null; entries: LedgerEntry[]; nextCursor: string | null } {
   const root = res?.content ?? res?.data ?? {};
   const balance =

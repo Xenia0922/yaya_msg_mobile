@@ -2,12 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -74,6 +78,8 @@ export default function OpenLiveGiftModal({
 }: OpenLiveGiftModalProps) {
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const win = useWindowDimensions();
+  const isLandscape = win.width > win.height;
   const navigation = useNavigation<any>();
   const { t } = useI18n();
   const rawToken = useSettingsStore((s) => s.settings.p48Token);
@@ -256,6 +262,181 @@ export default function OpenLiveGiftModal({
     return t('送出 · {count} 鸡腿', { count: selectedGift.money * quantity });
   }, [quantity, receiveEnabled, selectedGift, selectedMember, t]);
 
+  const padL = Math.max(16, insets.left + 12);
+  const padR = Math.max(16, insets.right + 12);
+  const portraitGiftMaxH = Math.max(140, Math.min(265, Math.round(win.height * 0.34)));
+
+  const renderGiftArea = (landscapeMode: boolean) => (
+    <View
+      style={[
+        styles.giftSection,
+        landscapeMode ? styles.giftSectionLandscape : styles.giftSectionPortrait,
+      ]}
+    >
+      {!receiveEnabled && selectedMember ? (
+        <View style={[styles.warnBanner, { backgroundColor: palette.warningSoft }]}>
+          <MaterialCommunityIcons name="alert-outline" size={16} color={palette.warning} />
+          <Text style={[styles.warnText, { color: palette.warning }]} numberOfLines={2}>
+            {receiveTips || t('该成员暂不能接收礼物')}
+          </Text>
+        </View>
+      ) : null}
+
+      {giftsLoading ? (
+        <View style={[styles.giftLoadingBox, landscapeMode && styles.giftLoadingBoxLandscape]}>
+          <ActivityIndicator size="small" color={palette.tint} />
+          <Text style={[styles.inlineLoadingText, { color: palette.labelSecondary }]}>
+            {t('正在加载礼物...')}
+          </Text>
+        </View>
+      ) : giftsError ? (
+        <View style={[styles.giftLoadingBox, landscapeMode && styles.giftLoadingBoxLandscape]}>
+          <Text style={[styles.inlineErrorText, { color: palette.danger }]}>{giftsError}</Text>
+          {selectedMember ? (
+            <Button
+              title={t('重试')}
+              size="sm"
+              variant="tinted"
+              onPress={() => void loadGiftContext(selectedMember.id)}
+            />
+          ) : null}
+        </View>
+      ) : gifts.length === 0 ? (
+        <View style={[styles.giftLoadingBox, landscapeMode && styles.giftLoadingBoxLandscape]}>
+          <Text style={[styles.noMemberText, { color: palette.labelTertiary }]}>
+            {selectedMember ? t('礼物列表为空') : t('请先选择收礼成员')}
+          </Text>
+        </View>
+      ) : (
+        <ScrollView
+          style={landscapeMode ? styles.giftScrollLandscape : { maxHeight: portraitGiftMaxH }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+        >
+          <View style={[styles.giftGrid, landscapeMode && styles.giftGridLandscape]}>
+            {gifts.map((g) => {
+              const key = `${g.giftId}:${g.isPocketGift}`;
+              const active = key === selectedGiftKey;
+              const img = g.picPath ? normalizeUrl(g.picPath) : '';
+              const isBag = g.isPocketGift === 1;
+              return (
+                <TouchableOpacity
+                  key={key}
+                  activeOpacity={0.82}
+                  onPress={() => setSelectedGiftKey(key)}
+                  style={[
+                    styles.giftCell,
+                    landscapeMode && styles.giftCellLandscape,
+                    {
+                      backgroundColor: active ? palette.tintSoft : palette.fill2,
+                      borderColor: active ? palette.tint : palette.hairline,
+                    },
+                  ]}
+                >
+                  {isBag ? (
+                    <View style={[styles.bagBadge, { backgroundColor: palette.infoSoft }]}>
+                      <Text style={[styles.bagBadgeText, { color: palette.info }]}>
+                        {t('背包')}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {img ? (
+                    <NetworkImage
+                      source={{ uri: img }}
+                      style={[styles.giftImg, landscapeMode && styles.giftImgLandscape]}
+                      resizeMode="contain"
+                      thumbnail={96}
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.giftImg,
+                        landscapeMode && styles.giftImgLandscape,
+                        styles.giftImgFallback,
+                        { backgroundColor: palette.fill3 },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="gift-outline"
+                        size={landscapeMode ? 18 : 20}
+                        color={palette.labelTertiary}
+                      />
+                    </View>
+                  )}
+                  <Text style={[styles.giftName, { color: palette.label }]} numberOfLines={1}>
+                    {g.giftName}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.giftCost,
+                      { color: isBag ? palette.labelSecondary : palette.tint },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {isBag ? `×${g.stock}` : t('{count} 鸡腿', { count: g.money })}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ScrollView>
+      )}
+    </View>
+  );
+
+  const renderFooter = (landscapeMode: boolean) => (
+    <View
+      style={[
+        styles.footer,
+        landscapeMode && styles.footerLandscape,
+        { borderTopColor: palette.hairline },
+      ]}
+    >
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={landscapeMode ? styles.qtyScrollLandscape : undefined}
+        contentContainerStyle={styles.qtyRow}
+        keyboardShouldPersistTaps="handled"
+      >
+        {QUANTITIES.map((qty) => {
+          const active = quantity === qty;
+          return (
+            <TouchableOpacity
+              key={qty}
+              activeOpacity={0.8}
+              onPress={() => setQuantity(qty)}
+              style={[
+                styles.qtyPill,
+                landscapeMode && styles.qtyPillLandscape,
+                {
+                  backgroundColor: active ? palette.tintSoft : palette.fill2,
+                  borderColor: active ? palette.tint : palette.hairline,
+                },
+              ]}
+            >
+              <Text
+                style={[styles.qtyText, { color: active ? palette.tint : palette.labelSecondary }]}
+              >
+                ×{qty}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      <Button
+        title={sendButtonLabel}
+        onPress={handleConfirmSend}
+        loading={sending}
+        disabled={!selectedMember || !selectedGift || !receiveEnabled || sending}
+        size={landscapeMode ? 'sm' : 'md'}
+        style={landscapeMode ? styles.sendBtnLandscape : styles.sendBtn}
+      />
+    </View>
+  );
+
   return (
     <Modal
       visible={visible}
@@ -263,35 +444,63 @@ export default function OpenLiveGiftModal({
       animationType="slide"
       statusBarTranslucent
       navigationBarTranslucent
+      supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
       onRequestClose={onClose}
     >
-      <TouchableOpacity style={styles.mask} activeOpacity={1} onPress={onClose}>
+      <KeyboardAvoidingView
+        style={styles.mask}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View
           style={[
             styles.sheet,
+            isLandscape
+              ? [
+                  styles.sheetLandscape,
+                  {
+                    height: Math.min(Math.round(win.height * 0.92), 430),
+                  },
+                ]
+              : styles.sheetPortrait,
             {
               backgroundColor: palette.surfaceElevated,
               borderTopColor: palette.hairline,
-              paddingBottom: Math.max(18, insets.bottom + 12),
+              paddingLeft: padL,
+              paddingRight: padR,
+              paddingBottom: isLandscape
+                ? Math.max(10, insets.bottom + 8)
+                : Math.max(16, insets.bottom + 10),
             },
           ]}
-          onStartShouldSetResponder={() => true}
         >
-          <View style={[styles.handle, { backgroundColor: palette.fill3 }]} />
-          <View style={styles.header}>
-            <View style={styles.headerLeft}>
+          {!isLandscape ? (
+            <View style={[styles.handle, { backgroundColor: palette.fill3 }]} />
+          ) : null}
+          <View style={[styles.header, isLandscape && styles.headerLandscape]}>
+            <View style={[styles.headerLeft, isLandscape && styles.headerLeftLandscape]}>
               <Text style={[styles.title, { color: palette.label }]} numberOfLines={1}>
                 {t('公演送礼')}
               </Text>
               {title ? (
                 <Text
-                  style={[styles.subtitle, { color: palette.labelSecondary }]}
+                  style={[
+                    styles.subtitle,
+                    isLandscape && styles.subtitleLandscape,
+                    { color: palette.labelSecondary },
+                  ]}
                   numberOfLines={1}
                 >
                   {title}
                 </Text>
               ) : null}
             </View>
+            {isLandscape && selectedMember ? (
+              <Text style={[styles.selectedHint, { color: palette.tint }]} numberOfLines={1}>
+                {selectedMember.name}
+                {selectedMember.team ? ` · ${selectedMember.team}` : ''}
+              </Text>
+            ) : null}
             {balance != null && token ? (
               <TouchableOpacity
                 activeOpacity={0.75}
@@ -320,7 +529,7 @@ export default function OpenLiveGiftModal({
           </View>
 
           {!token ? (
-            <View style={styles.emptyBox}>
+            <View style={[styles.emptyBox, isLandscape && styles.emptyBoxLandscape]}>
               <View style={[styles.emptyIcon, { backgroundColor: palette.tintSoft }]}>
                 <MaterialCommunityIcons
                   name="account-lock-outline"
@@ -342,6 +551,166 @@ export default function OpenLiveGiftModal({
                 }}
                 style={styles.loginBtn}
               />
+            </View>
+          ) : isLandscape ? (
+            <View style={styles.landscapeBody}>
+              <View
+                style={[
+                  styles.landscapeMemberCol,
+                  {
+                    width: Math.min(260, Math.max(196, Math.round(win.width * 0.32))),
+                    borderRightColor: palette.hairline,
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.searchWrap,
+                    styles.searchWrapLandscape,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="magnify" size={15} color={palette.labelTertiary} />
+                  <TextInput
+                    style={[styles.searchInput, { color: palette.label }]}
+                    value={memberQuery}
+                    onChangeText={setMemberQuery}
+                    placeholder={t('搜索演出成员或队伍')}
+                    placeholderTextColor={palette.labelTertiary}
+                    returnKeyType="search"
+                  />
+                  {memberQuery ? (
+                    <TouchableOpacity
+                      onPress={() => setMemberQuery('')}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    >
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={15}
+                        color={palette.labelTertiary}
+                      />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+
+                {membersLoading ? (
+                  <View style={styles.inlineLoading}>
+                    <ActivityIndicator size="small" color={palette.tint} />
+                    <Text style={[styles.inlineLoadingText, { color: palette.labelSecondary }]}>
+                      {t('正在加载演出成员...')}
+                    </Text>
+                  </View>
+                ) : membersError ? (
+                  <View style={styles.inlineError}>
+                    <Text
+                      style={[styles.inlineErrorText, { color: palette.danger }]}
+                      numberOfLines={2}
+                    >
+                      {membersError}
+                    </Text>
+                    <Button
+                      title={t('重试')}
+                      size="sm"
+                      variant="tinted"
+                      onPress={loadParticipants}
+                    />
+                  </View>
+                ) : filteredParticipants.length === 0 ? (
+                  <Text style={[styles.noMemberText, { color: palette.labelTertiary }]}>
+                    {participants.length ? t('未找到匹配成员') : t('暂无公演成员数据')}
+                  </Text>
+                ) : (
+                  <ScrollView
+                    style={styles.landscapeMemberScroll}
+                    showsVerticalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                    nestedScrollEnabled
+                    contentContainerStyle={styles.landscapeMemberList}
+                  >
+                    {filteredParticipants.map((m) => {
+                      const active = m.id === selectedMemberId;
+                      return (
+                        <TouchableOpacity
+                          key={m.id}
+                          activeOpacity={0.82}
+                          onPress={() => setSelectedMemberId(m.id)}
+                          style={[
+                            styles.landscapeMemberRow,
+                            {
+                              backgroundColor: active ? palette.tintSoft : palette.fill2,
+                              borderColor: active ? palette.tint : palette.hairline,
+                            },
+                          ]}
+                        >
+                          <View style={styles.landscapeAvatarWrap}>
+                            {m.avatar ? (
+                              <NetworkImage
+                                source={{ uri: m.avatar }}
+                                style={styles.landscapeAvatar}
+                                resizeMode="cover"
+                                thumbnail={96}
+                              />
+                            ) : (
+                              <View
+                                style={[
+                                  styles.landscapeAvatar,
+                                  styles.memberAvatarFallback,
+                                  { backgroundColor: palette.fill3 },
+                                ]}
+                              >
+                                <MaterialCommunityIcons
+                                  name="account"
+                                  size={16}
+                                  color={palette.labelTertiary}
+                                />
+                              </View>
+                            )}
+                            <View
+                              style={[
+                                styles.rankBadge,
+                                { backgroundColor: active ? palette.tint : palette.surface },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.rankBadgeText,
+                                  { color: active ? palette.onTint : palette.labelSecondary },
+                                ]}
+                              >
+                                {m.rank}
+                              </Text>
+                            </View>
+                          </View>
+                          <View style={styles.landscapeMemberInfo}>
+                            <Text
+                              style={[
+                                styles.memberName,
+                                { color: active ? palette.tint : palette.label },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {m.name}
+                            </Text>
+                            {m.team ? (
+                              <Text
+                                style={[styles.memberTeam, { color: palette.labelTertiary }]}
+                                numberOfLines={1}
+                              >
+                                {m.team}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+              </View>
+
+              <View style={styles.landscapeGiftCol}>
+                {renderGiftArea(true)}
+                {renderFooter(true)}
+              </View>
             </View>
           ) : (
             <>
@@ -418,6 +787,8 @@ export default function OpenLiveGiftModal({
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.memberStrip}
+                    keyboardShouldPersistTaps="handled"
+                    nestedScrollEnabled
                   >
                     {filteredParticipants.map((m) => {
                       const active = m.id === selectedMemberId;
@@ -497,168 +868,12 @@ export default function OpenLiveGiftModal({
                 )}
               </View>
 
-              <View style={styles.giftSection}>
-                {!receiveEnabled && selectedMember ? (
-                  <View style={[styles.warnBanner, { backgroundColor: palette.warningSoft }]}>
-                    <MaterialCommunityIcons
-                      name="alert-outline"
-                      size={16}
-                      color={palette.warning}
-                    />
-                    <Text style={[styles.warnText, { color: palette.warning }]} numberOfLines={2}>
-                      {receiveTips || t('该成员暂不能接收礼物')}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {giftsLoading ? (
-                  <View style={styles.giftLoadingBox}>
-                    <ActivityIndicator size="small" color={palette.tint} />
-                    <Text style={[styles.inlineLoadingText, { color: palette.labelSecondary }]}>
-                      {t('正在加载礼物...')}
-                    </Text>
-                  </View>
-                ) : giftsError ? (
-                  <View style={styles.giftLoadingBox}>
-                    <Text style={[styles.inlineErrorText, { color: palette.danger }]}>
-                      {giftsError}
-                    </Text>
-                    {selectedMember ? (
-                      <Button
-                        title={t('重试')}
-                        size="sm"
-                        variant="tinted"
-                        onPress={() => void loadGiftContext(selectedMember.id)}
-                      />
-                    ) : null}
-                  </View>
-                ) : gifts.length === 0 ? (
-                  <View style={styles.giftLoadingBox}>
-                    <Text style={[styles.noMemberText, { color: palette.labelTertiary }]}>
-                      {selectedMember ? t('礼物列表为空') : t('请先选择收礼成员')}
-                    </Text>
-                  </View>
-                ) : (
-                  <ScrollView style={styles.giftScroll} showsVerticalScrollIndicator={false}>
-                    <View style={styles.giftGrid}>
-                      {gifts.map((g) => {
-                        const key = `${g.giftId}:${g.isPocketGift}`;
-                        const active = key === selectedGiftKey;
-                        const img = g.picPath ? normalizeUrl(g.picPath) : '';
-                        const isBag = g.isPocketGift === 1;
-                        return (
-                          <TouchableOpacity
-                            key={key}
-                            activeOpacity={0.82}
-                            onPress={() => setSelectedGiftKey(key)}
-                            style={[
-                              styles.giftCell,
-                              {
-                                backgroundColor: active ? palette.tintSoft : palette.fill2,
-                                borderColor: active ? palette.tint : palette.hairline,
-                              },
-                            ]}
-                          >
-                            {isBag ? (
-                              <View
-                                style={[styles.bagBadge, { backgroundColor: palette.infoSoft }]}
-                              >
-                                <Text style={[styles.bagBadgeText, { color: palette.info }]}>
-                                  {t('背包')}
-                                </Text>
-                              </View>
-                            ) : null}
-                            {img ? (
-                              <NetworkImage
-                                source={{ uri: img }}
-                                style={styles.giftImg}
-                                resizeMode="contain"
-                                thumbnail={96}
-                              />
-                            ) : (
-                              <View
-                                style={[
-                                  styles.giftImg,
-                                  styles.giftImgFallback,
-                                  { backgroundColor: palette.fill3 },
-                                ]}
-                              >
-                                <MaterialCommunityIcons
-                                  name="gift-outline"
-                                  size={20}
-                                  color={palette.labelTertiary}
-                                />
-                              </View>
-                            )}
-                            <Text
-                              style={[styles.giftName, { color: palette.label }]}
-                              numberOfLines={1}
-                            >
-                              {g.giftName}
-                            </Text>
-                            <Text
-                              style={[
-                                styles.giftCost,
-                                { color: isBag ? palette.labelSecondary : palette.tint },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {isBag ? `×${g.stock}` : t('{count} 鸡腿', { count: g.money })}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
-                )}
-              </View>
-
-              <View style={[styles.footer, { borderTopColor: palette.hairline }]}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.qtyRow}
-                >
-                  {QUANTITIES.map((qty) => {
-                    const active = quantity === qty;
-                    return (
-                      <TouchableOpacity
-                        key={qty}
-                        activeOpacity={0.8}
-                        onPress={() => setQuantity(qty)}
-                        style={[
-                          styles.qtyPill,
-                          {
-                            backgroundColor: active ? palette.tintSoft : palette.fill2,
-                            borderColor: active ? palette.tint : palette.hairline,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.qtyText,
-                            { color: active ? palette.tint : palette.labelSecondary },
-                          ]}
-                        >
-                          ×{qty}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-
-                <Button
-                  title={sendButtonLabel}
-                  onPress={handleConfirmSend}
-                  loading={sending}
-                  disabled={!selectedMember || !selectedGift || !receiveEnabled || sending}
-                  style={styles.sendBtn}
-                />
-              </View>
+              {renderGiftArea(false)}
+              {renderFooter(false)}
             </>
           )}
         </View>
-      </TouchableOpacity>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -674,29 +889,44 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
     borderCurve: 'continuous',
-    paddingHorizontal: 16,
     paddingTop: 8,
-    maxHeight: '86%',
+    overflow: 'hidden',
+  },
+  sheetPortrait: {
+    maxHeight: '84%',
+    flexShrink: 1,
+  },
+  sheetLandscape: {
+    maxHeight: '92%',
+    paddingTop: 10,
   },
   handle: {
     width: 36,
     height: 4,
     borderRadius: 2,
     alignSelf: 'center',
-    marginBottom: 10,
+    marginBottom: 8,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 12,
+    marginBottom: 10,
+  },
+  headerLandscape: {
+    marginBottom: 8,
   },
   headerLeft: {
     flex: 1,
     minWidth: 0,
   },
+  headerLeftLandscape: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+  },
   title: {
-    fontSize: 17,
+    fontSize: 16,
     fontFamily: fontFamily.system,
     fontWeight: '700',
   },
@@ -704,6 +934,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: fontFamily.system,
     marginTop: 2,
+  },
+  subtitleLandscape: {
+    marginTop: 0,
+    flexShrink: 1,
   },
   balancePill: {
     flexDirection: 'row',
@@ -730,6 +964,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 28,
     paddingHorizontal: 16,
+  },
+  emptyBoxLandscape: {
+    paddingVertical: 14,
   },
   emptyIcon: {
     width: 52,
@@ -872,9 +1109,63 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     marginTop: 1,
   },
+  searchWrapLandscape: {
+    height: 30,
+    marginBottom: 6,
+  },
+  landscapeBody: {
+    flex: 1,
+    minHeight: 0,
+    flexDirection: 'row',
+    gap: 12,
+  },
+  landscapeMemberCol: {
+    minHeight: 0,
+    paddingRight: 10,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  landscapeMemberScroll: {
+    flex: 1,
+  },
+  landscapeMemberList: {
+    gap: 6,
+    paddingBottom: 6,
+  },
+  landscapeMemberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+  },
+  landscapeAvatarWrap: {
+    position: 'relative',
+  },
+  landscapeAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+  },
+  landscapeMemberInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  landscapeGiftCol: {
+    flex: 1,
+    minHeight: 0,
+  },
   giftSection: {
-    minHeight: 160,
-    maxHeight: 260,
+    minHeight: 0,
+  },
+  giftSectionPortrait: {
+    flexShrink: 1,
+    minHeight: 108,
+  },
+  giftSectionLandscape: {
+    flex: 1,
   },
   warnBanner: {
     flexDirection: 'row',
@@ -896,10 +1187,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 36,
+    paddingVertical: 30,
   },
-  giftScroll: {
-    maxHeight: 245,
+  giftLoadingBoxLandscape: {
+    flex: 1,
+    paddingVertical: 12,
+  },
+  giftScrollLandscape: {
+    flex: 1,
   },
   giftGrid: {
     flexDirection: 'row',
@@ -907,15 +1202,25 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingBottom: 8,
   },
+  giftGridLandscape: {
+    gap: 6,
+    paddingBottom: 6,
+  },
   giftCell: {
-    width: '31.5%',
+    width: '31%',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 9,
     paddingHorizontal: 6,
     borderRadius: 14,
     borderCurve: 'continuous',
     borderWidth: 1,
     position: 'relative',
+  },
+  giftCellLandscape: {
+    width: '23.5%',
+    paddingVertical: 7,
+    paddingHorizontal: 4,
+    borderRadius: 12,
   },
   bagBadge: {
     position: 'absolute',
@@ -935,6 +1240,11 @@ const styles = StyleSheet.create({
     height: 38,
     borderRadius: 8,
     marginBottom: 5,
+  },
+  giftImgLandscape: {
+    width: 32,
+    height: 32,
+    marginBottom: 3,
   },
   giftImgFallback: {
     alignItems: 'center',
@@ -957,6 +1267,15 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     gap: 10,
   },
+  footerLandscape: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 8,
+    gap: 8,
+  },
+  qtyScrollLandscape: {
+    flex: 1,
+  },
   qtyRow: {
     gap: 8,
     alignItems: 'center',
@@ -968,6 +1287,10 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderWidth: 1,
   },
+  qtyPillLandscape: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+  },
   qtyText: {
     fontSize: 12.5,
     fontFamily: fontFamily.system,
@@ -975,5 +1298,9 @@ const styles = StyleSheet.create({
   },
   sendBtn: {
     width: '100%',
+  },
+  sendBtnLandscape: {
+    minWidth: 132,
+    flexShrink: 0,
   },
 });

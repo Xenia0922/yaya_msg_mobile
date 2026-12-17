@@ -394,38 +394,59 @@ export default function BilibiliLiveScreen() {
         const pocketPromise = fetchActiveOpenLives(true).catch(() => null);
         const next: Record<string, boolean> = {};
         if (rooms.length) {
-          const CONCURRENCY = 5;
-          let cursor = 0;
-          const workers = Array.from({ length: Math.min(CONCURRENCY, rooms.length) }, async () => {
-            while (cursor < rooms.length) {
-              const room = rooms[cursor++];
-              try {
-                const init = await bilibiliApi.getRoomInit(room.roomId);
-                next[room.roomId] = Number(init.data?.live_status) === 1;
-              } catch {
-                next[room.roomId] = false;
-              }
-            }
-          });
-          await Promise.all(workers);
-          setLiveStatuses(next);
-
-          const liveIds = rooms.filter((room) => next[room.roomId]).map((room) => room.roomId);
-          if (liveIds.length) {
-            const infoResults = await Promise.allSettled(
-              liveIds.map((id) => bilibiliApi.getRoomInfo(id)),
-            );
-            const infoMap: Record<string, { title: string; cover: string }> = {};
-            infoResults.forEach((r, index) => {
-              if (r.status === 'fulfilled' && r.value) {
-                const d = r.value;
-                infoMap[liveIds[index]] = {
-                  title: String(d.title || ''),
-                  cover: normalizeUrl(String(d.cover || d.user_cover || '')),
+          const infoMap: Record<string, { title: string; cover: string }> = {};
+          const batchMap = await bilibiliApi
+            .getRoomsBaseInfo(rooms.map((r) => r.roomId))
+            .catch(() => null);
+          if (batchMap && Object.keys(batchMap).length > 0) {
+            for (const room of rooms) {
+              const hit = batchMap[room.roomId];
+              next[room.roomId] = !!hit?.live;
+              if (hit && (hit.title || hit.cover)) {
+                infoMap[room.roomId] = {
+                  title: hit.title,
+                  cover: normalizeUrl(hit.cover),
                 };
               }
-            });
-            setRoomInfo(infoMap);
+            }
+            setLiveStatuses(next);
+            if (Object.keys(infoMap).length) setRoomInfo(infoMap);
+          } else {
+            const CONCURRENCY = 2;
+            let cursor = 0;
+            const workers = Array.from(
+              { length: Math.min(CONCURRENCY, rooms.length) },
+              async () => {
+                while (cursor < rooms.length) {
+                  const room = rooms[cursor++];
+                  try {
+                    const init = await bilibiliApi.getRoomInit(room.roomId);
+                    next[room.roomId] = Number(init.data?.live_status) === 1;
+                  } catch {
+                    next[room.roomId] = false;
+                  }
+                }
+              },
+            );
+            await Promise.all(workers);
+            setLiveStatuses(next);
+
+            const liveIds = rooms.filter((room) => next[room.roomId]).map((room) => room.roomId);
+            if (liveIds.length) {
+              const infoResults = await Promise.allSettled(
+                liveIds.map((id) => bilibiliApi.getRoomInfo(id)),
+              );
+              infoResults.forEach((r, index) => {
+                if (r.status === 'fulfilled' && r.value) {
+                  const d = r.value;
+                  infoMap[liveIds[index]] = {
+                    title: String(d.title || ''),
+                    cover: normalizeUrl(String(d.cover || d.user_cover || '')),
+                  };
+                }
+              });
+              setRoomInfo(infoMap);
+            }
           }
         }
         const pocketList = await pocketPromise;
@@ -570,14 +591,35 @@ export default function BilibiliLiveScreen() {
       if (!streams.length) {
         throw new Error(t('没有解析到可播放的口袋直播流'));
       }
-      const firstUrl = await resolvePocketStreamUrl(olId, streams[0]);
+      // Prefer free non-VIP streams first; only try VIP streams if no free stream resolves.
+      const orderedIndices = [
+        ...streams.map((s, idx) => ({ s, idx })).filter((x) => !x.s.vipShow),
+        ...streams.map((s, idx) => ({ s, idx })).filter((x) => x.s.vipShow),
+      ].map((x) => x.idx);
+
+      let firstUrl = '';
+      let selectedIdx = 0;
+      let lastErr: unknown = null;
+      for (const idx of orderedIndices) {
+        try {
+          const resolved = await resolvePocketStreamUrl(olId, streams[idx]);
+          if (resolved) {
+            firstUrl = resolved;
+            selectedIdx = idx;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
       if (!firstUrl) {
-        throw new Error(t('没有解析到可播放的口袋直播流'));
+        throw lastErr instanceof Error ? lastErr : new Error(t('没有解析到可播放的口袋直播流'));
       }
       return {
         detail,
         streams,
         firstUrl,
+        selectedIdx,
       };
     },
     [resolvePocketStreamUrl, t],
@@ -703,7 +745,7 @@ export default function BilibiliLiveScreen() {
           setOpenLiveCover(loaded.detail.cover || opts?.cover || '');
           setOpenLiveCrm(loaded.detail.crm || '');
           setPocketStreams(loaded.streams);
-          setPocketStreamIdx(0);
+          setPocketStreamIdx(loaded.selectedIdx);
           setPocketStreamUrlOverride(loaded.firstUrl);
           setStatus('');
         } else {
@@ -815,7 +857,7 @@ export default function BilibiliLiveScreen() {
           setOpenLiveCover(loaded.detail.cover || openLiveCover);
           setOpenLiveCrm(loaded.detail.crm || '');
           setPocketStreams(loaded.streams);
-          setPocketStreamIdx(0);
+          setPocketStreamIdx(loaded.selectedIdx);
           setPocketStreamUrlOverride(loaded.firstUrl);
           setStreamSource('pocket');
           showToast(t('已切换至口袋48流'));
@@ -870,7 +912,12 @@ export default function BilibiliLiveScreen() {
         setPocketStreamUrlOverride(option.vipShow || !option.url ? nextUrl : '');
         showToast(t('已切换线路：{name}', { name: option.name }));
       } catch (err) {
-        showToast(t('切换线路失败：{msg}', { msg: errorMessage(err) }));
+        const msg = errorMessage(err);
+        if (/非\s*VIP|VIP/i.test(msg)) {
+          showToast(t('该清晰度需要口袋48 VIP'));
+        } else {
+          showToast(t('切换线路失败：{msg}', { msg }));
+        }
       }
     },
     [openLiveId, pocketStreams, resolvePocketStreamUrl, showToast, t],
@@ -973,8 +1020,8 @@ export default function BilibiliLiveScreen() {
       pocketStreams.forEach((s, idx) => {
         actions.push({
           key: `pocket-stream-${idx}-${s.streamType}`,
-          icon: 'high-definition-box',
-          label: s.name,
+          icon: s.vipShow ? 'crown-outline' : 'high-definition-box',
+          label: s.vipShow ? `${s.name} (VIP)` : s.name,
           active: safePocketIdx === idx,
           onPress: () => {
             void pickPocketStream(idx);
@@ -1022,7 +1069,11 @@ export default function BilibiliLiveScreen() {
             url: streamUrl,
             urls: activeUrls,
             ...(streamSource === 'bilibili'
-              ? { headers: bilibiliApi.headers(currentCandidate?.realRoomId) }
+              ? {
+                  headers: bilibiliApi.headers(
+                    currentCandidate?.realRoomId || activeRoom?.roomId || paramRoomId,
+                  ),
+                }
               : {}),
             volume: 1,
             volumeBoost: 1.8,

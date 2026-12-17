@@ -109,6 +109,7 @@ import {
 import { useMusicCacheStore } from './src/store/musicCacheStore';
 import { FadeInView } from './src/components/Motion';
 import { runAutoCheckinIfNeeded } from './src/services/autoCheckin';
+import { runAutoArea48ExperienceIfNeeded } from './src/services/area48Auto';
 import { startSignatureHealthCheck } from './src/services/signatureHealth';
 import { startNativeModuleCheck } from './src/services/nativeHealth';
 import { NOTICE_URL, USER_AGENT } from './src/constants';
@@ -1590,6 +1591,9 @@ export default function App() {
     const timer = setTimeout(() => {
       runAutoCheckinIfNeeded().catch(() => {});
     }, 1200);
+    const area48AutoTimer = setTimeout(() => {
+      runAutoArea48ExperienceIfNeeded().catch(() => {});
+    }, 3000);
 
     useUpdateStore
       .getState()
@@ -1614,6 +1618,7 @@ export default function App() {
 
     return () => {
       clearTimeout(timer);
+      clearTimeout(area48AutoTimer);
       clearTimeout(r2Timer);
       prefCancel?.cancel?.();
       activeSub.remove();

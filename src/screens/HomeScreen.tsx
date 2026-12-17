@@ -379,38 +379,58 @@ export default function HomeScreen() {
           rooms.find((room) => String(room.name || '').trim() === name),
         ).filter((room): room is BilibiliLiveRoom => !!room);
 
-        const results = await Promise.allSettled(
-          filtered.map((room) =>
-            withTimeout(bilibiliApi.getRoomInit(room.roomId), BILI_FAST_TIMEOUT),
-          ),
-        );
         const prevLive = gongyanLiveRef.current;
-        filtered.forEach((room, index) => {
-          const r = results[index];
-          if (r.status === 'fulfilled' && r.value) {
-            next[room.roomId] = Number(r.value?.data?.live_status) === 1;
-          } else {
-            next[room.roomId] = !!prevLive[room.roomId];
-          }
-        });
-
-        const liveIds = filtered.filter((room) => next[room.roomId]).map((room) => room.roomId);
-        const infoResults = await Promise.allSettled(
-          liveIds.map((id) => withTimeout(bilibiliApi.getRoomInfo(id), BILI_FAST_TIMEOUT)),
-        );
         const prevInfo = gongyanInfoRef.current;
-        infoResults.forEach((r, index) => {
-          const rid = liveIds[index];
-          if (r.status === 'fulfilled' && r.value) {
-            const d = r.value;
-            infoMap[rid] = {
-              title: String(d.title || ''),
-              cover: normalizeUrl(String(d.cover || d.user_cover || '')),
-            };
-          } else {
-            infoMap[rid] = prevInfo[rid] || { title: '', cover: '' };
-          }
-        });
+        const batchMap = await withTimeout(
+          bilibiliApi.getRoomsBaseInfo(filtered.map((room) => room.roomId)),
+          BILI_FAST_TIMEOUT,
+        ).catch(() => null);
+        if (batchMap && Object.keys(batchMap).length > 0) {
+          filtered.forEach((room) => {
+            const hit = batchMap[room.roomId];
+            if (hit) {
+              next[room.roomId] = hit.live;
+              infoMap[room.roomId] = {
+                title: hit.title || prevInfo[room.roomId]?.title || '',
+                cover: normalizeUrl(hit.cover) || prevInfo[room.roomId]?.cover || '',
+              };
+            } else {
+              next[room.roomId] = !!prevLive[room.roomId];
+              infoMap[room.roomId] = prevInfo[room.roomId] || { title: '', cover: '' };
+            }
+          });
+        } else {
+          const results = await Promise.allSettled(
+            filtered.map((room) =>
+              withTimeout(bilibiliApi.getRoomInit(room.roomId), BILI_FAST_TIMEOUT),
+            ),
+          );
+          filtered.forEach((room, index) => {
+            const r = results[index];
+            if (r.status === 'fulfilled' && r.value) {
+              next[room.roomId] = Number(r.value?.data?.live_status) === 1;
+            } else {
+              next[room.roomId] = !!prevLive[room.roomId];
+            }
+          });
+
+          const liveIds = filtered.filter((room) => next[room.roomId]).map((room) => room.roomId);
+          const infoResults = await Promise.allSettled(
+            liveIds.map((id) => withTimeout(bilibiliApi.getRoomInfo(id), BILI_FAST_TIMEOUT)),
+          );
+          infoResults.forEach((r, index) => {
+            const rid = liveIds[index];
+            if (r.status === 'fulfilled' && r.value) {
+              const d = r.value;
+              infoMap[rid] = {
+                title: String(d.title || ''),
+                cover: normalizeUrl(String(d.cover || d.user_cover || '')),
+              };
+            } else {
+              infoMap[rid] = prevInfo[rid] || { title: '', cover: '' };
+            }
+          });
+        }
       } else {
         next = gongyanLiveRef.current;
         infoMap = gongyanInfoRef.current;

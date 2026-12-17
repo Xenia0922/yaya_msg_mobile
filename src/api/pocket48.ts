@@ -510,7 +510,12 @@ function isIosRuntime(): boolean {
   }
 }
 
-function buildLiveOneAttempts(endpoint: string, liveId: string, labelPrefix: string) {
+function buildLiveOneAttempts(
+  endpoint: string,
+  liveId: string,
+  labelPrefix: string,
+  preferFlvOnAndroid = false,
+) {
   const id = String(liveId);
   const url = `${BASE}/live/api/v1/live/${endpoint}`;
   const defaultAttempt = {
@@ -531,8 +536,11 @@ function buildLiveOneAttempts(endpoint: string, liveId: string, labelPrefix: str
     tokenRequired: false,
     label: `${labelPrefix} hls`,
   };
-  return isIosRuntime()
-    ? [hlsAttempt, defaultAttempt, flvAttempt]
+  if (isIosRuntime()) {
+    return [hlsAttempt, defaultAttempt, flvAttempt];
+  }
+  return preferFlvOnAndroid
+    ? [flvAttempt, defaultAttempt, hlsAttempt]
     : [defaultAttempt, flvAttempt, hlsAttempt];
 }
 
@@ -1489,7 +1497,7 @@ export const pocketApi = {
 
   async getOpenLiveOne(liveId: string) {
     return tryPocketPost(
-      buildLiveOneAttempts('getOpenLiveOne', liveId, 'open live one'),
+      buildLiveOneAttempts('getOpenLiveOne', liveId, 'open live one', true),
       '获取公演详情失败',
     );
   },
@@ -2420,7 +2428,7 @@ export const pocketApi = {
       { clientNextId: cursor, limit: Number(limit) || 20 },
       {
         modern: true,
-        fallback: '获取应援值流水失败',
+        fallback: '获取鸡翅流水失败',
       },
     );
   },
@@ -2842,6 +2850,85 @@ export const pocketApi = {
         extInfo: String(params.extInfo || ''),
       },
       { fallback: '发布动态失败', headers: createArea48Headers() },
+    );
+  },
+
+  /** 社区帖子点赞/取消点赞：POST /praise/api/v1/praise/source（sourceType=POST, action=1/0） */
+  async likeArea48Post(sourceId: string, liked = true) {
+    return pocketPost(
+      `${BASE}/praise/api/v1/praise/source`,
+      {
+        sourceId: String(sourceId),
+        sourceType: 'POST',
+        action: liked ? 1 : 0,
+      },
+      { fallback: '点赞失败', headers: createArea48Headers() },
+    );
+  },
+
+  /** 社区帖子分享上报：POST /praise/api/v1/share/source */
+  async shareArea48Post(sourceId: string, taskCode = '') {
+    const payload: WireRecord = {
+      sourceId: String(sourceId),
+      sourceType: 'POST',
+    };
+    if (taskCode) payload.taskCode = taskCode;
+    return pocketPost(`${BASE}/praise/api/v1/share/source`, payload, {
+      fallback: '分享失败',
+      headers: createArea48Headers(),
+    });
+  },
+
+  /** 社区分享到群聊的候选列表：GET/POST /im/api/v1/team/channel/share/list */
+  async getArea48ShareTargets() {
+    return pocketPost(
+      `${BASE}/im/api/v1/team/channel/share/list`,
+      {},
+      {
+        fallback: '获取分享目标失败',
+      },
+    );
+  },
+
+  /**
+   * 社区帖子分享到群聊（官方转发链路第一步）：
+   * POST /im/api/v1/team/msg/send/share/msg，成功后再调 shareArea48Post 才有经验。
+   */
+  async sendArea48ShareMessage(
+    postId: string,
+    target: { channelId: string; serverId: string },
+    extra?: { shareDesc?: string; sharePic?: string; shareTitle?: string },
+  ) {
+    return pocketPost(
+      `${BASE}/im/api/v1/team/msg/send/share/msg`,
+      {
+        jumpPath: `post/detail?id=${String(postId)}`,
+        jumpType: 'APP_PAGE',
+        shareDesc: String(extra?.shareDesc || '').slice(0, 200),
+        sharePic: String(extra?.sharePic || ''),
+        shareTitle: String(extra?.shareTitle || '动态'),
+        shareType: 'SHARE_POSTS',
+        targetUserId: String(target.serverId),
+        teamLogo: '',
+        liveUserName: '',
+        playUrl: '',
+        targetRoomId: String(target.channelId),
+      },
+      {
+        fallback: '分享到群聊失败',
+      },
+    );
+  },
+
+  /** 社区帖子点赞列表：POST /praise/api/v1/area48/data/praiselist */
+  async getArea48PraiseList(postId: string, nextTime: string | number = 0) {
+    return pocketPost(
+      `${BASE}/praise/api/v1/area48/data/praiselist`,
+      {
+        postId: String(postId),
+        nextTime: String(nextTime || 0),
+      },
+      { fallback: '获取点赞列表失败', headers: createArea48Headers() },
     );
   },
 

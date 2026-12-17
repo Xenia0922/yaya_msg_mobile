@@ -69,17 +69,20 @@ function defaultStreamName(streamType: number): string {
 
 function scoreOpenLiveStream(opt: OpenLiveStreamOption): number {
   const lower = opt.url.toLowerCase();
+  const freeDirectBonus = !opt.vipShow && Boolean(opt.url) ? 10000 : 0;
+  const vipPenalty = opt.vipShow ? -500 : 0;
   if (Platform.OS === 'ios') {
-    if (opt.isHls) return 1000 + opt.streamType * 10;
-    if (!opt.url && opt.vipShow) return 200 + opt.streamType * 10;
-    if (isRtmpUrl(lower) || isFlvUrl(lower)) return -100 + opt.streamType;
-    return 100 + opt.streamType * 10;
+    if (opt.isHls) return freeDirectBonus + vipPenalty + 1000 + opt.streamType * 10;
+    if (!opt.url && opt.vipShow) return vipPenalty + 200 + opt.streamType * 10;
+    if (isRtmpUrl(lower) || isFlvUrl(lower))
+      return freeDirectBonus + vipPenalty - 100 + opt.streamType;
+    return freeDirectBonus + vipPenalty + 100 + opt.streamType * 10;
   }
-  if (isFlvUrl(lower)) return 1000 + opt.streamType * 10;
-  if (opt.isHls) return 800 + opt.streamType * 10;
-  if (!opt.url && opt.vipShow) return 400 + opt.streamType * 10;
-  if (isRtmpUrl(lower)) return 200 + opt.streamType;
-  return 500 + opt.streamType * 10;
+  if (isFlvUrl(lower)) return freeDirectBonus + vipPenalty + 1000 + opt.streamType * 10;
+  if (opt.isHls) return freeDirectBonus + vipPenalty + 800 + opt.streamType * 10;
+  if (isRtmpUrl(lower)) return freeDirectBonus + vipPenalty + 600 + opt.streamType * 10;
+  if (!opt.url && opt.vipShow) return vipPenalty + 200 + opt.streamType * 10;
+  return freeDirectBonus + vipPenalty + 500 + opt.streamType * 10;
 }
 
 export function extractOpenLiveStreams(detail: any): OpenLiveStreamOption[] {
@@ -155,10 +158,29 @@ function extractTeamNames(item: any): string[] {
   return names;
 }
 
+const TEAM_TO_GROUP_MAP: Record<string, string> = {
+  SII: 'SNH48',
+  NII: 'SNH48',
+  HII: 'SNH48',
+  X: 'SNH48',
+  FT: 'SNH48',
+  G: 'GNZ48',
+  NIII: 'GNZ48',
+  Z: 'GNZ48',
+  B: 'BEJ48',
+  E: 'BEJ48',
+  J: 'BEJ48',
+  C: 'CKG48',
+  K: 'CKG48',
+  CII: 'CGT48',
+  GII: 'CGT48',
+};
+
 export function inferOpenLiveGroupTag(item: any): string {
   if (!item || typeof item !== 'object') return '';
+  const teamNames = extractTeamNames(item);
   const candidates: string[] = [
-    ...extractTeamNames(item),
+    ...teamNames,
     String(item.title || ''),
     String(item.subTitle || item.subtitle || ''),
     String(item.groupName || ''),
@@ -170,8 +192,29 @@ export function inferOpenLiveGroupTag(item: any): string {
     const m = text.match(GROUP_TAG_RE);
     if (m?.[1]) return m[1].toUpperCase();
   }
+  const rawTeams = Array.isArray(item.teamList)
+    ? item.teamList
+    : Array.isArray(item.teams)
+      ? item.teams
+      : [];
+  for (const entry of rawTeams) {
+    const gid = Number(entry?.groupId ?? 0);
+    if (gid && GROUP_ID_TAG_MAP[gid]) return GROUP_ID_TAG_MAP[gid];
+  }
   const groupId = Number(item.groupId ?? item.userInfo?.groupId ?? 0);
-  return GROUP_ID_TAG_MAP[groupId] || '';
+  if (groupId && GROUP_ID_TAG_MAP[groupId]) return GROUP_ID_TAG_MAP[groupId];
+  for (const text of [
+    ...teamNames,
+    String(item.subTitle || item.subtitle || ''),
+    String(item.title || ''),
+  ]) {
+    const tm = text.match(/\bTEAM\s+(SII|NII|HII|NIII|CII|GII|FT|X|G|Z|B|E|J|C|K)\b/i);
+    if (tm?.[1]) {
+      const mapped = TEAM_TO_GROUP_MAP[tm[1].toUpperCase()];
+      if (mapped) return mapped;
+    }
+  }
+  return '';
 }
 
 function isLiveOpenLiveItem(raw: any): boolean {
