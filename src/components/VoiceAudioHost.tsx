@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import Video from 'react-native-video';
 import { USER_AGENT } from '../constants';
 import { useVoicePlayerStore } from '../store/voicePlayerStore';
@@ -20,7 +20,36 @@ export function VoiceAudioHost() {
   const handledSeekRef = useRef(0);
   const loadedKeyRef = useRef('');
   const pausedMusicKeyRef = useRef<string | null>(null);
+  const hadPositiveRateRef = useRef(false);
+  const lastRateRef = useRef(0);
+  const externalPauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountKey = url ? `${url}#${retrySeq}` : '';
+
+  useEffect(() => {
+    hadPositiveRateRef.current = false;
+    lastRateRef.current = 0;
+    if (externalPauseTimerRef.current) {
+      clearTimeout(externalPauseTimerRef.current);
+      externalPauseTimerRef.current = null;
+    }
+  }, [mountKey]);
+
+  useEffect(() => {
+    if (!playing && externalPauseTimerRef.current) {
+      clearTimeout(externalPauseTimerRef.current);
+      externalPauseTimerRef.current = null;
+    }
+  }, [playing]);
+
+  useEffect(
+    () => () => {
+      if (externalPauseTimerRef.current) {
+        clearTimeout(externalPauseTimerRef.current);
+        externalPauseTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     return registerAudioHandler('voice', () => {
@@ -107,6 +136,40 @@ export function VoiceAudioHost() {
         pausedMusicKeyRef.current = null;
         useVoicePlayerStore.getState().stop();
       }}
+      onPlaybackRateChange={
+        Platform.OS === 'ios'
+          ? ({ playbackRate }) => {
+              const r = Number(playbackRate) || 0;
+              lastRateRef.current = r;
+              if (r > 0) {
+                hadPositiveRateRef.current = true;
+                if (externalPauseTimerRef.current) {
+                  clearTimeout(externalPauseTimerRef.current);
+                  externalPauseTimerRef.current = null;
+                }
+                return;
+              }
+              if (r === 0 && hadPositiveRateRef.current) {
+                if (externalPauseTimerRef.current) clearTimeout(externalPauseTimerRef.current);
+                externalPauseTimerRef.current = setTimeout(() => {
+                  externalPauseTimerRef.current = null;
+                  if (lastRateRef.current !== 0) return;
+                  const st = useVoicePlayerStore.getState();
+                  if (
+                    st.url === url &&
+                    st.playing &&
+                    !st.ended &&
+                    !st.buffering &&
+                    !st.error &&
+                    loadedKeyRef.current === mountKey
+                  ) {
+                    st.toggle(url);
+                  }
+                }, 250);
+              }
+            }
+          : undefined
+      }
       onLoad={(data: any) => {
         loadedKeyRef.current = mountKey;
         const dur = Number(data?.duration || 0);

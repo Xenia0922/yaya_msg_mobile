@@ -10,6 +10,7 @@ import {
   Animated,
   AppState,
   DeviceEventEmitter,
+  FlatList,
   Modal,
   Pressable,
   RefreshControl,
@@ -24,7 +25,13 @@ import {
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import {
+  RouteProp,
+  useFocusEffect,
+  useNavigation,
+  useRoute,
+  useScrollToTop,
+} from '@react-navigation/native';
 import { TabParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore, useMemberStore } from '../store';
 import { useDiscoveredLivesStore } from '../store/discoveredLivesStore';
@@ -41,7 +48,7 @@ import { formatTimestamp, formatDuration } from '../utils/format';
 import { errorMessage, normalizeUrl, pickText } from '../utils/data';
 import { normalizeGiftList } from '../utils/giftList';
 import { thumbUrl } from '../utils/imageThumb';
-import { getResumePosition, saveResumePosition } from '../utils/resumePosition';
+import { getResumePosition, saveRecentWatch, saveResumePosition } from '../utils/resumePosition';
 import { logInfo, logWarn } from '../utils/runtimeLog';
 import pocketApi from '../api/pocket48';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
@@ -58,7 +65,10 @@ import { LiveBarrageBoard } from '../components/LiveBarrageBoard';
 import { useLiveBarrage } from '../hooks/useLiveBarrage';
 import DanmakuSettingsSheet from '../components/DanmakuSettingsSheet';
 import { MediaCalendarSheet } from '../components/MediaCalendarSheet';
-import DanmakuListSheet, { type DanmakuListEntry } from '../components/DanmakuListSheet';
+import DanmakuListSheet, {
+  type DanmakuListEntry,
+  type DanmakuListSheetProps,
+} from '../components/DanmakuListSheet';
 import { DanmakuItem, parseDanmaku } from '../utils/danmaku';
 import {
   extractReplayDownloadMeta,
@@ -221,9 +231,21 @@ const PLAYER_ANNOUNCE_COLLAPSED_KEY = 'yaya_player_announce_collapsed_v1';
 
 const LIVE_ANNOUNCEMENT_CACHE = new Map<string, string>();
 
+const MediaDanmakuSheet = React.memo(function MediaDanmakuSheet({
+  active,
+  ...rest
+}: Omit<DanmakuListSheetProps, 'currentTime'> & { active: boolean }) {
+  const danmakuClock = usePlayerStore((s) => (active ? s.position : 0));
+  return <DanmakuListSheet {...rest} currentTime={danmakuClock} />;
+});
+
+const EMPTY_DANMAKU_ENTRIES: DanmakuListEntry[] = [];
+
 export default function MediaScreen() {
   const route = useRoute<MediaRouteProp>();
   const navigation = useNavigation<any>();
+  const listRef = useRef<FlatList<any>>(null);
+  useScrollToTop(listRef);
   const palette = usePalette();
   const { t } = useI18n();
   const setDockHidden = useUiStore((state) => state.setTabBarHidden);
@@ -268,9 +290,9 @@ export default function MediaScreen() {
     vod: false,
   });
   const loadedOnceRef = useRef<{ live: boolean; vod: boolean }>({ live: false, vod: false });
-  const [, setRefreshing] = useState(false);
-  const [, setNextCursor] = useState(0);
-  const nextCursorRef = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const nextCursorByTabRef = useRef<{ live: number; vod: number }>({ live: 0, vod: 0 });
+  const hasMoreByTabRef = useRef<{ live: boolean; vod: boolean }>({ live: true, vod: true });
   const [pageVersion, setPageVersion] = useState(0);
   const [error, setError] = useState('');
   const [playerError, setPlayerError] = useState('');
@@ -386,10 +408,48 @@ export default function MediaScreen() {
 
   useEffect(() => {
     if (!playing || playing.isLive) return;
-    const save = (force = false) =>
-      saveResumePosition(resumeKey, usePlayerStore.getState().position, force);
+    let lastKnownPos = 0;
+    let lastKnownDur = Number(playing.item?.durationSec || playing.item?.duration || 0);
+    const activeUrls = new Set<string>([playing.url, ...(playing.urls || [])].filter(Boolean));
+    const save = (force = false) => {
+      const st = usePlayerStore.getState();
+      const stUrl = String((st as any)?.source?.url || '');
+      const sameSource = !stUrl || activeUrls.has(stUrl);
+      const pos = sameSource ? st.position : lastKnownPos;
+      if (sameSource && st.position > 0) lastKnownPos = st.position;
+      const dur =
+        (sameSource ? st.duration : 0) ||
+        lastKnownDur ||
+        Number(playing.item?.durationSec || playing.item?.duration || 0);
+      if (dur > 0) lastKnownDur = dur;
+      if (force && !sameSource && lastKnownPos <= 0) return;
+      void saveResumePosition(resumeKey, pos, force);
+      if (force || pos >= 3) {
+        const memberName = pickText(playing.item, [
+          'userInfo.nickname',
+          'userInfo.nickName',
+          'nickname',
+          'nickName',
+          'ownerName',
+        ]);
+        void saveRecentWatch({
+          id: `replay:${resumeKey}`,
+          sourceType: 'replay',
+          liveId: String(playing.item?.liveId || playing.item?.id || '') || undefined,
+          streamUrl: playing.url,
+          title: playing.title || t('回放视频'),
+          memberName: memberName || undefined,
+          cover: playing.cover,
+          positionSec: pos,
+          durationSec: dur > 0 ? dur : 0,
+        });
+      }
+    };
     const timer = setInterval(() => {
-      if (usePlayerStore.getState().state === 'playing') {
+      const st = usePlayerStore.getState();
+      if (st.state === 'playing') {
+        if (st.position > 0) lastKnownPos = st.position;
+        if (st.duration > 0) lastKnownDur = st.duration;
         void save();
       }
     }, 10000);
@@ -397,7 +457,7 @@ export default function MediaScreen() {
       clearInterval(timer);
       void save(true);
     };
-  }, [playing, resumeKey]);
+  }, [playing, resumeKey, t]);
 
   useEffect(() => {
     if (!playing) {
@@ -609,6 +669,8 @@ export default function MediaScreen() {
   const playingRef = useRef<typeof playing>(null);
 
   const [groupId, setGroupId] = useState(0);
+  const groupIdRef = useRef(groupId);
+  groupIdRef.current = groupId;
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   useEffect(() => {
@@ -640,12 +702,10 @@ export default function MediaScreen() {
   const [showDanmakuSettings, setShowDanmakuSettings] = useState(false);
 
   const [showDanmakuList, setShowDanmakuList] = useState(false);
-  const danmakuClock = usePlayerStore((s) =>
-    showDanmakuList && playing && !playing.isLive ? s.position : 0,
-  );
 
   const [danmakuProfile, setDanmakuProfile] = useState<UserProfileTarget | null>(null);
   const danmakuListEntries = useMemo<DanmakuListEntry[]>(() => {
+    if (!showDanmakuList) return EMPTY_DANMAKU_ENTRIES;
     if (playing?.isLive) {
       return liveBarrage.items.map((item) => ({
         id: item.id,
@@ -656,6 +716,9 @@ export default function MediaScreen() {
 
         userId: item.userId || undefined,
         avatar: item.avatar || undefined,
+        isMemberStar: item.isMemberStar,
+        starTeam: item.starTeam,
+        starTeamColor: item.starTeamColor,
       }));
     }
 
@@ -667,7 +730,7 @@ export default function MediaScreen() {
       userId: item.userId,
       avatar: item.avatar,
     }));
-  }, [playing?.isLive, liveBarrage.items, danmaku]);
+  }, [showDanmakuList, playing?.isLive, liveBarrage.items, danmaku]);
 
   const [, setControlsVisible] = useState(true);
   const controlsOpacity = useRef(new Animated.Value(1)).current;
@@ -705,6 +768,18 @@ export default function MediaScreen() {
     if (playing?.url) showControls(true);
   }, [playing?.url, showControls]);
 
+  const modeOptions = useMemo(
+    () => [
+      { key: 'live', label: t('直播') },
+      { key: 'vod', label: t('录播') },
+    ],
+    [t],
+  );
+  const handleGroupChange = useCallback((k: string) => {
+    const nextGroup = Number(k);
+    setGroupId(nextGroup);
+    if (selectedMemberRef.current) setSelectedMember(null);
+  }, []);
   const groupChips = useMemo(() => [{ label: t('关注'), id: -1, match: '' }, ...MEDIA_GROUPS], [t]);
   const filterOptions = useMemo(
     () => groupChips.map((item) => ({ key: String(item.id), label: t(item.label) })),
@@ -717,17 +792,13 @@ export default function MediaScreen() {
           <GlassSegmentedScroll
             options={filterOptions}
             value={String(groupId)}
-            onChange={(k) => {
-              const nextGroup = Number(k);
-              setGroupId(nextGroup);
-              if (selectedMemberRef.current) setSelectedMember(null);
-            }}
+            onChange={handleGroupChange}
             height={38}
           />
         </View>
       </View>
     ),
-    [filterOptions, groupId],
+    [filterOptions, groupId, handleGroupChange],
   );
 
   const followedNames = useMemo(() => {
@@ -853,6 +924,7 @@ export default function MediaScreen() {
           const title = routeParamsRef.current?.playTitle || tRef.current('直播');
           const cover = routeParamsRef.current?.playCover || '';
           const shareResolved = await resolveSharePlayableUrls([directUrl], isLive);
+          if (request !== playRequestRef.current) return;
           if (shareResolved.error) {
             setPlayerError(tRef.current('该录播暂时无法播放'));
             setPlaying((p) => (p ? { ...p, resolving: false } : p));
@@ -938,6 +1010,7 @@ export default function MediaScreen() {
           if (found) urls = pickPlayableUrls(found, isLive);
         }
         const shareResolved = await resolveSharePlayableUrls(urls, isLive);
+        if (request !== playRequestRef.current) return;
         if (shareResolved.error) {
           setPlayerError(tRef.current('该录播暂时无法播放'));
           setPlaying((p) => (p ? { ...p, resolving: false } : p));
@@ -1093,12 +1166,14 @@ export default function MediaScreen() {
           Number(
             (res as any)?.content?.next ?? (res as any)?.data?.next ?? (res as any)?.next ?? 0,
           ) || 0;
-        setNextCursor(nextToken);
-        nextCursorRef.current = nextToken;
+        nextCursorByTabRef.current[mode] = nextToken;
 
-        setHasMore(
-          next.length > 0 && nextToken > 0 && nextToken !== cursor && nextToken !== finalCursor,
-        );
+        const nextHasMore =
+          next.length > 0 && nextToken > 0 && nextToken !== cursor && nextToken !== finalCursor;
+        hasMoreByTabRef.current[mode] = nextHasMore;
+        if (mode === tabRef.current) {
+          setHasMore(nextHasMore);
+        }
 
         if (mode === 'live')
           setLiveList((prev) => (append ? mergeUniqueLiveItems(prev, next) : next));
@@ -1106,7 +1181,8 @@ export default function MediaScreen() {
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         const message = errorMessage(err);
-        if (/参数|param|invalid|illegal|400|422|缺少|必填/i.test(message)) {
+        const isParamErr = /参数|param|invalid|illegal|400|422|缺少|必填/i.test(message);
+        if (isParamErr) {
           liveParamErrorStreakRef.current += 1;
 
           logWarn(
@@ -1117,7 +1193,12 @@ export default function MediaScreen() {
           liveParamErrorStreakRef.current = 0;
         }
         if (!silent) setError(message);
-        setHasMore(false);
+        if (!append || isParamErr) {
+          hasMoreByTabRef.current[mode] = false;
+          if (mode === tabRef.current) {
+            setHasMore(false);
+          }
+        }
       } finally {
         if (seq === fetchSeqRef.current) {
           loadingRef.current = false;
@@ -1125,7 +1206,7 @@ export default function MediaScreen() {
             loadedOnceRef.current[mode] = true;
             setLoadedOnce((prev) => (prev[mode] ? prev : { ...prev, [mode]: true }));
           }
-          if (!silent) setLoading(false);
+          setLoading(false);
           setRefreshing(false);
           setPageVersion((v) => v + 1);
         }
@@ -1135,8 +1216,8 @@ export default function MediaScreen() {
   );
 
   const reloadList = useCallback(() => {
-    setNextCursor(0);
-    nextCursorRef.current = 0;
+    nextCursorByTabRef.current[tab] = 0;
+    hasMoreByTabRef.current[tab] = true;
     setHasMore(true);
     const mid = tab === 'vod' ? selectedMemberIdOf(selectedMemberRef.current) : '';
     void doFetch(tab, 0, false, false, mid || undefined);
@@ -1166,32 +1247,32 @@ export default function MediaScreen() {
     }, [doFetch, navigation, tab]),
   );
 
+  const selectedMemberId = selectedMemberIdOf(selectedMember);
   useEffect(() => {
-    if (!selectedMember) return;
-    const mid = selectedMemberIdOf(selectedMember);
+    if (!selectedMemberId) return;
     loadedOnceRef.current.vod = false;
     setLoadedOnce((prev) => (prev.vod ? { ...prev, vod: false } : prev));
     setVodList([]);
-    setNextCursor(0);
-    nextCursorRef.current = 0;
+    nextCursorByTabRef.current.vod = 0;
+    hasMoreByTabRef.current.vod = true;
     setHasMore(true);
     setTab('vod');
-    void doFetch('vod', 0, false, false, mid || undefined);
-  }, [selectedMember, doFetch]);
+    void doFetch('vod', 0, false, false, selectedMemberId);
+  }, [selectedMemberId, doFetch]);
 
-  const prevMemberRef = useRef<any>(null);
+  const prevMemberIdRef = useRef<string>('');
   useEffect(() => {
-    if (prevMemberRef.current && !selectedMember && tab === 'vod') {
+    if (prevMemberIdRef.current && !selectedMemberId && tab === 'vod') {
       loadedOnceRef.current.vod = false;
       setLoadedOnce((prev) => (prev.vod ? { ...prev, vod: false } : prev));
       setVodList([]);
-      setNextCursor(0);
-      nextCursorRef.current = 0;
+      nextCursorByTabRef.current.vod = 0;
+      hasMoreByTabRef.current.vod = true;
       setHasMore(true);
       void doFetch('vod', 0);
     }
-    prevMemberRef.current = selectedMember;
-  }, [selectedMember, doFetch, tab]);
+    prevMemberIdRef.current = selectedMemberId;
+  }, [selectedMemberId, doFetch, tab]);
 
   const filterPages = useRef(0);
   const loadMoreRef = useRef<(silent?: boolean) => void>(() => {});
@@ -1241,29 +1322,58 @@ export default function MediaScreen() {
   ]);
 
   const followLoadingRef = useRef(false);
+  const followVodSeqRef = useRef(0);
   const [followFetching, setFollowFetching] = useState(false);
 
+  useEffect(() => {
+    if (groupId !== -1 || tab !== 'vod' || selectedMember) {
+      followVodSeqRef.current += 1;
+      followLoadingRef.current = false;
+      setFollowFetching(false);
+    }
+  }, [groupId, tab, selectedMember]);
+
+  useEffect(() => {
+    followVodSeqRef.current += 1;
+    followLoadingRef.current = false;
+    setFollowFetching(false);
+  }, [token]);
+
   const loadFollowVodFast = useCallback(async () => {
-    if (followLoadingRef.current || groupId !== -1 || tab !== 'vod' || selectedMemberRef.current)
+    if (
+      followLoadingRef.current ||
+      groupIdRef.current !== -1 ||
+      tabRef.current !== 'vod' ||
+      selectedMemberRef.current
+    )
       return;
     if (!useSettingsStore.getState().settings.p48Token) {
       scanDoneRef.current = true;
       return;
     }
+    const seq = ++followVodSeqRef.current;
+    const isRunActive = () =>
+      followVodSeqRef.current === seq &&
+      groupIdRef.current === -1 &&
+      tabRef.current === 'vod' &&
+      !selectedMemberRef.current;
     followLoadingRef.current = true;
     setFollowFetching(true);
     const t0 = Date.now();
     const PAGE_SIZE = 100;
     const startTimeOf = (it: any) => Number(it?.startTime || it?.ctime || 0);
-    const merge = (items: any[]) =>
+    const merge = (items: any[]) => {
+      if (!isRunActive()) return;
       setVodList((prev) => {
         const merged = mergeUniqueLiveItems(prev, items);
         return merged.sort((a: any, b: any) => startTimeOf(b) - startTimeOf(a) || 0);
       });
+    };
     try {
       const ids = await fetchFollowedIdsShared(useSettingsStore.getState().settings.p48Token).catch(
         () => [] as string[],
       );
+      if (!isRunActive()) return;
 
       const userIds: string[] = [];
       const seen = new Set<string>();
@@ -1279,13 +1389,14 @@ export default function MediaScreen() {
         const page1 = await pocketApi
           .getLiveList({ next: 0, record: true, debug: true, size: PAGE_SIZE })
           .catch(() => null);
+        if (!isRunActive()) return;
         if (page1) merge(normalizeLiveList(page1));
         scanDoneRef.current = true;
         return;
       }
       const BATCH = 8;
       for (let i = 0; i < userIds.length; i += BATCH) {
-        if (groupId !== -1) return;
+        if (!isRunActive()) return;
         const chunk = userIds.slice(i, i + BATCH);
         const results = await Promise.allSettled(
           chunk.map((uid) =>
@@ -1298,14 +1409,19 @@ export default function MediaScreen() {
             }),
           ),
         );
+        if (!isRunActive()) return;
         let got = 0;
+        const batchItems: any[] = [];
         for (const r of results) {
           if (r.status !== 'fulfilled') continue;
           const items = normalizeLiveList(r.value);
           if (items.length) {
             got += 1;
-            merge(items);
+            batchItems.push(...items);
           }
+        }
+        if (batchItems.length) {
+          merge(batchItems);
         }
         setPageVersion((v) => v + 1);
         logInfo(
@@ -1316,14 +1432,17 @@ export default function MediaScreen() {
         `[FollowVod] userId 并发直查完成 members=${userIds.length} 耗时=${Date.now() - t0}ms`,
       );
     } catch (e) {
+      if (!isRunActive()) return;
       logWarn(`[FollowVod] userId 直查失败，退回游标链 ${String(e)}`);
       setPageModeOk(false);
     } finally {
-      followLoadingRef.current = false;
-      setFollowFetching(false);
-      scanDoneRef.current = true;
+      if (followVodSeqRef.current === seq) {
+        followLoadingRef.current = false;
+        setFollowFetching(false);
+        scanDoneRef.current = true;
+      }
     }
-  }, [groupId, tab, members]);
+  }, [members]);
 
   const [refreshTick, setRefreshTick] = useState(0);
   useEffect(() => {
@@ -1464,30 +1583,34 @@ export default function MediaScreen() {
   closePlayerRef.current = closePlayer;
 
   const videoSizeRef = useRef<{ w: number; h: number } | null>(null);
-  const handleMiniPlayer = useCallback(() => {
-    const cur = playing;
-    if (!cur?.url) return;
-    const pst = usePlayerStore.getState();
-    useMiniPlayerStore.getState().open({
-      url: cur.url,
-      title: cur.title,
-      cover: cur.cover,
-      isLive: !!cur.isLive,
-
-      position: pst.position,
-      aspectW: pst.detectedAspect?.w || videoSizeRef.current?.w,
-      aspectH: pst.detectedAspect?.h || videoSizeRef.current?.h,
-      isLandscape: pst.detectedAspect ? pst.detectedLandscape : undefined,
-      backTo: {
-        mode: cur.isLive ? 'live' : 'vod',
-        playUrl: cur.url,
-        playLiveId: String(cur.item?.liveId || cur.item?.id || '') || undefined,
-        playTitle: cur.title,
-        playCover: cur.cover,
-      },
-    });
-    closePlayer();
-  }, [playing, closePlayer]);
+  const handleMiniPlayer = useCallback(
+    (audioOnly = false) => {
+      const cur = playing;
+      if (!cur?.url) return;
+      const pst = usePlayerStore.getState();
+      const useAudioOnly = audioOnly === true;
+      useMiniPlayerStore.getState().open({
+        url: cur.url,
+        title: cur.title,
+        cover: cur.cover,
+        isLive: !!cur.isLive,
+        ...(useAudioOnly ? { audioOnly: true } : {}),
+        position: pst.position,
+        aspectW: pst.detectedAspect?.w || videoSizeRef.current?.w,
+        aspectH: pst.detectedAspect?.h || videoSizeRef.current?.h,
+        isLandscape: pst.detectedAspect ? pst.detectedLandscape : undefined,
+        backTo: {
+          mode: cur.isLive ? 'live' : 'vod',
+          playUrl: cur.url,
+          playLiveId: String(cur.item?.liveId || cur.item?.id || '') || undefined,
+          playTitle: cur.title,
+          playCover: cur.cover,
+        },
+      });
+      closePlayer();
+    },
+    [playing, closePlayer],
+  );
 
   useEffect(() => {
     setLiveEnded(false);
@@ -1629,8 +1752,7 @@ export default function MediaScreen() {
   const switchTab = (next: 'live' | 'vod') => {
     startTransition(() => {
       setTab(next);
-      setNextCursor(0);
-      setHasMore(true);
+      setHasMore(loadedOnceRef.current[next] ? hasMoreByTabRef.current[next] : true);
     });
   };
 
@@ -1638,8 +1760,7 @@ export default function MediaScreen() {
     const mode = route.params?.mode;
     if (mode === 'live' || mode === 'vod') {
       setTab((prev) => (prev === mode ? prev : mode));
-      setNextCursor(0);
-      setHasMore(true);
+      setHasMore(loadedOnceRef.current[mode] ? hasMoreByTabRef.current[mode] : true);
     }
   }, [route.params?.mode]);
 
@@ -1663,7 +1784,7 @@ export default function MediaScreen() {
             '',
         )
       : undefined;
-    doFetch(tab, nextCursorRef.current, true, silent, mid || undefined);
+    doFetch(tab, nextCursorByTabRef.current[tab], true, silent, mid || undefined);
   };
   loadMoreRef.current = loadMore;
 
@@ -1696,6 +1817,7 @@ export default function MediaScreen() {
 
       {
         const shareResolved = await resolveSharePlayableUrls(urls, forceLive);
+        if (request !== playRequestRef.current) return;
         if (shareResolved.error) {
           setPlayerError(t('该录播暂时无法播放'));
           setPlaying((p) => (p ? { ...p, url: '', urls: [], resolving: false } : p));
@@ -2220,6 +2342,77 @@ export default function MediaScreen() {
     [handleLongPressVodCard, handlePlayCard, palette, t, tab],
   );
 
+  const isPlayingLive = Boolean(playing?.isLive);
+  const openGiftPanelRef = useRef(openGiftPanel);
+  openGiftPanelRef.current = openGiftPanel;
+  const openRankPanelRef = useRef(openRankPanel);
+  openRankPanelRef.current = openRankPanel;
+  const extraActions = useMemo(
+    () => [
+      ...(isPlayingLive
+        ? [
+            {
+              key: 'gift',
+              icon: 'gift',
+              label: t('礼物'),
+              onPress: () => void openGiftPanelRef.current(),
+            },
+          ]
+        : []),
+      {
+        key: 'rank',
+        icon: 'trophy',
+        label: t('贡献榜'),
+        onPress: () => void openRankPanelRef.current(),
+      },
+      ...(announceVisible && announcement
+        ? [
+            {
+              key: 'announce',
+              icon: 'bullhorn',
+              label: t('公告'),
+              active: announceExpanded,
+              onPress: () => setAnnounceExpanded((v) => !v),
+            },
+          ]
+        : []),
+      {
+        key: 'danmaku',
+        icon: 'cog',
+        label: t('弹幕设置'),
+        onPress: () => setShowDanmakuSettings(true),
+      },
+      {
+        key: 'danmakuList',
+        icon: 'format-list-bulleted',
+        label: t('弹幕列表'),
+        active: showDanmakuList,
+        onPress: () => setShowDanmakuList((v) => !v),
+      },
+      {
+        key: 'pip',
+        icon: 'picture-in-picture-bottom-right-outline',
+        label: t('小窗'),
+        onPress: () => handleMiniPlayer(),
+      },
+      {
+        key: 'audioOnly',
+        icon: 'headphones',
+        label: t('听播'),
+        onPress: () => handleMiniPlayer(true),
+      },
+    ],
+    [
+      announceExpanded,
+      announceVisible,
+      announcement,
+      handleMiniPlayer,
+      isPlayingLive,
+      showDanmakuList,
+      t,
+    ],
+  );
+
   if (playing && playing.url && isSharePageUrl(String(playing.url))) {
     return (
       <View style={styles.playerPage}>
@@ -2498,42 +2691,7 @@ export default function MediaScreen() {
             }}
             chromeHidden={inSystemPip}
             resumeAt={webResumeTime || playing?.position || 0}
-            extraActions={[
-              ...(playing.isLive
-                ? [{ key: 'gift', icon: 'gift', label: t('礼物'), onPress: () => openGiftPanel() }]
-                : []),
-              { key: 'rank', icon: 'trophy', label: t('贡献榜'), onPress: () => openRankPanel() },
-              ...(announceVisible && announcement
-                ? [
-                    {
-                      key: 'announce',
-                      icon: 'bullhorn',
-                      label: t('公告'),
-                      active: announceExpanded,
-                      onPress: () => setAnnounceExpanded((v) => !v),
-                    },
-                  ]
-                : []),
-              {
-                key: 'danmaku',
-                icon: 'cog',
-                label: t('弹幕设置'),
-                onPress: () => setShowDanmakuSettings(true),
-              },
-              {
-                key: 'danmakuList',
-                icon: 'format-list-bulleted',
-                label: t('弹幕列表'),
-                active: showDanmakuList,
-                onPress: () => setShowDanmakuList((v) => !v),
-              },
-              {
-                key: 'pip',
-                icon: 'picture-in-picture-bottom-right-outline',
-                label: t('小窗'),
-                onPress: handleMiniPlayer,
-              },
-            ]}
+            extraActions={extraActions}
 
             barrageInput={
               playing.isLive ? (
@@ -2557,11 +2715,11 @@ export default function MediaScreen() {
             liveTransitionKey={liveBarrage.streamRevision}
             persistent
           >
-            <DanmakuListSheet
+            <MediaDanmakuSheet
+              active={showDanmakuList && Boolean(playing) && !playing.isLive}
               visible={showDanmakuList && !inSystemPip}
               onClose={() => setShowDanmakuList(false)}
               entries={danmakuListEntries}
-              currentTime={danmakuClock}
               onSeek={
                 playing?.isLive ? undefined : (sec) => usePlayerStore.getState().setSeekTarget(sec)
               }
@@ -2962,10 +3120,7 @@ export default function MediaScreen() {
             key="media-mode-seg"
             role="bar"
             bare
-            options={[
-              { key: 'live', label: t('直播') },
-              { key: 'vod', label: t('录播') },
-            ]}
+            options={modeOptions}
             value={tab}
             onChange={(k) => switchTab(k as 'live' | 'vod')}
             height={FLOATING_BAR_HEIGHT}
@@ -3142,8 +3297,11 @@ export default function MediaScreen() {
         onClose={() => setShowCalendar(false)}
       />
 
+      <View style={{ paddingTop: hasTopControls ? 2 : headerOffset }}>{filterBarNode}</View>
+
       <View style={{ flex: 1 }}>
         <PerfFlatList
+          ref={listRef}
           key={tab === 'vod' ? 'vod-1col' : 'live-2col'}
 
           keyboardDismissMode="on-drag"
@@ -3213,18 +3371,17 @@ export default function MediaScreen() {
           onEndReachedThreshold={0.35}
           refreshControl={
             <RefreshControl
-              refreshing={loading && list.length > 0}
+              refreshing={refreshing}
               onRefresh={refreshList}
               colors={[palette.tint]}
               tintColor={palette.tint}
-              progressViewOffset={hasTopControls ? 0 : headerOffset}
+              progressViewOffset={0}
             />
           }
-          ListHeaderComponent={filterBarNode}
           ListFooterComponent={<ListBottomSpacer routeName="Media" />}
           contentContainerStyle={[
             list.length === 0 ? { flex: 1 } : styles.listContent,
-            { paddingTop: hasTopControls ? 2 : headerOffset },
+            { paddingTop: 2 },
           ]}
           initialNumToRender={tab === 'vod' ? 4 : 6}
           maxToRenderPerBatch={tab === 'vod' ? 4 : 6}

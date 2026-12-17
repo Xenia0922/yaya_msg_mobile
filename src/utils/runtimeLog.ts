@@ -20,6 +20,7 @@ export interface LogEntry {
 
 const STORAGE_KEY = 'yaya_runtime_log_v1';
 const MAX_ENTRIES = 500;
+const PERSIST_DEBOUNCE_MS = 8000;
 
 let loaded = false;
 let buffer: LogEntry[] = [];
@@ -31,11 +32,24 @@ function genId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function persist() {
+function flushNow() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(buffer)).catch(() => {});
+}
+
+function persist(immediate = false) {
+  if (immediate) {
+    flushNow();
+    return;
+  }
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    saveTimer = null;
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(buffer)).catch(() => {});
-  }, 150);
+  }, PERSIST_DEBOUNCE_MS);
 }
 
 function trim(arr: LogEntry[]): LogEntry[] {
@@ -68,15 +82,16 @@ function redactEntry(entry: LogEntry): LogEntry {
   };
 }
 
-function write(entry: LogEntry) {
+function write(entry: LogEntry, immediate = false) {
   entry = redactEntry(entry);
   if (!loaded) {
     pending.push(entry);
+    if (pending.length > MAX_ENTRIES) pending = trim(pending);
     return;
   }
   buffer.push(entry);
   buffer = trim(buffer);
-  persist();
+  persist(immediate);
 }
 
 function stringifyArg(a: unknown): string {
@@ -128,7 +143,7 @@ export function logError(err: unknown, ctx?: string) {
 export function logCrash(err: unknown, ctx?: string) {
   const msg = err instanceof Error ? err.message : stringifyArg(err);
   const stack = err instanceof Error ? err.stack : undefined;
-  write({ id: genId(), t: Date.now(), level: 'crash', msg, stack, ctx });
+  write({ id: genId(), t: Date.now(), level: 'crash', msg, stack, ctx }, true);
 }
 
 export function getLogEntries(): LogEntry[] {
@@ -177,12 +192,11 @@ export async function initRuntimeLog() {
     }
   } catch {}
   loaded = true;
-  persist();
-
   if (pending.length) {
+    const hasCrash = pending.some((e) => e.level === 'crash');
     buffer = trim(buffer.concat(pending));
     pending = [];
-    persist();
+    if (hasCrash) persist(true);
   }
   const os = `${Platform.OS} ${String(Platform.Version)}`;
   logInfo(`会话开始 · 牙牙消息 v${APP_VERSION} · ${buildLabel()} · ${os}`);
@@ -194,8 +208,6 @@ function installConsoleCapture() {
   consoleInstalled = true;
   const origError = console.error.bind(console);
   const origWarn = console.warn.bind(console);
-  const origInfo = console.info.bind(console);
-  const origLog = console.log.bind(console);
 
   console.error = (...args: unknown[]) => {
     const safeArgs = args.map((arg) => redactSensitive(stringifyArg(arg)));
@@ -220,6 +232,12 @@ function installConsoleCapture() {
       ctx: 'console',
     });
   };
+
+  const isRelease = typeof __DEV__ !== 'undefined' && !__DEV__;
+  if (isRelease) return;
+
+  const origInfo = console.info.bind(console);
+  const origLog = console.log.bind(console);
   console.info = (...args: unknown[]) => {
     const safeArgs = args.map((arg) => redactSensitive(stringifyArg(arg)));
     origInfo(...safeArgs);

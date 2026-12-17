@@ -6,7 +6,7 @@ type NativeSecureVault = {
 };
 
 const native: NativeSecureVault | undefined =
-  Platform.OS === 'android'
+  Platform.OS === 'android' || Platform.OS === 'ios'
     ? ((NativeModules as any)?.SecureVault as NativeSecureVault | undefined)
     : undefined;
 

@@ -1,21 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Image,
-  Linking,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { openExternalUrl } from '../utils/externalBrowser';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ScreenHeader from '../components/ScreenHeader';
 import { GlassSurface } from '../components/GlassSurface';
-import { SquircleView } from '../components/SquircleView';
+import { GlassToggle } from '../components/GlassToggle';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { Button } from '../components/Button';
 import UpdateInstaller from '../components/UpdateInstaller';
@@ -24,10 +25,12 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { DONATE_QR_URL, DONATE_QR_ASSET } from '../constants/donate';
+import type { AppSettings } from '../types';
 import { useSettingsStore, useUpdateStore, useUiStore } from '../store';
 import { saveSettings } from '../services/settings';
 import { isApkUpdaterAvailable } from '../native/ApkUpdater';
 import { runManualUpdateCheck } from '../utils/appUpdateAction';
+import { logError } from '../utils/runtimeLog';
 import { useI18n } from '../i18n';
 import { usePalette, getPageBackground, fontFamily } from '../theme';
 
@@ -114,7 +117,9 @@ export default function AboutScreen() {
   const [hiddenSettingsVisible, setHiddenSettingsVisible] = useState(false);
   const logoTapCountRef = useRef(0);
   const logoTapAtRef = useRef(0);
-  const settings = useSettingsStore((s) => s.settings);
+  const smallRoomCacheEnabled = useSettingsStore(
+    (s) => s.settings.yaya_qchat_small_room_cache_enabled === true,
+  );
   const setSettings = useSettingsStore((s) => s.setSettings);
   const showToast = useUiStore((s) => s.showToast);
   const mountedRef = useRef(true);
@@ -131,11 +136,21 @@ export default function AboutScreen() {
   }, []);
 
   const updateHiddenSetting = useCallback(
-    (patch: Partial<typeof settings>) => {
+    async (patch: Partial<AppSettings>) => {
+      const current = useSettingsStore.getState().settings;
+      const previous: Partial<AppSettings> = {};
+      for (const key of Object.keys(patch) as Array<keyof AppSettings>) {
+        (previous as Record<string, unknown>)[key] = current[key];
+      }
       setSettings(patch);
-      void saveSettings(patch).catch(() => {
-        if (mountedRef.current) showToast(t('设置保存失败'));
-      });
+      try {
+        await saveSettings(patch);
+        showToast(t('设置已保存'));
+      } catch (error: any) {
+        logError(error, 'AboutScreen.updateHiddenSetting');
+        setSettings(previous);
+        showToast(t('保存失败：{msg}', { msg: error?.message || String(error) }));
+      }
     },
     [setSettings, showToast, t],
   );
@@ -189,7 +204,7 @@ export default function AboutScreen() {
       `${feedbackKind === 'bug' ? '[Bug]' : '[Feature]'} ${feedbackText.trim().slice(0, 40)}`,
     );
     const body = encodeURIComponent(feedbackBody());
-    Linking.openURL(
+    openExternalUrl(
       `https://github.com/Xenia0922/yaya_msg_mobile/issues/new?title=${title}&body=${body}`,
     ).catch(() => {});
   };
@@ -201,26 +216,15 @@ export default function AboutScreen() {
         style={{ flex: 1 }}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         <View style={styles.hero}>
-          <TouchableOpacity activeOpacity={1} onPress={handleLogoTap}>
-            <SquircleView
-              radius={18}
-              style={[
-                styles.logoWrap,
-                {
-                  backgroundColor: palette.fill3,
-                  borderColor: palette.hairline,
-                  borderWidth: StyleSheet.hairlineWidth,
-                },
-              ]}
-            >
-              <Image
-                source={require('../../assets/logo.jpg')}
-                style={styles.logo}
-                resizeMode="cover"
-              />
-            </SquircleView>
+          <TouchableOpacity activeOpacity={0.9} onPress={handleLogoTap} style={styles.logoWrap}>
+            <Image
+              source={require('../../assets/logo-rounded.png')}
+              style={styles.logo}
+              resizeMode="contain"
+            />
           </TouchableOpacity>
           <Text style={[styles.appName, { color: palette.label }]}>{t('牙牙消息')}</Text>
           <Text style={[styles.appSub, { color: palette.labelSecondary }]}>
@@ -229,9 +233,9 @@ export default function AboutScreen() {
           <View style={styles.versionRow}>
             <Text style={[styles.versionText, { color: palette.tint }]}>{`v${APP_VERSION}`}</Text>
             {hasUpdate && !IS_PLUS_BUILD ? (
-              <View style={styles.updatePill}>
-                <View style={styles.updateDot} />
-                <Text style={styles.updateHint}>
+              <View style={[styles.updatePill, { backgroundColor: palette.dangerSoft }]}>
+                <View style={[styles.updateDot, { backgroundColor: palette.danger }]} />
+                <Text style={[styles.updateHint, { color: palette.danger }]}>
                   {latestVersion
                     ? t('有新版本 {version}', { version: latestVersion })
                     : t('有新版本')}
@@ -271,18 +275,12 @@ export default function AboutScreen() {
                   {t('仅写入已关注小房间的本地缓存，默认关闭')}
                 </Text>
               </View>
-              <Switch
-                value={settings.yaya_qchat_small_room_cache_enabled === true}
-                onValueChange={(value) =>
-                  updateHiddenSetting({ yaya_qchat_small_room_cache_enabled: value })
-                }
-                trackColor={{ false: palette.fill3, true: palette.tintSoft }}
-                thumbColor={
-                  settings.yaya_qchat_small_room_cache_enabled === true
-                    ? palette.tint
-                    : palette.labelTertiary
-                }
-                ios_backgroundColor={palette.fill3}
+              <GlassToggle
+                value={smallRoomCacheEnabled}
+                onValueChange={(value) => {
+                  void updateHiddenSetting({ yaya_qchat_small_room_cache_enabled: value });
+                }}
+                accessibilityLabel={t('小房间云信消息缓存')}
               />
             </View>
           </Section>
@@ -307,7 +305,7 @@ export default function AboutScreen() {
             icon="sina-weibo"
             title={t('微博联系作者')}
             value="@仙欲喵"
-            onPress={() => Linking.openURL(WEIBO_FEEDBACK_URL).catch(() => {})}
+            onPress={() => openExternalUrl(WEIBO_FEEDBACK_URL).catch(() => {})}
           />
         </Section>
 
@@ -317,7 +315,7 @@ export default function AboutScreen() {
             title={t('源码仓库')}
             value="GitHub"
             onPress={() =>
-              Linking.openURL('https://github.com/Xenia0922/yaya_msg_mobile').catch(() => {})
+              openExternalUrl('https://github.com/Xenia0922/yaya_msg_mobile').catch(() => {})
             }
           />
           <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
@@ -325,7 +323,7 @@ export default function AboutScreen() {
             icon="monitor"
             title={t('桌面端项目')}
             value="yk1z/yaya_msg"
-            onPress={() => Linking.openURL('https://github.com/yk1z/yaya_msg').catch(() => {})}
+            onPress={() => openExternalUrl('https://github.com/yk1z/yaya_msg').catch(() => {})}
           />
           <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
           <Row
@@ -341,14 +339,14 @@ export default function AboutScreen() {
             icon="download-circle"
             title={t('下载页')}
             value="seine48.com"
-            onPress={() => Linking.openURL('https://seine48.com/').catch(() => {})}
+            onPress={() => openExternalUrl('https://seine48.com/').catch(() => {})}
           />
           <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
           <Row
             icon="bell-ring-outline"
             title={t('推送服务')}
             value="gnz48.tech"
-            onPress={() => Linking.openURL('https://gnz48.tech/').catch(() => {})}
+            onPress={() => openExternalUrl('https://gnz48.tech/').catch(() => {})}
           />
         </Section>
 
@@ -363,112 +361,122 @@ export default function AboutScreen() {
         navigationBarTranslucent
         onRequestClose={() => setFeedbackVisible(false)}
       >
-        <TouchableOpacity
-          style={styles.shade}
-          activeOpacity={1}
-          onPress={() => setFeedbackVisible(false)}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.kavWrap}
         >
           <TouchableOpacity
+            style={styles.shade}
             activeOpacity={1}
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom: Math.max(20, insets.bottom + 12),
-              },
-            ]}
-            onPress={() => {}}
+            onPress={() => setFeedbackVisible(false)}
           >
-            <View
-              style={{
-                width: 38,
-                height: 4,
-                borderRadius: 2,
-                borderCurve: 'continuous',
-                backgroundColor: palette.fill3,
-                alignSelf: 'center',
-                marginBottom: 10,
-              }}
-            />
-            <View style={styles.sheetHead}>
-              <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('问题与建议')}</Text>
-              <TouchableOpacity onPress={() => setFeedbackVisible(false)}>
-                <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
-              </TouchableOpacity>
-            </View>
-            <View style={styles.kindRow}>
-              {(
-                [
-                  ['bug', t('问题反馈')],
-                  ['idea', t('功能建议')],
-                ] as const
-              ).map(([k, label]) => (
-                <TouchableOpacity
-                  key={k}
-                  onPress={() => setFeedbackKind(k)}
-                  style={[
-                    styles.kindChip,
-                    { backgroundColor: feedbackKind === k ? palette.tint : palette.fill2 },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: feedbackKind === k ? palette.onTint : palette.labelSecondary,
-                      fontSize: 12,
-                      fontFamily: fontFamily.system,
-                      fontWeight: '700',
-                    }}
-                  >
-                    {label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <TextInput
-              value={feedbackText}
-              onChangeText={setFeedbackText}
-              multiline
-              placeholder={t('请描述你遇到的问题或建议…')}
-              placeholderTextColor={palette.labelTertiary}
-              style={[
-                styles.feedbackInput,
-                { color: palette.label, backgroundColor: palette.fill2 },
-              ]}
-              textAlignVertical="top"
-              maxLength={1000}
-            />
             <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => Linking.openURL(WEIBO_FEEDBACK_URL).catch(() => {})}
+              activeOpacity={1}
               style={[
-                styles.weiboCard,
-                { backgroundColor: palette.tintSoft, borderColor: palette.innerStroke },
+                styles.sheet,
+                {
+                  backgroundColor: palette.surface,
+                  paddingBottom: Math.max(20, insets.bottom + 12),
+                },
               ]}
-              accessibilityRole="link"
-              accessibilityLabel={t('微博问我 · @仙欲喵')}
+              onPress={() => {}}
             >
-              <MaterialCommunityIcons name="sina-weibo" size={18} color={palette.tint} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.weiboTitle, { color: palette.tint }]}>
-                  {t('微博问我 · @仙欲喵')}
-                </Text>
-                <Text style={[styles.weiboSub, { color: palette.labelSecondary }]}>
-                  {t('点击打开微博主页（可私信或评论反馈）')}
-                </Text>
-              </View>
-              <MaterialCommunityIcons name="open-in-new" size={16} color={palette.tint} />
-            </TouchableOpacity>
-            <View style={styles.actions}>
-              <Button title={t('复制反馈内容')} variant="tinted" size="md" onPress={copyFeedback} />
-              <Button
-                title={t('GitHub 提交')}
-                variant="filled"
-                size="md"
-                onPress={openFeedbackIssue}
+              <View
+                style={{
+                  width: 38,
+                  height: 4,
+                  borderRadius: 2,
+                  borderCurve: 'continuous',
+                  backgroundColor: palette.fill3,
+                  alignSelf: 'center',
+                  marginBottom: 10,
+                }}
               />
-            </View>
+              <View style={styles.sheetHead}>
+                <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('问题与建议')}</Text>
+                <TouchableOpacity onPress={() => setFeedbackVisible(false)}>
+                  <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
+                </TouchableOpacity>
+              </View>
+              <View style={styles.kindRow}>
+                {(
+                  [
+                    ['bug', t('问题反馈')],
+                    ['idea', t('功能建议')],
+                  ] as const
+                ).map(([k, label]) => (
+                  <TouchableOpacity
+                    key={k}
+                    onPress={() => setFeedbackKind(k)}
+                    style={[
+                      styles.kindChip,
+                      { backgroundColor: feedbackKind === k ? palette.tint : palette.fill2 },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: feedbackKind === k ? palette.onTint : palette.labelSecondary,
+                        fontSize: 12,
+                        fontFamily: fontFamily.system,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TextInput
+                value={feedbackText}
+                onChangeText={setFeedbackText}
+                multiline
+                placeholder={t('请描述你遇到的问题或建议…')}
+                placeholderTextColor={palette.labelTertiary}
+                style={[
+                  styles.feedbackInput,
+                  { color: palette.label, backgroundColor: palette.fill2 },
+                ]}
+                textAlignVertical="top"
+                maxLength={1000}
+              />
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => openExternalUrl(WEIBO_FEEDBACK_URL).catch(() => {})}
+                style={[
+                  styles.weiboCard,
+                  { backgroundColor: palette.tintSoft, borderColor: palette.innerStroke },
+                ]}
+                accessibilityRole="link"
+                accessibilityLabel={t('微博问我 · @仙欲喵')}
+              >
+                <MaterialCommunityIcons name="sina-weibo" size={18} color={palette.tint} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.weiboTitle, { color: palette.tint }]}>
+                    {t('微博问我 · @仙欲喵')}
+                  </Text>
+                  <Text style={[styles.weiboSub, { color: palette.labelSecondary }]}>
+                    {t('点击打开微博主页（可私信或评论反馈）')}
+                  </Text>
+                </View>
+                <MaterialCommunityIcons name="open-in-new" size={16} color={palette.tint} />
+              </TouchableOpacity>
+              <View style={styles.actions}>
+                <Button
+                  title={t('复制反馈内容')}
+                  variant="tinted"
+                  size="md"
+                  onPress={copyFeedback}
+                />
+                <Button
+                  title={t('GitHub 提交')}
+                  variant="filled"
+                  size="md"
+                  onPress={openFeedbackIssue}
+                />
+              </View>
+            </TouchableOpacity>
           </TouchableOpacity>
-        </TouchableOpacity>
+        </KeyboardAvoidingView>
       </Modal>
 
       <Modal
@@ -608,13 +616,10 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, paddingBottom: 0 },
   hero: { alignItems: 'center', paddingTop: 6, paddingBottom: 18 },
   logoWrap: {
-    width: 72,
-    height: 72,
-    borderRadius: 18,
-    borderCurve: 'continuous',
+    width: 88,
+    height: 88,
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
   },
   logo: { width: '100%', height: '100%' },
   appName: { fontSize: 22, fontFamily: fontFamily.system, fontWeight: '800', marginTop: 12 },
@@ -625,7 +630,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(255,59,48,0.12)',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
@@ -636,9 +640,8 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
     borderCurve: 'continuous',
-    backgroundColor: '#FF3B30',
   },
-  updateHint: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700', color: '#FF3B30' },
+  updateHint: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
   checkBtn: { marginTop: 10 },
   sectionTitleRow: {
     flexDirection: 'row',
@@ -688,6 +691,7 @@ const styles = StyleSheet.create({
   rowValue: { fontSize: 12, flexShrink: 1, maxWidth: '45%', textAlign: 'right' },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: 54 },
   shade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
+  kavWrap: { flex: 1 },
   sheet: {
     paddingHorizontal: 20,
     paddingTop: 16,
@@ -719,6 +723,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: fontFamily.system,
     lineHeight: 19,
+    includeFontPadding: false,
   },
   weiboCard: {
     flexDirection: 'row',

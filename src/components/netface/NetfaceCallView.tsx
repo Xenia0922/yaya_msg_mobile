@@ -207,13 +207,22 @@ export default function NetfaceCallView({
             ]}
             onPress={onToggleMic}
             disabled={endingBusy}
+            accessibilityRole="button"
+            accessibilityLabel={session.muted ? t('已静音') : t('麦克风')}
           >
             <MaterialCommunityIcons
               name={session.muted ? 'microphone-off' : 'microphone'}
               size={22}
               color="#FFFFFF"
             />
-            <Text style={styles.ctrlLabel}>{session.muted ? t('已静音') : t('麦克风')}</Text>
+            <Text
+              style={styles.ctrlLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {session.muted ? t('已静音') : t('麦克风')}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -224,31 +233,64 @@ export default function NetfaceCallView({
             ]}
             onPress={onToggleCamera}
             disabled={endingBusy}
+            accessibilityRole="button"
+            accessibilityLabel={session.camera ? t('摄像头') : t('已关')}
           >
             <MaterialCommunityIcons
               name={session.camera ? 'video' : 'video-off'}
               size={22}
               color="#FFFFFF"
             />
-            <Text style={styles.ctrlLabel}>{session.camera ? t('摄像头') : t('已关')}</Text>
+            <Text
+              style={styles.ctrlLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {session.camera ? t('摄像头') : t('已关')}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
             onPress={onFlipCamera}
             disabled={endingBusy}
+            accessibilityRole="button"
+            accessibilityLabel={frontCamera ? t('前置') : t('后置')}
           >
             <MaterialCommunityIcons name="camera-flip" size={22} color="#FFFFFF" />
-            <Text style={styles.ctrlLabel}>{frontCamera ? t('前置') : t('后置')}</Text>
+            <Text
+              style={styles.ctrlLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {frontCamera ? t('前置') : t('后置')}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
             onPress={onToggleSpeaker}
             disabled={endingBusy}
+            accessibilityRole="button"
+            accessibilityLabel={
+              audioRoute === 'bluetooth'
+                ? t('蓝牙')
+                : audioRoute === 'headphone'
+                  ? t('耳机')
+                  : speakerOn
+                    ? t('外放')
+                    : t('听筒')
+            }
           >
             <MaterialCommunityIcons name={audioIcon} size={22} color="#FFFFFF" />
-            <Text style={styles.ctrlLabel}>
+            <Text
+              style={styles.ctrlLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
               {audioRoute === 'bluetooth'
                 ? t('蓝牙')
                 : audioRoute === 'headphone'
@@ -263,9 +305,18 @@ export default function NetfaceCallView({
             style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
             onPress={onToggleFitMode}
             disabled={endingBusy}
+            accessibilityRole="button"
+            accessibilityLabel={fitMode === 'fill' ? t('铺满') : t('完整')}
           >
             <MaterialCommunityIcons name="fit-to-screen-outline" size={22} color="#FFFFFF" />
-            <Text style={styles.ctrlLabel}>{fitMode === 'fill' ? t('铺满') : t('完整')}</Text>
+            <Text
+              style={styles.ctrlLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {fitMode === 'fill' ? t('铺满') : t('完整')}
+            </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -276,6 +327,8 @@ export default function NetfaceCallView({
             ]}
             onPress={onHangup}
             disabled={endingBusy}
+            accessibilityRole="button"
+            accessibilityLabel={t('退出')}
           >
             {endingBusy ? (
               <ActivityIndicator size="small" color="#FFFFFF" />
@@ -321,6 +374,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     marginLeft: 'auto',
+    flexShrink: 1,
   },
   staffBanner: {
     flexDirection: 'row',

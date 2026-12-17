@@ -7,7 +7,6 @@ import {
   Image,
   Linking,
   Modal,
-  NativeModules,
   PanResponder,
   Platform,
   Pressable,
@@ -28,7 +27,7 @@ import { usePlayerStore } from '../store/playerStore';
 import { isRtmpUrl } from '../resolve/streamResolver';
 import { PlayerFeatures, PocketComment, PocketPlayerInfo } from '../types';
 import { useI18n } from '../../i18n';
-import { usePalette, fontFamily } from '../../theme';
+import { Palettes, usePalette, fontFamily } from '../../theme';
 import { formatPlayTime } from './FullscreenManager';
 import { useSafeAreaInsets } from '../../hooks/useSafeAreaInsets';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
@@ -43,12 +42,13 @@ import {
 import { pickDownloadableReplayUrls } from '../../utils/hlsParse';
 import { fetchReplayDanmakuItems } from '../../services/replayDanmaku';
 import { showDialog } from '../../components/AppDialog';
-import { useUiStore } from '../../store';
+import { useSettingsStore, useUiStore } from '../../store';
+import { clampVodPlaybackRate, saveSettings } from '../../services/settings';
 import { errorMessage, pickText, unwrapList } from '../../utils/data';
 import { logWarn } from '../../utils/runtimeLog';
 import pocketApi from '../../api/pocket48';
 import { clearGiftEffectQueue } from '../../services/giftEffect';
-import { useDanmakuSettings } from '../../store/danmakuSettings';
+import { DanmakuFeedHeight, useDanmakuSettings } from '../../store/danmakuSettings';
 import { replayDanmakuCount } from '../../utils/danmaku';
 import { getLiveUserAvatar, normalizeLiveAvatar } from '../../services/liveAvatarCache';
 import {
@@ -56,6 +56,7 @@ import {
   isVideoSnapshotAvailable,
   type SnapshotResult,
 } from '../../native/VideoSnapshot';
+import { IosAirPlayButton, isIosAirPlayAvailable } from '../../native/IosAirPlayButton';
 import {
   buildDanmakuHeatmap,
   findDanmakuPeaks,
@@ -81,13 +82,16 @@ interface Props {
   barrageInput?: React.ReactNode;
 
   getCaptureViewTag?: () => number;
+
+  onTrimAbLoop?: (startSec: number, endSec: number) => void;
 }
 
 const CONTROLS_HIDE_MS = 3500;
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-const TINT = '#ff6f91';
+const TINT = Palettes.dark.tint;
+const ON_TINT = Palettes.dark.onTint;
 
 function RankAvatar({ uri, overlap }: { uri: string; overlap: boolean }) {
   const [failed, setFailed] = useState(false);
@@ -228,14 +232,24 @@ const PocketCommentRow = React.memo(function PocketCommentRow({
   );
 });
 
+const POCKET_FEED_HEIGHTS: Record<DanmakuFeedHeight, number> = {
+  compact: 115,
+  normal: 160,
+  tall: 235,
+};
+
 type PocketCommentFeedProps = {
   comments: PocketComment[];
   hasCommentPress: boolean;
   onCommentPress?: (comment: PocketComment) => void;
   hideEnter: boolean;
+  hideGift: boolean;
+  feedHeight: DanmakuFeedHeight;
   fontSize: number;
   opacity: number;
   bottom: number;
+  left: number;
+  right: number;
 };
 
 const PocketCommentFeed = React.memo(
@@ -244,20 +258,24 @@ const PocketCommentFeed = React.memo(
     hasCommentPress,
     onCommentPress,
     hideEnter,
+    hideGift,
+    feedHeight,
     fontSize,
     opacity,
     bottom,
+    left,
+    right,
   }: PocketCommentFeedProps) {
     const visibleNewestFirst = useMemo(() => {
       const out: PocketComment[] = [];
       for (let i = comments.length - 1; i >= 0; i -= 1) {
         const item = comments[i];
-        if (!hideEnter || item.kind !== 'enter') {
-          out.push(item);
-        }
+        if (hideEnter && item.kind === 'enter') continue;
+        if (hideGift && item.kind === 'gift') continue;
+        out.push(item);
       }
       return out;
-    }, [comments, hideEnter]);
+    }, [comments, hideEnter, hideGift]);
 
     const listRef = useRef<FlatList<PocketComment>>(null);
     const atBottomRef = useRef(true);
@@ -329,14 +347,17 @@ const PocketCommentFeed = React.memo(
     }, []);
 
     return (
-      <View style={[styles.pocketComments, { opacity, bottom }]} pointerEvents="box-none">
+      <View
+        style={[styles.pocketComments, { opacity, bottom, left, right }]}
+        pointerEvents="box-none"
+      >
         <FlatList
           ref={listRef}
           data={visibleNewestFirst}
           inverted
           keyExtractor={pocketCommentKeyExtractor}
           renderItem={renderItem}
-          style={styles.pocketHistoryList}
+          style={[styles.pocketHistoryList, { height: POCKET_FEED_HEIGHTS[feedHeight] ?? 160 }]}
           contentContainerStyle={styles.pocketHistoryContent}
           removeClippedSubviews={false}
           initialNumToRender={16}
@@ -363,9 +384,13 @@ const PocketCommentFeed = React.memo(
   },
   (prev, next) =>
     prev.hideEnter === next.hideEnter &&
+    prev.hideGift === next.hideGift &&
+    prev.feedHeight === next.feedHeight &&
     prev.fontSize === next.fontSize &&
     prev.opacity === next.opacity &&
     prev.bottom === next.bottom &&
+    prev.left === next.left &&
+    prev.right === next.right &&
     prev.hasCommentPress === next.hasCommentPress &&
     prev.onCommentPress === next.onCommentPress &&
     arePocketCommentArraysEquivalent(prev.comments, next.comments),
@@ -380,6 +405,7 @@ export function PlayerChrome({
   onRetry,
   barrageInput,
   getCaptureViewTag,
+  onTrimAbLoop,
 }: Props) {
   const { t } = useI18n();
   const palette = usePalette();
@@ -388,15 +414,19 @@ export function PlayerChrome({
   const position = usePlayerStore((s) => s.position);
   const duration = usePlayerStore((s) => s.duration);
   const error = usePlayerStore((s) => s.error);
+  const errorMeta = usePlayerStore((s) => s.errorMeta);
   const controlsVisible = usePlayerStore((s) => s.controlsVisible);
   const cleanScreen = usePlayerStore((s) => s.cleanScreen);
   const fullscreen = usePlayerStore((s) => s.fullscreen);
+  const detectedLandscape = usePlayerStore((s) => s.detectedLandscape);
   const source = usePlayerStore((s) => s.source);
   const useWebKernel = usePlayerStore((s) => s.useWebKernel);
   const danmakuOn = usePlayerStore((s) => s.danmakuOn);
   const danmakuEnabled = useDanmakuSettings((s) => s.enabled);
   const danmakuOpacity = useDanmakuSettings((s) => s.opacity);
   const danmakuFontSize = useDanmakuSettings((s) => s.fontSize);
+  const danmakuHideGift = useDanmakuSettings((s) => s.hideGift);
+  const danmakuFeedHeight = useDanmakuSettings((s) => s.feedHeight);
   const hideEnter = usePlayerStore((s) => s.hideEnter);
   const hideEffects = usePlayerStore((s) => s.hideEffects);
   const rate = usePlayerStore((s) => s.rate);
@@ -404,6 +434,9 @@ export function PlayerChrome({
   const mirrorMode = usePlayerStore((s) => s.mirrorMode);
   const abLoopStart = usePlayerStore((s) => s.abLoopStart);
   const abLoopEnd = usePlayerStore((s) => s.abLoopEnd);
+  const [speedBoostRate, setSpeedBoostRate] = useState<number | null>(null);
+  const speedBoostPrevRateRef = useRef<number | null>(null);
+  const longPressHandledRef = useRef(false);
   const [moreVisible, setMoreVisible] = useState(false);
   const [rateSheetVisible, setRateSheetVisible] = useState(false);
   const [danmakuSearchVisible, setDanmakuSearchVisible] = useState(false);
@@ -483,27 +516,12 @@ export function PlayerChrome({
     };
   }, [pocket?.liveId, rankRefreshNonce]);
   const { width: screenW, height: screenH } = useWindowDimensions();
-  const hasPocket = !!pocket;
-  const [navigationInset, setNavigationInset] = useState<number | null>(null);
-  useEffect(() => {
-    let active = true;
-    if (hasPocket && Platform.OS === 'android') {
-      NativeModules.PipController?.getNavigationInset?.()
-        .then((value: unknown) => {
-          if (active && typeof value === 'number' && value >= 0) setNavigationInset(value);
-        })
-        .catch(() => {});
-    }
-    return () => {
-      active = false;
-    };
-  }, [hasPocket, screenW, screenH]);
 
   const dockScale = Math.max(0.82, Math.min(1, screenH / 820));
 
   const insets = useSafeAreaInsets();
 
-  const kbHeight = useKeyboardHeight(Platform.OS === 'android');
+  const kbHeight = useKeyboardHeight();
   const kbLift = kbHeight > 0 ? kbHeight + 6 : 0;
 
   const kbVisibleRef = useRef(false);
@@ -598,7 +616,6 @@ export function PlayerChrome({
   showControlsRef.current = showControls;
 
   useEffect(() => {
-    if (Platform.OS !== 'android') return;
     if (kbHeight > 0) {
       kbVisibleRef.current = true;
       if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -617,6 +634,12 @@ export function PlayerChrome({
       if (seekFlashTimer.current) clearTimeout(seekFlashTimer.current);
       if (tapTimer.current) clearTimeout(tapTimer.current);
       if (progRaf.current) cancelAnimationFrame(progRaf.current);
+      if (speedBoostPrevRateRef.current != null) {
+        usePlayerStore.getState().setRate(speedBoostPrevRateRef.current);
+        speedBoostPrevRateRef.current = null;
+        setSpeedBoostRate(null);
+      }
+      longPressHandledRef.current = false;
     };
   }, [showControls, source?.url]);
 
@@ -863,6 +886,33 @@ export function PlayerChrome({
     () => new Set(heatmapPeaks.map((p) => p.bucketIndex)),
     [heatmapPeaks],
   );
+  const heatmapStrip = useMemo(() => {
+    if (heatmap.maxCount <= 0) return null;
+    return (
+      <View pointerEvents="none" style={styles.heatmapStrip}>
+        {heatmap.buckets.map((count, idx) => {
+          const ratio = count / heatmap.maxCount;
+          const h = count > 0 ? Math.max(2, Math.round(ratio * 13)) : 0;
+          const isPeak = peakBucketSet.has(idx);
+          return (
+            <View key={idx} style={styles.heatmapCol}>
+              {h > 0 ? (
+                <View
+                  style={[
+                    styles.heatmapBar,
+                    {
+                      height: h,
+                      backgroundColor: isPeak ? TINT : 'rgba(255,255,255,0.42)',
+                    },
+                  ]}
+                />
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    );
+  }, [heatmap, peakBucketSet]);
   const danmakuSearchResults = useMemo(
     () => searchReplayDanmaku(replayItems, danmakuQuery, 80),
     [replayItems, danmakuQuery],
@@ -963,7 +1013,13 @@ export function PlayerChrome({
   };
 
   const pickRate = (r: number) => {
-    usePlayerStore.getState().setRate(r);
+    const nextRate = clampVodPlaybackRate(r);
+    const st = usePlayerStore.getState();
+    st.setRate(nextRate);
+    if (st.source?.kind === 'vod') {
+      useSettingsStore.getState().setSettings({ yaya_vod_playback_rate: nextRate });
+      void saveSettings({ yaya_vod_playback_rate: nextRate }).catch(() => {});
+    }
     setRateSheetVisible(false);
     showControls();
   };
@@ -1055,7 +1111,15 @@ export function PlayerChrome({
     <>
       {pocket && (!inline || fullscreen) ? (
         <Animated.View
-          style={[styles.pocketTop, { opacity: controlsOpacity, top: insets.top + 4 }]}
+          style={[
+            styles.pocketTop,
+            {
+              opacity: controlsOpacity,
+              top: insets.top + 4,
+              left: Math.max(10, insets.left),
+              right: Math.max(10, insets.right),
+            },
+          ]}
           pointerEvents={controlsVisible ? 'box-none' : 'none'}
         >
           <TouchableOpacity
@@ -1131,6 +1195,16 @@ export function PlayerChrome({
               )}
             </TouchableOpacity>
           ) : null}
+          {Platform.OS === 'ios' && isIosAirPlayAvailable ? (
+            <View style={styles.topAirPlayBtn}>
+              <IosAirPlayButton
+                prioritizesVideoDevices
+                tintColorHex="#FFFFFF"
+                activeTintColorHex="#FF5E99"
+                style={{ width: 28, height: 28 }}
+              />
+            </View>
+          ) : null}
           <TouchableOpacity
             accessibilityLabel={t('关闭')}
             style={[styles.pocketCircle, styles.pocketClose]}
@@ -1148,7 +1222,15 @@ export function PlayerChrome({
         </Animated.View>
       ) : !inline || fullscreen ? (
         <Animated.View
-          style={[styles.topWrap, { opacity: controlsOpacity, paddingTop: insets.top + 6 }]}
+          style={[
+            styles.topWrap,
+            {
+              opacity: controlsOpacity,
+              paddingTop: insets.top + 6,
+              paddingLeft: Math.max(10, insets.left),
+              paddingRight: Math.max(10, insets.right),
+            },
+          ]}
           pointerEvents={controlsVisible ? 'auto' : 'none'}
         >
           <LinearGradient
@@ -1177,27 +1259,90 @@ export function PlayerChrome({
               {meta.title}
             </Text>
           </View>
+          {Platform.OS === 'ios' && isIosAirPlayAvailable ? (
+            <View style={styles.topAirPlayBtn}>
+              <IosAirPlayButton
+                prioritizesVideoDevices
+                tintColorHex="#FFFFFF"
+                activeTintColorHex="#FF5E99"
+                style={{ width: 28, height: 28 }}
+              />
+            </View>
+          ) : null}
           <TouchableOpacity style={styles.topBtn} onPress={() => setMoreVisible(true)}>
             <MaterialCommunityIcons name="dots-horizontal" size={22} color="#fff" />
           </TouchableOpacity>
         </Animated.View>
       ) : null}
 
-      {error ? (
-        <View style={styles.errorWrap} pointerEvents="box-none">
-          <Text style={styles.errorText}>{error}</Text>
-          <TouchableOpacity
-            style={styles.errorBtn}
-            onPress={() => {
-              if (onRetry) onRetry();
-              else usePlayerStore.getState().requestKernelRebuild();
-              showControls();
-            }}
-          >
-            <Text style={styles.errorBtnText}>{t('重试')}</Text>
-          </TouchableOpacity>
-        </View>
-      ) : null}
+      {error
+        ? (() => {
+            const canSwitchKernel =
+              (errorMeta ? errorMeta.allowWebFallback : true) &&
+              features.kernelSwitch &&
+              (!isRtmpUrl(source.url) || useWebKernel);
+            const terminal = !!errorMeta?.terminal;
+            return (
+              <View style={styles.errorWrap} pointerEvents="box-none" accessibilityRole="alert">
+                <View
+                  style={[
+                    styles.errorIconBadge,
+                    {
+                      backgroundColor: terminal
+                        ? Palettes.dark.warningSoft
+                        : Palettes.dark.dangerSoft,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name={terminal ? 'cloud-off-outline' : 'alert-circle-outline'}
+                    size={24}
+                    color={terminal ? Palettes.dark.warning : Palettes.dark.danger}
+                  />
+                </View>
+                <Text style={styles.errorTitle} numberOfLines={2}>
+                  {errorMeta?.title || t('视频播放失败')}
+                </Text>
+                <Text style={styles.errorText} numberOfLines={4}>
+                  {errorMeta?.detail || error}
+                </Text>
+                <View style={styles.errorActionRow}>
+                  <TouchableOpacity
+                    style={styles.errorBtn}
+                    activeOpacity={0.85}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('重试')}
+                    onPress={() => {
+                      if (onRetry) onRetry();
+                      else usePlayerStore.getState().requestKernelRebuild();
+                      showControls();
+                    }}
+                  >
+                    <Text style={styles.errorBtnText}>{t('重试')}</Text>
+                  </TouchableOpacity>
+                  {canSwitchKernel ? (
+                    <TouchableOpacity
+                      style={styles.errorAltBtn}
+                      activeOpacity={0.82}
+                      accessibilityRole="button"
+                      accessibilityLabel={useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
+                      onPress={() => {
+                        const store = usePlayerStore.getState();
+                        store.clearError();
+                        store.setUseWebKernel(!useWebKernel);
+                        showControls();
+                      }}
+                    >
+                      <Text style={styles.errorAltBtnText}>
+                        {useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })()
+        : null}
 
       {state === 'loading' && !error ? <LoadingHint /> : null}
 
@@ -1228,6 +1373,17 @@ export function PlayerChrome({
         </Pressable>
       ) : null}
 
+      {speedBoostRate != null ? (
+        <View style={styles.speedBoostWrap} pointerEvents="none">
+          <View style={styles.speedBoostPill}>
+            <MaterialCommunityIcons name="fast-forward" size={16} color={TINT} />
+            <Text style={styles.speedBoostText}>
+              {t('{rate}x 快进中', { rate: speedBoostRate })}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {seekFlash != null ? (
         <View style={styles.seekFlashWrap} pointerEvents="none">
           <MaterialCommunityIcons
@@ -1243,7 +1399,33 @@ export function PlayerChrome({
 
       <Pressable
         style={StyleSheet.absoluteFill}
+        delayLongPress={360}
+        onPressIn={() => {
+          longPressHandledRef.current = false;
+        }}
+        onLongPress={() => {
+          if (isLive || cardMode || features?.rate === false) return;
+          const st = usePlayerStore.getState();
+          if (st.state !== 'playing') return;
+          const prevRate = st.rate || 1;
+          const nextBoost = prevRate >= 2 ? 3 : 2;
+          speedBoostPrevRateRef.current = prevRate;
+          longPressHandledRef.current = true;
+          st.setRate(nextBoost);
+          setSpeedBoostRate(nextBoost);
+        }}
+        onPressOut={() => {
+          if (speedBoostPrevRateRef.current != null) {
+            usePlayerStore.getState().setRate(speedBoostPrevRateRef.current);
+            speedBoostPrevRateRef.current = null;
+            setSpeedBoostRate(null);
+          }
+        }}
         onPress={(e) => {
+          if (longPressHandledRef.current) {
+            longPressHandledRef.current = false;
+            return;
+          }
           if (inline && !fullscreen) {
             if (source.kind === 'audio' || source.audioOnly) {
               togglePlay();
@@ -1268,12 +1450,14 @@ export function PlayerChrome({
           hasCommentPress={Boolean(pocket.onCommentPress)}
           onCommentPress={handlePocketCommentPress}
           hideEnter={hideEnter}
+          hideGift={danmakuHideGift}
+          feedHeight={danmakuFeedHeight}
           fontSize={danmakuFontSize}
           opacity={danmakuOpacity}
+          left={Math.max(12, insets.left)}
+          right={Math.max(12, insets.right)}
           bottom={
-            Math.max(navigationInset ?? insets.bottom, 10) +
-            (controlsVisible ? (isLive ? 56 : 120) : 16) +
-            kbLift
+            Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift
           }
         />
       ) : null}
@@ -1290,11 +1474,10 @@ export function PlayerChrome({
               styles.dockWrap,
               {
                 opacity: controlsOpacity,
+                paddingLeft: Math.max(16, insets.left),
+                paddingRight: Math.max(16, insets.right),
                 paddingBottom:
-                  Math.max(
-                    pocket ? (navigationInset ?? insets.bottom) : insets.bottom,
-                    Math.round(10 * dockScale),
-                  ) +
+                  Math.max(insets.bottom, Math.round(10 * dockScale)) +
                   Math.round(4 * dockScale) +
                   kbLift,
               },
@@ -1317,6 +1500,16 @@ export function PlayerChrome({
                           : `A-B ${formatPlayTime(abLoopStart)} ~ ${formatPlayTime(abLoopEnd)}`}
                       </Text>
                     </TouchableOpacity>
+                    {abLoopEnd != null && onTrimAbLoop ? (
+                      <TouchableOpacity
+                        style={styles.abTrimBtn}
+                        onPress={() => onTrimAbLoop(abLoopStart, abLoopEnd)}
+                        activeOpacity={0.8}
+                      >
+                        <MaterialCommunityIcons name="content-cut" size={12} color={ON_TINT} />
+                        <Text style={styles.abTrimText}>{t('裁剪片段')}</Text>
+                      </TouchableOpacity>
+                    ) : null}
                     <TouchableOpacity
                       style={styles.abPillClose}
                       onPress={() => {
@@ -1342,30 +1535,7 @@ export function PlayerChrome({
                     }}
                     {...progPan.panHandlers}
                   >
-                    {duration > 0 && heatmap.maxCount > 0 ? (
-                      <View pointerEvents="none" style={styles.heatmapStrip}>
-                        {heatmap.buckets.map((count, idx) => {
-                          const ratio = count / heatmap.maxCount;
-                          const h = count > 0 ? Math.max(2, Math.round(ratio * 13)) : 0;
-                          const isPeak = peakBucketSet.has(idx);
-                          return (
-                            <View key={idx} style={styles.heatmapCol}>
-                              {h > 0 ? (
-                                <View
-                                  style={[
-                                    styles.heatmapBar,
-                                    {
-                                      height: h,
-                                      backgroundColor: isPeak ? TINT : 'rgba(255,255,255,0.42)',
-                                    },
-                                  ]}
-                                />
-                              ) : null}
-                            </View>
-                          );
-                        })}
-                      </View>
-                    ) : null}
+                    {duration > 0 ? heatmapStrip : null}
                     <View style={styles.progressTrackBg}>
                       <View style={[styles.progressFill, { width: `${shownRatio * 100}%` }]} />
                       {duration > 0 && abLoopStart != null && abLoopEnd != null ? (
@@ -1473,6 +1643,19 @@ export function PlayerChrome({
                     accessibilityLabel={t('搜弹幕空降')}
                   >
                     <MaterialCommunityIcons name="magnify" size={22} color="#fff" />
+                  </TouchableOpacity>
+                ) : null}
+                {!isLive && (!inline || fullscreen) && (detectedLandscape || fullscreen) ? (
+                  <TouchableOpacity
+                    style={styles.pocketCircle}
+                    onPress={toggleFullscreen}
+                    accessibilityLabel={t(fullscreen ? '退出全屏' : '横屏')}
+                  >
+                    <MaterialCommunityIcons
+                      name={fullscreen ? 'fullscreen-exit' : 'fullscreen'}
+                      size={22}
+                      color={fullscreen ? TINT : '#fff'}
+                    />
                   </TouchableOpacity>
                 ) : null}
                 <TouchableOpacity
@@ -1626,401 +1809,423 @@ export function PlayerChrome({
         </View>
       ) : null}
 
-      <Modal
-        visible={rateSheetVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setRateSheetVisible(false)}
-      >
-        <TouchableOpacity
-          activeOpacity={1}
-          style={styles.rateMask}
-          onPress={() => setRateSheetVisible(false)}
+      {rateSheetVisible ? (
+        <Modal
+          visible
+          transparent
+          animationType="slide"
+          statusBarTranslucent
+          navigationBarTranslucent
+          onRequestClose={() => setRateSheetVisible(false)}
         >
-          <View style={[styles.rateSheet, { backgroundColor: palette.surface }]}>
-            <Text style={[styles.rateSheetTitle, { color: palette.labelSecondary }]}>
-              {t('播放速度')}
-            </Text>
-            <View style={styles.rateGrid}>
-              {RATES.map((r) => (
-                <TouchableOpacity
-                  key={r}
-                  style={[
-                    styles.rateChip,
-                    {
-                      backgroundColor: rate === r ? palette.tintSoft : palette.fill2,
-                      borderColor: rate === r ? palette.tint : 'transparent',
-                    },
-                  ]}
-                  onPress={() => pickRate(r)}
-                  activeOpacity={0.75}
-                >
-                  <Text
-                    style={[
-                      styles.rateChipText,
-                      { color: rate === r ? palette.tint : palette.label },
-                    ]}
-                  >
-                    {r}x
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-
-      <Modal
-        visible={moreVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setMoreVisible(false)}
-      >
-        <View style={styles.modalShade}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setMoreVisible(false)} />
-          <View
-            style={[
-              styles.morePanel,
-              { backgroundColor: pocket ? '#181923' : palette.surface },
-              pocket && { paddingBottom: Math.max(insets.bottom, 24) },
-            ]}
+          <TouchableOpacity
+            activeOpacity={1}
+            style={styles.rateMask}
+            onPress={() => setRateSheetVisible(false)}
           >
-            {!pocket && (
-              <View style={styles.moreHeader}>
-                <Text style={[styles.moreTitle, { color: palette.label }]}>{t('播放器功能')}</Text>
-                <TouchableOpacity
-                  onPress={() => setMoreVisible(false)}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <MaterialCommunityIcons name="close" size={20} color={palette.labelSecondary} />
-                </TouchableOpacity>
-              </View>
-            )}
-            <ScrollView style={{ maxHeight: screenH * 0.6 }}>
-              <View style={styles.moreGrid}>
-                {pocket && features.danmaku ? (
+            <View style={[styles.rateSheet, { backgroundColor: palette.surface }]}>
+              <Text style={[styles.rateSheetTitle, { color: palette.labelSecondary }]}>
+                {t('播放速度')}
+              </Text>
+              <View style={styles.rateGrid}>
+                {RATES.map((r) => (
                   <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      toggleDanmaku();
-                      setMoreVisible(false);
-                    }}
+                    key={r}
+                    style={[
+                      styles.rateChip,
+                      {
+                        backgroundColor: rate === r ? palette.tintSoft : palette.fill2,
+                        borderColor: rate === r ? palette.tint : 'transparent',
+                      },
+                    ]}
+                    onPress={() => pickRate(r)}
+                    activeOpacity={0.75}
                   >
-                    <MaterialCommunityIcons
-                      name={
-                        danmakuOn && danmakuEnabled ? 'comment-off-outline' : 'comment-text-outline'
-                      }
-                      size={28}
-                      color={danmakuOn && danmakuEnabled ? '#fff' : '#9294a0'}
-                    />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                      {t(danmakuOn && danmakuEnabled ? '屏蔽弹幕' : '显示弹幕')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && isLive ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      usePlayerStore.getState().toggleEnter();
-                      setMoreVisible(false);
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="account-arrow-right-outline"
-                      size={28}
-                      color={hideEnter ? '#9294a0' : '#fff'}
-                    />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                      {t(hideEnter ? '显示进场' : '屏蔽进场')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && isLive ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      if (!hideEffects) clearGiftEffectQueue();
-                      usePlayerStore.getState().toggleEffects();
-                      setMoreVisible(false);
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="creation"
-                      size={28}
-                      color={hideEffects ? '#9294a0' : '#fff'}
-                    />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                      {t(hideEffects ? '显示特效' : '屏蔽特效')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && Platform.OS === 'android' ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      Linking.sendIntent('android.settings.CAST_SETTINGS')
-                        .catch(() => Linking.sendIntent('android.settings.WIFI_DISPLAY_SETTINGS'))
-                        .catch(() => showToast(t('当前设备无法打开系统投屏')));
-                    }}
-                  >
-                    <MaterialCommunityIcons name="cast" size={28} color="#fff" />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>{t('投屏')}</Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && isLive ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      togglePlay();
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name={playing ? 'pause' : 'play'}
-                      size={28}
-                      color="#fff"
-                    />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                      {t(playing ? '暂停' : '播放')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && (!inline || fullscreen) ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      toggleFullscreen();
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name={fullscreen ? 'fullscreen-exit' : 'fullscreen'}
-                      size={28}
-                      color={fullscreen ? palette.tint : '#fff'}
-                    />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                      {t(fullscreen ? '退出全屏' : '横屏')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && isLive ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      clearGiftEffectQueue();
-                      usePlayerStore.getState().setCleanScreen(true);
-                    }}
-                  >
-                    <MaterialCommunityIcons name="eye-off-outline" size={28} color="#fff" />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>{t('清屏播放')}</Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pocket && features.rate && !isLive && !useWebKernel ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      setRateSheetVisible(true);
-                    }}
-                  >
-                    <MaterialCommunityIcons name="speedometer" size={28} color="#fff" />
-                    <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                      {t('播放速度')} {rate}x
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-
-                <TouchableOpacity
-                  style={styles.moreItem}
-                  onPress={() => {
-                    const st = usePlayerStore.getState();
-                    st.setRotateDeg((st.rotateDeg + 90) % 360);
-                    setMoreVisible(false);
-                    showControls();
-                  }}
-                >
-                  <MaterialCommunityIcons
-                    name="sync"
-                    size={pocket ? 28 : 22}
-                    color={pocket ? '#fff' : palette.labelSecondary}
-                  />
-                  <Text
-                    style={[styles.moreLabel, { color: pocket ? '#fff' : palette.labelSecondary }]}
-                  >
-                    {rotateDeg ? t('旋转 {deg}°', { deg: rotateDeg }) : t('旋转')}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.moreItem}
-                  onPress={() => {
-                    const st = usePlayerStore.getState();
-                    const next =
-                      st.mirrorMode === 'none'
-                        ? 'horizontal'
-                        : st.mirrorMode === 'horizontal'
-                          ? 'vertical'
-                          : 'none';
-                    st.setMirrorMode(next);
-                    setMoreVisible(false);
-                    showControls();
-                  }}
-                >
-                  <MaterialCommunityIcons
-                    name="flip-horizontal"
-                    size={pocket ? 28 : 22}
-                    color={pocket ? '#fff' : palette.labelSecondary}
-                  />
-                  <Text
-                    style={[styles.moreLabel, { color: pocket ? '#fff' : palette.labelSecondary }]}
-                  >
-                    {mirrorMode === 'none'
-                      ? t('镜像')
-                      : mirrorMode === 'horizontal'
-                        ? t('水平镜像')
-                        : t('垂直镜像')}
-                  </Text>
-                </TouchableOpacity>
-                {!isLive && replayItems && replayItems.length > 0 ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      setDanmakuSearchVisible(true);
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="magnify"
-                      size={pocket ? 28 : 22}
-                      color={pocket ? '#fff' : palette.labelSecondary}
-                    />
                     <Text
                       style={[
-                        styles.moreLabel,
-                        { color: pocket ? '#fff' : palette.labelSecondary },
+                        styles.rateChipText,
+                        { color: rate === r ? palette.tint : palette.label },
                       ]}
                     >
-                      {t('搜弹幕空降')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {!isLive && duration > 0 && !useWebKernel ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      handleToggleAbLoop();
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="repeat"
-                      size={pocket ? 28 : 22}
-                      color={abLoopStart != null ? TINT : pocket ? '#fff' : palette.labelSecondary}
-                    />
-                    <Text
-                      style={[
-                        styles.moreLabel,
-                        {
-                          color:
-                            abLoopStart != null ? TINT : pocket ? '#fff' : palette.labelSecondary,
-                        },
-                      ]}
-                    >
-                      {abLoopStart == null
-                        ? t('设 A-B 循环')
-                        : abLoopEnd == null
-                          ? t('设置 B 点')
-                          : t('取消 A-B 循环')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {moreActions.map((action) => (
-                  <TouchableOpacity
-                    key={action.key}
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      action.onPress();
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name={action.icon as any}
-                      size={pocket ? 28 : 22}
-                      color={
-                        action.active ? palette.tint : pocket ? '#fff' : palette.labelSecondary
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.moreLabel,
-                        {
-                          color: action.active
-                            ? palette.tint
-                            : pocket
-                              ? '#fff'
-                              : palette.labelSecondary,
-                        },
-                      ]}
-                    >
-                      {action.label}
+                      {r}x
                     </Text>
                   </TouchableOpacity>
                 ))}
-                {canCleanSnapshot ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      setMoreVisible(false);
-                      setTimeout(runCleanSnapshot, 120);
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="camera-outline"
-                      size={pocket ? 28 : 22}
-                      color={pocket ? '#fff' : palette.labelSecondary}
-                    />
-                    <Text
-                      style={[
-                        styles.moreLabel,
-                        { color: pocket ? '#fff' : palette.labelSecondary },
-                      ]}
-                    >
-                      {t('纯净截图')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {features.kernelSwitch && (!isRtmpUrl(source.url) || useWebKernel) ? (
-                  <TouchableOpacity
-                    style={styles.moreItem}
-                    onPress={() => {
-                      const s = usePlayerStore.getState();
-                      s.setUseWebKernel(!s.useWebKernel);
-                      s.clearError();
-                      setMoreVisible(false);
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="monitor"
-                      size={pocket ? 28 : 22}
-                      color={pocket ? '#fff' : palette.labelSecondary}
-                    />
-                    <Text
-                      style={[
-                        styles.moreLabel,
-                        { color: pocket ? '#fff' : palette.labelSecondary },
-                      ]}
-                    >
-                      {useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
               </View>
-            </ScrollView>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+      ) : null}
+
+      {moreVisible ? (
+        <Modal
+          visible
+          transparent
+          animationType="slide"
+          statusBarTranslucent
+          navigationBarTranslucent
+          onRequestClose={() => setMoreVisible(false)}
+        >
+          <View style={styles.modalShade}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setMoreVisible(false)} />
+            <View
+              style={[
+                styles.morePanel,
+                { backgroundColor: pocket ? '#181923' : palette.surface },
+                pocket && { paddingBottom: Math.max(insets.bottom, 24) },
+              ]}
+            >
+              {!pocket && (
+                <View style={styles.moreHeader}>
+                  <Text style={[styles.moreTitle, { color: palette.label }]}>
+                    {t('播放器功能')}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => setMoreVisible(false)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <MaterialCommunityIcons name="close" size={20} color={palette.labelSecondary} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              <ScrollView style={{ maxHeight: screenH * 0.6 }}>
+                <View style={styles.moreGrid}>
+                  {pocket && features.danmaku ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        toggleDanmaku();
+                        setMoreVisible(false);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={
+                          danmakuOn && danmakuEnabled
+                            ? 'comment-off-outline'
+                            : 'comment-text-outline'
+                        }
+                        size={28}
+                        color={danmakuOn && danmakuEnabled ? '#fff' : '#9294a0'}
+                      />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t(danmakuOn && danmakuEnabled ? '屏蔽弹幕' : '显示弹幕')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && isLive ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        usePlayerStore.getState().toggleEnter();
+                        setMoreVisible(false);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="account-arrow-right-outline"
+                        size={28}
+                        color={hideEnter ? '#9294a0' : '#fff'}
+                      />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t(hideEnter ? '显示进场' : '屏蔽进场')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && isLive ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        if (!hideEffects) clearGiftEffectQueue();
+                        usePlayerStore.getState().toggleEffects();
+                        setMoreVisible(false);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="creation"
+                        size={28}
+                        color={hideEffects ? '#9294a0' : '#fff'}
+                      />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t(hideEffects ? '显示特效' : '屏蔽特效')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && Platform.OS === 'android' ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        Linking.sendIntent('android.settings.CAST_SETTINGS')
+                          .catch(() => Linking.sendIntent('android.settings.WIFI_DISPLAY_SETTINGS'))
+                          .catch(() => showToast(t('当前设备无法打开系统投屏')));
+                      }}
+                    >
+                      <MaterialCommunityIcons name="cast" size={28} color="#fff" />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>{t('投屏')}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && isLive ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        togglePlay();
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={playing ? 'pause' : 'play'}
+                        size={28}
+                        color="#fff"
+                      />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t(playing ? '暂停' : '播放')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && (!inline || fullscreen) ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        toggleFullscreen();
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={fullscreen ? 'fullscreen-exit' : 'fullscreen'}
+                        size={28}
+                        color={fullscreen ? palette.tint : '#fff'}
+                      />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t(fullscreen ? '退出全屏' : '横屏')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && isLive ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        clearGiftEffectQueue();
+                        usePlayerStore.getState().setCleanScreen(true);
+                      }}
+                    >
+                      <MaterialCommunityIcons name="eye-off-outline" size={28} color="#fff" />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t('清屏播放')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {pocket && features.rate && !isLive && !useWebKernel ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        setRateSheetVisible(true);
+                      }}
+                    >
+                      <MaterialCommunityIcons name="speedometer" size={28} color="#fff" />
+                      <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                        {t('播放速度')} {rate}x
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+
+                  <TouchableOpacity
+                    style={styles.moreItem}
+                    onPress={() => {
+                      const st = usePlayerStore.getState();
+                      st.setRotateDeg((st.rotateDeg + 90) % 360);
+                      setMoreVisible(false);
+                      showControls();
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name="sync"
+                      size={pocket ? 28 : 22}
+                      color={pocket ? '#fff' : palette.labelSecondary}
+                    />
+                    <Text
+                      style={[
+                        styles.moreLabel,
+                        { color: pocket ? '#fff' : palette.labelSecondary },
+                      ]}
+                    >
+                      {rotateDeg ? t('旋转 {deg}°', { deg: rotateDeg }) : t('旋转')}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.moreItem}
+                    onPress={() => {
+                      const st = usePlayerStore.getState();
+                      const next =
+                        st.mirrorMode === 'none'
+                          ? 'horizontal'
+                          : st.mirrorMode === 'horizontal'
+                            ? 'vertical'
+                            : 'none';
+                      st.setMirrorMode(next);
+                      setMoreVisible(false);
+                      showControls();
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name="flip-horizontal"
+                      size={pocket ? 28 : 22}
+                      color={pocket ? '#fff' : palette.labelSecondary}
+                    />
+                    <Text
+                      style={[
+                        styles.moreLabel,
+                        { color: pocket ? '#fff' : palette.labelSecondary },
+                      ]}
+                    >
+                      {mirrorMode === 'none'
+                        ? t('镜像')
+                        : mirrorMode === 'horizontal'
+                          ? t('水平镜像')
+                          : t('垂直镜像')}
+                    </Text>
+                  </TouchableOpacity>
+                  {!isLive && replayItems && replayItems.length > 0 ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        setDanmakuSearchVisible(true);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="magnify"
+                        size={pocket ? 28 : 22}
+                        color={pocket ? '#fff' : palette.labelSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.moreLabel,
+                          { color: pocket ? '#fff' : palette.labelSecondary },
+                        ]}
+                      >
+                        {t('搜弹幕空降')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {!isLive && duration > 0 && !useWebKernel ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        handleToggleAbLoop();
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="repeat"
+                        size={pocket ? 28 : 22}
+                        color={
+                          abLoopStart != null ? TINT : pocket ? '#fff' : palette.labelSecondary
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.moreLabel,
+                          {
+                            color:
+                              abLoopStart != null ? TINT : pocket ? '#fff' : palette.labelSecondary,
+                          },
+                        ]}
+                      >
+                        {abLoopStart == null
+                          ? t('设 A-B 循环')
+                          : abLoopEnd == null
+                            ? t('设置 B 点')
+                            : t('取消 A-B 循环')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {moreActions.map((action) => (
+                    <TouchableOpacity
+                      key={action.key}
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        action.onPress();
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={action.icon as any}
+                        size={pocket ? 28 : 22}
+                        color={
+                          action.active ? palette.tint : pocket ? '#fff' : palette.labelSecondary
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.moreLabel,
+                          {
+                            color: action.active
+                              ? palette.tint
+                              : pocket
+                                ? '#fff'
+                                : palette.labelSecondary,
+                          },
+                        ]}
+                      >
+                        {action.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                  {canCleanSnapshot ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        setMoreVisible(false);
+                        setTimeout(runCleanSnapshot, 120);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="camera-outline"
+                        size={pocket ? 28 : 22}
+                        color={pocket ? '#fff' : palette.labelSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.moreLabel,
+                          { color: pocket ? '#fff' : palette.labelSecondary },
+                        ]}
+                      >
+                        {t('纯净截图')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {features.kernelSwitch && (!isRtmpUrl(source.url) || useWebKernel) ? (
+                    <TouchableOpacity
+                      style={styles.moreItem}
+                      onPress={() => {
+                        const s = usePlayerStore.getState();
+                        s.setUseWebKernel(!s.useWebKernel);
+                        s.clearError();
+                        setMoreVisible(false);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="monitor"
+                        size={pocket ? 28 : 22}
+                        color={pocket ? '#fff' : palette.labelSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.moreLabel,
+                          { color: pocket ? '#fff' : palette.labelSecondary },
+                        ]}
+                      >
+                        {useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              </ScrollView>
+            </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -2035,11 +2240,8 @@ export function PlayerChrome({
           style={[
             styles.snapToastCard,
             {
-              bottom:
-                Math.max(
-                  pocket ? (navigationInset ?? insets.bottom) : insets.bottom,
-                  Math.round(12 * dockScale),
-                ) + 64,
+              left: Math.max(14, insets.left),
+              bottom: Math.max(insets.bottom, Math.round(12 * dockScale)) + 64,
             },
           ]}
         >
@@ -2065,7 +2267,7 @@ export function PlayerChrome({
               void Sharing.shareAsync(uri, { mimeType: 'image/png' }).catch(() => {});
             }}
           >
-            <MaterialCommunityIcons name="share-variant-outline" size={14} color="#fff" />
+            <MaterialCommunityIcons name="share-variant-outline" size={14} color={ON_TINT} />
             <Text style={styles.snapShareText}>{t('分享')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -2076,152 +2278,160 @@ export function PlayerChrome({
           </TouchableOpacity>
         </View>
       ) : null}
-      <Modal
-        visible={danmakuSearchVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setDanmakuSearchVisible(false)}
-      >
-        <View style={styles.modalShade}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setDanmakuSearchVisible(false)}
-          />
-          <View
-            style={[
-              styles.danmakuSearchPanel,
-              {
-                backgroundColor: pocket ? '#181923' : palette.surface,
-                paddingBottom: Math.max(insets.bottom, 20),
-              },
-            ]}
-          >
-            <View style={styles.moreHeader}>
-              <Text style={[styles.moreTitle, { color: pocket ? '#fff' : palette.label }]}>
-                {t('搜弹幕空降')}
-              </Text>
-              <TouchableOpacity
-                onPress={() => setDanmakuSearchVisible(false)}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={20}
-                  color={pocket ? 'rgba(255,255,255,0.72)' : palette.labelSecondary}
-                />
-              </TouchableOpacity>
-            </View>
-            {heatmapPeaks.length > 0 ? (
-              <View style={styles.peakSection}>
-                <Text
-                  style={[
-                    styles.peakSectionLabel,
-                    { color: pocket ? 'rgba(255,255,255,0.68)' : palette.labelSecondary },
-                  ]}
-                >
-                  {t('高能段落')}
-                </Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.peakChipRow}
-                >
-                  {heatmapPeaks.map((peak) => (
-                    <TouchableOpacity
-                      key={peak.bucketIndex}
-                      style={[
-                        styles.peakChip,
-                        {
-                          backgroundColor: pocket ? 'rgba(255,111,145,0.18)' : palette.tintSoft,
-                          borderColor: TINT,
-                        },
-                      ]}
-                      activeOpacity={0.78}
-                      onPress={() => {
-                        setDanmakuSearchVisible(false);
-                        usePlayerStore.getState().setSeekTarget(peak.startSec);
-                        showToast(t('已空降至 {time}', { time: formatPlayTime(peak.startSec) }));
-                      }}
-                    >
-                      <Text style={styles.peakChipText}>
-                        {formatPlayTime(peak.startSec)} · {t('{count}条', { count: peak.count })}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              </View>
-            ) : null}
+      {danmakuSearchVisible ? (
+        <Modal
+          visible
+          transparent
+          animationType="slide"
+          statusBarTranslucent
+          navigationBarTranslucent
+          onRequestClose={() => setDanmakuSearchVisible(false)}
+        >
+          <View style={styles.modalShade}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => setDanmakuSearchVisible(false)}
+            />
             <View
               style={[
-                styles.danmakuSearchBox,
-                { backgroundColor: pocket ? 'rgba(255,255,255,0.08)' : palette.fill2 },
+                styles.danmakuSearchPanel,
+                {
+                  backgroundColor: pocket ? '#181923' : palette.surface,
+                  paddingBottom: Math.max(insets.bottom, 20),
+                },
               ]}
             >
-              <MaterialCommunityIcons
-                name="magnify"
-                size={18}
-                color={pocket ? 'rgba(255,255,255,0.55)' : palette.labelTertiary}
-              />
-              <TextInput
-                style={[styles.danmakuSearchInput, { color: pocket ? '#fff' : palette.label }]}
-                placeholder={t('搜索弹幕关键词或昵称…')}
-                placeholderTextColor={pocket ? 'rgba(255,255,255,0.45)' : palette.labelTertiary}
-                value={danmakuQuery}
-                onChangeText={setDanmakuQuery}
-                returnKeyType="search"
-              />
-              {danmakuQuery ? (
-                <TouchableOpacity onPress={() => setDanmakuQuery('')}>
+              <View style={styles.moreHeader}>
+                <Text style={[styles.moreTitle, { color: pocket ? '#fff' : palette.label }]}>
+                  {t('搜弹幕空降')}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setDanmakuSearchVisible(false)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
                   <MaterialCommunityIcons
-                    name="close-circle"
-                    size={16}
-                    color={pocket ? 'rgba(255,255,255,0.55)' : palette.labelTertiary}
+                    name="close"
+                    size={20}
+                    color={pocket ? 'rgba(255,255,255,0.72)' : palette.labelSecondary}
                   />
                 </TouchableOpacity>
-              ) : null}
-            </View>
-            <FlatList
-              data={danmakuSearchResults}
-              keyExtractor={(item, idx) => `${idx}-${item.time}-${item.userId || item.nick || ''}`}
-              style={{ maxHeight: Math.round(screenH * 0.42) }}
-              keyboardShouldPersistTaps="handled"
-              ListEmptyComponent={
-                <Text
-                  style={[
-                    styles.danmakuEmpty,
-                    { color: pocket ? 'rgba(255,255,255,0.5)' : palette.labelTertiary },
-                  ]}
-                >
-                  {t('未找到匹配弹幕')}
-                </Text>
-              }
-              renderItem={({ item }) => (
-                <TouchableOpacity
-                  style={[
-                    styles.danmakuRow,
-                    { borderBottomColor: pocket ? 'rgba(255,255,255,0.08)' : palette.innerStroke },
-                  ]}
-                  activeOpacity={0.75}
-                  onPress={() => {
-                    setDanmakuSearchVisible(false);
-                    usePlayerStore.getState().setSeekTarget(item.time);
-                    showToast(t('已空降至 {time}', { time: formatPlayTime(item.time) }));
-                  }}
-                >
-                  <Text style={styles.danmakuRowTime}>{formatPlayTime(item.time)}</Text>
+              </View>
+              {heatmapPeaks.length > 0 ? (
+                <View style={styles.peakSection}>
                   <Text
-                    style={[styles.danmakuRowText, { color: pocket ? '#fff' : palette.label }]}
-                    numberOfLines={2}
+                    style={[
+                      styles.peakSectionLabel,
+                      { color: pocket ? 'rgba(255,255,255,0.68)' : palette.labelSecondary },
+                    ]}
                   >
-                    {item.nick ? `${item.nick}: ` : ''}
-                    {item.text}
+                    {t('高能段落')}
                   </Text>
-                </TouchableOpacity>
-              )}
-            />
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.peakChipRow}
+                  >
+                    {heatmapPeaks.map((peak) => (
+                      <TouchableOpacity
+                        key={peak.bucketIndex}
+                        style={[
+                          styles.peakChip,
+                          {
+                            backgroundColor: pocket ? 'rgba(255,111,145,0.18)' : palette.tintSoft,
+                            borderColor: TINT,
+                          },
+                        ]}
+                        activeOpacity={0.78}
+                        onPress={() => {
+                          setDanmakuSearchVisible(false);
+                          usePlayerStore.getState().setSeekTarget(peak.startSec);
+                          showToast(t('已空降至 {time}', { time: formatPlayTime(peak.startSec) }));
+                        }}
+                      >
+                        <Text style={styles.peakChipText}>
+                          {formatPlayTime(peak.startSec)} · {t('{count}条', { count: peak.count })}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : null}
+              <View
+                style={[
+                  styles.danmakuSearchBox,
+                  { backgroundColor: pocket ? 'rgba(255,255,255,0.08)' : palette.fill2 },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="magnify"
+                  size={18}
+                  color={pocket ? 'rgba(255,255,255,0.55)' : palette.labelTertiary}
+                />
+                <TextInput
+                  style={[styles.danmakuSearchInput, { color: pocket ? '#fff' : palette.label }]}
+                  placeholder={t('搜索弹幕关键词或昵称…')}
+                  placeholderTextColor={pocket ? 'rgba(255,255,255,0.45)' : palette.labelTertiary}
+                  value={danmakuQuery}
+                  onChangeText={setDanmakuQuery}
+                  returnKeyType="search"
+                />
+                {danmakuQuery ? (
+                  <TouchableOpacity onPress={() => setDanmakuQuery('')}>
+                    <MaterialCommunityIcons
+                      name="close-circle"
+                      size={16}
+                      color={pocket ? 'rgba(255,255,255,0.55)' : palette.labelTertiary}
+                    />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              <FlatList
+                data={danmakuSearchResults}
+                keyExtractor={(item, idx) =>
+                  `${idx}-${item.time}-${item.userId || item.nick || ''}`
+                }
+                style={{ maxHeight: Math.round(screenH * 0.42) }}
+                keyboardShouldPersistTaps="handled"
+                ListEmptyComponent={
+                  <Text
+                    style={[
+                      styles.danmakuEmpty,
+                      { color: pocket ? 'rgba(255,255,255,0.5)' : palette.labelTertiary },
+                    ]}
+                  >
+                    {t('未找到匹配弹幕')}
+                  </Text>
+                }
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={[
+                      styles.danmakuRow,
+                      {
+                        borderBottomColor: pocket ? 'rgba(255,255,255,0.08)' : palette.innerStroke,
+                      },
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      setDanmakuSearchVisible(false);
+                      usePlayerStore.getState().setSeekTarget(item.time);
+                      showToast(t('已空降至 {time}', { time: formatPlayTime(item.time) }));
+                    }}
+                  >
+                    <Text style={styles.danmakuRowTime}>{formatPlayTime(item.time)}</Text>
+                    <Text
+                      style={[styles.danmakuRowText, { color: pocket ? '#fff' : palette.label }]}
+                      numberOfLines={2}
+                    >
+                      {item.nick ? `${item.nick}: ` : ''}
+                      {item.text}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              />
+            </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
     </>
   );
 }
@@ -2343,8 +2553,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   dlPctText: {
-    color: '#fff',
-    fontSize: 8.5,
+    color: ON_TINT,
+    fontSize: 10,
     fontFamily: fontFamily.system,
     fontWeight: '700',
     includeFontPadding: false,
@@ -2375,10 +2585,10 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   pocketHistoryContent: {
-    alignItems: 'flex-start',
     gap: 5,
   },
   pocketComment: {
+    alignSelf: 'flex-start',
     maxWidth: '100%',
     minHeight: 30,
     flexDirection: 'row',
@@ -2455,6 +2665,16 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.2,
     shadowRadius: 5,
     shadowOffset: { width: 0, height: 1 },
+  },
+  topAirPlayBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(20,20,24,0.42)',
+    marginRight: 6,
   },
   titleWrap: {
     flex: 1,
@@ -2613,6 +2833,33 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
   },
+  speedBoostWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 56,
+    zIndex: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speedBoostPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(18,18,24,0.78)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  speedBoostText: {
+    color: '#fff',
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
   seekFlashText: {
     color: '#fff',
     fontSize: 15,
@@ -2663,30 +2910,84 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 24,
     right: 24,
-    top: '42%',
+    top: '32%',
+    maxWidth: 340,
+    alignSelf: 'center',
     zIndex: 40,
     alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.72)',
-    borderRadius: 12,
+    backgroundColor: 'rgba(20,21,28,0.88)',
+    borderColor: 'rgba(255,255,255,0.14)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 20,
     borderCurve: 'continuous',
-    padding: 14,
+    padding: 18,
+  },
+  errorIconBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
+  errorTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginBottom: 4,
   },
   errorText: {
-    color: '#fff',
-    fontSize: 13,
+    color: 'rgba(255,255,255,0.78)',
+    fontSize: 12.5,
     fontFamily: fontFamily.system,
     textAlign: 'center',
-    lineHeight: 19,
+    lineHeight: 18,
+  },
+  errorActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 14,
   },
   errorBtn: {
-    marginTop: 10,
+    minHeight: 38,
     paddingHorizontal: 18,
-    paddingVertical: 7,
-    borderRadius: 16,
+    paddingVertical: 8,
+    borderRadius: 19,
     borderCurve: 'continuous',
     backgroundColor: TINT,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  errorBtnText: { color: '#fff', fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700' },
+  errorBtnText: {
+    color: ON_TINT,
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  errorAltBtn: {
+    minHeight: 38,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 19,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderColor: 'rgba(255,255,255,0.22)',
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorAltBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
   modalShade: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   morePanel: {
     borderTopLeftRadius: 18,
@@ -2759,7 +3060,7 @@ const styles = StyleSheet.create({
     backgroundColor: TINT,
   },
   snapShareText: {
-    color: '#fff',
+    color: ON_TINT,
     fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
@@ -2828,6 +3129,22 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  abTrimBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    backgroundColor: TINT,
+  },
+  abTrimText: {
+    color: ON_TINT,
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
   },
   abPillClose: {
     width: 22,

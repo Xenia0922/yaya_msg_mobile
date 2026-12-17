@@ -34,7 +34,7 @@ vm.runInNewContext(appUpdateCode, {
   module: appUpdateMod,
   exports: appUpdateMod.exports,
   require: (id) => {
-    if (id === './data') {
+    if (id === './json') {
       return {
         parseMaybeJson: (raw) => {
           try {

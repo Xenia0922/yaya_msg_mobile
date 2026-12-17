@@ -1,4 +1,4 @@
-import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
 export interface DeviceAsrProfile {
   totalRamMb: number;
@@ -24,6 +24,13 @@ export interface AsrPluginStatus {
   installedModels: InstalledAsrModelInfo[];
   totalBytes: number;
   activeLoadedModel: string;
+  partialDownloads?: Record<string, number>;
+}
+
+export interface AsrTranscriptSegment {
+  startSec: number;
+  endSec: number;
+  text: string;
 }
 
 export interface AsrPluginProgressEvent {
@@ -63,13 +70,19 @@ type NativeLocalAsr = {
   ): Promise<InstalledAsrModelInfo>;
   cancelPluginDownload(): Promise<boolean>;
   uninstallPlugin(modelId?: string): Promise<{ freedBytes: number }>;
+  clearPartialDownload(modelId: string): Promise<{ freedBytes: number }>;
   transcribeLocal(
     modelId: string,
     engineType: string,
     audioUrl: string,
     headers?: Record<string, string>,
     options?: { hotwords?: string; enablePunctuation?: boolean; language?: string } | null,
-  ): Promise<{ text: string; modelId: string; elapsedMs: number }>;
+  ): Promise<{
+    text: string;
+    modelId: string;
+    elapsedMs: number;
+    segments?: AsrTranscriptSegment[];
+  }>;
   prepareAudioForCloud(
     audioUrl: string,
     headers?: Record<string, string>,
@@ -78,7 +91,16 @@ type NativeLocalAsr = {
 };
 
 const native: NativeLocalAsr | undefined =
-  Platform.OS === 'android' ? (NativeModules as any).LocalAsr : undefined;
+  Platform.OS === 'android' || Platform.OS === 'ios' ? (NativeModules as any).LocalAsr : undefined;
+
+let asrEmitter: NativeEventEmitter | null = null;
+function getAsrEmitter() {
+  if (Platform.OS === 'ios' && native && typeof NativeEventEmitter === 'function') {
+    if (!asrEmitter) asrEmitter = new NativeEventEmitter(native as any);
+    return asrEmitter;
+  }
+  return DeviceEventEmitter;
+}
 
 export const isLocalAsrAvailable = !!native;
 
@@ -97,7 +119,9 @@ export async function getDeviceAsrProfile(): Promise<DeviceAsrProfile> {
 }
 
 export async function getAsrPluginStatus(): Promise<AsrPluginStatus> {
-  if (!native) return { installedModels: [], totalBytes: 0, activeLoadedModel: '' };
+  if (!native) {
+    return { installedModels: [], totalBytes: 0, activeLoadedModel: '', partialDownloads: {} };
+  }
   return native.getPluginStatus();
 }
 
@@ -120,13 +144,23 @@ export function uninstallAsrPlugin(modelId?: string): Promise<{ freedBytes: numb
   return native.uninstallPlugin(modelId || '');
 }
 
+export function clearAsrPartialDownload(modelId: string): Promise<{ freedBytes: number }> {
+  if (!native?.clearPartialDownload) return Promise.resolve({ freedBytes: 0 });
+  return native.clearPartialDownload(modelId);
+}
+
 export function transcribeLocalAudio(
   modelId: string,
   engineType: string,
   audioUrl: string,
   headers?: Record<string, string>,
   options?: { hotwords?: string; enablePunctuation?: boolean; language?: string },
-): Promise<{ text: string; modelId: string; elapsedMs: number }> {
+): Promise<{
+  text: string;
+  modelId: string;
+  elapsedMs: number;
+  segments?: AsrTranscriptSegment[];
+}> {
   if (!native) return Promise.reject(new Error('当前平台暂不支持本地语音转文字插件'));
   return native.transcribeLocal(modelId, engineType, audioUrl, headers, options ?? null);
 }
@@ -147,7 +181,7 @@ export function cleanupAsrTempFile(filePath: string): Promise<boolean> {
 export function subscribeAsrPluginProgress(
   listener: (event: AsrPluginProgressEvent) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('AsrPluginProgress', listener);
+  const sub = getAsrEmitter().addListener('AsrPluginProgress', listener);
   return () => sub.remove();
 }
 
@@ -155,6 +189,6 @@ export function subscribeAsrTranscribeProgress(
   listener: (event: AsrTranscribeProgressEvent) => void,
 ): () => void {
   if (!native) return () => {};
-  const sub = DeviceEventEmitter.addListener('AsrTranscribeProgress', listener);
+  const sub = getAsrEmitter().addListener('AsrTranscribeProgress', listener);
   return () => sub.remove();
 }

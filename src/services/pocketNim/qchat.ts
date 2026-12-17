@@ -4,6 +4,7 @@ import {
   isPocketNimQChatAvailable,
   qchatConnect,
   qchatDisconnect,
+  qchatGetRTCChannelOnlineMembers,
   qchatSend,
   qchatSendCustom,
   qchatStatus,
@@ -12,7 +13,10 @@ import {
   onQChatMessage,
   onQChatStatus,
   type QChatNativeMessage,
+  type QChatRtcOnlineMember,
 } from '../../native/PocketNimQChat';
+
+export type { QChatRtcOnlineMember };
 import { loadNimCredentials, loadSelfProfile, peekNimCredentials } from './credentials';
 import { logInfo, logWarn } from '../../utils/runtimeLog';
 import { NimModule } from './types';
@@ -258,6 +262,7 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
   }
 
   if (force) {
+    qchatGeneration += 1;
     qchatNativeLogins.delete(creds.accid);
     try {
       qchatDisconnect();
@@ -281,7 +286,7 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
         }),
       ]);
     } catch (err) {
-      if (!isQChatCancellation(err)) {
+      if (!isQChatCancellation(err) && generation === qchatGeneration) {
         try {
           qchatDisconnect();
         } catch {}
@@ -297,9 +302,11 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
         '[nim] native qchat connect finished after session reset or account change → discard',
         'nim',
       );
-      try {
-        qchatDisconnect();
-      } catch {}
+      if (generation === qchatGeneration) {
+        try {
+          qchatDisconnect();
+        } catch {}
+      }
       return;
     }
     qchatLiveState = 'connected';
@@ -747,4 +754,25 @@ export async function observeRoomMessages(
 
     observeRefCount = Math.max(0, observeRefCount - 1);
   };
+}
+
+export async function getQChatRTCOnlineMembers(
+  serverId: string | number,
+  channelId: string | number,
+): Promise<QChatRtcOnlineMember[]> {
+  if (!isPocketNimQChatAvailable()) return [];
+  const sid = String(serverId || '').trim();
+  const cid = String(channelId || '').trim();
+  if (!sid || !cid) return [];
+  try {
+    await ensureQChatNativeLogin();
+    const list = await qchatGetRTCChannelOnlineMembers(sid, cid);
+    return list.filter((m) => m.valid !== false && !!m.accid);
+  } catch (e) {
+    logInfo(
+      `[qchat] 查询语音频道在线成员失败（${sid}/${cid}）：${String((e as any)?.message || e)}`,
+      'nim',
+    );
+    return [];
+  }
 }

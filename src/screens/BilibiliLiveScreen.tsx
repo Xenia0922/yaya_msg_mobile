@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PerfFlatList } from '../components/PerfFlatList';
 
 import {
@@ -6,6 +6,7 @@ import {
   Animated,
   AppState,
   Easing,
+  Platform,
   RefreshControl,
   StyleSheet,
   Text,
@@ -14,23 +15,36 @@ import {
 } from 'react-native';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useIsFocused, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
-import { useSettingsStore } from '../store';
+import { useSettingsStore, useUiStore } from '../store';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import PlayerScreen from '../player';
 import { usePlayerStore } from '../player/store/playerStore';
 import { ScalePressable } from '../components/Motion';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
+import { SearchBar } from '../components/SearchBar';
+import { GlassSegmented } from '../components/GlassSegmented';
+import { Skeleton } from '../components/Skeleton';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { BilibiliLiveRoom } from '../types';
 import { RootStackParamList } from '../navigation/types';
 import { externalApi } from '../api/external';
 import bilibiliApi from '../api/bilibili';
+import pocketApi from '../api/pocket48';
+import {
+  extractOpenLiveStreams,
+  fetchActiveOpenLives,
+  findMatchingOpenLive,
+  resolveOpenLiveDetail,
+  type ActiveOpenLiveItem,
+  type OpenLiveStreamOption,
+} from '../services/openLiveBridge';
+import OpenLiveGiftModal from '../components/OpenLiveGiftModal';
 import { BilibiliDanmaku } from '../services/bilibiliDanmaku';
 import { DanmakuOverlay } from '../components/DanmakuOverlay';
 import DanmakuSettingsSheet from '../components/DanmakuSettingsSheet';
 import { DanmakuItem } from '../utils/danmaku';
-import { errorMessage, normalizeUrl } from '../utils/data';
+import { errorMessage, normalizeUrl, pickText } from '../utils/data';
 import { NetworkImage } from '../components/NetworkImage';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
 import { useDockInset } from '../hooks/useDockInset';
@@ -39,6 +53,23 @@ import type { Palette } from '../theme/colors';
 import { GlassSurface } from '../components/GlassSurface';
 import { useI18n } from '../i18n';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+
+type LiveSourceMode = 'bilibili' | 'pocket';
+
+interface BilibiliLiveRouteParams {
+  roomId?: string;
+  roomName?: string;
+  name?: string;
+  title?: string;
+  cover?: string;
+  openLiveId?: string;
+  initialSource?: LiveSourceMode;
+}
+
+type TheaterRoomItem = BilibiliLiveRoom & {
+  openLiveId?: string;
+  initialSource?: LiveSourceMode;
+};
 
 function StatusDot({
   live,
@@ -105,24 +136,49 @@ function StatusDot({
 export default function BilibiliLiveScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<RouteProp<RootStackParamList, 'BilibiliLiveScreen'>>();
+  const routeParams = (route.params || {}) as BilibiliLiveRouteParams;
+  const paramRoomId = String(routeParams.roomId || '').trim();
+  const paramOpenLiveId = String(routeParams.openLiveId || '').trim();
+  const paramName = String(routeParams.name || routeParams.roomName || '').trim();
+  const paramTitle = String(routeParams.title || '').trim();
+  const paramCover = String(routeParams.cover || '').trim();
+  const paramSource: LiveSourceMode =
+    routeParams.initialSource === 'pocket' || (!paramRoomId && !!paramOpenLiveId)
+      ? 'pocket'
+      : 'bilibili';
+
   const isFocused = useIsFocused();
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const palette = usePalette();
   const { t } = useI18n();
+  const showToast = useUiStore((s) => s.showToast);
   const bottomInset = useDockInset(24, false, 'BilibiliLiveScreen');
   const [rooms, setRooms] = useState<BilibiliLiveRoom[]>([]);
+  const [activeOpenLives, setActiveOpenLives] = useState<ActiveOpenLiveItem[]>([]);
   const [candidates, setCandidates] = useState<any[]>([]);
   const [candidateIndex, setCandidateIndex] = useState(0);
   const [qualities, setQualities] = useState<{ qn: number; label: string }[]>([]);
   const [qualityQn, setQualityQn] = useState<number | null>(null);
   const [streamTitle, setStreamTitle] = useState('');
-  const [activeRoom, setActiveRoom] = useState<BilibiliLiveRoom | null>(null);
+  const [activeRoom, setActiveRoom] = useState<TheaterRoomItem | null>(null);
   const [liveStatuses, setLiveStatuses] = useState<Record<string, boolean>>({});
   const [roomInfo, setRoomInfo] = useState<Record<string, { title: string; cover: string }>>({});
   const [loading, setLoading] = useState(false);
+  const [listRefreshing, setListRefreshing] = useState(false);
   const [status, setStatus] = useState('');
   const [fetchError, setFetchError] = useState('');
   const [configError, setConfigError] = useState('');
+
+  const [streamSource, setStreamSource] = useState<LiveSourceMode>('bilibili');
+  const [openLiveId, setOpenLiveId] = useState('');
+  const [openLiveTitle, setOpenLiveTitle] = useState('');
+  const [openLiveCover, setOpenLiveCover] = useState('');
+  const [openLiveCrm, setOpenLiveCrm] = useState('');
+  const [pocketStreams, setPocketStreams] = useState<OpenLiveStreamOption[]>([]);
+  const [pocketStreamIdx, setPocketStreamIdx] = useState(0);
+  const [pocketStreamUrlOverride, setPocketStreamUrlOverride] = useState('');
+  const [switchingSource, setSwitchingSource] = useState(false);
+  const [giftOpen, setGiftOpen] = useState(false);
 
   const [showDanmaku, setShowDanmaku] = useState(false);
   const playerDanmakuOn = usePlayerStore((s) => s.danmakuOn);
@@ -153,16 +209,33 @@ export default function BilibiliLiveScreen() {
         : candidates;
   const safeIndex = Math.min(candidateIndex, Math.max(0, visibleCandidates.length - 1));
   const currentCandidate = visibleCandidates[safeIndex];
-  const streamUrl = currentCandidate?.url || '';
+  const biliStreamUrl = currentCandidate?.url || '';
+  const safePocketIdx = Math.min(pocketStreamIdx, Math.max(0, pocketStreams.length - 1));
+  const currentPocketStream = pocketStreams[safePocketIdx];
+  const pocketStreamUrl = pocketStreamUrlOverride || currentPocketStream?.url || '';
+  const streamUrl = streamSource === 'pocket' ? pocketStreamUrl : biliStreamUrl;
+  const hasBiliRoom = Boolean(
+    activeRoom?.roomId && !String(activeRoom.roomId).startsWith('pocket:'),
+  );
 
-  const webForcedRef = useRef(false);
+  const kernelSyncSourceRef = useRef<string>('');
   useEffect(() => {
-    if ((currentCandidate?.url || '') && !webForcedRef.current) {
-      webForcedRef.current = true;
-      usePlayerStore.getState().setForceWebOnce(true);
-      usePlayerStore.getState().setUseWebKernel(true);
+    if (!streamUrl) {
+      kernelSyncSourceRef.current = '';
+      return;
     }
-  }, [currentCandidate]);
+    const modeKey = `${streamSource}|${streamUrl}`;
+    if (kernelSyncSourceRef.current === modeKey) return;
+    kernelSyncSourceRef.current = modeKey;
+    const store = usePlayerStore.getState();
+    if (streamSource === 'bilibili') {
+      store.setForceWebOnce(true);
+      store.setUseWebKernel(true);
+    } else {
+      store.setForceWebOnce(false);
+      store.setUseWebKernel(false);
+    }
+  }, [streamSource, streamUrl]);
 
   useEffect(() => {
     const parent = navigation.getParent?.();
@@ -171,6 +244,9 @@ export default function BilibiliLiveScreen() {
   }, [navigation, streamUrl]);
 
   const loadConfig = useCallback(async () => {
+    void fetchActiveOpenLives()
+      .then((list) => setActiveOpenLives(list))
+      .catch(() => {});
     try {
       const data = await externalApi.fetchBilibiliConfig();
       setRooms(data || []);
@@ -217,7 +293,7 @@ export default function BilibiliLiveScreen() {
 
   const closePlayer = useCallback(() => {
     watchSeqRef.current += 1;
-    webForcedRef.current = false;
+    kernelSyncSourceRef.current = '';
     danmakuRef.current?.disconnect();
     danmakuRef.current = null;
     if (dmFlushTimer.current) clearTimeout(dmFlushTimer.current);
@@ -229,104 +305,204 @@ export default function BilibiliLiveScreen() {
     setCandidates([]);
     setQualities([]);
     setQualityQn(null);
+    setPocketStreams([]);
+    setPocketStreamIdx(0);
+    setPocketStreamUrlOverride('');
+    setOpenLiveId('');
+    setOpenLiveTitle('');
+    setOpenLiveCover('');
+    setOpenLiveCrm('');
+    setStreamSource('bilibili');
+    setGiftOpen(false);
+    setSwitchingSource(false);
     setActiveRoom(null);
+    setFetchError('');
     setLiveImmersiveMode(false);
     ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
 
-    if (route.params?.roomId) navigation.goBack();
-  }, [navigation, route.params?.roomId]);
+    if (paramRoomId || paramOpenLiveId) navigation.goBack();
+  }, [navigation, paramOpenLiveId, paramRoomId]);
 
   const handleMiniPlayer = useCallback(() => {
     if (!streamUrl) return;
-    const roomId = String(
-      activeRoom?.roomId ||
-        route.params?.roomId ||
-        currentCandidate?.realRoomId ||
-        streamUrl.match(/\/(\d+)/)?.[1] ||
-        '',
-    );
-    const roomName = String(activeRoom?.name || route.params?.roomName || streamTitle || '');
+    const isPocket = streamSource === 'pocket';
+    const roomId = isPocket
+      ? ''
+      : String(
+          activeRoom?.roomId ||
+            paramRoomId ||
+            currentCandidate?.realRoomId ||
+            streamUrl.match(/\/(\d+)/)?.[1] ||
+            '',
+        );
+    const roomName = String(activeRoom?.name || paramName || streamTitle || openLiveTitle || '');
+    const title = isPocket
+      ? openLiveTitle || streamTitle || t('口袋公演')
+      : streamTitle || t('B站直播');
     useMiniPlayerStore.getState().open({
       url: streamUrl,
-      title: streamTitle || t('B站直播'),
-      cover: '',
+      title,
+      cover: isPocket ? openLiveCover : '',
       isLive: true,
       position: 0,
-
-      web: {
-        headers: bilibiliApi.headers(
-          currentCandidate?.realRoomId || streamUrl.match(/\/(\d+)/)?.[1] || '',
-        ),
-        volumeBoost: 1.8,
-      },
+      ...(isPocket
+        ? {}
+        : {
+            web: {
+              headers: bilibiliApi.headers(
+                currentCandidate?.realRoomId || streamUrl.match(/\/(\d+)/)?.[1] || '',
+              ),
+              volumeBoost: 1.8,
+            },
+          }),
       backTo: {
         screen: roomId ? 'BilibiliLiveScreen' : 'Media',
         biliRoomId: roomId || undefined,
         biliRoomName: roomName || undefined,
         mode: 'live',
         playUrl: streamUrl,
-        playTitle: streamTitle,
-        playCover: '',
+        playTitle: title,
+        playCover: isPocket ? openLiveCover : '',
       },
     });
     closePlayer();
   }, [
-    streamUrl,
-    streamTitle,
+    activeRoom?.name,
+    activeRoom?.roomId,
     closePlayer,
     currentCandidate?.realRoomId,
-    activeRoom?.roomId,
-    activeRoom?.name,
-    route.params?.roomId,
-    route.params?.roomName,
+    openLiveCover,
+    openLiveTitle,
+    paramName,
+    paramRoomId,
+    streamSource,
+    streamTitle,
+    streamUrl,
     t,
   ]);
 
   const refreshingRef = useRef(false);
   const checkStatuses = useCallback(
     async (silent = false) => {
-      if (!rooms.length || refreshingRef.current) return;
+      if (refreshingRef.current) return;
       refreshingRef.current = true;
       if (!silent) {
-        setLoading(true);
+        setListRefreshing(true);
         setStatus(t('正在刷新开播状态...'));
       }
-      const next: Record<string, boolean> = {};
-      for (const room of rooms) {
-        try {
-          const init = await bilibiliApi.getRoomInit(room.roomId);
-          next[room.roomId] = Number(init.data?.live_status) === 1;
-        } catch {
-          next[room.roomId] = false;
-        }
-      }
-      setLiveStatuses(next);
+      try {
+        const pocketPromise = fetchActiveOpenLives(true).catch(() => null);
+        const next: Record<string, boolean> = {};
+        if (rooms.length) {
+          const CONCURRENCY = 5;
+          let cursor = 0;
+          const workers = Array.from({ length: Math.min(CONCURRENCY, rooms.length) }, async () => {
+            while (cursor < rooms.length) {
+              const room = rooms[cursor++];
+              try {
+                const init = await bilibiliApi.getRoomInit(room.roomId);
+                next[room.roomId] = Number(init.data?.live_status) === 1;
+              } catch {
+                next[room.roomId] = false;
+              }
+            }
+          });
+          await Promise.all(workers);
+          setLiveStatuses(next);
 
-      const liveIds = rooms.filter((room) => next[room.roomId]).map((room) => room.roomId);
-      if (liveIds.length) {
-        const infoResults = await Promise.allSettled(
-          liveIds.map((id) => bilibiliApi.getRoomInfo(id)),
-        );
-        const infoMap: Record<string, { title: string; cover: string }> = {};
-        infoResults.forEach((r, index) => {
-          if (r.status === 'fulfilled' && r.value) {
-            const d = r.value;
-            infoMap[liveIds[index]] = {
-              title: String(d.title || ''),
-              cover: normalizeUrl(String(d.cover || d.user_cover || '')),
-            };
+          const liveIds = rooms.filter((room) => next[room.roomId]).map((room) => room.roomId);
+          if (liveIds.length) {
+            const infoResults = await Promise.allSettled(
+              liveIds.map((id) => bilibiliApi.getRoomInfo(id)),
+            );
+            const infoMap: Record<string, { title: string; cover: string }> = {};
+            infoResults.forEach((r, index) => {
+              if (r.status === 'fulfilled' && r.value) {
+                const d = r.value;
+                infoMap[liveIds[index]] = {
+                  title: String(d.title || ''),
+                  cover: normalizeUrl(String(d.cover || d.user_cover || '')),
+                };
+              }
+            });
+            setRoomInfo(infoMap);
           }
-        });
-        setRoomInfo(infoMap);
+        }
+        const pocketList = await pocketPromise;
+        if (Array.isArray(pocketList)) {
+          setActiveOpenLives(pocketList);
+        }
+        if (!silent) setStatus(t('状态刷新完成'));
+      } catch {
+        if (!silent) setStatus(t('加载失败'));
+      } finally {
+        setListRefreshing(false);
+        refreshingRef.current = false;
       }
-      if (!silent) setStatus(t('状态刷新完成'));
-      setLoading(false);
-      refreshingRef.current = false;
     },
     [rooms, t],
   );
 
   const didAutoCheck = useRef(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'live'>('all');
+
+  const { mergedRooms, pocketByRoomId } = useMemo(() => {
+    const liveOpenLives = activeOpenLives.filter((ol) => Number(ol?.status) === 2);
+    const usedOpenIds = new Set<string>();
+    const map: Record<string, ActiveOpenLiveItem> = {};
+    const list: TheaterRoomItem[] = rooms.map((room) => {
+      const nameUpper = String(room.name || '')
+        .trim()
+        .toUpperCase();
+      const matched = liveOpenLives.find(
+        (ol) =>
+          !usedOpenIds.has(ol.liveId) &&
+          (ol.groupTag.toUpperCase() === nameUpper ||
+            ol.teamNames.some((n) => n.toUpperCase().includes(nameUpper)) ||
+            ol.title.toUpperCase().includes(nameUpper)),
+      );
+      if (matched) {
+        usedOpenIds.add(matched.liveId);
+        map[room.roomId] = matched;
+      }
+      return {
+        ...room,
+        ...(matched ? { openLiveId: matched.liveId } : {}),
+        initialSource: liveStatuses[room.roomId] ? 'bilibili' : matched ? 'pocket' : 'bilibili',
+      };
+    });
+
+    for (const ol of liveOpenLives) {
+      if (usedOpenIds.has(ol.liveId)) continue;
+      const syntheticId = `pocket:${ol.liveId}`;
+      map[syntheticId] = ol;
+      list.unshift({
+        roomId: syntheticId,
+        name: ol.groupTag || ol.teamNames[0] || t('口袋公演'),
+        isLive: true,
+        openLiveId: ol.liveId,
+        initialSource: 'pocket',
+      });
+    }
+
+    return { mergedRooms: list, pocketByRoomId: map };
+  }, [activeOpenLives, liveStatuses, rooms, t]);
+
+  const filteredRooms = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return mergedRooms.filter((room) => {
+      const biliLive = !!liveStatuses[room.roomId];
+      const pocketItem = pocketByRoomId[room.roomId];
+      const anyLive = biliLive || !!pocketItem;
+      if (statusFilter === 'live' && !anyLive) return false;
+      if (!q) return true;
+      const info = roomInfo[room.roomId];
+      const hay =
+        `${room.name || ''} ${room.roomId || ''} ${info?.title || ''} ${pocketItem?.title || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [mergedRooms, pocketByRoomId, statusFilter, liveStatuses, searchQuery, roomInfo]);
   useEffect(() => {
     if (rooms.length && !didAutoCheck.current) {
       didAutoCheck.current = true;
@@ -352,8 +528,12 @@ export default function BilibiliLiveScreen() {
     };
     if (AppState.currentState === 'active') start();
     const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'active') start();
-      else stop();
+      if (next === 'active') {
+        checkStatuses(true);
+        start();
+      } else {
+        stop();
+      }
     });
     return () => {
       sub.remove();
@@ -361,45 +541,52 @@ export default function BilibiliLiveScreen() {
     };
   }, [rooms, streamUrl, checkStatuses, isFocused]);
 
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && isFocused && !streamUrl) checkStatuses(true);
-    });
-    return () => sub.remove();
-  }, [checkStatuses, isFocused, streamUrl]);
+  const resolvePocketStreamUrl = useCallback(
+    async (liveId: string, option: OpenLiveStreamOption): Promise<string> => {
+      if (!option.vipShow && option.url) return option.url;
+      const protocol: 'HLS' | 'FLV' = Platform.OS === 'ios' ? 'HLS' : 'FLV';
+      const streamRes = await pocketApi.getOpenLiveStream(liveId, option.streamType, protocol);
+      const parsed = extractOpenLiveStreams(streamRes);
+      const direct = normalizeUrl(
+        pickText(streamRes?.content || streamRes?.data || streamRes, [
+          'streamPath',
+          'playStreamPath',
+          'url',
+          'playUrl',
+        ]),
+      );
+      return parsed[0]?.url || direct || option.url || '';
+    },
+    [],
+  );
 
-  const lastRouteWatchRef = useRef('');
-  useEffect(() => {
-    const roomId = String(route.params?.roomId || '').trim();
-    if (!roomId) return;
-    const key = `${roomId}|${String(route.params?.roomName || '')}`;
-    if (lastRouteWatchRef.current === key && streamUrl) return;
-    lastRouteWatchRef.current = key;
-    startWatch({ roomId, name: route.params?.roomName || '', isLive: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route.params?.roomId, route.params?.roomName]);
+  const loadPocketOpenLive = useCallback(
+    async (olId: string) => {
+      const detail = await resolveOpenLiveDetail(olId);
+      if (detail.status && detail.status !== 2) {
+        throw new Error(t('当前暂无对应的口袋48公演流'));
+      }
+      const streams = detail.playStreams;
+      if (!streams.length) {
+        throw new Error(t('没有解析到可播放的口袋直播流'));
+      }
+      const firstUrl = await resolvePocketStreamUrl(olId, streams[0]);
+      if (!firstUrl) {
+        throw new Error(t('没有解析到可播放的口袋直播流'));
+      }
+      return {
+        detail,
+        streams,
+        firstUrl,
+      };
+    },
+    [resolvePocketStreamUrl, t],
+  );
 
-  const startWatch = async (room: BilibiliLiveRoom) => {
-    const watchSeq = watchSeqRef.current + 1;
-    watchSeqRef.current = watchSeq;
-    webForcedRef.current = false;
-    setLoading(true);
-    setStatus(t('正在获取直播流：{name}', { name: room.name || room.roomId }));
-    setCandidates([]);
-    setCandidateIndex(0);
-    setQualities([]);
-    setQualityQn(null);
-    setActiveRoom(room);
-    setFetchError('');
-    danmakuRef.current?.disconnect();
-    danmakuRef.current = null;
-    setDmItems([]);
-    setDmTick(0);
-    setShowDanmaku(false);
-    try {
+  const loadBilibiliStream = useCallback(
+    async (room: TheaterRoomItem, watchSeq: number) => {
       const info = await bilibiliApi.resolveLive(room.roomId);
-
-      if (watchSeq !== watchSeqRef.current) return;
+      if (watchSeq !== watchSeqRef.current) return null;
       if (!info.streamUrl && !info.streamCandidates?.length) {
         throw new Error(t('没有解析到可播放的直播流'));
       }
@@ -446,23 +633,375 @@ export default function BilibiliLiveScreen() {
           }, 300);
         },
       });
-      setStatus('');
-    } catch (error) {
-      if (watchSeq !== watchSeqRef.current) return;
-      setFetchError(errorMessage(error));
-      setStatus(t('获取直播流失败：{msg}', { msg: errorMessage(error) }));
-    } finally {
-      if (watchSeq === watchSeqRef.current) setLoading(false);
+      return info;
+    },
+    [showQualityHint, t],
+  );
+
+  const startWatch = useCallback(
+    async (
+      room: TheaterRoomItem,
+      opts?: { openLiveId?: string; source?: LiveSourceMode; title?: string; cover?: string },
+    ) => {
+      const watchSeq = watchSeqRef.current + 1;
+      watchSeqRef.current = watchSeq;
+      kernelSyncSourceRef.current = '';
+      const rawRoomId = String(room.roomId || '').trim();
+      const isPocketSynthetic = !rawRoomId || rawRoomId.startsWith('pocket:');
+      const targetOpenId = String(
+        opts?.openLiveId ||
+          room.openLiveId ||
+          (isPocketSynthetic ? rawRoomId.replace(/^pocket:/, '') : ''),
+      ).trim();
+      const targetSource: LiveSourceMode =
+        opts?.source ||
+        room.initialSource ||
+        (isPocketSynthetic && targetOpenId ? 'pocket' : 'bilibili');
+
+      setLoading(true);
+      setStatus(t('正在获取直播流：{name}', { name: room.name || rawRoomId || targetOpenId }));
+      setCandidates([]);
+      setCandidateIndex(0);
+      setQualities([]);
+      setQualityQn(null);
+      setPocketStreams([]);
+      setPocketStreamIdx(0);
+      setPocketStreamUrlOverride('');
+      setStreamSource(targetSource);
+      setOpenLiveId(targetOpenId);
+      setOpenLiveTitle(opts?.title || '');
+      setOpenLiveCover(opts?.cover || '');
+      setOpenLiveCrm('');
+      setStreamTitle(opts?.title || room.name || '');
+      setActiveRoom(room);
+      setFetchError('');
+      setGiftOpen(false);
+      danmakuRef.current?.disconnect();
+      danmakuRef.current = null;
+      setDmItems([]);
+      setDmTick(0);
+      setShowDanmaku(false);
+
+      try {
+        if (targetSource === 'pocket') {
+          let olId = targetOpenId;
+          if (!olId) {
+            const matched = await findMatchingOpenLive(room.name || '');
+            if (watchSeq !== watchSeqRef.current) return;
+            if (matched) olId = matched.liveId;
+          }
+          if (!olId) {
+            throw new Error(t('当前暂无对应的口袋48公演流'));
+          }
+          setOpenLiveId(olId);
+          const loaded = await loadPocketOpenLive(olId);
+          if (watchSeq !== watchSeqRef.current) return;
+          const store = usePlayerStore.getState();
+          store.setForceWebOnce(false);
+          store.setUseWebKernel(false);
+          setOpenLiveTitle(loaded.detail.title || opts?.title || room.name || t('口袋公演'));
+          setOpenLiveCover(loaded.detail.cover || opts?.cover || '');
+          setOpenLiveCrm(loaded.detail.crm || '');
+          setPocketStreams(loaded.streams);
+          setPocketStreamIdx(0);
+          setPocketStreamUrlOverride(loaded.firstUrl);
+          setStatus('');
+        } else {
+          const store = usePlayerStore.getState();
+          store.setForceWebOnce(true);
+          store.setUseWebKernel(true);
+          await loadBilibiliStream(room, watchSeq);
+          if (watchSeq !== watchSeqRef.current) return;
+          setStatus('');
+
+          // Discover/preload Pocket48 openLive metadata in the background so gifting & source switching work immediately.
+          void (async () => {
+            try {
+              const olId =
+                targetOpenId ||
+                (await findMatchingOpenLive(room.name || '').then((m) => m?.liveId || ''));
+              if (!olId || watchSeq !== watchSeqRef.current) return;
+              const detail = await resolveOpenLiveDetail(olId).catch(() => null);
+              if (
+                !detail ||
+                (detail.status && detail.status !== 2) ||
+                watchSeq !== watchSeqRef.current
+              ) {
+                return;
+              }
+              setOpenLiveId(olId);
+              if (detail.title) setOpenLiveTitle(detail.title);
+              if (detail.cover) setOpenLiveCover(detail.cover);
+              if (detail.crm) setOpenLiveCrm(detail.crm);
+              if (detail.playStreams.length) setPocketStreams(detail.playStreams);
+            } catch {}
+          })();
+        }
+      } catch (error) {
+        if (watchSeq !== watchSeqRef.current) return;
+        setFetchError(errorMessage(error));
+        setStatus(t('获取直播流失败：{msg}', { msg: errorMessage(error) }));
+      } finally {
+        if (watchSeq === watchSeqRef.current) setLoading(false);
+      }
+    },
+    [loadBilibiliStream, loadPocketOpenLive, t],
+  );
+
+  const lastRouteWatchRef = useRef('');
+  useEffect(() => {
+    if (!paramRoomId && !paramOpenLiveId) return;
+    const key = `${paramRoomId}|${paramOpenLiveId}|${paramName}|${paramSource}`;
+    if (lastRouteWatchRef.current === key && streamUrl) return;
+    lastRouteWatchRef.current = key;
+    void startWatch(
+      {
+        roomId: paramRoomId || (paramOpenLiveId ? `pocket:${paramOpenLiveId}` : ''),
+        name: paramName,
+        isLive: true,
+        openLiveId: paramOpenLiveId || undefined,
+        initialSource: paramSource,
+      },
+      {
+        openLiveId: paramOpenLiveId || undefined,
+        source: paramSource,
+        title: paramTitle || undefined,
+        cover: paramCover || undefined,
+      },
+    );
+  }, [
+    paramCover,
+    paramName,
+    paramOpenLiveId,
+    paramRoomId,
+    paramSource,
+    paramTitle,
+    startWatch,
+    streamUrl,
+  ]);
+
+  const switchToSource = useCallback(
+    async (nextSource: LiveSourceMode) => {
+      if (nextSource === streamSource || switchingSource) return;
+      const watchSeq = watchSeqRef.current;
+      setSwitchingSource(true);
+      try {
+        if (nextSource === 'pocket') {
+          let olId = openLiveId;
+          if (!olId) {
+            const matched = await findMatchingOpenLive(activeRoom?.name || paramName || '');
+            if (watchSeq !== watchSeqRef.current) return;
+            olId = matched?.liveId || '';
+          }
+          if (!olId) {
+            showToast(t('当前暂无对应的口袋48公演流'));
+            return;
+          }
+          const loaded = await loadPocketOpenLive(olId);
+          if (watchSeq !== watchSeqRef.current) return;
+          const store = usePlayerStore.getState();
+          store.setForceWebOnce(false);
+          store.setUseWebKernel(false);
+          danmakuRef.current?.disconnect();
+          danmakuRef.current = null;
+          setDmItems([]);
+          setDmTick(0);
+          setShowDanmaku(false);
+          setCandidates([]);
+          setQualities([]);
+          setQualityQn(null);
+          setOpenLiveId(olId);
+          setOpenLiveTitle(loaded.detail.title || openLiveTitle || streamTitle);
+          setOpenLiveCover(loaded.detail.cover || openLiveCover);
+          setOpenLiveCrm(loaded.detail.crm || '');
+          setPocketStreams(loaded.streams);
+          setPocketStreamIdx(0);
+          setPocketStreamUrlOverride(loaded.firstUrl);
+          setStreamSource('pocket');
+          showToast(t('已切换至口袋48流'));
+        } else {
+          if (!activeRoom || !hasBiliRoom) {
+            showToast(t('当前暂无对应的B站直播间'));
+            return;
+          }
+          const store = usePlayerStore.getState();
+          store.setForceWebOnce(true);
+          store.setUseWebKernel(true);
+          await loadBilibiliStream(activeRoom, watchSeq);
+          if (watchSeq !== watchSeqRef.current) return;
+          setPocketStreamUrlOverride('');
+          setStreamSource('bilibili');
+          showToast(t('已切换至B站流'));
+        }
+      } catch (err) {
+        showToast(t('切换直播流失败：{msg}', { msg: errorMessage(err) }));
+      } finally {
+        setSwitchingSource(false);
+      }
+    },
+    [
+      activeRoom,
+      hasBiliRoom,
+      loadBilibiliStream,
+      loadPocketOpenLive,
+      openLiveCover,
+      openLiveId,
+      openLiveTitle,
+      paramName,
+      showToast,
+      streamSource,
+      streamTitle,
+      switchingSource,
+      t,
+    ],
+  );
+
+  const pickPocketStream = useCallback(
+    async (idx: number) => {
+      const option = pocketStreams[idx];
+      if (!option || !openLiveId) return;
+      try {
+        const nextUrl = await resolvePocketStreamUrl(openLiveId, option);
+        if (!nextUrl) {
+          showToast(t('该线路暂无可用播放地址'));
+          return;
+        }
+        setPocketStreamIdx(idx);
+        setPocketStreamUrlOverride(option.vipShow || !option.url ? nextUrl : '');
+        showToast(t('已切换线路：{name}', { name: option.name }));
+      } catch (err) {
+        showToast(t('切换线路失败：{msg}', { msg: errorMessage(err) }));
+      }
+    },
+    [openLiveId, pocketStreams, resolvePocketStreamUrl, showToast, t],
+  );
+
+  const pickQuality = useCallback(
+    (qn: number) => {
+      if (qualityQn === qn) return;
+      setQualityQn(qn);
+      setCandidateIndex(0);
+    },
+    [qualityQn],
+  );
+
+  const activeTitle =
+    streamSource === 'pocket'
+      ? openLiveTitle || streamTitle || t('口袋公演')
+      : streamTitle || openLiveTitle || t('B站直播');
+
+  const activeUrls = useMemo(() => {
+    if (streamSource === 'pocket') {
+      return Array.from(new Set([streamUrl, ...pocketStreams.map((s) => s.url)].filter(Boolean)));
     }
-  };
+    return visibleCandidates.map((c) => c.url);
+  }, [pocketStreams, streamSource, streamUrl, visibleCandidates]);
 
-  const pickQuality = (qn: number) => {
-    if (qualityQn === qn) return;
-    setQualityQn(qn);
-    setCandidateIndex(0);
-  };
+  const playerExtraActions = useMemo(() => {
+    const actions: Array<{
+      key: string;
+      icon: string;
+      label: string;
+      active?: boolean;
+      onPress: () => void;
+    }> = [
+      {
+        key: 'pip',
+        icon: 'picture-in-picture-bottom-right-outline',
+        label: t('小窗'),
+        onPress: handleMiniPlayer,
+      },
+    ];
 
-  if (route.params?.roomId && !streamUrl && !fetchError) {
+    if (streamSource === 'bilibili' && openLiveId) {
+      actions.push({
+        key: 'switch-source',
+        icon: 'swap-horizontal',
+        label: t('切换口袋48流'),
+        onPress: () => {
+          void switchToSource('pocket');
+        },
+      });
+    } else if (streamSource === 'pocket' && hasBiliRoom) {
+      actions.push({
+        key: 'switch-source',
+        icon: 'swap-horizontal',
+        label: t('切换B站流'),
+        onPress: () => {
+          void switchToSource('bilibili');
+        },
+      });
+    }
+
+    if (openLiveId) {
+      actions.push({
+        key: 'gift',
+        icon: 'gift-outline',
+        label: t('送礼'),
+        onPress: () => setGiftOpen(true),
+      });
+    }
+
+    if (streamSource === 'bilibili') {
+      if (qualities.length > 1) {
+        qualities.forEach((q) => {
+          actions.push({
+            key: `qn-${q.qn}`,
+            icon: 'high-definition-box',
+            label: q.label,
+            active: qualityQn === q.qn,
+            onPress: () => pickQuality(q.qn),
+          });
+        });
+      }
+      actions.push({
+        key: 'dmsettings',
+        icon: 'cog-outline',
+        label: t('弹幕设置'),
+        onPress: () => setShowDmSettings(true),
+      });
+      if (safeIndex + 1 < visibleCandidates.length) {
+        actions.push({
+          key: 'next',
+          icon: 'playlist-check',
+          label: t('下一线路'),
+          onPress: () =>
+            setCandidateIndex((prev) => Math.min(prev + 1, visibleCandidates.length - 1)),
+        });
+      }
+    } else if (pocketStreams.length > 1) {
+      pocketStreams.forEach((s, idx) => {
+        actions.push({
+          key: `pocket-stream-${idx}-${s.streamType}`,
+          icon: 'high-definition-box',
+          label: s.name,
+          active: safePocketIdx === idx,
+          onPress: () => {
+            void pickPocketStream(idx);
+          },
+        });
+      });
+    }
+
+    return actions;
+  }, [
+    handleMiniPlayer,
+    hasBiliRoom,
+    openLiveId,
+    pickPocketStream,
+    pickQuality,
+    pocketStreams,
+    qualities,
+    qualityQn,
+    safeIndex,
+    safePocketIdx,
+    streamSource,
+    switchToSource,
+    t,
+    visibleCandidates.length,
+  ]);
+
+  if ((paramRoomId || paramOpenLiveId) && !streamUrl && !fetchError) {
     return (
       <View style={styles.playerPage}>
         <View style={styles.startingWrap}>
@@ -477,57 +1016,27 @@ export default function BilibiliLiveScreen() {
     return (
       <View style={styles.playerPage}>
         <PlayerScreen
+          key={streamSource}
           source={{
             kind: 'live',
             url: streamUrl,
-            urls: visibleCandidates.map((c) => c.url),
-            headers: bilibiliApi.headers(currentCandidate?.realRoomId),
+            urls: activeUrls,
+            ...(streamSource === 'bilibili'
+              ? { headers: bilibiliApi.headers(currentCandidate?.realRoomId) }
+              : {}),
             volume: 1,
             volumeBoost: 1.8,
           }}
-          meta={{ title: streamTitle || t('B站直播') }}
-          features={{ kernelSwitch: true, danmaku: true }}
-          extraActions={[
-            {
-              key: 'pip',
-              icon: 'picture-in-picture-bottom-right-outline',
-              label: t('小窗'),
-              onPress: handleMiniPlayer,
-            },
-            ...(qualities.length > 1
-              ? qualities.map((q) => ({
-                  key: `qn-${q.qn}`,
-                  icon: 'high-definition-box',
-                  label: q.label,
-                  active: qualityQn === q.qn,
-                  onPress: () => pickQuality(q.qn),
-                }))
-              : []),
-            {
-              key: 'dmsettings',
-              icon: 'cog-outline',
-              label: t('弹幕设置'),
-              onPress: () => setShowDmSettings(true),
-            },
-            ...(safeIndex + 1 < visibleCandidates.length
-              ? [
-                  {
-                    key: 'next',
-                    icon: 'playlist-check',
-                    label: t('下一线路'),
-                    onPress: () =>
-                      setCandidateIndex((prev) => Math.min(prev + 1, visibleCandidates.length - 1)),
-                  },
-                ]
-              : []),
-          ]}
+          meta={{ title: activeTitle }}
+          features={{ kernelSwitch: true, danmaku: streamSource === 'bilibili' }}
+          extraActions={playerExtraActions}
           onClose={closePlayer}
           persistent
         >
           <DanmakuOverlay
             danmaku={dmItems}
             currentTime={dmTick}
-            visible={playerDanmakuOn && showDanmaku && !!streamUrl}
+            visible={streamSource === 'bilibili' && playerDanmakuOn && showDanmaku && !!streamUrl}
             live
           />
         </PlayerScreen>
@@ -549,6 +1058,13 @@ export default function BilibiliLiveScreen() {
         ) : null}
 
         <DanmakuSettingsSheet visible={showDmSettings} onClose={() => setShowDmSettings(false)} />
+        <OpenLiveGiftModal
+          visible={giftOpen}
+          liveId={openLiveId}
+          crm={openLiveCrm}
+          title={openLiveTitle || activeTitle}
+          onClose={() => setGiftOpen(false)}
+        />
       </View>
     );
   }
@@ -558,14 +1074,28 @@ export default function BilibiliLiveScreen() {
       <ScreenHeader
         title={t('B站直播')}
         right={
-          loading ? (
-            <ActivityIndicator color={palette.tint} />
-          ) : (
-            <HeaderAction label={t('刷新状态')} onPress={() => checkStatuses(false)} />
-          )
+          <HeaderAction
+            label={t('刷新状态')}
+            loading={listRefreshing}
+            onPress={() => checkStatuses(false)}
+          />
         }
       />
-      {status ? (
+      <View style={styles.filterControls}>
+        <SearchBar value={searchQuery} onChangeText={setSearchQuery} placeholder={t('搜索')} />
+        <GlassSegmented
+          role="chip"
+          height={32}
+          frostedOnly
+          options={[
+            { key: 'all', label: t('全部') },
+            { key: 'live', label: t('直播中') },
+          ]}
+          value={statusFilter}
+          onChange={(k) => setStatusFilter(k === 'live' ? 'live' : 'all')}
+        />
+      </View>
+      {status && !loading && !listRefreshing ? (
         <Text
           style={[
             styles.status,
@@ -592,98 +1122,135 @@ export default function BilibiliLiveScreen() {
           </Text>
         </TouchableOpacity>
       ) : null}
-      <PerfFlatList
-        data={rooms}
-        keyExtractor={(item, index) => item.roomId || String(index)}
-        contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
-        refreshControl={
-          <RefreshControl
-            refreshing={loading}
-            onRefresh={() => checkStatuses(false)}
-            tintColor={palette.tint}
-            colors={[palette.tint]}
-            progressBackgroundColor={palette.surface}
-          />
-        }
-        renderItem={({ item }) => {
-          const live = !!liveStatuses[item.roomId];
-          const info = roomInfo[item.roomId];
-          const roomLabel = info?.title || item.name || t('房间号：{id}', { id: item.roomId });
-          return (
-            <ScalePressable
-              activeOpacity={0.85}
-              pressedScale={0.97}
-              onPress={() => startWatch(item)}
-              accessibilityRole="button"
-              accessibilityLabel={roomLabel}
+      {loading && rooms.length === 0 ? (
+        <View style={styles.skeletonList}>
+          {[0, 1, 2, 3].map((idx) => (
+            <GlassSurface
+              key={idx}
+              radius={radii.lg}
+              role="card"
+              frostedOnly
+              style={styles.roomItem}
             >
-              <GlassSurface
-                radius={radii.lg}
-                role="card"
-                frostedOnly
-                style={[
-                  styles.roomItem,
-                  { backgroundColor: 'transparent', borderColor: palette.innerStroke },
-                ]}
+              <Skeleton width={56} height={56} radius={14} style={{ marginRight: 12 }} />
+              <View style={{ flex: 1, gap: 8 }}>
+                <Skeleton width="66%" height={15} radius={7} />
+                <Skeleton width="42%" height={11} radius={6} />
+              </View>
+            </GlassSurface>
+          ))}
+        </View>
+      ) : (
+        <PerfFlatList
+          data={filteredRooms}
+          keyExtractor={(item, index) => item.roomId || String(index)}
+          contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
+          refreshControl={
+            <RefreshControl
+              refreshing={listRefreshing}
+              onRefresh={() => checkStatuses(false)}
+              tintColor={palette.tint}
+              colors={[palette.tint]}
+              progressBackgroundColor={palette.surface}
+            />
+          }
+          renderItem={({ item }) => {
+            const biliLive = !!liveStatuses[item.roomId];
+            const pocketItem = pocketByRoomId[item.roomId];
+            const live = biliLive || !!pocketItem;
+            const info = roomInfo[item.roomId];
+            const coverUri = info?.cover || pocketItem?.cover || '';
+            const roomLabel =
+              info?.title ||
+              pocketItem?.title ||
+              item.name ||
+              t('房间号：{id}', { id: item.roomId });
+            const isSyntheticPocket = String(item.roomId || '').startsWith('pocket:');
+            return (
+              <ScalePressable
+                activeOpacity={0.85}
+                pressedScale={0.97}
+                onPress={() =>
+                  void startWatch(item, {
+                    openLiveId: pocketItem?.liveId,
+                    source: biliLive ? 'bilibili' : pocketItem ? 'pocket' : 'bilibili',
+                    title: pocketItem?.title || info?.title || item.name,
+                    cover: coverUri,
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={roomLabel}
               >
-                <View
+                <GlassSurface
+                  radius={radii.lg}
+                  role="card"
+                  frostedOnly
                   style={[
-                    styles.roomIcon,
-                    { backgroundColor: live ? palette.tintSoft : palette.fill2 },
+                    styles.roomItem,
+                    { backgroundColor: 'transparent', borderColor: palette.innerStroke },
                   ]}
                 >
-                  {info?.cover ? (
-                    <NetworkImage
-                      source={{ uri: info.cover }}
-                      style={styles.roomIcon}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <MaterialCommunityIcons
-                      name="television-classic"
-                      size={22}
-                      color={live ? palette.tint : palette.labelSecondary}
-                    />
-                  )}
-                </View>
-                <View style={styles.roomInfo}>
-                  <Text style={[styles.roomName, { color: palette.label }]} numberOfLines={2}>
-                    {info?.title || item.name || t('房间号：{id}', { id: item.roomId })}
-                  </Text>
-                  <Text
-                    style={[styles.roomId, { color: palette.labelSecondary }]}
-                    numberOfLines={1}
+                  <View
+                    style={[
+                      styles.roomIcon,
+                      { backgroundColor: live ? palette.tintSoft : palette.fill2 },
+                    ]}
                   >
-                    {item.name || ''}
-                    {item.name ? ' · ' : ''}
-                    {t('房间号：{id}', { id: item.roomId })}
-                  </Text>
-                </View>
-                <StatusDot
-                  live={live}
-                  active={isFocused && appActive}
-                  palette={palette}
-                  label={live ? t('直播中') : t('未开播')}
-                />
-              </GlassSurface>
-            </ScalePressable>
-          );
-        }}
-        ListEmptyComponent={
-          configError ? (
-            <ErrorState title={t('加载失败')} hint={configError} onAction={loadConfig} />
-          ) : (
-            <EmptyState
-              icon="broadcast"
-              title={t('暂无直播间')}
-              hint={t('下拉刷新或稍后再来看看')}
-            />
-          )
-        }
-        initialNumToRender={12}
-        maxToRenderPerBatch={12}
-        windowSize={7}
-      />
+                    {coverUri ? (
+                      <NetworkImage
+                        source={{ uri: coverUri }}
+                        style={StyleSheet.absoluteFill}
+                        resizeMode="cover"
+                        thumbnail={180}
+                      />
+                    ) : (
+                      <MaterialCommunityIcons
+                        name="television-classic"
+                        size={22}
+                        color={live ? palette.tint : palette.labelSecondary}
+                      />
+                    )}
+                  </View>
+                  <View style={styles.roomInfo}>
+                    <Text style={[styles.roomName, { color: palette.label }]} numberOfLines={2}>
+                      {roomLabel}
+                    </Text>
+                    <Text
+                      style={[styles.roomId, { color: palette.labelSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {item.name || ''}
+                      {item.name && !isSyntheticPocket ? ' · ' : ''}
+                      {isSyntheticPocket ? t('口袋48公演') : t('房间号：{id}', { id: item.roomId })}
+                      {pocketItem && !isSyntheticPocket ? ` · ${t('口袋48')}` : ''}
+                    </Text>
+                  </View>
+                  <StatusDot
+                    live={live}
+                    active={isFocused && appActive}
+                    palette={palette}
+                    label={live ? t('直播中') : t('未开播')}
+                  />
+                </GlassSurface>
+              </ScalePressable>
+            );
+          }}
+          ListEmptyComponent={
+            configError ? (
+              <ErrorState title={t('加载失败')} hint={configError} onAction={loadConfig} />
+            ) : (
+              <EmptyState
+                icon="broadcast"
+                title={t('暂无直播间')}
+                hint={t('下拉刷新或稍后再来看看')}
+              />
+            )
+          }
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+        />
+      )}
     </View>
   );
 }
@@ -751,11 +1318,19 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flexShrink: 1,
   },
+  filterControls: {
+    paddingHorizontal: 16,
+    gap: 8,
+    marginBottom: 8,
+  },
+  skeletonList: {
+    paddingHorizontal: 16,
+    gap: 8,
+  },
   roomItem: {
     flexDirection: 'row',
     alignItems: 'center',
     padding: 12,
-    marginHorizontal: 8,
     marginVertical: 4,
     borderRadius: 22,
     borderCurve: 'continuous',
@@ -773,7 +1348,7 @@ const styles = StyleSheet.create({
   },
   roomInfo: { flex: 1, minWidth: 0 },
   roomName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700', lineHeight: 20 },
-  roomId: { fontSize: 11, marginTop: 4 },
+  roomId: { fontSize: 11.5, marginTop: 4 },
   statusWrap: { alignItems: 'flex-end', gap: 4, marginLeft: 8, minWidth: 44 },
   statusHalo: {
     width: 18,
@@ -784,6 +1359,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   statusDot: { width: 8, height: 8, borderRadius: 4, borderCurve: 'continuous' },
-  statusLabel: { fontSize: 10, fontFamily: fontFamily.system, fontWeight: '700' },
-  list: { padding: 8 },
+  statusLabel: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
+  list: { paddingHorizontal: 16, paddingTop: 2 },
 });

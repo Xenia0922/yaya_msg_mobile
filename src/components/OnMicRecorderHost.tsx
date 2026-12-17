@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { Platform } from 'react-native';
 import {
   isOnMicRecorderAvailable,
   onOnMicRecordError,
@@ -30,7 +29,7 @@ export function OnMicRecorderHost({ ready }: { ready: boolean }) {
   const refreshingRef = useRef(false);
 
   useEffect(() => {
-    if (!ready || Platform.OS !== 'android' || !isOnMicRecorderAvailable()) return;
+    if (!ready || !isOnMicRecorderAvailable()) return;
 
     void hydrateAndRecoverOnMicRecorder();
 

@@ -73,4 +73,29 @@ assert.equal(
 assert.equal(api.stripMediaExtension('成员_2026-11-28_直播.mp4'), '成员_2026-11-28_直播');
 assert.equal(api.stripMediaExtension('video.ts'), 'video');
 
-console.log('  ✓ HLS URL 识别、候选排序、录播命名与扩展名规范化通过');
+assert.equal(
+  api.formatDownloadDateTimeTag('2026-12-05 21:30:45'),
+  '2026-12-05_21-30',
+  '翻牌/媒体下载日期标签应精确到分且无非法文件名字符',
+);
+assert.equal(
+  api.buildMediaDownloadName({
+    date: '2026-12-05 21:30:45',
+    nickname: 'SNH48-段艺璇',
+    kind: '语音翻牌',
+    snippet: '今天公演\n辛苦啦  早点休息',
+  }),
+  '2026-12-05_21-30_SNH48-段艺璇_语音翻牌_今天公演 辛苦啦 早点休息',
+  '翻牌语音命名应日期前置并携带成员、类型与问题摘要',
+);
+assert.equal(
+  api.buildMediaDownloadName({
+    date: undefined,
+    nickname: 'SNH48-段艺璇',
+    kind: '语音翻牌',
+  }),
+  'SNH48-段艺璇_语音翻牌',
+  '缺失时间时应优雅省略日期段而不留空连接符',
+);
+
+console.log('  ✓ HLS URL 识别、候选排序、录播与翻牌语音命名及扩展名规范化通过');

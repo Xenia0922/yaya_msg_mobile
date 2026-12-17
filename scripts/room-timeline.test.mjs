@@ -35,7 +35,9 @@ function runModule(code, extraRequire = {}) {
 const roomCacheLogicMod = runModule(compileTs('src/utils/roomCacheLogic.ts'));
 const {
   classifyRoomMessageKind,
+  computeRoomMessageTypeCounts,
   formatLocalDateKey,
+  getIndexedRoomMessageDateKey,
   getRoomDateFilterFloorMs,
   matchesRoomDateFilter,
   matchesRoomMessageTypeFilter,
@@ -225,5 +227,28 @@ assert.equal(matchesRoomDateFilter(msgTenDaysAgo, '30d', refNow), true);
 assert.equal(matchesRoomDateFilter(msgTwoMonthsAgo, '30d', refNow), false);
 assert.equal(matchesRoomDateFilter(msgTenDaysAgo, '2026-07-05', refNow), true);
 assert.equal(matchesRoomDateFilter(msgTenDaysAgo, '2026-07-06', refNow), false);
+assert.equal(getIndexedRoomMessageDateKey(msgToday), '2026-07-15');
+
+const countsBatch = [
+  { msgType: 'TEXT', bodys: '晚安' },
+  { msgType: 'IMAGE', bodys: '{}' },
+  { msgType: 'VIDEO', bodys: '{}' },
+  {
+    msgType: 'FLIPCARD',
+    bodys: JSON.stringify({ questionId: '99', voiceInfo: { url: 'https://x/a.amr' } }),
+  },
+  {
+    msgType: 'GIFTREPLY',
+    bodys: JSON.stringify({ giftReplyInfo: { replyName: '粉丝' }, text: '谢谢' }),
+  },
+];
+const counted = computeRoomMessageTypeCounts(countsBatch);
+assert.equal(counted.all, 5);
+assert.equal(counted.text, 2);
+assert.equal(counted.image, 1);
+assert.equal(counted.video, 1);
+assert.equal(counted.flip, 1);
+assert.equal(counted.voice, 1);
+assert.equal(counted.gift, 1);
 
 console.log('房间消息类型与日期筛选测试通过');

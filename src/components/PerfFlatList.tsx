@@ -2,10 +2,10 @@ import React, { forwardRef } from 'react';
 import { FlatList, FlatListProps } from 'react-native';
 
 const PERF_DEFAULTS = {
-  initialNumToRender: 7,
-  maxToRenderPerBatch: 6,
-  updateCellsBatchingPeriod: 40,
-  windowSize: 11,
+  initialNumToRender: 6,
+  maxToRenderPerBatch: 5,
+  updateCellsBatchingPeriod: 32,
+  windowSize: 7,
 
   removeClippedSubviews: false,
   showsVerticalScrollIndicator: false,

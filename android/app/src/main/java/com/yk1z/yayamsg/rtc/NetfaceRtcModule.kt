@@ -313,12 +313,12 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       onComplete()
       val queued = pendingAfterDestroy.toList()
       pendingAfterDestroy.clear()
-      for (task in queued) {
+      for (i in queued.indices) {
         if (destroyInFlight) {
-          pendingAfterDestroy.add(task)
+          pendingAfterDestroy.addAll(queued.subList(i, queued.size))
           break
         }
-        task.run()
+        queued[i].run()
       }
     }
     mainHandler.postDelayed(finish, DESTROY_TIMEOUT_MS)

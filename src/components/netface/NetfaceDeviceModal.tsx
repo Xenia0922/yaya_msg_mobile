@@ -387,7 +387,7 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
                   disabled={initState !== 'ready'}
                   onPress={toggleMicTest}
                 >
-                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                  <Text style={{ color: palette.onTint, fontSize: 12, fontWeight: '800' }}>
                     {micTesting ? t('停止试麦') : t('开始试麦')}
                   </Text>
                 </TouchableOpacity>

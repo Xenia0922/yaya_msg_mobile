@@ -1,7 +1,9 @@
 package com.yk1z.yayamsg
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import com.facebook.react.bridge.Arguments
@@ -29,10 +31,12 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -70,6 +74,60 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
   private var offlinePunctuation: OfflinePunctuation? = null
   private var loadedPunctMtime: Long = 0L
   private var idleReleaseFuture: ScheduledFuture<*>? = null
+
+  private fun executeOnIdleScheduler(task: () -> Unit) {
+    if (idleScheduler.isShutdown) return
+    try {
+      idleScheduler.execute(task)
+    } catch (_: RejectedExecutionException) {
+    }
+  }
+
+  private val memoryCallbacks = object : ComponentCallbacks2 {
+    override fun onConfigurationChanged(newConfig: Configuration) {}
+
+    override fun onLowMemory() {
+      executeOnIdleScheduler {
+        synchronized(recognizerLock) {
+          releaseRecognizersLocked()
+        }
+      }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+      if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        executeOnIdleScheduler {
+          synchronized(recognizerLock) {
+            if (
+              onlineRecognizer != null ||
+              offlineRecognizer != null ||
+              offlinePunctuation != null
+            ) {
+              scheduleIdleReleaseLocked(BACKGROUND_IDLE_RELEASE_SECONDS)
+            }
+          }
+        }
+      } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        executeOnIdleScheduler {
+          synchronized(recognizerLock) {
+            releaseRecognizersLocked()
+          }
+        }
+      }
+    }
+  }
+
+  init {
+    try {
+      reactApplicationContext.applicationContext?.registerComponentCallbacks(memoryCallbacks)
+    } catch (_: Throwable) {}
+    asrExecutor.execute {
+      try {
+        LocalAsrModelFiles.cleanupStaleTmpFiles(tmpRoot())
+      } catch (_: Throwable) {}
+    }
+  }
 
   private fun pluginsRoot(): File = File(reactApplicationContext.filesDir, "plugins/asr")
 
@@ -113,13 +171,37 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     loadedPunctMtime = 0L
   }
 
-  private fun scheduleIdleReleaseLocked() {
+  private fun scheduleIdleReleaseLocked(delaySeconds: Long = IDLE_RELEASE_SECONDS) {
     idleReleaseFuture?.cancel(false)
-    idleReleaseFuture = idleScheduler.schedule({
-      synchronized(recognizerLock) {
-        releaseRecognizersLocked()
+    if (idleScheduler.isShutdown) {
+      idleReleaseFuture = null
+      return
+    }
+    idleReleaseFuture = try {
+      idleScheduler.schedule({
+        synchronized(recognizerLock) {
+          releaseRecognizersLocked()
+        }
+      }, delaySeconds, TimeUnit.SECONDS)
+    } catch (_: RejectedExecutionException) {
+      null
+    }
+  }
+
+  private fun computeFileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(64 * 1024)
+    FileInputStream(file).use { input ->
+      while (true) {
+        if (downloadCancelFlag.get()) {
+          throw IllegalStateException("已取消下载")
+        }
+        val n = input.read(buf)
+        if (n <= 0) break
+        digest.update(buf, 0, n)
       }
-    }, IDLE_RELEASE_SECONDS, TimeUnit.SECONDS)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
   }
 
   private fun readDeviceTotalRamMb(): Int {
@@ -252,10 +334,24 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
             }
         }
         val activeId = synchronized(recognizerLock) { loadedModelId }
+        val partialDownloads = Arguments.createMap()
+        val tmpDir = tmpRoot()
+        if (tmpDir.isDirectory) {
+          tmpDir
+            .listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".zip.part") && it.length() > 0L }
+            ?.forEach { partFile ->
+              val partialId = partFile.name.removeSuffix(".zip.part")
+              if (LocalAsrModelFiles.isValidModelId(partialId)) {
+                partialDownloads.putDouble(partialId, partFile.length().toDouble())
+              }
+            }
+        }
         val res = Arguments.createMap().apply {
           putArray("installedModels", arr)
           putDouble("totalBytes", total.toDouble())
           putString("activeLoadedModel", activeId)
+          putMap("partialDownloads", partialDownloads)
         }
         promise.resolve(res)
       } catch (t: Throwable) {
@@ -294,59 +390,148 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
       if (!tmpDir.exists()) tmpDir.mkdirs()
       val pluginsDir = pluginsRoot()
       if (!pluginsDir.exists()) pluginsDir.mkdirs()
-      val zipFile = File(tmpDir, "${cleanId}_${UUID.randomUUID()}.zip")
+      val partFile = File(tmpDir, "${cleanId}.zip.part")
+      val metaFile = File(tmpDir, "${cleanId}.zip.part.meta")
       val stageDir = File(pluginsDir, ".staging_${cleanId}_${UUID.randomUUID()}")
+      var deletePartOnError = false
       try {
-        val req = Request.Builder().url(url).build()
-        val call = client.newCall(req)
-        activeDownloadCall = call
-
-        call.execute().use { resp ->
-          if (!resp.isSuccessful) {
-            throw IllegalStateException("模型下载失败 HTTP ${resp.code}")
+        val wantSha = expectedSha256?.trim()?.lowercase().orEmpty()
+        val expectedMeta = "$url\n$wantSha"
+        val curMeta = if (metaFile.isFile) {
+          try {
+            metaFile.readText().trim()
+          } catch (_: Throwable) {
+            ""
           }
-          val body = resp.body ?: throw IllegalStateException("响应体为空")
-          val totalBytes = body.contentLength()
-          val digest = MessageDigest.getInstance("SHA-256")
-          val buf = ByteArray(64 * 1024)
-          var bytesRead = 0L
-          var lastEmit = 0L
+        } else {
+          ""
+        }
+        if (curMeta != expectedMeta.trim()) {
+          if (partFile.exists()) partFile.delete()
+          metaFile.writeText(expectedMeta)
+        }
 
-          body.byteStream().use { input ->
-            FileOutputStream(zipFile).use { output ->
-              while (true) {
-                if (downloadCancelFlag.get()) {
-                  throw IllegalStateException("已取消下载")
-                }
-                val n = input.read(buf)
-                if (n <= 0) break
-                output.write(buf, 0, n)
-                digest.update(buf, 0, n)
-                bytesRead += n
-                val now = System.currentTimeMillis()
-                if (now - lastEmit >= 120L) {
-                  lastEmit = now
-                  emitProgress(cleanId, "downloading", bytesRead, totalBytes)
-                }
+        var existingBytes = if (partFile.isFile) partFile.length() else 0L
+        var resumed = false
+        var digest: MessageDigest? = null
+        var alreadyVerified = false
+        var bytesRead = 0L
+        var totalBytes = -1L
+
+        for (attempt in 0 until 2) {
+          if (downloadCancelFlag.get()) {
+            throw IllegalStateException("已取消下载")
+          }
+          val reqBuilder = Request.Builder().url(url)
+          if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+          }
+          val call = client.newCall(reqBuilder.build())
+          activeDownloadCall = call
+
+          var retryFullDownload = false
+          call.execute().use { resp ->
+            if (resp.code == 416 && existingBytes > 0L && attempt == 0) {
+              if (wantSha.isNotEmpty() && computeFileSha256(partFile) == wantSha) {
+                bytesRead = existingBytes
+                totalBytes = existingBytes
+                alreadyVerified = true
+                return@use
               }
-              output.flush()
+              if (partFile.exists()) partFile.delete()
+              existingBytes = 0L
+              retryFullDownload = true
+              return@use
+            }
+
+            if (!resp.isSuccessful) {
+              throw IllegalStateException("模型下载失败 HTTP ${resp.code}")
+            }
+            val body = resp.body ?: throw IllegalStateException("响应体为空")
+
+            val appendMode: Boolean
+            if (resp.code == 206 && existingBytes > 0L) {
+              val parsedTotal =
+                LocalAsrModelFiles.parseContentRangeTotal(resp.header("Content-Range"), existingBytes)
+              if (parsedTotal > 0L) {
+                appendMode = true
+                resumed = true
+                bytesRead = existingBytes
+                totalBytes = parsedTotal
+              } else {
+                if (attempt == 0) {
+                  if (partFile.exists()) partFile.delete()
+                  existingBytes = 0L
+                  retryFullDownload = true
+                  return@use
+                }
+                throw IllegalStateException("断点续传响应范围异常")
+              }
+            } else {
+              appendMode = false
+              resumed = false
+              bytesRead = 0L
+              totalBytes = body.contentLength()
+              digest = MessageDigest.getInstance("SHA-256")
+            }
+
+            if (bytesRead > 0L && totalBytes > 0L) {
+              emitProgress(cleanId, "downloading", bytesRead, totalBytes)
+            }
+
+            val buf = ByteArray(64 * 1024)
+            var lastEmit = 0L
+            body.byteStream().use { input ->
+              FileOutputStream(partFile, appendMode).use { output ->
+                while (true) {
+                  if (downloadCancelFlag.get()) {
+                    throw IllegalStateException("已取消下载")
+                  }
+                  val n = input.read(buf)
+                  if (n <= 0) break
+                  output.write(buf, 0, n)
+                  digest?.update(buf, 0, n)
+                  bytesRead += n
+                  val now = System.currentTimeMillis()
+                  if (now - lastEmit >= 120L) {
+                    lastEmit = now
+                    emitProgress(cleanId, "downloading", bytesRead, totalBytes)
+                  }
+                }
+                output.flush()
+              }
             }
           }
 
+          if (!retryFullDownload) break
+        }
+
+        if (!alreadyVerified) {
           emitProgress(cleanId, "verifying", bytesRead, totalBytes.coerceAtLeast(bytesRead))
-          val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-          val wantSha = expectedSha256?.trim()?.lowercase().orEmpty()
+          val actualSha =
+            if (!resumed && digest != null) {
+              digest!!.digest().joinToString("") { "%02x".format(it) }
+            } else {
+              computeFileSha256(partFile)
+            }
           if (wantSha.isNotEmpty() && actualSha != wantSha) {
+            deletePartOnError = true
             throw SecurityException("模型包 SHA-256 校验未通过，请重试下载")
           }
         }
 
         emitProgress(cleanId, "extracting", 0L, 1L)
-        LocalAsrModelFiles.extractZipSafely(zipFile, stageDir)
+        try {
+          LocalAsrModelFiles.extractZipSafely(partFile, stageDir)
+        } catch (t: Throwable) {
+          deletePartOnError = true
+          throw t
+        }
 
         // 兼容压缩包最外层包含单一目录的场景
         val effectiveDir = LocalAsrModelFiles.resolveSingleNestedDirIfNeeded(stageDir, cleanId)
         if (!LocalAsrModelFiles.isModelDirReady(effectiveDir, cleanId)) {
+          deletePartOnError = true
           val detail = LocalAsrModelFiles.diagnoseMissingFiles(effectiveDir, cleanId)
           throw IllegalStateException("解压后的模型文件不完整（$detail）")
         }
@@ -358,6 +543,9 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
           }
         }
         LocalAsrModelFiles.installStagedDir(effectiveDir, destDir, cleanId)
+
+        if (partFile.exists()) partFile.delete()
+        if (metaFile.exists()) metaFile.delete()
 
         val sizeBytes = folderSize(destDir)
         emitProgress(cleanId, "ready", sizeBytes, sizeBytes)
@@ -373,9 +561,14 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
       } finally {
         activeDownloadCall = null
         activeDownloadModelId = ""
-        try {
-          zipFile.delete()
-        } catch (_: Throwable) {}
+        if (deletePartOnError) {
+          try {
+            if (partFile.exists()) partFile.delete()
+          } catch (_: Throwable) {}
+          try {
+            if (metaFile.exists()) metaFile.delete()
+          } catch (_: Throwable) {}
+        }
         try {
           if (stageDir.exists()) stageDir.deleteRecursively()
         } catch (_: Throwable) {}
@@ -435,6 +628,47 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
   }
 
   @ReactMethod
+  fun clearPartialDownload(modelId: String, promise: Promise) {
+    val cleanId = try {
+      sanitizeModelId(modelId)
+    } catch (t: Throwable) {
+      promise.reject("ASR_INVALID_MODEL", t.message, t)
+      return
+    }
+    if (activeDownloadModelId == cleanId) {
+      downloadCancelFlag.set(true)
+      try {
+        activeDownloadCall?.cancel()
+      } catch (_: Throwable) {}
+    }
+    Thread {
+      try {
+        val tmpDir = tmpRoot()
+        var freed = 0L
+        val targets = listOf(
+          File(tmpDir, "${cleanId}.zip.part"),
+          File(tmpDir, "${cleanId}.zip.part.meta"),
+        )
+        for (f in targets) {
+          if (f.isFile) {
+            val len = f.length()
+            if (f.delete()) {
+              freed += len
+            }
+          }
+        }
+        promise.resolve(
+          Arguments.createMap().apply {
+            putDouble("freedBytes", freed.toDouble())
+          },
+        )
+      } catch (t: Throwable) {
+        promise.reject("ASR_CLEAR_PARTIAL_FAILED", t.message, t)
+      }
+    }.start()
+  }
+
+  @ReactMethod
   fun transcribeLocal(
     modelId: String,
     engineType: String,
@@ -460,7 +694,8 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     val enablePunctuation =
       if (options != null && options.hasKey("enablePunctuation")) options.getBoolean("enablePunctuation") else true
 
-    asrExecutor.execute {
+    try {
+      asrExecutor.execute {
       var tempAudio: File? = null
       val startAt = System.currentTimeMillis()
       val cleanUrl = audioUrl.trim()
@@ -478,7 +713,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
         }
         val samples = AudioPcmDecoder.preprocessSpeechPcm(rawSamples, AudioPcmDecoder.TARGET_SAMPLE_RATE)
 
-        val text = runInference(
+        val output = runInference(
           modelId = cleanId,
           engineType = engineType.trim(),
           modelDir = modelDir,
@@ -489,11 +724,22 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
           audioUrl = cleanUrl,
         )
         val elapsedMs = System.currentTimeMillis() - startAt
+        val segArray = Arguments.createArray()
+        for (seg in output.segments) {
+          segArray.pushMap(
+            Arguments.createMap().apply {
+              putDouble("startSec", seg.startSec)
+              putDouble("endSec", seg.endSec)
+              putString("text", seg.text)
+            },
+          )
+        }
         promise.resolve(
           Arguments.createMap().apply {
-            putString("text", text)
+            putString("text", output.text)
             putString("modelId", cleanId)
             putDouble("elapsedMs", elapsedMs.toDouble())
+            putArray("segments", segArray)
           },
         )
       } catch (t: Throwable) {
@@ -503,6 +749,9 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
           tempAudio?.delete()
         } catch (_: Throwable) {}
       }
+    }
+    } catch (e: RejectedExecutionException) {
+      promise.reject("ASR_LOCAL_FAILED", "语音识别模块已关闭，请重试", e)
     }
   }
 
@@ -637,7 +886,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     language: String,
     enablePunctuation: Boolean,
     audioUrl: String,
-  ): String {
+  ): InferenceOutput {
     synchronized(recognizerLock) {
       idleReleaseFuture?.cancel(false)
       idleReleaseFuture = null
@@ -776,11 +1025,16 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
           searchWindowSec = searchWindowSec,
         )
         val decodedParts = ArrayList<String>(chunks.size)
+        val segments = ArrayList<TranscriptSegment>(chunks.size)
         val totalChunks = chunks.size.coerceAtLeast(1)
+        var offsetSamples = 0L
 
         if (wantEngine != "zipformer-ctc") {
           val rec = offlineRecognizer ?: throw IllegalStateException("离线识别器初始化失败")
           for ((idx, rawChunk) in chunks.withIndex()) {
+            val startSec = offsetSamples.toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
+            val endSec = (offsetSamples + rawChunk.size.toLong()).toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
+            offsetSamples += rawChunk.size.toLong()
             emitTranscribeProgress(
               audioUrl,
               "transcribing",
@@ -806,6 +1060,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
                   part = applyPunctuationIfAvailable(part, threads)
                 }
                 decodedParts.add(part)
+                segments.add(TranscriptSegment(startSec, endSec, part))
                 emitTranscribeProgress(
                   audioUrl,
                   "transcribing",
@@ -821,6 +1076,9 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
         } else {
           val rec = onlineRecognizer ?: throw IllegalStateException("Zipformer 初始化失败")
           for ((idx, rawChunk) in chunks.withIndex()) {
+            val startSec = offsetSamples.toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
+            val endSec = (offsetSamples + rawChunk.size.toLong()).toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
+            offsetSamples += rawChunk.size.toLong()
             emitTranscribeProgress(
               audioUrl,
               "transcribing",
@@ -845,6 +1103,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
                   part = applyPunctuationIfAvailable(part, threads)
                 }
                 decodedParts.add(part)
+                segments.add(TranscriptSegment(startSec, endSec, part))
                 emitTranscribeProgress(
                   audioUrl,
                   "transcribing",
@@ -860,11 +1119,12 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
         }
 
         val combined = joinTranscriptChunks(decodedParts)
-        return if (enablePunctuation && LocalAsrModelFiles.needsPunctuationRestoration(combined)) {
+        val finalText = if (enablePunctuation && LocalAsrModelFiles.needsPunctuationRestoration(combined)) {
           applyPunctuationIfAvailable(combined, threads)
         } else {
           combined
         }
+        return InferenceOutput(finalText, segments)
       } finally {
         scheduleIdleReleaseLocked()
       }
@@ -905,6 +1165,25 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     }
 
     val uri = Uri.parse(clean)
+    if (uri.scheme == "content") {
+      val tmpDir = tmpRoot()
+      if (!tmpDir.exists()) tmpDir.mkdirs()
+      val outFile = File(tmpDir, "content_${UUID.randomUUID()}.audio")
+      val input = reactApplicationContext.contentResolver.openInputStream(uri)
+        ?: throw IllegalStateException("无法读取系统音频文件")
+      try {
+        input.use { src ->
+          FileOutputStream(outFile).use { dst ->
+            src.copyTo(dst)
+          }
+        }
+      } catch (t: Throwable) {
+        outFile.delete()
+        throw t
+      }
+      return outFile to true
+    }
+
     val localFile = when (uri.scheme) {
       "file" -> File(uri.path ?: throw IllegalArgumentException("音频路径无效"))
       null -> File(clean)
@@ -925,6 +1204,9 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
 
   override fun invalidate() {
     super.invalidate()
+    try {
+      reactApplicationContext.applicationContext?.unregisterComponentCallbacks(memoryCallbacks)
+    } catch (_: Throwable) {}
     downloadCancelFlag.set(true)
     try {
       activeDownloadCall?.cancel()
@@ -936,8 +1218,20 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     idleScheduler.shutdown()
   }
 
+  private data class TranscriptSegment(
+    val startSec: Double,
+    val endSec: Double,
+    val text: String,
+  )
+
+  private data class InferenceOutput(
+    val text: String,
+    val segments: List<TranscriptSegment>,
+  )
+
   companion object {
     private const val IDLE_RELEASE_SECONDS = 60L
+    private const val BACKGROUND_IDLE_RELEASE_SECONDS = 15L
     private const val PUNCT_MODEL_ID = "punct-ct-transformer"
   }
 }

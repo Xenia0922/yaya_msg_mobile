@@ -76,70 +76,94 @@ export function AppDialogHost() {
           activeOpacity={1}
           onPress={() => close()}
         />
-        {state ? (
-          <View style={styles.center} pointerEvents="box-none">
-            <View
-              style={[
-                styles.panel,
-                {
-                  backgroundColor:
-                    palette.name === 'dark' ? 'rgba(30,30,34,0.98)' : 'rgba(255,255,255,0.98)',
-                  borderColor: palette.hairline,
-                },
-              ]}
-            >
-              <View style={styles.body}>
-                <Text style={[styles.title, { color: palette.label }]} numberOfLines={2}>
-                  {state.title}
-                </Text>
-                {state.message ? (
-                  <Text style={[styles.message, { color: palette.labelSecondary }]}>
-                    {state.message}
-                  </Text>
-                ) : null}
-              </View>
-              <View style={[styles.actions, { borderTopColor: palette.hairline }]}>
-                {buttons.map((btn, i) => {
-                  const danger = btn.style === 'destructive';
-                  const cancel = btn.style === 'cancel';
-                  return (
-                    <TouchableOpacity
-                      key={`${btn.text}-${i}`}
-                      activeOpacity={0.75}
-                      onPress={() => close(btn)}
-                      style={[
-                        styles.btn,
-                        i > 0 && {
-                          borderTopWidth: StyleSheet.hairlineWidth,
-                          borderTopColor: palette.hairline,
-                        },
-                      ]}
-                      accessibilityRole="button"
-                      accessibilityLabel={btn.text}
-                    >
-                      <Text
-                        style={[
-                          styles.btnText,
-                          {
-                            color: danger
-                              ? palette.danger
-                              : cancel
-                                ? palette.labelSecondary
-                                : palette.tint,
-                          },
-                          !cancel && !danger && styles.btnTextStrong,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {btn.text || t('好的')}
+        {state
+          ? (() => {
+              const isRow =
+                buttons.length === 2 && buttons.every((b) => (b.text || t('好的')).length <= 6);
+              return (
+                <View style={styles.center} pointerEvents="box-none">
+                  <View
+                    accessibilityViewIsModal
+                    style={[
+                      styles.panel,
+                      {
+                        backgroundColor: palette.surfaceElevated,
+                        borderColor: palette.hairline,
+                        shadowColor: '#000000',
+                        shadowOpacity: palette.name === 'dark' ? 0.36 : 0.14,
+                        shadowRadius: 20,
+                        shadowOffset: { width: 0, height: 10 },
+                        elevation: 12,
+                      },
+                    ]}
+                  >
+                    <View style={styles.body}>
+                      <Text style={[styles.title, { color: palette.label }]} numberOfLines={2}>
+                        {state.title}
                       </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-          </View>
-        ) : null}
+                      {state.message ? (
+                        <Text style={[styles.message, { color: palette.labelSecondary }]}>
+                          {state.message}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View
+                      style={[
+                        styles.actions,
+                        { borderTopColor: palette.hairline },
+                        isRow && styles.actionsRow,
+                      ]}
+                    >
+                      {buttons.map((btn, i) => {
+                        const danger = btn.style === 'destructive';
+                        const cancel = btn.style === 'cancel';
+                        return (
+                          <TouchableOpacity
+                            key={`${btn.text}-${i}`}
+                            activeOpacity={0.75}
+                            onPress={() => close(btn)}
+                            style={[
+                              styles.btn,
+                              isRow && styles.btnRow,
+                              i > 0 &&
+                                (isRow
+                                  ? {
+                                      borderLeftWidth: StyleSheet.hairlineWidth,
+                                      borderLeftColor: palette.hairline,
+                                    }
+                                  : {
+                                      borderTopWidth: StyleSheet.hairlineWidth,
+                                      borderTopColor: palette.hairline,
+                                    }),
+                            ]}
+                            accessibilityRole="button"
+                            accessibilityLabel={btn.text}
+                          >
+                            <Text
+                              style={[
+                                styles.btnText,
+                                {
+                                  color: danger
+                                    ? palette.danger
+                                    : cancel
+                                      ? palette.labelSecondary
+                                      : palette.tint,
+                                },
+                                !cancel && !danger && styles.btnTextStrong,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {btn.text || t('好的')}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </View>
+              );
+            })()
+          : null}
       </View>
     </Modal>
   );
@@ -161,17 +185,31 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
-  body: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 16 },
-  title: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '700', textAlign: 'center' },
+  body: { paddingHorizontal: 20, paddingTop: 22, paddingBottom: 18 },
+  title: {
+    fontSize: 17,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    lineHeight: 22,
+    textAlign: 'center',
+  },
   message: {
     marginTop: 8,
-    fontSize: 13,
+    fontSize: 14,
     fontFamily: fontFamily.system,
-    lineHeight: 19,
+    lineHeight: 20,
     textAlign: 'center',
   },
   actions: { borderTopWidth: StyleSheet.hairlineWidth },
-  btn: { paddingVertical: 14, alignItems: 'center', justifyContent: 'center' },
-  btnText: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '600' },
+  actionsRow: { flexDirection: 'row' },
+  btn: {
+    minHeight: 48,
+    paddingVertical: 13,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnRow: { flex: 1 },
+  btnText: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '600' },
   btnTextStrong: { fontWeight: '700' },
 });

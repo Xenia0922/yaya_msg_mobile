@@ -14,7 +14,7 @@ try {
     { cwd: root, stdio: 'inherit' },
   );
 
-  const { requestJson } = await import(`file://${join(tmp, 'network.js')}`);
+  const { requestJson, quoteLongJsonIntegers } = await import(`file://${join(tmp, 'network.js')}`);
   const originalFetch = globalThis.fetch;
   const calls = [];
 
@@ -75,8 +75,35 @@ try {
   for (const call of pending) call.resolve(new Response('{}', { status: 200 }));
   await Promise.all([firstPost, secondPost]);
 
+  // 64 位整数字段需转为字符串保精度，同时不得破坏字符串字面量内部的 `: 123456789012345]` 内容。
+  const trickyJson =
+    '{"roomId": 1234567890123456789, "msg": "id: 123456789012345] \\"raw\\": 9876543210987654,", "nested": {"msgId": 9007199254740993}}';
+  const quoted = quoteLongJsonIntegers(trickyJson);
+  const parsedTricky = JSON.parse(quoted);
+  if (parsedTricky.roomId !== '1234567890123456789') {
+    throw new Error(`64-bit roomId corrupted: ${parsedTricky.roomId}`);
+  }
+  if (parsedTricky.nested?.msgId !== '9007199254740993') {
+    throw new Error(`64-bit nested msgId corrupted: ${parsedTricky.nested?.msgId}`);
+  }
+  if (parsedTricky.msg !== 'id: 123456789012345] "raw": 9876543210987654,') {
+    throw new Error(`string literal corrupted: ${parsedTricky.msg}`);
+  }
+
+  // HTTP 错误应保留 status 字段，方便上层区分鉴权/限流/服务端异常。
+  globalThis.fetch = async () => new Response('{"message":"denied"}', { status: 403 });
+  let capturedStatus;
+  try {
+    await requestJson('https://example.test/forbidden');
+  } catch (err) {
+    capturedStatus = /** @type {any} */ (err)?.status;
+  }
+  if (capturedStatus !== 403) {
+    throw new Error(`HTTP error status missing: ${capturedStatus}`);
+  }
+
   globalThis.fetch = originalFetch;
-  console.log('  ✓ 请求编码、身份隔离与 POST 独立发送正确');
+  console.log('  ✓ 请求编码、身份隔离、64 位 JSON 保真、状态码透传与 POST 独立发送正确');
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

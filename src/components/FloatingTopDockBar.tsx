@@ -9,6 +9,8 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import { GlassSurface } from './GlassSurface';
 import { ScalePressable } from './Motion';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { usePalette } from '../theme';
 
 export const FLOATING_BAR_HEIGHT = 44;
 
@@ -36,17 +38,34 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
   entry: TopDockEntry;
 }) {
   const insets = useSafeAreaInsets();
+  const palette = usePalette();
+  const isDark = palette.name === 'dark';
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
   const hidden = Boolean(entry.hidden);
-  const useFrosted = Boolean(entry.frostedOnly || hidden);
+  const useFrosted = Boolean(entry.frostedOnly);
   const visible = !hidden;
   const dockOpacity = useSharedValue(visible ? 1 : 0);
+  const outerContourColor = reduceTransparency
+    ? palette.separator
+    : isDark
+      ? 'rgba(0,0,0,0.44)'
+      : 'rgba(20,24,42,0.10)';
+  const innerRimColor = reduceTransparency
+    ? palette.separator
+    : isDark
+      ? 'rgba(255,255,255,0.22)'
+      : 'rgba(255,255,255,0.92)';
 
   useEffect(() => {
+    if (reduceMotion) {
+      dockOpacity.value = visible ? 1 : 0;
+      return;
+    }
     dockOpacity.value = withTiming(visible ? 1 : 0, {
       duration: 130,
       easing: Easing.out(Easing.cubic),
     });
-  }, [visible, dockOpacity]);
+  }, [visible, dockOpacity, reduceMotion]);
 
   const overlayAnimStyle = useAnimatedStyle(() => ({
     opacity: dockOpacity.value,
@@ -55,40 +74,33 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
   const leftGlassStyle = [
     styles.leftGlass,
     entry.leftFlush ? styles.leftGlassFlush : null,
+    { borderColor: innerRimColor },
     entry.leftStyle,
   ];
 
   const leftNode = entry.leftIsland ? (
-    <View style={styles.islandShadow}>{entry.leftIsland}</View>
+    <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
+      {entry.leftIsland}
+    </View>
   ) : entry.left ? (
-    entry.onLeftPress ? (
-      <ScalePressable
-        onPress={entry.onLeftPress}
-        pressedScale={0.96}
-        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-        accessibilityRole="button"
-        accessibilityLabel={entry.leftAccessibilityLabel}
-        style={[styles.leftPressWrap, styles.islandShadow]}
-      >
-        <GlassSurface
-          role="bar"
-          radius={FLOATING_BAR_HEIGHT / 2}
-          frostedOnly={useFrosted}
-          style={leftGlassStyle}
-        >
-          {entry.left}
-        </GlassSurface>
-      </ScalePressable>
-    ) : (
+    <ScalePressable
+      onPress={entry.onLeftPress}
+      disabled={!entry.onLeftPress}
+      pressedScale={entry.onLeftPress ? 0.96 : 1}
+      hitSlop={entry.onLeftPress ? { top: 6, bottom: 6, left: 6, right: 6 } : undefined}
+      accessibilityRole={entry.onLeftPress ? 'button' : undefined}
+      accessibilityLabel={entry.leftAccessibilityLabel}
+      style={[styles.leftPressWrap, styles.islandShadow, { borderColor: outerContourColor }]}
+    >
       <GlassSurface
-        role="bar"
+        role="dock"
         radius={FLOATING_BAR_HEIGHT / 2}
         frostedOnly={useFrosted}
-        style={[leftGlassStyle, styles.islandShadow]}
+        style={leftGlassStyle}
       >
         {entry.left}
       </GlassSurface>
-    )
+    </ScalePressable>
   ) : (
     <View />
   );
@@ -103,14 +115,16 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
       <View pointerEvents="box-none" style={[styles.row, { paddingTop: insets.top + 8 }]}>
         {leftNode}
         {entry.right ? (
-          <GlassSurface
-            role="bar"
-            radius={FLOATING_BAR_HEIGHT / 2}
-            frostedOnly={useFrosted}
-            style={[styles.rightGlass, styles.islandShadow]}
-          >
-            {entry.right}
-          </GlassSurface>
+          <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
+            <GlassSurface
+              role="dock"
+              radius={FLOATING_BAR_HEIGHT / 2}
+              frostedOnly={useFrosted}
+              style={[styles.rightGlass, { borderColor: innerRimColor }]}
+            >
+              {entry.right}
+            </GlassSurface>
+          </View>
         ) : null}
       </View>
     </Reanimated.View>
@@ -135,12 +149,13 @@ const styles = StyleSheet.create({
   islandShadow: {
     borderRadius: FLOATING_BAR_HEIGHT / 2,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
     ...Platform.select({
       ios: {
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.08,
-        shadowRadius: 12,
+        shadowOpacity: 0.09,
+        shadowRadius: 14,
       },
       android: null,
       default: null,

@@ -8,6 +8,7 @@ export const MEMBERS_URL_SELF =
   'https://cdn.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json';
 
 export const MEMBERS_URL_SELF_LIST = [
+  'https://dl.seine48.com/data/members.json',
   'https://fastly.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json',
   'https://testingcf.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json',
   'https://gcore.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json',
@@ -16,7 +17,7 @@ export const MEMBERS_URL_SELF_LIST = [
 
 export const MEMBERS_URL = 'https://data.gnz.hk/members.json';
 
-export const APP_VERSION = '2.12';
+export const APP_VERSION = '2.13';
 
 export const MEMBER_DATA_SOURCE_URL = 'https://github.com/yk1z/yaya_msg';
 

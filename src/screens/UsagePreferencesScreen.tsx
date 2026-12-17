@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { GlassToggle } from '../components/GlassToggle';
 import { CompositeNavigationProp, useFocusEffect, useNavigation } from '@react-navigation/native';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
@@ -23,6 +23,7 @@ import RuntimeLogViewer from '../components/RuntimeLogViewer';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n } from '../i18n';
+import { formatCacheBytes } from '../utils/format';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import { orderHomeModules, type HomeModuleKey } from './home/modules';
@@ -63,6 +64,31 @@ function Section({
   );
 }
 
+function ToggleRow({
+  title,
+  note,
+  value,
+  onValueChange,
+}: {
+  title: string;
+  note?: string;
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+}) {
+  const palette = usePalette();
+  return (
+    <View style={styles.toggleRow}>
+      <View style={styles.toggleInfo}>
+        <Text style={[styles.toggleTitle, { color: palette.label }]}>{title}</Text>
+        {note ? (
+          <Text style={[styles.toggleNote, { color: palette.labelTertiary }]}>{note}</Text>
+        ) : null}
+      </View>
+      <GlassToggle value={value} onValueChange={onValueChange} accessibilityLabel={title} />
+    </View>
+  );
+}
+
 function ChipRow<T>({
   options,
   value,
@@ -98,13 +124,6 @@ function ChipRow<T>({
   );
 }
 
-function formatCacheBytes(bytes: number): string {
-  const b = Math.max(0, Number(bytes) || 0);
-  if (b < 1024 * 1024) return `${Math.round(b / 1024)} KB`;
-  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
 export default function UsagePreferencesScreen() {
   const navigation = useNavigation<SettingsNavProp>();
   const palette = usePalette();
@@ -124,12 +143,13 @@ export default function UsagePreferencesScreen() {
   const [clearingFlipCache, setClearingFlipCache] = useState(false);
   const [asrCacheStats, setAsrCacheStats] = useState({ count: 0, bytes: 0 });
   const [clearingAsrCache, setClearingAsrCache] = useState(false);
+  const [clearingAllCache, setClearingAllCache] = useState(false);
   const [batchCheckinBusy, setBatchCheckinBusy] = useState(false);
   const bottomInset = useDockInset(24, false, 'UsagePreferences');
 
   const refreshCacheStats = useCallback(async () => {
     const [stats, roomStats, asrStats] = await Promise.all([
-      exoGetCacheStats(),
+      Platform.OS === 'android' ? exoGetCacheStats() : Promise.resolve({ usedBytes: 0 }),
       settings.p48Token
         ? getRoomCacheStats(settings.p48Token)
         : Promise.resolve({ totalBytes: 0, roomCount: 0, messageCount: 0 }),
@@ -148,7 +168,7 @@ export default function UsagePreferencesScreen() {
 
   const cacheLimitMb = settings.yaya_music_cache_limit_mb || 300;
   const normalizedCap =
-    [100, 300, 500, 1024].reduce((best, cand) =>
+    [100, 300, 500, 1024, 2048].reduce((best, cand) =>
       Math.abs(cand - cacheLimitMb) < Math.abs(best - cacheLimitMb) ? cand : best,
     ) || 300;
   const rawRoomCap = Number(settings.yaya_room_cache_limit_mb ?? 50);
@@ -216,85 +236,66 @@ export default function UsagePreferencesScreen() {
             {t('小窗、通知与首页模块')}
           </Text>
           <Section title={t('个性化设置')} icon="tune-variant">
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('切到后台自动弹出系统小窗')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={settings.pip_auto}
-                onChange={(v) => {
-                  setPipEnabled(!!v);
-                  update('pip_auto', v);
-                }}
-              />
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t('开启后，视频切到后台时自动进入系统小窗')}
-              </Text>
-            </View>
+            <ToggleRow
+              title={t('切到后台自动弹出系统小窗')}
+              note={t('开启后，视频切到后台时自动进入系统小窗')}
+              value={Boolean(settings.pip_auto)}
+              onValueChange={(v) => {
+                setPipEnabled(!!v);
+                void update('pip_auto', v);
+              }}
+            />
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('首页「私信」入口显示未读红点')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={settings.yaya_pm_unread_badge}
-                onChange={(v) => update('yaya_pm_unread_badge', v)}
-              />
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t('关闭后首页不再拉取私信未读数，也不显示红点角标')}
-              </Text>
-            </View>
+            <ToggleRow
+              title={t('底部迷你播放栏')}
+              note={t(
+                '开启后在非首页页面底部显示悬浮播放条；关闭后可从首页「最近播放」或通知栏控制播放',
+              )}
+              value={settings.yaya_music_minibar_enabled !== false}
+              onValueChange={(v) => {
+                if (v) useMusicPlayerStore.getState().restoreMiniBar();
+                void update('yaya_music_minibar_enabled', v);
+              }}
+            />
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('房间列表显示消息时间')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={settings.yaya_room_list_time !== false}
-                onChange={(v) => update('yaya_room_list_time', v)}
-              />
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t('开启后在房间列表行尾展示大、小房间最新一条消息时间')}
-              </Text>
-            </View>
+            <ToggleRow
+              title={t('首页「私信」入口显示未读红点')}
+              note={t('关闭后首页不再拉取私信未读数，也不显示红点角标')}
+              value={Boolean(settings.yaya_pm_unread_badge)}
+              onValueChange={(v) => void update('yaya_pm_unread_badge', v)}
+            />
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('房间语音自动连播')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={Boolean(settings.yaya_voice_autoplay_next)}
-                onChange={(v) => update('yaya_voice_autoplay_next', v)}
-              />
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t('在房间中点击一条语音后，播放完毕自动连播同房间的下一条语音')}
-              </Text>
-            </View>
+            <ToggleRow
+              title={t('房间列表显示消息时间')}
+              note={t('开启后在房间列表行尾展示大、小房间最新一条消息时间')}
+              value={settings.yaya_room_list_time !== false}
+              onValueChange={(v) => void update('yaya_room_list_time', v)}
+            />
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            <ToggleRow
+              title={t('房间语音自动连播')}
+              note={t('在房间中点击一条语音后，播放完毕自动连播同房间的下一条语音')}
+              value={Boolean(settings.yaya_voice_autoplay_next)}
+              onValueChange={(v) => void update('yaya_voice_autoplay_next', v)}
+            />
+            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            <ToggleRow
+              title={t('翻牌 7 天到期前本地提醒')}
+              note={t('开启后将在待回复翻牌到期前 24 小时与 3 小时通过系统通知提醒')}
+              value={settings.yaya_flip_deadline_reminder !== false}
+              onValueChange={(v) => {
+                void update('yaya_flip_deadline_reminder', v);
+                if (!v) void cancelAllLocalReminders();
+              }}
+            />
+          </Section>
+
+          <Section title={t('首页模块')} icon="view-dashboard-outline">
             <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('首页模块')}
-              </Text>
               <Text
                 style={[
                   styles.inlineNote,
-                  { color: palette.labelTertiary, marginTop: 0, marginBottom: 2 },
+                  { color: palette.labelTertiary, marginTop: 0, marginBottom: 6 },
                 ]}
               >
                 {t('开关控制显示；↑↓ 调整顺序（立即生效）')}
@@ -367,14 +368,15 @@ export default function UsagePreferencesScreen() {
               <TouchableOpacity
                 onPress={() => update('home_modules_order', [] as any)}
                 activeOpacity={0.7}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 accessibilityRole="button"
                 accessibilityLabel={t('恢复默认顺序')}
-                style={{ marginTop: 10, alignSelf: 'flex-start', paddingVertical: 4 }}
+                style={styles.resetOrderBtn}
               >
                 <Text
                   style={{
                     color: palette.tint,
-                    fontSize: 12,
+                    fontSize: 12.5,
                     fontFamily: fontFamily.system,
                     fontWeight: '600',
                   }}
@@ -383,191 +385,215 @@ export default function UsagePreferencesScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
+          </Section>
+
+          <Section title={t('自动签到')} icon="calendar-check-outline">
+            <ToggleRow
+              title={t('自动签到')}
+              note={
+                settings.yaya_auto_checkin_enabled
+                  ? t('上次签到：{date}', {
+                      date: settings.yaya_auto_checkin_last_date || t('尚未执行'),
+                    })
+                  : undefined
+              }
+              value={Boolean(settings.yaya_auto_checkin_enabled)}
+              onValueChange={(v) => void update('yaya_auto_checkin_enabled', v)}
+            />
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('自动签到')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={settings.yaya_auto_checkin_enabled}
-                onChange={(v) => update('yaya_auto_checkin_enabled', v)}
-              />
-              {settings.yaya_auto_checkin_enabled ? (
-                <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginTop: 10 }]}>
-                  {t('上次签到：{date}', {
-                    date: settings.yaya_auto_checkin_last_date || t('尚未执行'),
-                  })}
-                </Text>
-              ) : null}
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginTop: 12 }]}>
-                {t('启动时全部已存账号自动签到')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={Boolean(settings.yaya_auto_checkin_all_accounts)}
-                onChange={(v) => update('yaya_auto_checkin_all_accounts', v)}
-              />
-              <View style={styles.cacheActionRow}>
-                <ScalePressable
-                  onPress={async () => {
-                    if (batchCheckinBusy) return;
-                    setBatchCheckinBusy(true);
-                    try {
-                      const summary = await runBatchCheckinAllAccounts();
-                      if (!summary.total) {
-                        showToast(t('暂无可签到的已登录或已存账号'));
-                        return;
-                      }
-                      const lines = summary.items.map(
-                        (item) =>
-                          `• ${item.label}: ${
-                            item.status === 'success'
-                              ? t('签到成功')
-                              : item.status === 'already'
-                                ? t('今日已签')
-                                : item.message
-                          }`,
-                      );
-                      showDialog(
-                        t('全号签到结果'),
-                        `${t('成功 {s} · 已签 {a} · 失败 {f}', {
-                          s: summary.successCount,
-                          a: summary.alreadyCount,
-                          f: summary.failedCount,
-                        })}\n\n${lines.join('\n')}`,
-                      );
-                    } finally {
-                      setBatchCheckinBusy(false);
+            <ToggleRow
+              title={t('启动时全部已存账号自动签到')}
+              value={Boolean(settings.yaya_auto_checkin_all_accounts)}
+              onValueChange={(v) => void update('yaya_auto_checkin_all_accounts', v)}
+            />
+            <View style={styles.checkinActionWrap}>
+              <ScalePressable
+                onPress={async () => {
+                  if (batchCheckinBusy) return;
+                  setBatchCheckinBusy(true);
+                  try {
+                    const summary = await runBatchCheckinAllAccounts();
+                    if (!summary.total) {
+                      showToast(t('暂无可签到的已登录或已存账号'));
+                      return;
                     }
-                  }}
-                  disabled={batchCheckinBusy}
-                  pressedScale={0.96}
-                  style={[
-                    styles.clearCacheBtn,
-                    { backgroundColor: palette.fill2, opacity: batchCheckinBusy ? 0.55 : 1 },
-                  ]}
-                >
-                  <MaterialCommunityIcons name="check-all" size={15} color={palette.tint} />
-                  <Text style={[styles.clearCacheText, { color: palette.tint }]}>
-                    {batchCheckinBusy ? t('批量签到中…') : t('立即全部账号签到')}
-                  </Text>
-                </ScalePressable>
-              </View>
-            </View>
-            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('翻牌 7 天到期前本地提醒')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={settings.yaya_flip_deadline_reminder !== false}
-                onChange={(v) => {
-                  void update('yaya_flip_deadline_reminder', v);
-                  if (!v) void cancelAllLocalReminders();
+                    const lines = summary.items.map(
+                      (item) =>
+                        `• ${item.label}: ${
+                          item.status === 'success'
+                            ? t('签到成功')
+                            : item.status === 'already'
+                              ? t('今日已签')
+                              : item.message
+                        }`,
+                    );
+                    showDialog(
+                      t('全号签到结果'),
+                      `${t('成功 {s} · 已签 {a} · 失败 {f}', {
+                        s: summary.successCount,
+                        a: summary.alreadyCount,
+                        f: summary.failedCount,
+                      })}\n\n${lines.join('\n')}`,
+                    );
+                  } finally {
+                    setBatchCheckinBusy(false);
+                  }
                 }}
-              />
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t('开启后将在待回复翻牌到期前 24 小时与 3 小时通过系统通知提醒')}
-              </Text>
+                disabled={batchCheckinBusy}
+                pressedScale={0.96}
+                style={[
+                  styles.clearCacheBtn,
+                  {
+                    backgroundColor: palette.tintSoft,
+                    borderColor: palette.tintBorder,
+                    opacity: batchCheckinBusy ? 0.55 : 1,
+                  },
+                ]}
+              >
+                <MaterialCommunityIcons name="check-all" size={15} color={palette.tint} />
+                <Text style={[styles.clearCacheText, { color: palette.tint }]}>
+                  {batchCheckinBusy ? t('批量签到中…') : t('立即全部账号签到')}
+                </Text>
+              </ScalePressable>
             </View>
           </Section>
 
           <Section title={t('存储与缓存')} icon="database-outline">
-            <View style={styles.innerPad}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                {t('底部迷你播放栏')}
-              </Text>
-              <ChipRow
-                options={[
-                  { label: t('关'), value: false as any },
-                  { label: t('开'), value: true as any },
-                ]}
-                value={settings.yaya_music_minibar_enabled !== false}
-                onChange={(v) => {
-                  if (v) useMusicPlayerStore.getState().restoreMiniBar();
-                  void update('yaya_music_minibar_enabled', v);
-                }}
-              />
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t(
-                  '开启后在非首页页面底部显示悬浮播放条；关闭后可从首页「最近播放」或通知栏控制播放',
-                )}
-              </Text>
-            </View>
-            <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-            <View style={styles.innerPad}>
-              <View style={styles.cacheHeaderRow}>
-                <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}>
-                  {t('音乐自动缓存上限')}
-                </Text>
-                <Text style={[styles.cacheUsageText, { color: palette.tint }]}>
-                  {t('已用 {used}', { used: formatCacheBytes(cacheUsedBytes) })}
-                </Text>
-              </View>
-              <View style={{ marginTop: 8 }}>
-                <ChipRow
-                  options={[
-                    { label: '100 MB', value: 100 },
-                    { label: '300 MB', value: 300 },
-                    { label: '500 MB', value: 500 },
-                    { label: '1 GB', value: 1024 },
-                  ]}
-                  value={normalizedCap}
-                  onChange={(v) => {
-                    exoSetCacheLimitMb(v);
-                    void update('yaya_music_cache_limit_mb', v);
-                    setTimeout(() => {
-                      void refreshCacheStats();
-                    }, 450);
-                  }}
-                />
-              </View>
-              <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {t('听歌时自动边播边缓存，超出上限后自动清理最早缓存')}
-              </Text>
-              <View style={styles.cacheActionRow}>
-                <ScalePressable
-                  onPress={async () => {
-                    if (clearingCache) return;
-                    setClearingCache(true);
-                    try {
-                      const stats = await exoClearCache();
-                      setCacheUsedBytes(stats.usedBytes);
-                      showToast(t('已清理音乐缓存'));
-                    } finally {
-                      setClearingCache(false);
+            <View style={[styles.checkinActionWrap, { paddingTop: 14, paddingBottom: 12 }]}>
+              <ScalePressable
+                onPress={async () => {
+                  if (
+                    clearingAllCache ||
+                    clearingCache ||
+                    clearingRoomCache ||
+                    clearingFlipCache ||
+                    clearingAsrCache
+                  ) {
+                    return;
+                  }
+                  setClearingAllCache(true);
+                  try {
+                    const tasks: Promise<unknown>[] = [clearVoiceAsrCache()];
+                    if (settings.p48Token) {
+                      tasks.push(
+                        clearRoomCache(settings.p48Token),
+                        clearFlipCache(settings.p48Token),
+                      );
                     }
-                  }}
-                  disabled={clearingCache}
-                  pressedScale={0.96}
-                  style={[
-                    styles.clearCacheBtn,
-                    { backgroundColor: palette.fill2, opacity: clearingCache ? 0.6 : 1 },
-                  ]}
-                >
-                  <MaterialCommunityIcons
-                    name="trash-can-outline"
-                    size={15}
-                    color={palette.label}
-                  />
-                  <Text style={[styles.clearCacheText, { color: palette.label }]}>
-                    {clearingCache ? t('清理中…') : t('清理音乐缓存')}
-                  </Text>
-                </ScalePressable>
-              </View>
+                    if (Platform.OS === 'android') {
+                      tasks.push(exoClearCache());
+                    }
+                    await Promise.allSettled(tasks);
+                    await refreshCacheStats();
+                    showToast(t('已清理全部本地缓存'));
+                  } finally {
+                    setClearingAllCache(false);
+                  }
+                }}
+                disabled={
+                  clearingAllCache ||
+                  clearingCache ||
+                  clearingRoomCache ||
+                  clearingFlipCache ||
+                  clearingAsrCache
+                }
+                pressedScale={0.96}
+                style={[
+                  styles.clearCacheBtn,
+                  {
+                    backgroundColor: palette.tintSoft,
+                    borderColor: palette.tintBorder,
+                    opacity:
+                      clearingAllCache ||
+                      clearingCache ||
+                      clearingRoomCache ||
+                      clearingFlipCache ||
+                      clearingAsrCache
+                        ? 0.55
+                        : 1,
+                  },
+                ]}
+              >
+                <MaterialCommunityIcons name="broom" size={15} color={palette.tint} />
+                <Text style={[styles.clearCacheText, { color: palette.tint }]}>
+                  {clearingAllCache ? t('清理中…') : t('一键清理全部缓存')}
+                </Text>
+              </ScalePressable>
             </View>
             <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+            {Platform.OS === 'android' ? (
+              <>
+                <View style={styles.innerPad}>
+                  <View style={styles.cacheHeaderRow}>
+                    <Text
+                      style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}
+                    >
+                      {t('音乐自动缓存上限')}
+                    </Text>
+                    <Text style={[styles.cacheUsageText, { color: palette.tint }]}>
+                      {t('已用 {used}', { used: formatCacheBytes(cacheUsedBytes) })}
+                    </Text>
+                  </View>
+                  <View style={{ marginTop: 8 }}>
+                    <ChipRow
+                      options={[
+                        { label: '100 MB', value: 100 },
+                        { label: '300 MB', value: 300 },
+                        { label: '500 MB', value: 500 },
+                        { label: '1 GB', value: 1024 },
+                        { label: '2 GB', value: 2048 },
+                      ]}
+                      value={normalizedCap}
+                      onChange={(v) => {
+                        exoSetCacheLimitMb(v);
+                        void update('yaya_music_cache_limit_mb', v);
+                        setTimeout(() => {
+                          void refreshCacheStats();
+                        }, 450);
+                      }}
+                    />
+                  </View>
+                  <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                    {t('听歌时自动边播边缓存，超出上限后自动清理最早缓存')}
+                  </Text>
+                  <View style={styles.cacheActionRow}>
+                    <ScalePressable
+                      onPress={async () => {
+                        if (clearingCache) return;
+                        setClearingCache(true);
+                        try {
+                          const stats = await exoClearCache();
+                          setCacheUsedBytes(stats.usedBytes);
+                          showToast(t('已清理音乐缓存'));
+                        } finally {
+                          setClearingCache(false);
+                        }
+                      }}
+                      disabled={clearingCache}
+                      pressedScale={0.96}
+                      style={[
+                        styles.clearCacheBtn,
+                        {
+                          backgroundColor: palette.fill2,
+                          borderColor: palette.hairline,
+                          opacity: clearingCache ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="trash-can-outline"
+                        size={15}
+                        color={palette.label}
+                      />
+                      <Text style={[styles.clearCacheText, { color: palette.label }]}>
+                        {clearingCache ? t('清理中…') : t('清理音乐缓存')}
+                      </Text>
+                    </ScalePressable>
+                  </View>
+                </View>
+                <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+              </>
+            ) : null}
             <View style={styles.innerPad}>
               <View style={styles.cacheHeaderRow}>
                 <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}>
@@ -623,6 +649,7 @@ export default function UsagePreferencesScreen() {
                     styles.clearCacheBtn,
                     {
                       backgroundColor: palette.fill2,
+                      borderColor: palette.hairline,
                       opacity: clearingRoomCache || !settings.p48Token ? 0.55 : 1,
                     },
                   ]}
@@ -653,6 +680,7 @@ export default function UsagePreferencesScreen() {
                     styles.clearCacheBtn,
                     {
                       backgroundColor: palette.fill2,
+                      borderColor: palette.hairline,
                       opacity: clearingFlipCache || !settings.p48Token ? 0.55 : 1,
                     },
                   ]}
@@ -680,6 +708,7 @@ export default function UsagePreferencesScreen() {
                     styles.clearCacheBtn,
                     {
                       backgroundColor: palette.fill2,
+                      borderColor: palette.hairline,
                       opacity: clearingAsrCache ? 0.55 : 1,
                     },
                   ]}
@@ -748,6 +777,43 @@ const styles = StyleSheet.create({
 
   section: { overflow: 'hidden' },
   innerPad: { padding: 16 },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  toggleInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  toggleTitle: {
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  toggleNote: {
+    marginTop: 3,
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    lineHeight: 16,
+  },
+  resetOrderBtn: {
+    marginTop: 8,
+    alignSelf: 'flex-start',
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+  },
+  checkinActionWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 2,
+    paddingBottom: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   rowLabel: {
     fontSize: 13,
     fontFamily: fontFamily.system,
@@ -788,10 +854,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    minHeight: 38,
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 12,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
   },
   clearCacheText: {
     fontSize: 13,

@@ -57,6 +57,11 @@ export interface BarrageItem {
   nick: string;
   avatar: string;
   userId: string;
+  fromAccount?: string;
+  isMemberStar?: boolean;
+  starName?: string;
+  starTeam?: string;
+  starTeamColor?: string;
 
   roleId: number;
   level: number;

@@ -8,7 +8,7 @@ import {
   mergeIncrementalRoomMessages,
   roomMessageStableKey,
 } from '../utils/roomCacheLogic';
-import { readCachedRoomMessages, writeCachedRoomMessages } from './roomMessageCache';
+import { mutateCachedRoomMessages } from './roomMessageCache';
 
 export type QChatRoomCacheScope = 'idol' | 'all';
 
@@ -43,6 +43,10 @@ const DELETED_IDS_TRIM = 1_000;
 
 function rememberDeletedIds(message: RoomMessageWire, ids: Set<string>): boolean {
   return collectStableIds(message).some((id) => ids.has(id));
+}
+
+export function clearQChatDeletedMessageIds(): void {
+  deletedMessageIds.clear();
 }
 
 export function markQChatCacheDeleted(messageIds: string[]): void {
@@ -105,34 +109,36 @@ async function flushEntry(key: string): Promise<void> {
   buffers.delete(key);
   const snapshot = entry.messages.slice();
   try {
-    const existing = await readCachedRoomMessages(entry.token, entry.channelId, entry.scope);
-    const prevMessages = (existing?.messages || []) as RoomMessageWire[];
-    const merged = mergeIncrementalRoomMessages(prevMessages, snapshot, {
-      maxPerRoom: 400,
-    }).messages.filter((message) => !rememberDeletedIds(message, deletedMessageIds));
-    if (sameMessageList(prevMessages, merged)) return;
-    const preview = previewFor(
-      merged,
-      entry.member,
-      entry.scope,
-      entry.memberIds,
-      entry.selfAccount,
-    );
-    await writeCachedRoomMessages(
+    await mutateCachedRoomMessages(
       entry.token,
       entry.channelId,
       entry.scope,
-      {
-        memberId: String(entry.member.id || ''),
-        nextTime: existing?.nextTime || 0,
-        hasMore: existing?.hasMore || false,
-        messages: merged,
-        previewMsg: preview,
-        previewIsIdol: Boolean(
-          preview && isIdolCacheMessage(preview, entry.member, entry.memberIds, entry.selfAccount),
-        ),
-      },
       entry.limitMb,
+      (existing) => {
+        const prevMessages = (existing?.messages || []) as RoomMessageWire[];
+        const merged = mergeIncrementalRoomMessages(prevMessages, snapshot, {
+          maxPerRoom: 400,
+        }).messages.filter((message) => !rememberDeletedIds(message, deletedMessageIds));
+        if (sameMessageList(prevMessages, merged)) return null;
+        const preview = previewFor(
+          merged,
+          entry.member,
+          entry.scope,
+          entry.memberIds,
+          entry.selfAccount,
+        );
+        return {
+          memberId: String(entry.member.id || ''),
+          nextTime: existing?.nextTime || 0,
+          hasMore: existing?.hasMore || false,
+          messages: merged,
+          previewMsg: preview,
+          previewIsIdol: Boolean(
+            preview &&
+            isIdolCacheMessage(preview, entry.member, entry.memberIds, entry.selfAccount),
+          ),
+        };
+      },
     );
   } catch {}
 }

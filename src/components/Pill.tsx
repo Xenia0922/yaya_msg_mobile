@@ -1,13 +1,7 @@
 import React from 'react';
-import {
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
 import { GlassSurface } from './GlassSurface';
+import { ScalePressable } from './Motion';
 import { usePalette } from '../theme';
 import { typography } from '../theme/typography';
 
@@ -32,11 +26,10 @@ export function Pill({ label, selected, onPress, accent, style }: PillProps) {
       style={[
         typography.footnote,
         {
-          fontWeight: Platform.OS === 'android' ? '600' : '600',
+          fontWeight: solid || selectedGlass ? '700' : '600',
           includeFontPadding: false,
+          color: solid ? palette.onTint : selectedGlass ? palette.tint : palette.label,
         },
-
-        { color: solid ? palette.onTint : palette.label },
       ]}
     >
       {label}
@@ -45,23 +38,27 @@ export function Pill({ label, selected, onPress, accent, style }: PillProps) {
 
   if (solid) {
     return (
-      <Pressable
+      <ScalePressable
         onPress={onPress}
         disabled={!onPress}
+        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+        pressedScale={0.96}
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ selected: !!selected, disabled: !onPress }}
         style={[styles.box, { backgroundColor: palette.tint }, style]}
       >
         {content}
-      </Pressable>
+      </ScalePressable>
     );
   }
 
   return (
-    <Pressable
+    <ScalePressable
       onPress={onPress}
       disabled={!onPress}
+      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+      pressedScale={0.96}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: !!selected, disabled: !onPress }}
@@ -71,13 +68,13 @@ export function Pill({ label, selected, onPress, accent, style }: PillProps) {
         role="chip"
         radius={999}
         frostedOnly
-        style={[styles.box, selectedGlass ? { borderColor: 'rgba(255,111,145,0.55)' } : null]}
-        tintColor={selectedGlass ? 'rgba(255,111,145,0.20)' : undefined}
+        style={[styles.box, { borderColor: selectedGlass ? palette.tintBorder : palette.hairline }]}
+        tintColor={selectedGlass ? palette.tintSoft : undefined}
         interactive={!!onPress}
       >
         {content}
       </GlassSurface>
-    </Pressable>
+    </ScalePressable>
   );
 }
 
@@ -85,7 +82,7 @@ const styles = StyleSheet.create({
   box: {
     paddingHorizontal: 14,
     paddingVertical: 8,
-    minHeight: 36,
+    minHeight: 38,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 999,

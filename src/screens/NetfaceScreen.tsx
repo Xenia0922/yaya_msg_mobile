@@ -23,9 +23,10 @@ import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { GlassSurface } from '../components/GlassSurface';
+import { GlassSegmented } from '../components/GlassSegmented';
 import { FadeInView, ScalePressable } from '../components/Motion';
 import { EmptyState, ErrorState } from '../components/StateViews';
-import { CenterSpinner } from '../components/Loaders';
+import { Skeleton } from '../components/Skeleton';
 import { useDockInset } from '../hooks/useDockInset';
 import { NetworkImage } from '../components/NetworkImage';
 import { SearchBar } from '../components/SearchBar';
@@ -142,8 +143,12 @@ function normalizeSearchKey(value: string): string {
 function resolveTeamColor(rawTeam: string): { label: string; bg: string; fg: string } | null {
   const raw = String(rawTeam || '').trim();
   if (!raw) return null;
-  const short = raw.replace(/^TEAM\s+/i, '').toUpperCase();
+  const short = raw
+    .replace(/^TEAM\s*/i, '')
+    .trim()
+    .toUpperCase();
   const label = raw.includes('预备') ? '预备生' : short;
+  if (!label) return null;
   const bg = TEAM_COLORS[raw] || TEAM_COLORS[`TEAM ${short}`] || TEAM_COLORS[short] || '#757575';
   const hex = bg.replace('#', '');
   const full =
@@ -162,7 +167,7 @@ function resolveTeamColor(rawTeam: string): { label: string; bg: string; fg: str
 
 function TeamTag({ team }: { team?: string | null }) {
   const info = resolveTeamColor(String(team || ''));
-  if (!info) return null;
+  if (!info || !info.label) return null;
   const isPrep = String(team || '').includes('预备');
   return (
     <Text
@@ -296,6 +301,7 @@ export default function NetfaceScreen() {
   const pendingSignalsRef = useRef<NetfacePendingSignal[]>([]);
   const signalOverflowRef = useRef(false);
   const refreshBusyRef = useRef(false);
+  const lobbySeqRef = useRef(0);
   const historyBusyRef = useRef(false);
   const historyHasMoreRef = useRef(false);
   const historySessionRef = useRef({ next: 0, cursors: new Set<number>() });
@@ -725,6 +731,7 @@ export default function NetfaceScreen() {
         return;
       }
       if (refreshBusyRef.current && !manual) return;
+      const lobbySeq = ++lobbySeqRef.current;
       refreshBusyRef.current = true;
       if (manual || !loadedOnceRef.current) setLoading(true);
       if (manual) setError('');
@@ -734,7 +741,12 @@ export default function NetfaceScreen() {
 
       try {
         const catalog: any = await pocketApi.getNetfaceActivities();
-        if (!mountedRef.current || gen !== generationRef.current) return;
+        if (
+          !mountedRef.current ||
+          gen !== generationRef.current ||
+          lobbySeq !== lobbySeqRef.current
+        )
+          return;
         const catalogList = netfaceTickets(catalog?.content ?? catalog?.data);
         setTickets(catalogList);
 
@@ -759,7 +771,12 @@ export default function NetfaceScreen() {
         }
 
         const infoRes: any = await pocketApi.getNetfaceEvents(resolvedId);
-        if (!mountedRef.current || gen !== generationRef.current) return;
+        if (
+          !mountedRef.current ||
+          gen !== generationRef.current ||
+          lobbySeq !== lobbySeqRef.current
+        )
+          return;
         const content = infoRes?.content ?? infoRes?.data ?? {};
         const fallbackTicket = catalogList.find((v) => v.ticketId === resolvedId);
         setTicketName(String(content?.ticketName || fallbackTicket?.ticketName || t('当前活动')));
@@ -805,7 +822,12 @@ export default function NetfaceScreen() {
           pocketApi.getNetfaceBalance(resolvedId),
           orderedIds.length ? pocketApi.getNetfaceWait(orderedIds) : Promise.resolve(null),
         ]);
-        if (!mountedRef.current || gen !== generationRef.current) return;
+        if (
+          !mountedRef.current ||
+          gen !== generationRef.current ||
+          lobbySeq !== lobbySeqRef.current
+        )
+          return;
 
         if (balResult.status === 'fulfilled') {
           setBalance(
@@ -818,13 +840,20 @@ export default function NetfaceScreen() {
           setEvents((prev) => applyNetfaceWaitTimes(prev, waitContent));
         }
       } catch (err) {
-        if (!mountedRef.current || gen !== generationRef.current) return;
+        if (
+          !mountedRef.current ||
+          gen !== generationRef.current ||
+          lobbySeq !== lobbySeqRef.current
+        )
+          return;
         const msg = errorMessage(err);
         setError(msg);
         if (!eventsRef.current.length) setLoadedOnceState(true);
       } finally {
-        refreshBusyRef.current = false;
-        if (mountedRef.current) setLoading(false);
+        if (lobbySeq === lobbySeqRef.current) {
+          refreshBusyRef.current = false;
+          if (mountedRef.current) setLoading(false);
+        }
       }
     },
     [setLoadedOnceState, t],
@@ -1180,14 +1209,16 @@ export default function NetfaceScreen() {
 
   const loadHistory = useCallback(
     async (reset: boolean) => {
-      if (!ticketId || historyBusyRef.current) return;
+      const reqTicketId = ticketId;
+      if (!reqTicketId || historyBusyRef.current) return;
       if (!reset && !historyHasMoreRef.current) return;
       historyBusyRef.current = true;
       setHistoryLoading(true);
       setHistoryError('');
       const cursor = reset ? 0 : historySessionRef.current.next;
       try {
-        const res: any = await pocketApi.getNetfaceHistory(ticketId, cursor);
+        const res: any = await pocketApi.getNetfaceHistory(reqTicketId, cursor);
+        if (!mountedRef.current || ticketIdRef.current !== reqTicketId) return;
         const content = res?.content ?? res?.data ?? {};
         const records = Array.isArray(content?.data) ? content.data : [];
         historySessionRef.current.cursors.add(cursor);
@@ -1201,10 +1232,11 @@ export default function NetfaceScreen() {
         historyHasMoreRef.current = hasMore;
         setHistoryItems((prev) => (reset ? records : [...prev, ...records]));
       } catch (err) {
+        if (!mountedRef.current || ticketIdRef.current !== reqTicketId) return;
         setHistoryError(errorMessage(err));
       } finally {
         historyBusyRef.current = false;
-        setHistoryLoading(false);
+        if (mountedRef.current) setHistoryLoading(false);
       }
     },
     [ticketId],
@@ -1225,6 +1257,7 @@ export default function NetfaceScreen() {
         return;
       }
       setActivityModalOpen(false);
+      generationRef.current += 1;
       setTicketId(nextId);
       ticketIdRef.current = nextId;
       setGroupFilter('0');
@@ -1612,7 +1645,9 @@ export default function NetfaceScreen() {
       const entryCall = entryCallsRef.current.get(item.eventId);
       const callRemain =
         entryCall && !entryCall.expired
-          ? Math.max(0, Math.ceil((entryCall.deadline - Date.now()) / 1000))
+          ? activeEntryCall?.eventId === item.eventId && entrySecondsLeft > 0
+            ? entrySecondsLeft
+            : Math.max(0, Math.ceil((entryCall.deadline - Date.now()) / 1000))
           : 0;
       const secondary = item.ordered ? item.queueNumber || '—' : item.queueSize || '—';
 
@@ -1657,7 +1692,10 @@ export default function NetfaceScreen() {
                     {t(item.statusText)}
                   </Text>
                   {callRemain > 0 ? (
-                    <Text style={[styles.callRemainText, { color: palette.warning }]}>
+                    <Text
+                      style={[styles.callRemainText, { color: palette.warning }]}
+                      numberOfLines={1}
+                    >
                       {t('{s}秒内入场', { s: callRemain })}
                     </Text>
                   ) : null}
@@ -1674,7 +1712,10 @@ export default function NetfaceScreen() {
 
             <View style={styles.infoRow}>
               <View style={styles.infoCol}>
-                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                <Text
+                  style={[styles.infoLabel, { color: palette.labelTertiary }]}
+                  numberOfLines={1}
+                >
                   {t('预约时间')}
                 </Text>
                 <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
@@ -1682,7 +1723,10 @@ export default function NetfaceScreen() {
                 </Text>
               </View>
               <View style={styles.infoCol}>
-                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                <Text
+                  style={[styles.infoLabel, { color: palette.labelTertiary }]}
+                  numberOfLines={1}
+                >
                   {t('开始时间')}
                 </Text>
                 <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
@@ -1693,7 +1737,10 @@ export default function NetfaceScreen() {
 
             <View style={styles.infoRow}>
               <View style={styles.infoCol}>
-                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                <Text
+                  style={[styles.infoLabel, { color: palette.labelTertiary }]}
+                  numberOfLines={1}
+                >
                   {item.ordered ? t('排队号') : t('队列人数')}
                 </Text>
                 <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
@@ -1701,7 +1748,10 @@ export default function NetfaceScreen() {
                 </Text>
               </View>
               <View style={styles.infoCol}>
-                <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>
+                <Text
+                  style={[styles.infoLabel, { color: palette.labelTertiary }]}
+                  numberOfLines={1}
+                >
                   {t('预计等待')}
                 </Text>
                 <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
@@ -1713,6 +1763,7 @@ export default function NetfaceScreen() {
             <View style={styles.actions}>
               {item.ordered && item.status === 2 ? (
                 <ScalePressable
+                  hitSlop={4}
                   style={[
                     styles.btnGhost,
                     { borderColor: palette.hairline, opacity: busy ? 0.6 : 1 },
@@ -1732,6 +1783,7 @@ export default function NetfaceScreen() {
                 </ScalePressable>
               ) : (
                 <ScalePressable
+                  hitSlop={4}
                   style={[
                     styles.btnPrimary,
                     {
@@ -1752,6 +1804,7 @@ export default function NetfaceScreen() {
                     />
                   ) : (
                     <Text
+                      numberOfLines={1}
                       style={{
                         color: canJoin || canReserve ? palette.onTint : palette.labelTertiary,
                         fontSize: 12,
@@ -1768,7 +1821,244 @@ export default function NetfaceScreen() {
         </GlassSurface>
       );
     },
-    [busyId, cancelReserve, entering, joinEvent, openReserveModal, palette, t],
+    [
+      activeEntryCall?.eventId,
+      busyId,
+      cancelReserve,
+      entering,
+      entrySecondsLeft,
+      joinEvent,
+      openReserveModal,
+      palette,
+      t,
+    ],
+  );
+
+  const signalLabel =
+    signalStatus === 'connected'
+      ? t('通知已连接')
+      : signalStatus === 'connecting' || signalStatus === 'reconnecting'
+        ? t('通知连接中')
+        : t('通知未连接');
+  const signalColor =
+    signalStatus === 'connected'
+      ? palette.success
+      : signalStatus === 'connecting' || signalStatus === 'reconnecting'
+        ? palette.warning
+        : palette.labelTertiary;
+
+  const hideLobbyChrome =
+    !token || (loading && !loadedOnce && events.length === 0) || (!!error && events.length === 0);
+
+  const listHeader = useMemo(
+    () =>
+      !hideLobbyChrome ? (
+        <FadeInView delay={40} duration={260}>
+          <GlassSurface radius={20} role="card" style={styles.summary}>
+            <View style={styles.summaryInner}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <View style={styles.summaryTopRow}>
+                  <View style={styles.summaryTitleRow}>
+                    <Text
+                      style={[styles.summaryLabel, { color: palette.labelTertiary }]}
+                      numberOfLines={1}
+                    >
+                      {t('当前活动')}
+                    </Text>
+                    <TouchableOpacity
+                      style={[styles.untestedBadge, { backgroundColor: palette.warningSoft }]}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                      onPress={() => setExperimentalOpen(true)}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('未实测')}
+                    >
+                      <MaterialCommunityIcons
+                        name="flask-outline"
+                        size={11}
+                        color={palette.warning}
+                      />
+                      <Text
+                        style={[styles.untestedText, { color: palette.warning }]}
+                        numberOfLines={1}
+                      >
+                        {t('未实测')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <View style={styles.signalBadge}>
+                    <View style={[styles.signalDot, { backgroundColor: signalColor }]} />
+                    <Text style={[styles.signalText, { color: signalColor }]} numberOfLines={1}>
+                      {signalLabel}
+                    </Text>
+                  </View>
+                </View>
+                <ScalePressable
+                  onPress={() => setActivityModalOpen(true)}
+                  hitSlop={4}
+                  style={styles.activitySwitchBtn}
+                >
+                  <Text style={[styles.activityTitle, { color: palette.label }]} numberOfLines={1}>
+                    {ticketName || t('暂无开放活动')}
+                  </Text>
+                  <MaterialCommunityIcons name="chevron-down" size={18} color={palette.tint} />
+                </ScalePressable>
+
+                <View style={styles.balanceRow}>
+                  <Text
+                    style={[styles.summaryLabel, { color: palette.labelTertiary }]}
+                    numberOfLines={1}
+                  >
+                    {t('我的握手资格')}
+                  </Text>
+                  <Text style={[styles.balanceValue, { color: palette.tint }]}>
+                    {balance === null ? '—' : balance}
+                  </Text>
+                  <Text
+                    style={[styles.summaryLabel, { color: palette.labelTertiary }]}
+                    numberOfLines={1}
+                  >
+                    {t('次')}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            <View style={[styles.quickToolRow, { borderTopColor: palette.hairline }]}>
+              <ScalePressable
+                style={[styles.quickToolBtn, { backgroundColor: palette.tintSoft }]}
+                onPress={() => setRedeemOpen(true)}
+              >
+                <MaterialCommunityIcons
+                  name="ticket-confirmation-outline"
+                  size={15}
+                  color={palette.tint}
+                />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  style={[styles.quickToolText, { color: palette.tint }]}
+                >
+                  {t('兑换资格')}
+                </Text>
+              </ScalePressable>
+
+              <ScalePressable
+                style={[styles.quickToolBtn, { backgroundColor: palette.fill2 }]}
+                onPress={openHistory}
+                disabled={!ticketId}
+              >
+                <MaterialCommunityIcons name="history" size={15} color={palette.labelSecondary} />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  style={[styles.quickToolText, { color: palette.labelSecondary }]}
+                >
+                  {t('兑换记录')}
+                </Text>
+              </ScalePressable>
+
+              <ScalePressable
+                style={[
+                  styles.quickToolBtn,
+                  { backgroundColor: palette.fill2 },
+                  entering && { opacity: 0.5 },
+                ]}
+                onPress={openDeviceModal}
+                disabled={entering}
+              >
+                <MaterialCommunityIcons
+                  name="tune-variant"
+                  size={15}
+                  color={palette.labelSecondary}
+                />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  style={[styles.quickToolText, { color: palette.labelSecondary }]}
+                >
+                  {t('设备检查')}
+                </Text>
+              </ScalePressable>
+            </View>
+          </GlassSurface>
+
+          {events.length > 0 ? (
+            <View style={styles.toolbarWrap}>
+              <View style={styles.filterRow}>
+                <GlassSegmented
+                  role="bar"
+                  height={38}
+                  frostedOnly
+                  options={[
+                    {
+                      key: 'all',
+                      label: `${t('全部场次')}${events.length ? ` ${events.length}` : ''}`,
+                    },
+                    {
+                      key: 'mine',
+                      label: `${t('我的预约')}${orderedCount ? ` ${orderedCount}` : ''}`,
+                    },
+                  ]}
+                  value={filter}
+                  onChange={(k) => setFilter(k === 'mine' ? 'mine' : 'all')}
+                />
+              </View>
+
+              {groups.length > 1 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.groupRow}
+                >
+                  <Pill
+                    label={t('全部团体')}
+                    selected={groupFilter === '0'}
+                    onPress={() => setGroupFilter('0')}
+                  />
+                  {groups.map((g) => (
+                    <Pill
+                      key={g.groupId}
+                      label={g.groupName}
+                      selected={groupFilter === g.groupId}
+                      onPress={() => setGroupFilter(g.groupId)}
+                    />
+                  ))}
+                </ScrollView>
+              ) : null}
+
+              <SearchBar
+                value={search}
+                onChangeText={setSearch}
+                placeholder={t('成员名 / 拼音 / 首字母')}
+                style={styles.searchBar}
+              />
+            </View>
+          ) : null}
+        </FadeInView>
+      ) : null,
+    [
+      balance,
+      entering,
+      events.length,
+      filter,
+      groupFilter,
+      groups,
+      hideLobbyChrome,
+      openDeviceModal,
+      openHistory,
+      orderedCount,
+      palette,
+      search,
+      signalColor,
+      signalLabel,
+      t,
+      ticketId,
+      ticketName,
+    ],
   );
 
   // 所有 Hook 已声明完毕：通话中切换到全屏通话界面
@@ -1820,184 +2110,6 @@ export default function NetfaceScreen() {
     );
   }
 
-  const signalLabel =
-    signalStatus === 'connected'
-      ? t('通知已连接')
-      : signalStatus === 'connecting' || signalStatus === 'reconnecting'
-        ? t('通知连接中')
-        : t('通知未连接');
-  const signalColor =
-    signalStatus === 'connected'
-      ? palette.success
-      : signalStatus === 'connecting' || signalStatus === 'reconnecting'
-        ? palette.warning
-        : palette.labelTertiary;
-
-  const listHeader = (
-    <View>
-      <ScreenHeader
-        title={t('云握手')}
-        right={
-          <HeaderAction
-            label={t('刷新')}
-            onPress={() => void loadLobby(true)}
-            disabled={loading}
-            loading={loading}
-          />
-        }
-      />
-      <FadeInView delay={40} duration={260}>
-        <GlassSurface radius={20} role="card" style={styles.summary}>
-          <View style={styles.summaryInner}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <View style={styles.summaryTopRow}>
-                <View style={styles.summaryTitleRow}>
-                  <Text style={[styles.summaryLabel, { color: palette.labelTertiary }]}>
-                    {t('当前活动')}
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.untestedBadge}
-                    activeOpacity={0.75}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                    onPress={() => setExperimentalOpen(true)}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('未实测')}
-                  >
-                    <MaterialCommunityIcons
-                      name="flask-outline"
-                      size={11}
-                      color={palette.warning}
-                    />
-                    <Text style={[styles.untestedText, { color: palette.warning }]}>
-                      {t('未实测')}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.signalBadge}>
-                  <View style={[styles.signalDot, { backgroundColor: signalColor }]} />
-                  <Text style={[styles.signalText, { color: signalColor }]}>{signalLabel}</Text>
-                </View>
-              </View>
-              <ScalePressable
-                onPress={() => setActivityModalOpen(true)}
-                style={styles.activitySwitchBtn}
-              >
-                <Text style={[styles.activityTitle, { color: palette.label }]} numberOfLines={1}>
-                  {ticketName || t('暂无开放活动')}
-                </Text>
-                <MaterialCommunityIcons name="chevron-down" size={18} color={palette.tint} />
-              </ScalePressable>
-
-              <View style={styles.balanceRow}>
-                <Text style={[styles.summaryLabel, { color: palette.labelTertiary }]}>
-                  {t('我的握手资格')}
-                </Text>
-                <Text style={[styles.balanceValue, { color: palette.tint }]}>
-                  {balance === null ? '—' : balance}
-                </Text>
-                <Text style={[styles.summaryLabel, { color: palette.labelTertiary }]}>
-                  {t('次')}
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          <View style={[styles.quickToolRow, { borderTopColor: palette.hairline }]}>
-            <ScalePressable
-              style={[styles.quickToolBtn, { backgroundColor: palette.tintSoft }]}
-              onPress={() => setRedeemOpen(true)}
-            >
-              <MaterialCommunityIcons
-                name="ticket-confirmation-outline"
-                size={15}
-                color={palette.tint}
-              />
-              <Text style={{ color: palette.tint, fontSize: 12, fontWeight: '700' }}>
-                {t('兑换资格')}
-              </Text>
-            </ScalePressable>
-
-            <ScalePressable
-              style={[styles.quickToolBtn, { backgroundColor: palette.fill2 }]}
-              onPress={openHistory}
-              disabled={!ticketId}
-            >
-              <MaterialCommunityIcons name="history" size={15} color={palette.labelSecondary} />
-              <Text style={{ color: palette.labelSecondary, fontSize: 12, fontWeight: '700' }}>
-                {t('兑换记录')}
-              </Text>
-            </ScalePressable>
-
-            <ScalePressable
-              style={[
-                styles.quickToolBtn,
-                { backgroundColor: palette.fill2 },
-                entering && { opacity: 0.5 },
-              ]}
-              onPress={openDeviceModal}
-              disabled={entering}
-            >
-              <MaterialCommunityIcons
-                name="tune-variant"
-                size={15}
-                color={palette.labelSecondary}
-              />
-              <Text style={{ color: palette.labelSecondary, fontSize: 12, fontWeight: '700' }}>
-                {t('设备检查')}
-              </Text>
-            </ScalePressable>
-          </View>
-        </GlassSurface>
-
-        <View style={styles.toolbarWrap}>
-          <View style={styles.filterRow}>
-            <Pill
-              label={`${t('全部场次')}${events.length ? ` ${events.length}` : ''}`}
-              selected={filter === 'all'}
-              accent={filter === 'all'}
-              onPress={() => setFilter('all')}
-            />
-            <Pill
-              label={`${t('我的预约')}${orderedCount ? ` ${orderedCount}` : ''}`}
-              selected={filter === 'mine'}
-              accent={filter === 'mine'}
-              onPress={() => setFilter('mine')}
-            />
-          </View>
-
-          {groups.length > 0 ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.groupRow}
-            >
-              <Pill
-                label={t('全部团体')}
-                selected={groupFilter === '0'}
-                onPress={() => setGroupFilter('0')}
-              />
-              {groups.map((g) => (
-                <Pill
-                  key={g.groupId}
-                  label={g.groupName}
-                  selected={groupFilter === g.groupId}
-                  onPress={() => setGroupFilter(g.groupId)}
-                />
-              ))}
-            </ScrollView>
-          ) : null}
-
-          <SearchBar
-            value={search}
-            onChangeText={setSearch}
-            placeholder={t('成员名 / 拼音 / 首字母')}
-            style={styles.searchBar}
-          />
-        </View>
-      </FadeInView>
-    </View>
-  );
-
   const emptyNode = !token ? (
     <EmptyState
       icon="account-key-outline"
@@ -2007,8 +2119,36 @@ export default function NetfaceScreen() {
   ) : error && events.length === 0 ? (
     <ErrorState title={t('加载失败')} hint={error} onAction={() => void loadLobby(true)} />
   ) : loading && !loadedOnce ? (
-    <View style={styles.center}>
-      <CenterSpinner />
+    <View style={styles.skeletonWrap}>
+      <GlassSurface radius={20} role="card" style={styles.summary}>
+        <View style={styles.skeletonSummaryInner}>
+          <Skeleton width="42%" height={12} />
+          <Skeleton width="68%" height={20} style={{ marginTop: 10 }} />
+          <Skeleton width="35%" height={24} style={{ marginTop: 10 }} />
+          <View style={styles.skeletonTools}>
+            <Skeleton width="31%" height={34} radius={12} />
+            <Skeleton width="31%" height={34} radius={12} />
+            <Skeleton width="31%" height={34} radius={12} />
+          </View>
+        </View>
+      </GlassSurface>
+      {[0, 1, 2].map((i) => (
+        <GlassSurface key={i} radius={20} role="card" style={styles.card}>
+          <View style={styles.cardInner}>
+            <View style={styles.memberRow}>
+              <Skeleton width={42} height={42} radius={21} />
+              <View style={{ flex: 1 }}>
+                <Skeleton width="46%" height={15} />
+                <Skeleton width="62%" height={11} style={{ marginTop: 8 }} />
+              </View>
+            </View>
+            <View style={styles.infoRow}>
+              <Skeleton width="45%" height={24} radius={8} />
+              <Skeleton width="45%" height={24} radius={8} />
+            </View>
+          </View>
+        </GlassSurface>
+      ))}
     </View>
   ) : (
     <EmptyState
@@ -2027,33 +2167,38 @@ export default function NetfaceScreen() {
 
   return (
     <View style={styles.container}>
-      {visibleEvents.length === 0 ? (
-        <View style={{ flex: 1 }}>
-          {listHeader}
-          <FadeInView delay={100} duration={260} style={{ flex: 1 }}>
-            {emptyNode}
-          </FadeInView>
-        </View>
-      ) : (
-        <PerfFlatList
-          data={visibleEvents}
-          keyExtractor={(row) => row.eventId}
-          renderItem={renderEvent}
-          ListHeaderComponent={listHeader}
-          contentContainerStyle={{ paddingBottom: listBottomInset }}
-          initialNumToRender={8}
-          maxToRenderPerBatch={8}
-          windowSize={7}
-          refreshControl={
-            <RefreshControl
-              refreshing={loading}
-              onRefresh={() => void loadLobby(true)}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-            />
-          }
-        />
-      )}
+      <ScreenHeader
+        title={t('云握手')}
+        right={
+          <HeaderAction
+            label={t('刷新')}
+            onPress={() => void loadLobby(true)}
+            disabled={loading}
+            loading={loading}
+          />
+        }
+      />
+      <PerfFlatList
+        data={visibleEvents}
+        extraData={activeEntryCall ? entrySecondsLeft : 0}
+        keyExtractor={(row) => row.eventId}
+        renderItem={renderEvent}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={emptyNode}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: listBottomInset }}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        refreshControl={
+          <RefreshControl
+            refreshing={loading && loadedOnce}
+            onRefresh={() => void loadLobby(true)}
+            tintColor={palette.tint}
+            colors={[palette.tint]}
+          />
+        }
+      />
 
       <NetfaceActivityModal
         visible={activityModalOpen}
@@ -2139,7 +2284,14 @@ export default function NetfaceScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  skeletonWrap: { paddingTop: 4 },
+  skeletonSummaryInner: { padding: 14 },
+  skeletonTools: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 14,
+  },
 
   summary: { marginHorizontal: 12, marginBottom: 10 },
   summaryInner: {
@@ -2149,8 +2301,19 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 12,
   },
-  summaryTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  summaryTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  summaryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  summaryTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
   summaryLabel: { fontSize: 11, fontFamily: fontFamily.system },
   untestedBadge: {
     flexDirection: 'row',
@@ -2160,16 +2323,16 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 999,
     borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,159,10,0.14)',
   },
   untestedText: { fontSize: 10, fontFamily: fontFamily.system, fontWeight: '700' },
-  signalBadge: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  signalBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
   signalDot: { width: 7, height: 7, borderRadius: 3.5, borderCurve: 'continuous' },
   signalText: { fontSize: 11, fontWeight: '700' },
   activitySwitchBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    minHeight: 34,
     marginTop: 4,
   },
   activityTitle: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '800', flexShrink: 1 },
@@ -2188,14 +2351,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
+    minHeight: 36,
+    paddingHorizontal: 6,
     paddingVertical: 8,
     borderRadius: 12,
     borderCurve: 'continuous',
   },
+  quickToolText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
 
   toolbarWrap: { paddingBottom: 10, gap: 8 },
-  filterRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 12 },
+  filterRow: { paddingHorizontal: 12 },
   groupRow: { paddingHorizontal: 12, gap: 8 },
   searchBar: { marginHorizontal: 12 },
 
@@ -2205,7 +2376,13 @@ const styles = StyleSheet.create({
   avatar: { width: 42, height: 42, borderRadius: 21, borderCurve: 'continuous' },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
   memberName: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '800' },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 },
+  metaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 3,
+  },
   teamTag: {
     fontSize: 10,
     paddingHorizontal: 5,
@@ -2214,7 +2391,7 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     overflow: 'hidden',
   },
-  statusText: { fontSize: 11, fontWeight: '700' },
+  statusText: { fontSize: 11, fontWeight: '700', flexShrink: 1 },
   callRemainText: { fontSize: 11, fontWeight: '800' },
   orderTag: {
     paddingHorizontal: 8,
@@ -2230,8 +2407,8 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 12 },
   btnPrimary: {
     minWidth: 96,
-    height: 34,
-    borderRadius: 11,
+    minHeight: 38,
+    borderRadius: 12,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2239,8 +2416,8 @@ const styles = StyleSheet.create({
   },
   btnGhost: {
     minWidth: 96,
-    height: 34,
-    borderRadius: 11,
+    minHeight: 38,
+    borderRadius: 12,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',

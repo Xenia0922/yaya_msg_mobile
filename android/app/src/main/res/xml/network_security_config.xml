@@ -12,6 +12,7 @@
   </base-config>
   <domain-config cleartextTrafficPermitted="true">
     <domain includeSubdomains="true">48.cn</domain>
+    <domain includeSubdomains="true">sinaimg.cn</domain>
     <domain includeSubdomains="true">bilibili.com</domain>
     <domain includeSubdomains="true">bilivideo.com</domain>
     <domain includeSubdomains="true">bilivideo.cn</domain>

@@ -1,11 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Image, ImageProps, StyleSheet, View } from 'react-native';
+import { Image, type ImageProps, Platform, StyleSheet, View } from 'react-native';
+import type { ImageContentFit } from 'expo-image';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { USER_AGENT } from '../constants';
 import { buildImageFallbackCandidates } from '../utils/imageThumb';
 
 const POCKET_IMAGE_HEADERS = { 'User-Agent': USER_AGENT, Referer: 'https://h5.48.cn/' };
 const DEFAULT_IMAGE_HEADERS = { 'User-Agent': USER_AGENT };
+
+let cachedIosExpoImage: React.ComponentType<any> | null | undefined;
+function getIosExpoImage(): React.ComponentType<any> | null {
+  if (Platform.OS !== 'ios') return null;
+  if (cachedIosExpoImage !== undefined) return cachedIosExpoImage;
+  try {
+    const mod = require('expo-image');
+    cachedIosExpoImage = mod?.Image || null;
+  } catch {
+    cachedIosExpoImage = null;
+  }
+  return cachedIosExpoImage ?? null;
+}
 
 type NetworkImageProps = ImageProps & {
   fallback?: boolean;
@@ -16,6 +30,22 @@ type NetworkImageProps = ImageProps & {
 
   highResFallback?: number;
 };
+
+function mapResizeModeToContentFit(mode?: ImageProps['resizeMode']): ImageContentFit {
+  switch (mode) {
+    case 'contain':
+      return 'contain';
+    case 'stretch':
+      return 'fill';
+    case 'center':
+      return 'scale-down';
+    case 'repeat':
+      return 'none';
+    case 'cover':
+    default:
+      return 'cover';
+  }
+}
 
 function isPlainUriSource(src: unknown): src is { uri?: string; headers?: Record<string, string> } {
   if (!src || typeof src !== 'object' || Array.isArray(src)) return false;
@@ -46,6 +76,18 @@ function sourcesEquivalent(a: ImageProps['source'], b: ImageProps['source']): bo
   );
 }
 
+function stylesEquivalent(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 function areNetworkImagePropsEqual(prev: NetworkImageProps, next: NetworkImageProps): boolean {
   const prevKeys = Object.keys(prev) as Array<keyof NetworkImageProps>;
   const nextKeys = Object.keys(next) as Array<keyof NetworkImageProps>;
@@ -53,6 +95,8 @@ function areNetworkImagePropsEqual(prev: NetworkImageProps, next: NetworkImagePr
   for (const key of prevKeys) {
     if (key === 'source') {
       if (!sourcesEquivalent(prev.source, next.source)) return false;
+    } else if (key === 'style') {
+      if (!stylesEquivalent(prev.style, next.style)) return false;
     } else if (!Object.is(prev[key], next[key])) {
       return false;
     }
@@ -65,6 +109,15 @@ function NetworkImageInner({
   fallback = true,
   fallbackIcon,
   onError,
+  onLoad,
+  onLoadStart,
+  onLoadEnd,
+  resizeMode,
+  blurRadius,
+  tintColor,
+  accessible,
+  accessibilityLabel,
+  testID,
   style,
   thumbnail,
   highResFallback,
@@ -146,14 +199,46 @@ function NetworkImageInner({
       </View>
     );
   }
+  const IosExpoImage = getIosExpoImage();
+  if (IosExpoImage) {
+    const contentFit = mapResizeModeToContentFit(resizeMode);
+    const transitionMs = typeof fadeDuration === 'number' ? fadeDuration : 0;
+    return (
+      <IosExpoImage
+        source={source as any}
+        style={style as any}
+        contentFit={contentFit}
+        cachePolicy="memory-disk"
+        recyclingKey={active?.uri || rawUri}
+        transition={transitionMs}
+        blurRadius={blurRadius}
+        tintColor={typeof tintColor === 'string' ? tintColor : undefined}
+        accessible={accessible}
+        accessibilityLabel={accessibilityLabel}
+        testID={testID}
+        onError={handleError}
+        onLoad={onLoad as any}
+        onLoadStart={onLoadStart}
+        onLoadEnd={onLoadEnd}
+      />
+    );
+  }
   return (
     <Image
       {...rest}
-      key={`${active?.uri || ''}#${candidateIdx}`}
-      source={source}
+      source={source as any}
       style={style}
-      fadeDuration={fadeDuration ?? 0}
+      resizeMode={resizeMode}
+      blurRadius={blurRadius}
+      tintColor={tintColor}
+      accessible={accessible}
+      accessibilityLabel={accessibilityLabel}
+      testID={testID}
+      fadeDuration={typeof fadeDuration === 'number' ? fadeDuration : 0}
       onError={handleError}
+      onLoad={onLoad}
+      onLoadStart={onLoadStart}
+      onLoadEnd={onLoadEnd}
     />
   );
 }

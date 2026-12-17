@@ -35,6 +35,7 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
       if (rawW <= 0 || rawH <= 0) return;
       const isLand = typeof payload.isLandscape === 'boolean' ? payload.isLandscape : visW > visH;
       const cur = usePlayerStore.getState();
+      if (cur.source?.url) cur.markFirstFrame(cur.source.url);
       if (cur.state === 'loading' || cur.state === 'idle') cur.setState('playing');
       cur.setVideoMeta(visW > 0 && visH > 0 ? { w: visW, h: visH } : null, isLand);
       onVideoSizeRef.current?.(visW, visH);
@@ -115,6 +116,18 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
   }, [source.url]);
 
   const paused = usePlayerStore((s) => s.state === 'paused');
+  const isQuarterRotated = usePlayerStore((s) => ((s.rotateDeg % 180) + 180) % 180 !== 0);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const unsupportedReportedRef = useRef(false);
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !LiveExoView) {
+      if (!unsupportedReportedRef.current) {
+        unsupportedReportedRef.current = true;
+        onErrorRef.current?.('Native ExoPlayer is only available on Android');
+      }
+    }
+  }, []);
   if (Platform.OS !== 'android' || !LiveExoView) {
     return null;
   }
@@ -124,7 +137,7 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
       style={StyleSheet.absoluteFill}
       url={source.url}
       audioOnly={source.audioOnly}
-      coverPortrait={source.coverPortrait}
+      coverPortrait={isQuarterRotated ? false : source.coverPortrait}
       paused={paused}
       onSize={(e) => {
         try {

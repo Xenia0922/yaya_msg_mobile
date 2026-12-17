@@ -7,23 +7,24 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-ff6f91" alt="license" /></a>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases"><img src="https://img.shields.io/badge/release-v2.12-ff6f91" alt="release" /></a>
-  <img src="https://img.shields.io/badge/platform-Android-3DDC84?logo=android" alt="Android" />
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases"><img src="https://img.shields.io/badge/release-v2.13-ff6f91" alt="release" /></a>
+  <img src="https://img.shields.io/badge/platform-Android%20%7C%20HarmonyOS-3DDC84?logo=android&logoColor=white" alt="Android & HarmonyOS" />
+  <img src="https://img.shields.io/badge/platform-iOS%20(自签)-000000?logo=apple&logoColor=white" alt="iOS" />
 </p>
 
 # 牙牙消息
 
 口袋48 第三方移动客户端（React Native），基于 [yk1z/yaya_msg](https://github.com/yk1z/yaya_msg) 二次开发。
 
-当前版本：**v2.12**
+当前版本：**v2.13**
 
 ## 功能
 
-- 房间消息、私信、翻牌
+- 全团动态、房间消息、私信、翻牌
 - 口袋直播与回放、公演直播
-- 音乐曲库
+- 音乐曲库（支持离线缓存）
 - 成员档案、成员数据库、行程与公演
-- 翻牌统计与鸡腿充值
+- 成长与资产中心、翻牌统计与鸡腿充值
 
 ## 安装
 
@@ -33,15 +34,19 @@
 
 Release 包说明：
 
-- `yaya-msg-mobile-v2.12-universal.apk`：通用包（全 ABI，体积最大）
-- `yaya-msg-mobile-v2.12-v8a.apk`：arm64 真机包（推荐）
-- `yaya-msg-mobile-v2.12-x64.apk`：x86_64 模拟器包
+- **Android**（直接安装）：
+  - `yaya-msg-mobile-v2.13-v8a.apk`：arm64 真机包（推荐）
+  - `yaya-msg-mobile-v2.13-x64.apk`：x86_64 模拟器包
+  - `yaya-msg-mobile-v2.13-universal.apk`：通用包（全 ABI，体积最大）
+- **iOS（实验性）**：
+  - 未签名 `.ipa` 包，需自行使用 AltStore / SideStore / Sideloadly / TrollStore 或自签证书签名安装
 
 App 内「检查更新」会按设备 ABI 自动优先匹配 R2 对应架构包（缺失时自动回退通用包与 GitHub Release）。
 
 ## 兼容
 
-鸿蒙 2/3/4 与 Android 8.0+（minSdk 26）。
+- Android：Android 8.0+ / 鸿蒙 2/3/4 / 鸿蒙 NEXT（卓易通实测可用，`minSdk 26`）
+- iOS：iOS 15.1+（未签名 IPA，需自行签名安装）
 
 ## 文档与反馈
 

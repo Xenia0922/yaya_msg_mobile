@@ -70,8 +70,23 @@ export function streamScore(url: string): number {
   return 40;
 }
 
+function isIosRuntime(): boolean {
+  try {
+    return (require('react-native') as { Platform?: { OS?: string } })?.Platform?.OS === 'ios';
+  } catch {
+    return false;
+  }
+}
+
 export function liveStreamScore(url: string): number {
   const lower = url.toLowerCase();
+  if (isIosRuntime()) {
+    if (lower.includes('.m3u8') || lower.includes('format=hls')) return 200;
+    if (lower.startsWith('rtmp://') || lower.startsWith('rtmps://') || lower.includes('.flv'))
+      return -100;
+    if (lower.includes('hls')) return 200;
+    return streamScore(url);
+  }
   if (lower.startsWith('rtmp://')) return 120;
   if (lower.startsWith('https://') && lower.includes('.flv')) return 105;
   if (lower.startsWith('http://') && lower.includes('.flv')) return 95;
@@ -281,14 +296,15 @@ export async function resolveSharePlayableUrls(
     const json: any = await pocketApi.getLiveOne(shareId);
     const directUrl =
       json?.content?.playStreamPath || json?.content?.playUrl || json?.data?.playStreamPath || '';
-    if (directUrl) {
+    const normalizedDirect = directUrl ? normalizeUrl(String(directUrl)) : '';
+    if (normalizedDirect) {
       try {
         logInfo(
-          `[player] share page resolved id=${shareId} url=${String(directUrl).slice(0, 120)}`,
+          `[player] share page resolved id=${shareId} url=${normalizedDirect.slice(0, 120)}`,
           'player.core',
         );
       } catch {}
-      return { urls: [String(directUrl)] };
+      return { urls: [normalizedDirect] };
     }
   } catch (e: any) {
     try {

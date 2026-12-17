@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   AppState,
+  Image,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -13,12 +15,17 @@ import {
   View,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import Clipboard from '@react-native-clipboard/clipboard';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { showDialog } from '../components/AppDialog';
-import DanmakuListSheet, { type DanmakuListEntry } from '../components/DanmakuListSheet';
+import DanmakuListSheet, {
+  type DanmakuListEntry,
+  type DanmakuListSheetProps,
+} from '../components/DanmakuListSheet';
 import DanmakuSettingsSheet from '../components/DanmakuSettingsSheet';
 import { GlassSegmentedScroll } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
@@ -35,6 +42,7 @@ import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
 import { isMediaTrimAvailable, trimMp4Clip, type MediaTrimResult } from '../native/MediaTrim';
+import { extractVideoThumbnail, peekVideoThumbnail } from '../native/VideoSnapshot';
 import { formatClockMs, parseClockToMs, validateTrimWindow } from '../utils/mediaTrim';
 import PlayerScreen from '../player';
 import { usePlayerStore } from '../player/store/playerStore';
@@ -54,8 +62,14 @@ import {
   saveDownloadItemToGallery,
   subscribeDownloads,
 } from '../services/downloads';
-import { fetchReplayDanmakuItems, loadLocalReplayDanmaku } from '../services/replayDanmaku';
+import {
+  extractLiveIdFromReplayUrl,
+  fetchReplayDanmakuItems,
+  loadLocalReplayDanmaku,
+} from '../services/replayDanmaku';
 import { mutateFollowedIdShared } from '../services/pocketSharedData';
+import { useVoiceAsrStore, type TranscriptCacheEntry } from '../services/voiceAsr';
+import type { RootStackParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore } from '../store';
 import { fontFamily, radii, usePalette } from '../theme';
 import type { DanmakuItem } from '../utils/danmaku';
@@ -71,9 +85,66 @@ import {
   getResumePosition,
   saveResumePosition,
   clearResumePosition,
+  saveRecentWatch,
+  removeRecentWatch,
 } from '../utils/resumePosition';
 
 type CategoryKey = DownloadCategoryKey;
+
+const DownloadVideoThumb = React.memo(function DownloadVideoThumb({
+  sourceUri,
+  tint,
+  tintSoft,
+}: {
+  sourceUri: string;
+  tint: string;
+  tintSoft: string;
+}) {
+  const [thumbUri, setThumbUri] = useState<string>(() => peekVideoThumbnail(sourceUri)?.uri || '');
+
+  useEffect(() => {
+    const clean = String(sourceUri || '').trim();
+    if (!clean) {
+      setThumbUri('');
+      return undefined;
+    }
+    const peeked = peekVideoThumbnail(clean);
+    if (peeked?.uri) {
+      setThumbUri(peeked.uri);
+      return undefined;
+    }
+    let alive = true;
+    void extractVideoThumbnail(clean).then((res) => {
+      if (alive && res?.uri) setThumbUri(res.uri);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sourceUri]);
+
+  if (!thumbUri) {
+    return (
+      <View style={[styles.taskThumb, styles.taskThumbIcon, { backgroundColor: tintSoft }]}>
+        <MaterialCommunityIcons name="video-outline" size={22} color={tint} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.taskThumb, styles.taskThumbVideoWrap, { backgroundColor: tintSoft }]}>
+      <Image
+        source={{ uri: thumbUri }}
+        style={StyleSheet.absoluteFill}
+        resizeMode="cover"
+        fadeDuration={0}
+        onError={() => setThumbUri('')}
+      />
+      <View style={styles.taskThumbPlayBadge}>
+        <MaterialCommunityIcons name="play" size={14} color="#FFFFFF" style={{ marginLeft: 1 }} />
+      </View>
+    </View>
+  );
+});
 
 function formatBytes(value?: number) {
   if (value === undefined || value === null) return '--';
@@ -106,8 +177,657 @@ function typeIcon(type: DownloadItem['type']): string {
   return 'file';
 }
 
+const DownloadDanmakuSheet = React.memo(function DownloadDanmakuSheet(
+  props: Omit<DanmakuListSheetProps, 'currentTime'>,
+) {
+  const danmakuClock = usePlayerStore((s) => (props.visible ? s.position : 0));
+  return <DanmakuListSheet {...props} currentTime={danmakuClock} />;
+});
+
+interface DownloadTaskRowProps {
+  task: DownloadItem;
+  activeCategory: CategoryKey;
+  imageTileSize: number;
+  palette: ReturnType<typeof usePalette>;
+  t: ReturnType<typeof useI18n>['t'];
+  onPreviewImage: (task: DownloadItem) => void;
+  onRetry: (task: DownloadItem) => void;
+  onPause: (task: DownloadItem) => void;
+  onRemove: (task: DownloadItem) => void;
+  onOpenPlayer: (task: DownloadItem) => void;
+  onOpenExternal: (task: DownloadItem) => void;
+  onOpenTrim: (task: DownloadItem) => void;
+  onExport: (task: DownloadItem) => void;
+  onShareImage: (task: DownloadItem) => void;
+  onExportTranscript: (task: DownloadItem, entry: TranscriptCacheEntry) => void;
+}
+
+const DownloadTaskRow = React.memo(function DownloadTaskRow({
+  task,
+  activeCategory,
+  imageTileSize,
+  palette,
+  t,
+  onPreviewImage,
+  onRetry,
+  onPause,
+  onRemove,
+  onOpenPlayer,
+  onOpenExternal,
+  onOpenTrim,
+  onExport,
+  onShareImage,
+  onExportTranscript,
+}: DownloadTaskRowProps) {
+  const isAudioDone = (task.type === 'audio' || task.type === 'voice') && task.status === 'done';
+  const audioPlayableUri = task.localUri || task.publicUri || task.url;
+  const audioTranscript = useVoiceAsrStore((s) => {
+    if (!isAudioDone) return undefined;
+    return (
+      (audioPlayableUri && s.transcriptsByUrl[audioPlayableUri]) ||
+      (task.localUri && s.transcriptsByUrl[task.localUri]) ||
+      (task.publicUri && s.transcriptsByUrl[task.publicUri]) ||
+      (task.url && s.transcriptsByUrl[task.url]) ||
+      undefined
+    );
+  });
+
+  const progress = Math.round((task.progress || 0) * 100);
+
+  if (activeCategory === 'image') {
+    const uri = task.localUri || task.url;
+    return (
+      <View style={{ width: imageTileSize }}>
+        <ScalePressable
+          style={[
+            styles.imageTile,
+            {
+              backgroundColor: palette.fill2,
+              borderColor: palette.hairline,
+            },
+          ]}
+          pressedScale={0.97}
+          onPress={() => {
+            if (task.status === 'done') onPreviewImage(task);
+            else if (task.status === 'failed' || task.status === 'paused') onRetry(task);
+          }}
+          onLongPress={() => onRemove(task)}
+        >
+          {uri ? (
+            <NetworkImage
+              source={{ uri }}
+              style={styles.imageTileImg}
+              resizeMode="cover"
+              thumbnail={300}
+            />
+          ) : (
+            <View style={styles.imagePlaceholder}>
+              <MaterialCommunityIcons
+                name="image-outline"
+                size={28}
+                color={palette.labelTertiary}
+              />
+            </View>
+          )}
+
+          {task.status === 'downloading' || task.status === 'queued' ? (
+            <View style={styles.imageStateOverlay}>
+              <ActivityIndicator size="small" color="#FFFFFF" />
+              <Text style={styles.imageStateText}>{progress}%</Text>
+            </View>
+          ) : task.status === 'paused' ? (
+            <View style={styles.imageStateOverlay}>
+              <MaterialCommunityIcons name="play-circle-outline" size={22} color="#FFFFFF" />
+              <Text style={styles.imageStateText}>{t('继续')}</Text>
+            </View>
+          ) : task.status === 'failed' ? (
+            <View style={styles.imageStateOverlay}>
+              <MaterialCommunityIcons name="refresh" size={22} color="#FF6B6B" />
+              <Text style={styles.imageStateText}>{t('重试')}</Text>
+            </View>
+          ) : null}
+        </ScalePressable>
+      </View>
+    );
+  }
+
+  if (activeCategory === 'replay') {
+    const dateTag =
+      formatReplayDateTag(task.startTime) || formatTimestamp(task.createdAt).slice(0, 10);
+    const metaLine = [
+      task.nickname,
+      dateTag,
+      task.durationSec ? formatDuration(task.durationSec) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const cleanName = stripMediaExtension(task.name);
+    const subtitleDiffers =
+      task.nickname && cleanName.startsWith(task.nickname)
+        ? cleanName.slice(task.nickname.length).replace(/^[_\-\s]+/, '')
+        : cleanName;
+
+    return (
+      <GlassSurface
+        radius={22}
+        role="card"
+        frostedOnly
+        style={[
+          styles.replayCard,
+          {
+            backgroundColor: 'transparent',
+            borderColor: palette.innerStroke,
+          },
+        ]}
+      >
+        <ScalePressable
+          style={styles.replayMainTap}
+          pressedScale={0.985}
+          disabled={task.status !== 'done'}
+          onPress={() => onOpenPlayer(task)}
+        >
+          <View style={[styles.replayCoverWrap, { backgroundColor: palette.fill3 }]}>
+            {task.cover ? (
+              <NetworkImage
+                source={{ uri: thumbUrl(task.cover, 360) }}
+                style={styles.replayCoverImg}
+                resizeMode="cover"
+              />
+            ) : (
+              <View style={[styles.replayCoverFallback, { backgroundColor: palette.tintSoft }]}>
+                <MaterialCommunityIcons name="play-box-multiple" size={26} color={palette.tint} />
+              </View>
+            )}
+            {task.status === 'done' ? (
+              <View style={styles.replayPlayBadge}>
+                <MaterialCommunityIcons name="play" size={18} color="#FFFFFF" />
+              </View>
+            ) : null}
+            {task.durationSec && task.durationSec > 0 ? (
+              <View style={styles.replayDurPill}>
+                <Text style={styles.replayDurText}>{formatDuration(task.durationSec)}</Text>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.replayBody}>
+            <Text style={[styles.replayTitle, { color: palette.label }]} numberOfLines={2}>
+              {subtitleDiffers || cleanName}
+            </Text>
+            {metaLine ? (
+              <Text
+                style={[styles.replayMeta, { color: palette.labelSecondary }]}
+                numberOfLines={1}
+              >
+                {metaLine}
+              </Text>
+            ) : null}
+
+            {task.status === 'done' ? (
+              <View style={styles.replayPills}>
+                {task.danmakuCount && task.danmakuCount > 0 ? (
+                  <View style={[styles.replayPill, { backgroundColor: palette.tintSoft }]}>
+                    <MaterialCommunityIcons
+                      name="comment-text-multiple-outline"
+                      size={11}
+                      color={palette.tint}
+                    />
+                    <Text style={[styles.replayPillText, { color: palette.tint }]}>
+                      {t('{count} 弹幕', { count: task.danmakuCount })}
+                    </Text>
+                  </View>
+                ) : null}
+                <View style={[styles.replayPill, { backgroundColor: palette.fill2 }]}>
+                  <Text style={[styles.replayPillText, { color: palette.labelSecondary }]}>
+                    {formatBytes(task.totalBytes || task.downloadedBytes)}
+                  </Text>
+                </View>
+                <View style={[styles.replayPill, { backgroundColor: palette.fill2 }]}>
+                  <Text style={[styles.replayPillText, { color: palette.labelSecondary }]}>
+                    {task.publicUri ? t('已存系统下载') : t('本地已缓存')}
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <>
+                <View style={[styles.progressTrack, { backgroundColor: palette.fill3 }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor:
+                          task.status === 'failed'
+                            ? palette.danger
+                            : task.status === 'paused'
+                              ? palette.labelTertiary
+                              : palette.tint,
+                        width: `${progress}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                <View style={styles.taskMetaRow}>
+                  <Text
+                    style={[
+                      styles.taskStatus,
+                      {
+                        color: task.status === 'failed' ? palette.danger : palette.labelSecondary,
+                      },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {task.status === 'failed'
+                      ? t('失败：{msg}', { msg: task.error || '' })
+                      : task.status === 'paused'
+                        ? task.downloadedBytes && task.downloadedBytes > 0
+                          ? t('已暂停 · {downloaded} / {total}', {
+                              downloaded: formatBytes(task.downloadedBytes),
+                              total: formatBytes(task.totalBytes),
+                            })
+                          : t('已暂停 · 点击继续')
+                        : task.status === 'queued'
+                          ? t('排队中')
+                          : t('下载中 {downloaded} / {total}', {
+                              downloaded: formatBytes(task.downloadedBytes),
+                              total: formatBytes(task.totalBytes),
+                            })}
+                  </Text>
+                  <Text style={[styles.taskPercent, { color: palette.labelTertiary }]}>
+                    {progress}%
+                  </Text>
+                </View>
+              </>
+            )}
+          </View>
+        </ScalePressable>
+
+        <View style={styles.replayActions}>
+          {task.status === 'done' &&
+          Platform.OS === 'android' &&
+          isMediaTrimAvailable &&
+          (task.localUri || task.publicUri) ? (
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel={t('无损切片导出')}
+              onPress={() => onOpenTrim(task)}
+              style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons name="content-cut" size={16} color={palette.tint} />
+            </ScalePressable>
+          ) : null}
+          {task.status === 'done' && Platform.OS === 'android' && !task.publicUri ? (
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel={t('保存到系统下载目录')}
+              onPress={() => onExport(task)}
+              style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons
+                name="folder-download-outline"
+                size={16}
+                color={palette.tint}
+              />
+            </ScalePressable>
+          ) : null}
+          {task.status === 'downloading' || task.status === 'queued' ? (
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel={t('暂停下载')}
+              onPress={() => onPause(task)}
+              style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons name="pause" size={16} color={palette.tint} />
+            </ScalePressable>
+          ) : null}
+          {task.status === 'paused' || task.status === 'failed' ? (
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel={task.status === 'paused' ? t('继续下载') : t('重试')}
+              onPress={() => onRetry(task)}
+              style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons
+                name={task.status === 'paused' ? 'play' : 'refresh'}
+                size={16}
+                color={palette.tint}
+              />
+            </ScalePressable>
+          ) : null}
+          <ScalePressable
+            onPress={() => onRemove(task)}
+            style={styles.actionBtn}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <MaterialCommunityIcons
+              name={
+                task.status === 'done' || task.status === 'failed' || task.status === 'paused'
+                  ? 'delete-outline'
+                  : 'close'
+              }
+              size={17}
+              color={palette.danger}
+            />
+          </ScalePressable>
+        </View>
+      </GlassSurface>
+    );
+  }
+
+  const isVideo = task.type === 'video';
+  if (isAudioDone) {
+    const cleanAudioName = stripMediaExtension(task.name);
+    const audioTimeTag = task.startTime
+      ? formatTimestamp(task.startTime).slice(0, 16)
+      : task.createdAt
+        ? formatTimestamp(task.createdAt).slice(0, 16)
+        : '';
+    const showAudioNick =
+      Boolean(task.nickname) && !cleanAudioName.includes(String(task.nickname || ''));
+    const audioMeta = [
+      showAudioNick ? task.nickname : '',
+      audioTimeTag,
+      task.streamMode === 'small' ? t('小房间') : task.streamMode === 'big' ? t('大房间') : '',
+      task.durationSec ? formatDuration(task.durationSec) : '',
+      formatBytes(task.totalBytes || task.downloadedBytes),
+      task.publicUri ? t('已存系统下载') : t('仅保存在应用内'),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const canExportPublic =
+      Platform.OS === 'android' && Number(Platform.Version) >= 29 && !task.publicUri;
+    return (
+      <GlassSurface
+        radius={22}
+        role="card"
+        frostedOnly
+        style={[
+          styles.audioCard,
+          {
+            backgroundColor: 'transparent',
+            borderColor: palette.innerStroke,
+          },
+        ]}
+      >
+        <View style={styles.audioTopRow}>
+          {task.avatar ? (
+            <NetworkImage
+              source={{ uri: thumbUrl(task.avatar, 128) }}
+              style={styles.audioAvatar}
+              resizeMode="cover"
+            />
+          ) : (
+            <View
+              style={[
+                styles.taskThumb,
+                styles.taskThumbIcon,
+                { backgroundColor: palette.tintSoft },
+              ]}
+            >
+              <MaterialCommunityIcons name={typeIcon(task.type)} size={22} color={palette.tint} />
+            </View>
+          )}
+          <View style={styles.taskBody}>
+            <Text style={[styles.taskName, { color: palette.label }]} numberOfLines={2}>
+              {cleanAudioName}
+            </Text>
+            <Text style={[styles.taskDoneSub, { color: palette.labelSecondary }]} numberOfLines={1}>
+              {audioMeta}
+            </Text>
+          </View>
+          <View style={styles.taskActions}>
+            {audioTranscript?.text ? (
+              <ScalePressable
+                accessibilityRole="button"
+                accessibilityLabel={t('导出转写纪要')}
+                onPress={() => onExportTranscript(task, audioTranscript)}
+                style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons
+                  name="file-document-outline"
+                  size={16}
+                  color={palette.tint}
+                />
+              </ScalePressable>
+            ) : null}
+            {canExportPublic ? (
+              <ScalePressable
+                accessibilityRole="button"
+                accessibilityLabel={t('保存到系统下载目录')}
+                onPress={() => onExport(task)}
+                style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons
+                  name="folder-download-outline"
+                  size={16}
+                  color={palette.tint}
+                />
+              </ScalePressable>
+            ) : (
+              <ScalePressable
+                accessibilityRole="button"
+                accessibilityLabel={t('分享保存')}
+                onPress={() => onShareImage(task)}
+                style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons
+                  name="share-variant-outline"
+                  size={16}
+                  color={palette.tint}
+                />
+              </ScalePressable>
+            )}
+            <ScalePressable
+              onPress={() => onRemove(task)}
+              style={styles.actionBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialCommunityIcons name="delete-outline" size={17} color={palette.danger} />
+            </ScalePressable>
+          </View>
+        </View>
+        {audioPlayableUri ? (
+          <View style={styles.audioBarWrap}>
+            <VoiceMessageBar
+              fullWidth
+              url={audioPlayableUri}
+              duration={task.durationSec || 0}
+              onFallbackPlay={() => onOpenExternal(task)}
+            />
+          </View>
+        ) : null}
+      </GlassSurface>
+    );
+  }
+
+  return (
+    <GlassSurface
+      radius={22}
+      role="card"
+      frostedOnly
+      style={[
+        styles.task,
+        {
+          backgroundColor: 'transparent',
+          borderColor: palette.innerStroke,
+        },
+      ]}
+    >
+      <ScalePressable
+        style={styles.taskMainTap}
+        pressedScale={0.985}
+        disabled={task.status !== 'done'}
+        onPress={() => {
+          if (isVideo) onOpenPlayer(task);
+          else onOpenExternal(task);
+        }}
+      >
+        {isVideo ? (
+          <DownloadVideoThumb
+            sourceUri={task.localUri || task.publicUri || task.url}
+            tint={palette.tint}
+            tintSoft={palette.tintSoft}
+          />
+        ) : (
+          <View
+            style={[styles.taskThumb, styles.taskThumbIcon, { backgroundColor: palette.tintSoft }]}
+          >
+            <MaterialCommunityIcons name={typeIcon(task.type)} size={22} color={palette.tint} />
+          </View>
+        )}
+        <View style={styles.taskBody}>
+          <Text style={[styles.taskName, { color: palette.label }]} numberOfLines={1}>
+            {stripMediaExtension(task.name)}
+          </Text>
+          {task.status === 'done' ? (
+            <Text style={[styles.taskDoneSub, { color: palette.labelSecondary }]} numberOfLines={1}>
+              {[
+                task.startTime
+                  ? formatTimestamp(task.startTime).slice(0, 16)
+                  : task.createdAt
+                    ? formatTimestamp(task.createdAt).slice(0, 16)
+                    : '',
+                formatBytes(task.totalBytes || task.downloadedBytes),
+                task.publicUri ? t('已存系统下载') : t('仅保存在应用内'),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          ) : (
+            <>
+              <View style={[styles.progressTrack, { backgroundColor: palette.fill3 }]}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    {
+                      backgroundColor:
+                        task.status === 'failed'
+                          ? palette.danger
+                          : task.status === 'paused'
+                            ? palette.labelTertiary
+                            : palette.tint,
+                      width: `${progress}%`,
+                    },
+                  ]}
+                />
+              </View>
+              <View style={styles.taskMetaRow}>
+                <Text
+                  style={[
+                    styles.taskStatus,
+                    {
+                      color: task.status === 'failed' ? palette.danger : palette.labelSecondary,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {task.status === 'failed'
+                    ? t('失败：{msg}', { msg: task.error || '' })
+                    : task.status === 'paused'
+                      ? task.downloadedBytes && task.downloadedBytes > 0
+                        ? t('已暂停 · {downloaded} / {total}', {
+                            downloaded: formatBytes(task.downloadedBytes),
+                            total: formatBytes(task.totalBytes),
+                          })
+                        : t('已暂停 · 点击继续')
+                      : task.status === 'queued'
+                        ? t('排队中')
+                        : t('下载中 {downloaded} / {total}', {
+                            downloaded: formatBytes(task.downloadedBytes),
+                            total: formatBytes(task.totalBytes),
+                          })}
+                </Text>
+                <Text style={[styles.taskPercent, { color: palette.labelTertiary }]}>
+                  {progress}%
+                </Text>
+              </View>
+            </>
+          )}
+        </View>
+      </ScalePressable>
+
+      <View style={styles.taskActions}>
+        {task.status === 'done' &&
+        Platform.OS === 'android' &&
+        isMediaTrimAvailable &&
+        isVideo &&
+        (task.localUri || task.publicUri) ? (
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel={t('无损切片导出')}
+            onPress={() => onOpenTrim(task)}
+            style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <MaterialCommunityIcons name="content-cut" size={16} color={palette.tint} />
+          </ScalePressable>
+        ) : null}
+        {task.status === 'done' && Platform.OS === 'android' && !task.publicUri ? (
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel={t('保存到系统下载目录')}
+            onPress={() => onExport(task)}
+            style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <MaterialCommunityIcons name="folder-download-outline" size={16} color={palette.tint} />
+          </ScalePressable>
+        ) : null}
+        {task.status === 'downloading' || task.status === 'queued' ? (
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel={t('暂停下载')}
+            onPress={() => onPause(task)}
+            style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <MaterialCommunityIcons name="pause" size={16} color={palette.tint} />
+          </ScalePressable>
+        ) : null}
+        {task.status === 'paused' || task.status === 'failed' ? (
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel={task.status === 'paused' ? t('继续下载') : t('重试')}
+            onPress={() => onRetry(task)}
+            style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <MaterialCommunityIcons
+              name={task.status === 'paused' ? 'play' : 'refresh'}
+              size={16}
+              color={palette.tint}
+            />
+          </ScalePressable>
+        ) : null}
+        <ScalePressable
+          onPress={() => onRemove(task)}
+          style={styles.actionBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          <MaterialCommunityIcons
+            name={
+              task.status === 'done' || task.status === 'failed' || task.status === 'paused'
+                ? 'delete-outline'
+                : 'close'
+            }
+            size={17}
+            color={palette.danger}
+          />
+        </ScalePressable>
+      </View>
+    </GlassSurface>
+  );
+});
+
 export default function DownloadScreen() {
   const navigation = useNavigation<any>();
+  const route = useRoute<RouteProp<RootStackParamList, 'DownloadScreen'>>();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
@@ -115,6 +835,9 @@ export default function DownloadScreen() {
   const imageTileSize = Math.max(80, Math.floor((winW - 20 - 16) / 3));
   const token = useSettingsStore((s) => s.settings.p48Token);
   const showToast = useUiStore((s) => s.showToast);
+  useEffect(() => {
+    void useVoiceAsrStore.getState().hydrate();
+  }, []);
 
   const [items, setItems] = useState<DownloadItem[]>(() => {
     const cached = peekDownloadItems();
@@ -147,15 +870,28 @@ export default function DownloadScreen() {
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimResult, setTrimResult] = useState<MediaTrimResult | null>(null);
 
-  const openTrimModal = useCallback((task: DownloadItem) => {
-    const durSec = Number(task.durationSec || 0);
-    const defaultEndMs = durSec > 1 ? Math.min(60_000, Math.round(durSec * 1000)) : 60_000;
-    setTrimTask(task);
-    setTrimStartText('00:00');
-    setTrimEndText(formatClockMs(defaultEndMs));
-    setTrimBusy(false);
-    setTrimResult(null);
-  }, []);
+  const openTrimModal = useCallback(
+    (task: DownloadItem, presetStartMs?: number, presetEndMs?: number) => {
+      const durSec = Number(task.durationSec || 0);
+      const defaultEndMs = durSec > 1 ? Math.min(60_000, Math.round(durSec * 1000)) : 60_000;
+      const startMs =
+        typeof presetStartMs === 'number' && Number.isFinite(presetStartMs) && presetStartMs >= 0
+          ? Math.round(presetStartMs)
+          : 0;
+      const endMs =
+        typeof presetEndMs === 'number' &&
+        Number.isFinite(presetEndMs) &&
+        presetEndMs > startMs + 400
+          ? Math.round(presetEndMs)
+          : defaultEndMs;
+      setTrimTask(task);
+      setTrimStartText(formatClockMs(startMs));
+      setTrimEndText(formatClockMs(endMs));
+      setTrimBusy(false);
+      setTrimResult(null);
+    },
+    [],
+  );
 
   const shiftTrimInput = useCallback(
     (which: 'start' | 'end', deltaMs: number) => {
@@ -197,7 +933,6 @@ export default function DownloadScreen() {
   }, [trimTask, trimBusy, trimStartText, trimEndText, showToast, t]);
 
   const listBottomInset = useDockInset(24, false, 'DownloadScreen');
-  const danmakuClock = usePlayerStore((s) => (showDanmakuList && playingTask ? s.position : 0));
 
   const applyItems = useCallback((list: DownloadItem[]) => {
     const sorted = sortDownloadItems(list);
@@ -276,15 +1011,50 @@ export default function DownloadScreen() {
   // Persist playback resume position periodically & on exit
   useEffect(() => {
     if (!playingTask) return;
-    const resumeId = playingTask.item.liveId || playingTask.item.id;
-    const id = setInterval(() => {
-      const pos = usePlayerStore.getState().position;
+    const item = playingTask.item;
+    const resumeId = item.liveId || item.id;
+    const trackRecentWatch = item.type === 'replay' || item.type === 'video';
+    const syncWatch = () => {
+      const st = usePlayerStore.getState();
+      const pos = st.position;
       if (pos >= 2) void saveResumePosition(resumeId, pos);
-    }, 5000);
+      if (trackRecentWatch && pos >= 3) {
+        void saveRecentWatch({
+          id: `download:${resumeId}`,
+          sourceType: 'download',
+          downloadId: item.id,
+          liveId: item.liveId,
+          title: stripMediaExtension(item.name),
+          memberName: item.nickname,
+          cover: item.cover,
+          positionSec: pos,
+          durationSec: st.duration || Number(item.durationSec) || 0,
+        });
+      }
+    };
+    const id = setInterval(syncWatch, 5000);
     return () => {
       clearInterval(id);
-      const pos = usePlayerStore.getState().position;
-      if (pos >= 2) void saveResumePosition(resumeId, pos, true);
+      const st = usePlayerStore.getState();
+      if (st.position >= 2) void saveResumePosition(resumeId, st.position, true);
+      if (trackRecentWatch) {
+        const dur = st.duration || Number(item.durationSec) || 0;
+        if (dur > 10 && st.position >= dur - 8) {
+          void removeRecentWatch(`download:${resumeId}`);
+        } else if (st.position >= 3) {
+          void saveRecentWatch({
+            id: `download:${resumeId}`,
+            sourceType: 'download',
+            downloadId: item.id,
+            liveId: item.liveId,
+            title: stripMediaExtension(item.name),
+            memberName: item.nickname,
+            cover: item.cover,
+            positionSec: st.position,
+            durationSec: dur,
+          });
+        }
+      }
     };
   }, [playingTask]);
 
@@ -315,11 +1085,26 @@ export default function DownloadScreen() {
     if (cur) {
       const key = cur.item.liveId || cur.item.id;
       const pos = usePlayerStore.getState().position;
-      const dur = usePlayerStore.getState().duration;
+      const dur = usePlayerStore.getState().duration || Number(cur.item.durationSec) || 0;
+      const trackRecentWatch = cur.item.type === 'replay' || cur.item.type === 'video';
       if (pos >= 2 && (dur <= 0 || pos < dur - 8)) {
         void saveResumePosition(key, pos, true);
+        if (trackRecentWatch && pos >= 3) {
+          void saveRecentWatch({
+            id: `download:${key}`,
+            sourceType: 'download',
+            downloadId: cur.item.id,
+            liveId: cur.item.liveId,
+            title: stripMediaExtension(cur.item.name),
+            memberName: cur.item.nickname,
+            cover: cur.item.cover,
+            positionSec: pos,
+            durationSec: dur,
+          });
+        }
       } else if (dur > 0 && pos >= dur - 8) {
         void clearResumePosition(key);
+        if (trackRecentWatch) void removeRecentWatch(`download:${key}`);
       }
     }
     if (usePlayerStore.getState().fullscreen) {
@@ -369,9 +1154,10 @@ export default function DownloadScreen() {
         resumeAt,
       });
 
-      if (task.type === 'replay' && !initialDanmaku.length && (task.liveId || task.danmakuUrl)) {
+      const resolvedLiveId = task.liveId || extractLiveIdFromReplayUrl(task.url);
+      if (task.type === 'replay' && !initialDanmaku.length && (resolvedLiveId || task.danmakuUrl)) {
         void fetchReplayDanmakuItems({
-          liveId: task.liveId,
+          liveId: resolvedLiveId,
           lrcUrl: task.danmakuUrl,
         })
           .then(async (fetched) => {
@@ -379,7 +1165,9 @@ export default function DownloadScreen() {
             setPlayingTask((prev) =>
               prev && prev.item.id === task.id ? { ...prev, danmaku: fetched } : prev,
             );
-            const savedUri = await attachDanmakuToDownload(task.id, fetched);
+            const savedUri = await attachDanmakuToDownload(task.id, fetched, {
+              liveId: resolvedLiveId,
+            });
             if (savedUri) void refresh();
           })
           .catch(() => {});
@@ -387,6 +1175,80 @@ export default function DownloadScreen() {
     },
     [refresh, showToast, t],
   );
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const danmakuBackfillAttemptedRef = useRef<Set<string>>(new Set());
+  const danmakuBackfillRunningRef = useRef(false);
+  useEffect(() => {
+    if (danmakuBackfillRunningRef.current) return;
+    const candidates = items.filter(
+      (it) =>
+        it.type === 'replay' &&
+        it.status === 'done' &&
+        !(it.danmakuCount && it.danmakuCount > 0) &&
+        !danmakuBackfillAttemptedRef.current.has(it.id),
+    );
+    if (!candidates.length) return;
+    danmakuBackfillRunningRef.current = true;
+    void (async () => {
+      let updatedAny = false;
+      try {
+        for (const task of candidates) {
+          if (!mountedRef.current) break;
+          danmakuBackfillAttemptedRef.current.add(task.id);
+          // 1) 优先恢复磁盘上已存在但漏写 danmakuCount 的本地弹幕 sidecar
+          if (task.danmakuLocalUri) {
+            const localEntries = await loadLocalReplayDanmaku(task.danmakuLocalUri);
+            if (!mountedRef.current) break;
+            if (localEntries.length > 0) {
+              const saved = await attachDanmakuToDownload(task.id, localEntries);
+              if (saved) updatedAny = true;
+              continue;
+            }
+          }
+          // 2) 否则用 liveId（或从录播流 URL 反推 liveId）联网补拉官方 LRC 弹幕并回写
+          const resolvedLiveId = task.liveId || extractLiveIdFromReplayUrl(task.url);
+          if (!resolvedLiveId && !task.danmakuUrl) continue;
+          const fetched = await fetchReplayDanmakuItems({
+            liveId: resolvedLiveId,
+            lrcUrl: task.danmakuUrl,
+          }).catch(() => []);
+          if (!mountedRef.current) break;
+          if (fetched.length > 0) {
+            const saved = await attachDanmakuToDownload(task.id, fetched, {
+              liveId: resolvedLiveId,
+            });
+            if (saved) updatedAny = true;
+          }
+        }
+      } finally {
+        danmakuBackfillRunningRef.current = false;
+        if (mountedRef.current && updatedAny) {
+          void refresh();
+        }
+      }
+    })();
+  }, [items, refresh]);
+
+  const openInAppPlayerRef = useRef(openInAppPlayer);
+  openInAppPlayerRef.current = openInAppPlayer;
+  const handledPlayParamRef = useRef('');
+  useEffect(() => {
+    const targetId = String(route.params?.playDownloadId || '').trim();
+    if (!targetId) return;
+    const reqKey = `${targetId}:${route.params?.playNonce || 0}`;
+    if (handledPlayParamRef.current === reqKey) return;
+    const target = items.find((it) => it.id === targetId && it.status === 'done');
+    if (!target) return;
+    handledPlayParamRef.current = reqKey;
+    void openInAppPlayerRef.current(target);
+  }, [items, route.params?.playDownloadId, route.params?.playNonce]);
 
   const handleOpenExternal = useCallback(
     async (item: DownloadItem) => {
@@ -456,6 +1318,42 @@ export default function DownloadScreen() {
     [handleOpenExternal, showToast, t],
   );
 
+  const handleExportTranscript = useCallback(
+    async (task: DownloadItem, entry: TranscriptCacheEntry) => {
+      const title = stripMediaExtension(task.name);
+      const lines: string[] = [`# ${title}`, ''];
+      if (task.durationSec) lines.push(`- ${t('时长')}：${formatDuration(task.durationSec)}`);
+      if (entry.modelId) lines.push(`- ${t('模型')}：${entry.modelId}`);
+      lines.push('');
+      if (Array.isArray(entry.segments) && entry.segments.length > 0) {
+        for (const seg of entry.segments) {
+          lines.push(
+            `[${formatDuration(seg.startSec)} - ${formatDuration(seg.endSec)}] ${seg.text}`,
+          );
+        }
+      } else {
+        lines.push(entry.text);
+      }
+      const md = lines.join('\n');
+      try {
+        const dir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+        if (dir && (await Sharing.isAvailableAsync().catch(() => false))) {
+          const safeName = title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'transcript';
+          const outUri = `${dir}${safeName}-transcript-${Date.now()}.md`;
+          await FileSystem.writeAsStringAsync(outUri, md);
+          await Sharing.shareAsync(outUri, { mimeType: 'text/markdown' });
+          return;
+        }
+        Clipboard.setString(md);
+        showToast(t('已复制转写纪要到剪贴板'));
+      } catch {
+        Clipboard.setString(md);
+        showToast(t('已复制转写纪要到剪贴板'));
+      }
+    },
+    [showToast, t],
+  );
+
   const retryTask = useCallback(
     async (task: DownloadItem) => {
       try {
@@ -466,9 +1364,10 @@ export default function DownloadScreen() {
             : t('已开始后台下载，可在「下载管理」查看进度'),
         );
         const isReplay = task.type === 'replay';
+        const resolvedLiveId = task.liveId || extractLiveIdFromReplayUrl(task.url);
         const resolveDanmaku =
-          isReplay && (task.liveId || task.danmakuUrl)
-            ? () => fetchReplayDanmakuItems({ liveId: task.liveId, lrcUrl: task.danmakuUrl })
+          isReplay && (resolvedLiveId || task.danmakuUrl)
+            ? () => fetchReplayDanmakuItems({ liveId: resolvedLiveId, lrcUrl: task.danmakuUrl })
             : undefined;
         const result = isResuming
           ? await resumeDownloadItem(task.id, {
@@ -628,9 +1527,10 @@ export default function DownloadScreen() {
     [filteredItems],
   );
 
-  const doneOrFailedTotal = items.filter(
-    (item) => item.status === 'done' || item.status === 'failed',
-  ).length;
+  const doneOrFailedTotal = useMemo(
+    () => items.filter((item) => item.status === 'done' || item.status === 'failed').length,
+    [items],
+  );
 
   const danmakuListEntries = useMemo<DanmakuListEntry[]>(() => {
     if (!playingTask || playingTask.item.type !== 'replay') return [];
@@ -685,6 +1585,86 @@ export default function DownloadScreen() {
     };
   }, [activeCategory, t]);
 
+  const handleOpenTaskPlayer = useCallback(
+    (task: DownloadItem) => {
+      void openInAppPlayer(task);
+    },
+    [openInAppPlayer],
+  );
+  const handleOpenTaskExternal = useCallback(
+    (task: DownloadItem) => {
+      void handleOpenExternal(task);
+    },
+    [handleOpenExternal],
+  );
+  const handleRetryTask = useCallback(
+    (task: DownloadItem) => {
+      void retryTask(task);
+    },
+    [retryTask],
+  );
+  const handlePauseTask = useCallback(
+    (task: DownloadItem) => {
+      void pauseTask(task);
+    },
+    [pauseTask],
+  );
+  const handleExportTask = useCallback(
+    (task: DownloadItem) => {
+      void handleExport(task);
+    },
+    [handleExport],
+  );
+  const handleShareTaskImage = useCallback(
+    (task: DownloadItem) => {
+      void handleShareImage(task);
+    },
+    [handleShareImage],
+  );
+  const handleExportTaskTranscript = useCallback(
+    (task: DownloadItem, entry: TranscriptCacheEntry) => {
+      void handleExportTranscript(task, entry);
+    },
+    [handleExportTranscript],
+  );
+
+  const renderDownloadItem = useCallback(
+    ({ item: task }: { item: DownloadItem }) => (
+      <DownloadTaskRow
+        task={task}
+        activeCategory={activeCategory}
+        imageTileSize={imageTileSize}
+        palette={palette}
+        t={t}
+        onPreviewImage={setImgPreview}
+        onRetry={handleRetryTask}
+        onPause={handlePauseTask}
+        onRemove={remove}
+        onOpenPlayer={handleOpenTaskPlayer}
+        onOpenExternal={handleOpenTaskExternal}
+        onOpenTrim={openTrimModal}
+        onExport={handleExportTask}
+        onShareImage={handleShareTaskImage}
+        onExportTranscript={handleExportTaskTranscript}
+      />
+    ),
+    [
+      activeCategory,
+      handleExportTask,
+      handleExportTaskTranscript,
+      handleOpenTaskExternal,
+      handleOpenTaskPlayer,
+      handlePauseTask,
+      handleRetryTask,
+      handleShareTaskImage,
+      imageTileSize,
+      openTrimModal,
+      palette,
+      remove,
+      t,
+    ],
+  );
+
   if (playingTask) {
     const isReplay = playingTask.item.type === 'replay';
     return (
@@ -734,6 +1714,16 @@ export default function DownloadScreen() {
             resume: true,
           }}
           resumeAt={playingTask.resumeAt}
+          onTrimAbLoop={
+            isMediaTrimAvailable &&
+            (playingTask.item.type === 'replay' || playingTask.item.type === 'video')
+              ? (startSec, endSec) => {
+                  const target = playingTask.item;
+                  closePlayer();
+                  openTrimModal(target, Math.round(startSec * 1000), Math.round(endSec * 1000));
+                }
+              : undefined
+          }
           extraActions={[
             ...(isReplay
               ? [
@@ -778,11 +1768,10 @@ export default function DownloadScreen() {
           persistent
         >
           {isReplay ? (
-            <DanmakuListSheet
+            <DownloadDanmakuSheet
               visible={showDanmakuList}
               onClose={() => setShowDanmakuList(false)}
               entries={danmakuListEntries}
-              currentTime={danmakuClock}
               onSeek={(sec) => usePlayerStore.getState().setSeekTarget(sec)}
               live={false}
               loading={false}
@@ -912,622 +1901,7 @@ export default function DownloadScreen() {
               />
             ) : null
           }
-          renderItem={({ item: task }) => {
-            const progress = Math.round((task.progress || 0) * 100);
-
-            if (activeCategory === 'image') {
-              const uri = task.localUri || task.url;
-              return (
-                <View style={{ width: imageTileSize }}>
-                  <ScalePressable
-                    style={[
-                      styles.imageTile,
-                      {
-                        backgroundColor: palette.fill2,
-                        borderColor: palette.hairline,
-                      },
-                    ]}
-                    pressedScale={0.97}
-                    onPress={() => {
-                      if (task.status === 'done') setImgPreview(task);
-                      else if (task.status === 'failed' || task.status === 'paused')
-                        void retryTask(task);
-                    }}
-                    onLongPress={() => remove(task)}
-                  >
-                    {uri ? (
-                      <NetworkImage
-                        source={{ uri }}
-                        style={styles.imageTileImg}
-                        resizeMode="cover"
-                      />
-                    ) : (
-                      <View style={styles.imagePlaceholder}>
-                        <MaterialCommunityIcons
-                          name="image-outline"
-                          size={28}
-                          color={palette.labelTertiary}
-                        />
-                      </View>
-                    )}
-
-                    {task.status === 'downloading' || task.status === 'queued' ? (
-                      <View style={styles.imageStateOverlay}>
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                        <Text style={styles.imageStateText}>{progress}%</Text>
-                      </View>
-                    ) : task.status === 'paused' ? (
-                      <View style={styles.imageStateOverlay}>
-                        <MaterialCommunityIcons
-                          name="play-circle-outline"
-                          size={22}
-                          color="#FFFFFF"
-                        />
-                        <Text style={styles.imageStateText}>{t('继续')}</Text>
-                      </View>
-                    ) : task.status === 'failed' ? (
-                      <View style={styles.imageStateOverlay}>
-                        <MaterialCommunityIcons name="refresh" size={22} color="#FF6B6B" />
-                        <Text style={styles.imageStateText}>{t('重试')}</Text>
-                      </View>
-                    ) : null}
-                  </ScalePressable>
-                </View>
-              );
-            }
-
-            if (activeCategory === 'replay') {
-              const dateTag =
-                formatReplayDateTag(task.startTime) || formatTimestamp(task.createdAt).slice(0, 10);
-              const metaLine = [
-                task.nickname,
-                dateTag,
-                task.durationSec ? formatDuration(task.durationSec) : '',
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              const cleanName = stripMediaExtension(task.name);
-              const subtitleDiffers =
-                task.nickname && cleanName.startsWith(task.nickname)
-                  ? cleanName.slice(task.nickname.length).replace(/^[_\-\s]+/, '')
-                  : cleanName;
-
-              return (
-                <GlassSurface
-                  radius={22}
-                  role="card"
-                  frostedOnly
-                  style={[
-                    styles.replayCard,
-                    {
-                      backgroundColor: 'transparent',
-                      borderColor: palette.innerStroke,
-                    },
-                  ]}
-                >
-                  <ScalePressable
-                    style={styles.replayMainTap}
-                    pressedScale={0.985}
-                    disabled={task.status !== 'done'}
-                    onPress={() => void openInAppPlayer(task)}
-                  >
-                    <View style={[styles.replayCoverWrap, { backgroundColor: palette.fill3 }]}>
-                      {task.cover ? (
-                        <NetworkImage
-                          source={{ uri: thumbUrl(task.cover, 360) }}
-                          style={styles.replayCoverImg}
-                          resizeMode="cover"
-                        />
-                      ) : (
-                        <View
-                          style={[
-                            styles.replayCoverFallback,
-                            { backgroundColor: palette.tintSoft },
-                          ]}
-                        >
-                          <MaterialCommunityIcons
-                            name="play-box-multiple"
-                            size={26}
-                            color={palette.tint}
-                          />
-                        </View>
-                      )}
-                      {task.status === 'done' ? (
-                        <View style={styles.replayPlayBadge}>
-                          <MaterialCommunityIcons name="play" size={18} color="#FFFFFF" />
-                        </View>
-                      ) : null}
-                      {task.durationSec && task.durationSec > 0 ? (
-                        <View style={styles.replayDurPill}>
-                          <Text style={styles.replayDurText}>
-                            {formatDuration(task.durationSec)}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-
-                    <View style={styles.replayBody}>
-                      <Text
-                        style={[styles.replayTitle, { color: palette.label }]}
-                        numberOfLines={2}
-                      >
-                        {subtitleDiffers || cleanName}
-                      </Text>
-                      {metaLine ? (
-                        <Text
-                          style={[styles.replayMeta, { color: palette.labelSecondary }]}
-                          numberOfLines={1}
-                        >
-                          {metaLine}
-                        </Text>
-                      ) : null}
-
-                      {task.status === 'done' ? (
-                        <View style={styles.replayPills}>
-                          {task.danmakuCount && task.danmakuCount > 0 ? (
-                            <View
-                              style={[styles.replayPill, { backgroundColor: palette.tintSoft }]}
-                            >
-                              <MaterialCommunityIcons
-                                name="comment-text-multiple-outline"
-                                size={11}
-                                color={palette.tint}
-                              />
-                              <Text style={[styles.replayPillText, { color: palette.tint }]}>
-                                {t('{count} 弹幕', { count: task.danmakuCount })}
-                              </Text>
-                            </View>
-                          ) : null}
-                          <View style={[styles.replayPill, { backgroundColor: palette.fill2 }]}>
-                            <Text
-                              style={[styles.replayPillText, { color: palette.labelSecondary }]}
-                            >
-                              {formatBytes(task.totalBytes || task.downloadedBytes)}
-                            </Text>
-                          </View>
-                          <View style={[styles.replayPill, { backgroundColor: palette.fill2 }]}>
-                            <Text
-                              style={[styles.replayPillText, { color: palette.labelSecondary }]}
-                            >
-                              {task.publicUri ? t('已存系统下载') : t('本地已缓存')}
-                            </Text>
-                          </View>
-                        </View>
-                      ) : (
-                        <>
-                          <View style={[styles.progressTrack, { backgroundColor: palette.fill3 }]}>
-                            <View
-                              style={[
-                                styles.progressFill,
-                                {
-                                  backgroundColor:
-                                    task.status === 'failed'
-                                      ? palette.danger
-                                      : task.status === 'paused'
-                                        ? palette.labelTertiary
-                                        : palette.tint,
-                                  width: `${progress}%`,
-                                },
-                              ]}
-                            />
-                          </View>
-                          <View style={styles.taskMetaRow}>
-                            <Text
-                              style={[
-                                styles.taskStatus,
-                                {
-                                  color:
-                                    task.status === 'failed'
-                                      ? palette.danger
-                                      : palette.labelSecondary,
-                                },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {task.status === 'failed'
-                                ? t('失败：{msg}', { msg: task.error || '' })
-                                : task.status === 'paused'
-                                  ? task.downloadedBytes && task.downloadedBytes > 0
-                                    ? t('已暂停 · {downloaded} / {total}', {
-                                        downloaded: formatBytes(task.downloadedBytes),
-                                        total: formatBytes(task.totalBytes),
-                                      })
-                                    : t('已暂停 · 点击继续')
-                                  : task.status === 'queued'
-                                    ? t('排队中')
-                                    : t('下载中 {downloaded} / {total}', {
-                                        downloaded: formatBytes(task.downloadedBytes),
-                                        total: formatBytes(task.totalBytes),
-                                      })}
-                            </Text>
-                            <Text style={[styles.taskPercent, { color: palette.labelTertiary }]}>
-                              {progress}%
-                            </Text>
-                          </View>
-                        </>
-                      )}
-                    </View>
-                  </ScalePressable>
-
-                  <View style={styles.replayActions}>
-                    {task.status === 'done' &&
-                    Platform.OS === 'android' &&
-                    isMediaTrimAvailable &&
-                    (task.localUri || task.publicUri) ? (
-                      <ScalePressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('无损切片导出')}
-                        onPress={() => openTrimModal(task)}
-                        style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <MaterialCommunityIcons name="content-cut" size={16} color={palette.tint} />
-                      </ScalePressable>
-                    ) : null}
-                    {task.status === 'done' && Platform.OS === 'android' && !task.publicUri ? (
-                      <ScalePressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('保存到系统下载目录')}
-                        onPress={() => void handleExport(task)}
-                        style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <MaterialCommunityIcons
-                          name="folder-download-outline"
-                          size={16}
-                          color={palette.tint}
-                        />
-                      </ScalePressable>
-                    ) : null}
-                    {task.status === 'downloading' || task.status === 'queued' ? (
-                      <ScalePressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('暂停下载')}
-                        onPress={() => void pauseTask(task)}
-                        style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <MaterialCommunityIcons name="pause" size={16} color={palette.tint} />
-                      </ScalePressable>
-                    ) : null}
-                    {task.status === 'paused' || task.status === 'failed' ? (
-                      <ScalePressable
-                        accessibilityRole="button"
-                        accessibilityLabel={task.status === 'paused' ? t('继续下载') : t('重试')}
-                        onPress={() => void retryTask(task)}
-                        style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <MaterialCommunityIcons
-                          name={task.status === 'paused' ? 'play' : 'refresh'}
-                          size={16}
-                          color={palette.tint}
-                        />
-                      </ScalePressable>
-                    ) : null}
-                    <ScalePressable
-                      onPress={() => remove(task)}
-                      style={styles.actionBtn}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <MaterialCommunityIcons
-                        name={
-                          task.status === 'done' ||
-                          task.status === 'failed' ||
-                          task.status === 'paused'
-                            ? 'delete-outline'
-                            : 'close'
-                        }
-                        size={17}
-                        color={palette.danger}
-                      />
-                    </ScalePressable>
-                  </View>
-                </GlassSurface>
-              );
-            }
-
-            const isVideo = task.type === 'video';
-            const isAudio = task.type === 'audio' || task.type === 'voice';
-            if (isAudio && task.status === 'done') {
-              const audioPlayableUri = task.localUri || task.publicUri || task.url;
-              const audioMeta = [
-                task.streamMode === 'small'
-                  ? t('小房间')
-                  : task.streamMode === 'big'
-                    ? t('大房间')
-                    : '',
-                task.durationSec ? formatDuration(task.durationSec) : '',
-                formatBytes(task.totalBytes || task.downloadedBytes),
-                task.publicUri ? t('已存系统下载') : t('仅保存在应用内'),
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              const canExportPublic =
-                Platform.OS === 'android' && Number(Platform.Version) >= 29 && !task.publicUri;
-              return (
-                <GlassSurface
-                  radius={22}
-                  role="card"
-                  frostedOnly
-                  style={[
-                    styles.audioCard,
-                    {
-                      backgroundColor: 'transparent',
-                      borderColor: palette.innerStroke,
-                    },
-                  ]}
-                >
-                  <View style={styles.audioTopRow}>
-                    {task.avatar ? (
-                      <NetworkImage
-                        source={{ uri: thumbUrl(task.avatar, 128) }}
-                        style={styles.audioAvatar}
-                        resizeMode="cover"
-                      />
-                    ) : (
-                      <View
-                        style={[
-                          styles.taskThumb,
-                          styles.taskThumbIcon,
-                          { backgroundColor: palette.tintSoft },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name={typeIcon(task.type)}
-                          size={22}
-                          color={palette.tint}
-                        />
-                      </View>
-                    )}
-                    <View style={styles.taskBody}>
-                      <Text style={[styles.taskName, { color: palette.label }]} numberOfLines={1}>
-                        {stripMediaExtension(task.name)}
-                      </Text>
-                      <Text
-                        style={[styles.taskDoneSub, { color: palette.labelSecondary }]}
-                        numberOfLines={1}
-                      >
-                        {audioMeta}
-                      </Text>
-                    </View>
-                    <View style={styles.taskActions}>
-                      {canExportPublic ? (
-                        <ScalePressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('保存到系统下载目录')}
-                          onPress={() => void handleExport(task)}
-                          style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        >
-                          <MaterialCommunityIcons
-                            name="folder-download-outline"
-                            size={16}
-                            color={palette.tint}
-                          />
-                        </ScalePressable>
-                      ) : (
-                        <ScalePressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('分享保存')}
-                          onPress={() => void handleShareImage(task)}
-                          style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        >
-                          <MaterialCommunityIcons
-                            name="share-variant-outline"
-                            size={16}
-                            color={palette.tint}
-                          />
-                        </ScalePressable>
-                      )}
-                      <ScalePressable
-                        onPress={() => remove(task)}
-                        style={styles.actionBtn}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <MaterialCommunityIcons
-                          name="delete-outline"
-                          size={17}
-                          color={palette.danger}
-                        />
-                      </ScalePressable>
-                    </View>
-                  </View>
-                  {audioPlayableUri ? (
-                    <View style={styles.audioBarWrap}>
-                      <VoiceMessageBar
-                        fullWidth
-                        url={audioPlayableUri}
-                        duration={task.durationSec || 0}
-                        onFallbackPlay={() => void handleOpenExternal(task)}
-                      />
-                    </View>
-                  ) : null}
-                </GlassSurface>
-              );
-            }
-            return (
-              <GlassSurface
-                radius={22}
-                role="card"
-                frostedOnly
-                style={[
-                  styles.task,
-                  {
-                    backgroundColor: 'transparent',
-                    borderColor: palette.innerStroke,
-                  },
-                ]}
-              >
-                <ScalePressable
-                  style={styles.taskMainTap}
-                  pressedScale={0.985}
-                  disabled={task.status !== 'done'}
-                  onPress={() => {
-                    if (isVideo) void openInAppPlayer(task);
-                    else void handleOpenExternal(task);
-                  }}
-                >
-                  <View
-                    style={[
-                      styles.taskThumb,
-                      styles.taskThumbIcon,
-                      { backgroundColor: palette.tintSoft },
-                    ]}
-                  >
-                    <MaterialCommunityIcons
-                      name={typeIcon(task.type)}
-                      size={22}
-                      color={palette.tint}
-                    />
-                  </View>
-                  <View style={styles.taskBody}>
-                    <Text style={[styles.taskName, { color: palette.label }]} numberOfLines={1}>
-                      {stripMediaExtension(task.name)}
-                    </Text>
-                    {task.status === 'done' ? (
-                      <Text
-                        style={[styles.taskDoneSub, { color: palette.labelSecondary }]}
-                        numberOfLines={1}
-                      >
-                        {formatBytes(task.totalBytes || task.downloadedBytes)} ·{' '}
-                        {task.publicUri ? t('已存系统下载') : t('仅保存在应用内')}
-                      </Text>
-                    ) : (
-                      <>
-                        <View style={[styles.progressTrack, { backgroundColor: palette.fill3 }]}>
-                          <View
-                            style={[
-                              styles.progressFill,
-                              {
-                                backgroundColor:
-                                  task.status === 'failed'
-                                    ? palette.danger
-                                    : task.status === 'paused'
-                                      ? palette.labelTertiary
-                                      : palette.tint,
-                                width: `${progress}%`,
-                              },
-                            ]}
-                          />
-                        </View>
-                        <View style={styles.taskMetaRow}>
-                          <Text
-                            style={[
-                              styles.taskStatus,
-                              {
-                                color:
-                                  task.status === 'failed'
-                                    ? palette.danger
-                                    : palette.labelSecondary,
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {task.status === 'failed'
-                              ? t('失败：{msg}', { msg: task.error || '' })
-                              : task.status === 'paused'
-                                ? task.downloadedBytes && task.downloadedBytes > 0
-                                  ? t('已暂停 · {downloaded} / {total}', {
-                                      downloaded: formatBytes(task.downloadedBytes),
-                                      total: formatBytes(task.totalBytes),
-                                    })
-                                  : t('已暂停 · 点击继续')
-                                : task.status === 'queued'
-                                  ? t('排队中')
-                                  : t('下载中 {downloaded} / {total}', {
-                                      downloaded: formatBytes(task.downloadedBytes),
-                                      total: formatBytes(task.totalBytes),
-                                    })}
-                          </Text>
-                          <Text style={[styles.taskPercent, { color: palette.labelTertiary }]}>
-                            {progress}%
-                          </Text>
-                        </View>
-                      </>
-                    )}
-                  </View>
-                </ScalePressable>
-
-                <View style={styles.taskActions}>
-                  {task.status === 'done' &&
-                  Platform.OS === 'android' &&
-                  isMediaTrimAvailable &&
-                  isVideo &&
-                  (task.localUri || task.publicUri) ? (
-                    <ScalePressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('无损切片导出')}
-                      onPress={() => openTrimModal(task)}
-                      style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <MaterialCommunityIcons name="content-cut" size={16} color={palette.tint} />
-                    </ScalePressable>
-                  ) : null}
-                  {task.status === 'done' && Platform.OS === 'android' && !task.publicUri ? (
-                    <ScalePressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('保存到系统下载目录')}
-                      onPress={() => void handleExport(task)}
-                      style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <MaterialCommunityIcons
-                        name="folder-download-outline"
-                        size={16}
-                        color={palette.tint}
-                      />
-                    </ScalePressable>
-                  ) : null}
-                  {task.status === 'downloading' || task.status === 'queued' ? (
-                    <ScalePressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('暂停下载')}
-                      onPress={() => void pauseTask(task)}
-                      style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <MaterialCommunityIcons name="pause" size={16} color={palette.tint} />
-                    </ScalePressable>
-                  ) : null}
-                  {task.status === 'paused' || task.status === 'failed' ? (
-                    <ScalePressable
-                      accessibilityRole="button"
-                      accessibilityLabel={task.status === 'paused' ? t('继续下载') : t('重试')}
-                      onPress={() => void retryTask(task)}
-                      style={[styles.actionBtn, { backgroundColor: palette.tintSoft }]}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <MaterialCommunityIcons
-                        name={task.status === 'paused' ? 'play' : 'refresh'}
-                        size={16}
-                        color={palette.tint}
-                      />
-                    </ScalePressable>
-                  ) : null}
-                  <ScalePressable
-                    onPress={() => remove(task)}
-                    style={styles.actionBtn}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  >
-                    <MaterialCommunityIcons
-                      name={
-                        task.status === 'done' ||
-                        task.status === 'failed' ||
-                        task.status === 'paused'
-                          ? 'delete-outline'
-                          : 'close'
-                      }
-                      size={17}
-                      color={palette.danger}
-                    />
-                  </ScalePressable>
-                </View>
-              </GlassSurface>
-            );
-          }}
+          renderItem={renderDownloadItem}
         />
       </View>
 
@@ -1596,12 +1970,17 @@ export default function DownloadScreen() {
       <Modal
         visible={Boolean(trimTask)}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
         animationType="slide"
         onRequestClose={() => {
           if (!trimBusy) setTrimTask(null);
         }}
       >
-        <View style={styles.trimShade}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.trimShade}
+        >
           <Pressable
             style={StyleSheet.absoluteFill}
             onPress={() => {
@@ -1704,7 +2083,9 @@ export default function DownloadScreen() {
                     );
                   }}
                 >
-                  <Text style={styles.trimShareText}>{t('分享切片')}</Text>
+                  <Text style={[styles.trimShareText, { color: palette.onTint }]}>
+                    {t('分享切片')}
+                  </Text>
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -1717,13 +2098,15 @@ export default function DownloadScreen() {
               onPress={() => void runTrimExport()}
             >
               {trimBusy ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color={palette.onTint} />
               ) : (
-                <Text style={styles.trimExportText}>{t('开始无损导出')}</Text>
+                <Text style={[styles.trimExportText, { color: palette.onTint }]}>
+                  {t('开始无损导出')}
+                </Text>
               )}
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -1904,6 +2287,19 @@ const styles = StyleSheet.create({
     marginRight: 12,
   },
   taskThumbIcon: { alignItems: 'center', justifyContent: 'center' },
+  taskThumbVideoWrap: {
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  taskThumbPlayBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   taskBody: { flex: 1, minWidth: 0 },
   taskName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '600' },
   taskDoneSub: { fontSize: 12, fontFamily: fontFamily.system, marginTop: 4 },
@@ -2076,7 +2472,6 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
   trimShareText: {
-    color: '#FFFFFF',
     fontSize: 12,
     fontFamily: fontFamily.system,
     fontWeight: '700',
@@ -2090,7 +2485,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   trimExportText: {
-    color: '#FFFFFF',
     fontSize: 14,
     fontFamily: fontFamily.system,
     fontWeight: '700',

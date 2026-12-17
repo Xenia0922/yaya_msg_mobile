@@ -6,20 +6,38 @@ export function fetchWithTimeout(
   timeoutMs = 10000,
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+  let cleaned = false;
+  let extAbortRemoved = false;
   const ext = options.signal;
-  const onExtAbort = () => controller.abort();
-  if (ext) {
-    if (ext.aborted) controller.abort();
-    else ext.addEventListener('abort', onExtAbort, { once: true });
-  }
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     clearTimeout(timer);
-    if (ext) ext.removeEventListener('abort', onExtAbort);
+    if (ext && !extAbortRemoved) {
+      extAbortRemoved = true;
+      ext.removeEventListener('abort', onExtAbort);
+    }
   };
+  const onExtAbort = () => {
+    cleanup();
+    controller.abort();
+  };
+  const timer = setTimeout(() => {
+    cleanup();
+    controller.abort();
+  }, timeoutMs);
+
+  if (ext) {
+    if (ext.aborted) {
+      cleanup();
+      controller.abort();
+    } else {
+      ext.addEventListener('abort', onExtAbort, { once: true });
+    }
+  }
   return fetch(url, { ...options, signal: controller.signal })
     .then((res) => {
+      if (!res.ok) cleanup();
       const bodyMethods = new Set(['text', 'json', 'arrayBuffer', 'blob', 'formData']);
       return new Proxy(res, {
         get(target, prop) {
@@ -58,9 +76,16 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
+export function quoteLongJsonIntegers(text: string): string {
+  return text.replace(
+    /"(?:\\.|[^"\\])*"|(:\s*)([0-9]{15,})(?=\s*[,}\]])/g,
+    (match, prefix, digits) => (digits ? `${prefix}"${digits}"` : match),
+  );
+}
+
 function parseResponse(text: string): JsonValue {
   if (!text) return null;
-  const fixed = text.replace(/:\s*([0-9]{15,})\s*([,}\]])/g, ':"$1"$2');
+  const fixed = quoteLongJsonIntegers(text);
   try {
     return JSON.parse(fixed);
   } catch {
@@ -93,8 +118,11 @@ function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
 
   if (shareable && cacheTtl > 0) {
     const hit = responseCache.get(key);
-    if (hit && Date.now() - hit.ts < cacheTtl) {
-      return Promise.resolve(hit.data as T);
+    if (hit) {
+      if (Date.now() - hit.ts < cacheTtl) {
+        return Promise.resolve(hit.data as T);
+      }
+      responseCache.delete(key);
     }
   }
 
@@ -151,7 +179,9 @@ function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
         (body && typeof body === 'object' && (body.message || body.msg || body.error)) ||
         (typeof body === 'string' && body.trim() ? body.trim().slice(0, 180) : '') ||
         `HTTP ${res.status}`;
-      throw new Error(message);
+      const httpError = new Error(message) as Error & { status?: number };
+      httpError.status = res.status;
+      throw httpError;
     } catch (error: any) {
       clearTimeout(timer);
       if (error?.name === 'AbortError') {

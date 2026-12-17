@@ -248,11 +248,56 @@ object LocalAsrModelFiles {
     if (tmpRoot.isDirectory) {
       val extractPrefix = "extract_${modelId}_"
       val zipPrefix = "${modelId}_"
+      val partName = "${modelId}.zip.part"
+      val metaName = "${modelId}.zip.part.meta"
       tmpRoot
         .listFiles()
-        ?.filter { it.name.startsWith(extractPrefix) || it.name.startsWith(zipPrefix) }
+        ?.filter {
+          it.name.startsWith(extractPrefix) ||
+            it.name.startsWith(zipPrefix) ||
+            it.name == partName ||
+            it.name == metaName
+        }
         ?.forEach { it.deleteRecursively() }
     }
+  }
+
+  private val CONTENT_RANGE_REGEX =
+    Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
+
+  fun parseContentRangeTotal(header: String?, expectedStart: Long): Long {
+    if (expectedStart < 0L) return -1L
+    val raw = header?.trim() ?: return -1L
+    val m = CONTENT_RANGE_REGEX.matchEntire(raw) ?: return -1L
+    val start = m.groupValues[1].toLongOrNull() ?: return -1L
+    val end = m.groupValues[2].toLongOrNull() ?: return -1L
+    val total = m.groupValues[3].toLongOrNull() ?: return -1L
+    if (start != expectedStart || end < start || total <= end) return -1L
+    return total
+  }
+
+  fun cleanupStaleTmpFiles(
+    tmpRoot: File,
+    maxPartAgeMs: Long = 24L * 3600L * 1000L,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Int {
+    if (!tmpRoot.isDirectory) return 0
+    val children = tmpRoot.listFiles() ?: return 0
+    var deleted = 0
+    for (child in children) {
+      val name = child.name
+      if (name.endsWith(".zip.part") || name.endsWith(".zip.part.meta")) {
+        val fresh =
+          child.isFile &&
+            child.length() > 0L &&
+            (nowMs - child.lastModified()) <= maxPartAgeMs
+        if (fresh) continue
+        if (child.deleteRecursively()) deleted += 1
+      } else {
+        if (child.deleteRecursively()) deleted += 1
+      }
+    }
+    return deleted
   }
 
   private val ASR_TEXT_MARKER_REGEX = Regex("<asr_text>", RegexOption.IGNORE_CASE)

@@ -1,4 +1,4 @@
-import { parseMaybeJson } from './data';
+import { parseMaybeJson } from './json';
 import { fetchWithTimeout } from './network';
 import { isNewerVersion, isSameVersion } from './updateCache';
 

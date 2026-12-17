@@ -1,13 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Linking,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Linking, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -17,8 +9,17 @@ import { usePalette, fontFamily, radii } from '../theme';
 import { unwrapList, errorMessage } from '../utils/data';
 import { insertCalendarEvent, isCalendarExportAvailable } from '../native/CalendarExport';
 import { buildTripCalendarPayload } from '../utils/calendarExport';
-import { useUiStore } from '../store';
+import { useMemberStore, useSettingsStore, useUiStore } from '../store';
+import {
+  fetchFollowedIdsShared,
+  hydrateFollowedIdsShared,
+  peekFollowedIdsShared,
+  subscribeFollowedIds,
+} from '../services/pocketSharedData';
 import ScreenHeader from '../components/ScreenHeader';
+import { HeaderAction } from '../components/HeaderAction';
+import { SearchBar } from '../components/SearchBar';
+import { Skeleton } from '../components/Skeleton';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
@@ -37,6 +38,31 @@ const GROUP_OPTIONS = [
   { key: '21', label: 'CGT48' },
 ];
 
+function normalizeFollowName(value: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:snh48|gnz48|bej48|ckg48|cgt48|shy48)[-_ ]+/i, '')
+    .trim();
+}
+
+function ScheduleSkeletonList() {
+  return (
+    <View style={styles.skeletonWrap}>
+      {[0, 1, 2, 3].map((idx) => (
+        <GlassSurface key={idx} radius={radii.lg} role="card" frostedOnly style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Skeleton width="66%" height={16} radius={8} />
+            <Skeleton width={76} height={28} radius={14} />
+          </View>
+          <Skeleton width="44%" height={12} radius={6} />
+          <Skeleton width="58%" height={12} radius={6} />
+        </GlassSurface>
+      ))}
+    </View>
+  );
+}
+
 export default function TripScheduleScreen() {
   const navigation = useNavigation();
   const palette = usePalette();
@@ -44,18 +70,33 @@ export default function TripScheduleScreen() {
   const insets = useSafeAreaInsets();
   const bottomInset = useDockInset(24, true, 'TripScheduleScreen');
   const showToast = useUiStore((s) => s.showToast);
+  const p48Token = useSettingsStore((s) => s.settings.p48Token);
+  const members = useMemberStore((s) => s.members);
 
   const [tab, setTab] = useState<ScheduleTab>('trip');
   const [groupId, setGroupId] = useState<string>('0');
+  const [query, setQuery] = useState('');
+  const [onlyFollowed, setOnlyFollowed] = useState(false);
+  const [followedSet, setFollowedSet] = useState<Set<string>>(() =>
+    peekFollowedIdsShared(p48Token),
+  );
   const [items, setItems] = useState<Record<string, any>[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const reqSeqRef = useRef(0);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   const loadSchedule = useCallback(
     async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      const seq = ++reqSeqRef.current;
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setItems([]);
+        setLoading(true);
+      }
       setError('');
       try {
         const gid = Number(groupId) || 0;
@@ -63,6 +104,7 @@ export default function TripScheduleScreen() {
           tab === 'trip'
             ? await pocketApi.getTripList({ groupId: gid, lastTime: '0', isMore: false })
             : await pocketApi.getSeinePerformanceList(gid, 0);
+        if (seq !== reqSeqRef.current) return;
         const list = unwrapList(res, [
           'content.tripList',
           'content.trips',
@@ -76,18 +118,127 @@ export default function TripScheduleScreen() {
         ]) as Record<string, any>[];
         setItems(list.filter(Boolean));
       } catch (err) {
-        setError(errorMessage(err));
+        if (seq !== reqSeqRef.current) return;
+        const msg = errorMessage(err);
+        setError(msg);
+        if (isRefresh && itemsRef.current.length > 0) {
+          useUiStore.getState().showToast(t('加载失败：{msg}', { msg }));
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [groupId, tab],
+    [groupId, tab, t],
   );
 
   useEffect(() => {
     void loadSchedule(false);
   }, [loadSchedule]);
+
+  useEffect(() => {
+    const tk = String(p48Token || '').trim();
+    if (!tk) {
+      setFollowedSet(new Set());
+      setOnlyFollowed(false);
+      return;
+    }
+    let alive = true;
+    setFollowedSet(peekFollowedIdsShared(tk));
+    const unsub = subscribeFollowedIds((ids, targetTk) => {
+      if (!alive || targetTk !== tk) return;
+      setFollowedSet(new Set(Array.from(ids).map(String)));
+    });
+    hydrateFollowedIdsShared(tk)
+      .then((res) => {
+        if (!alive) return;
+        const next = new Set(Array.from(res.ids).map(String));
+        setFollowedSet(next);
+        if (next.size === 0) {
+          void fetchFollowedIdsShared(tk)
+            .then((fresh) => {
+              if (!alive) return;
+              setFollowedSet(new Set(Array.from(fresh).map(String)));
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [p48Token]);
+
+  const hasFollowedAccess = Boolean(String(p48Token || '').trim()) || followedSet.size > 0;
+
+  const followedNameData = useMemo(() => {
+    const nameSet = new Set<string>();
+    if (!followedSet.size || !members.length) {
+      return { set: nameSet, list: [] as string[] };
+    }
+    const byId = new Map<string, (typeof members)[number]>();
+    for (const m of members) {
+      for (const rawId of [m.id, m.userId, m.memberId, m.account]) {
+        const key = String(rawId || '').trim();
+        if (key && !byId.has(key)) byId.set(key, m);
+      }
+    }
+    followedSet.forEach((fid) => {
+      const hit = byId.get(String(fid).trim());
+      const norm = normalizeFollowName(String(hit?.ownerName || ''));
+      if (norm) nameSet.add(norm);
+    });
+    return { set: nameSet, list: Array.from(nameSet) };
+  }, [followedSet, members]);
+
+  const filteredItems = useMemo(() => {
+    let base = items;
+    if (onlyFollowed && hasFollowedAccess) {
+      if (followedNameData.set.size === 0) return [];
+      base = base.filter((item) => {
+        const rawMembers: unknown[] = Array.isArray(item.members) ? item.members : [];
+        if (item.starName) rawMembers.push(item.starName);
+        if (item.memberName) rawMembers.push(item.memberName);
+        for (const raw of rawMembers) {
+          const norm = normalizeFollowName(String(raw || ''));
+          if (!norm) continue;
+          if (followedNameData.set.has(norm)) return true;
+          if (followedNameData.list.some((fn) => norm.includes(fn))) return true;
+        }
+        const titleText = [item.title, item.showName]
+          .filter(Boolean)
+          .map((v) => String(v).toLowerCase())
+          .join(' ');
+        if (titleText && followedNameData.list.some((fn) => titleText.includes(fn))) {
+          return true;
+        }
+        return false;
+      });
+    }
+    const q = query.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((item) => {
+      const membersText = Array.isArray(item.members) ? item.members.join(' ') : '';
+      const hay = [
+        item.title,
+        item.showName,
+        item.subtitle,
+        item.description,
+        item.location,
+        item.address,
+        item.showDate,
+        item.date,
+        membersText,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [followedNameData, hasFollowedAccess, items, onlyFollowed, query]);
 
   const handleAddToCalendar = useCallback(
     async (item: Record<string, any>) => {
@@ -145,8 +296,10 @@ export default function TripScheduleScreen() {
               <ScalePressable
                 pressedScale={0.93}
                 onPress={() => void handleAddToCalendar(item)}
-                style={[styles.calendarBtn, { backgroundColor: palette.tintSoft }]}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                accessibilityRole="button"
                 accessibilityLabel={t('加入日历')}
+                style={[styles.calendarBtn, { backgroundColor: palette.tintSoft }]}
               >
                 <MaterialCommunityIcons name="calendar-plus" size={14} color={palette.tint} />
                 <Text style={[styles.calendarBtnText, { color: palette.tint }]}>
@@ -190,16 +343,19 @@ export default function TripScheduleScreen() {
             </Text>
           ) : null}
           {ticketUrl && /^https?:\/\//i.test(ticketUrl) ? (
-            <TouchableOpacity
+            <ScalePressable
+              pressedScale={0.96}
               onPress={() => void Linking.openURL(ticketUrl).catch(() => {})}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 8 }}
+              accessibilityRole="link"
+              accessibilityLabel={t('查看详情 / 购票')}
               style={styles.linkBtn}
-              activeOpacity={0.8}
             >
               <Text style={[styles.linkText, { color: palette.tint }]} numberOfLines={1}>
                 {t('查看详情 / 购票')}
               </Text>
-              <MaterialCommunityIcons name="open-in-new" size={12} color={palette.tint} />
-            </TouchableOpacity>
+              <MaterialCommunityIcons name="open-in-new" size={13} color={palette.tint} />
+            </ScalePressable>
           ) : null}
         </GlassSurface>
       );
@@ -213,14 +369,11 @@ export default function TripScheduleScreen() {
         title={t('行程与公演')}
         onBack={() => navigation.goBack()}
         right={
-          <ScalePressable
-            pressedScale={0.9}
+          <HeaderAction
+            label={t('刷新')}
+            loading={refreshing}
             onPress={() => void loadSchedule(true)}
-            style={styles.refreshIconBtn}
-            accessibilityLabel={t('刷新')}
-          >
-            <MaterialCommunityIcons name="refresh" size={20} color={palette.label} />
-          </ScalePressable>
+          />
         }
       />
 
@@ -242,17 +395,54 @@ export default function TripScheduleScreen() {
           height={32}
           frostedOnly
         />
+        <View style={styles.searchRow}>
+          <SearchBar
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('搜索')}
+            style={styles.searchFlex}
+          />
+          {hasFollowedAccess ? (
+            <ScalePressable
+              pressedScale={0.95}
+              onPress={() => setOnlyFollowed((prev) => !prev)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: onlyFollowed }}
+              accessibilityLabel={t('仅看关注')}
+              style={[
+                styles.followChip,
+                {
+                  backgroundColor: onlyFollowed ? palette.tint : palette.fill1,
+                  borderColor: onlyFollowed ? palette.tint : palette.hairline,
+                },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name={onlyFollowed ? 'heart' : 'heart-outline'}
+                size={14}
+                color={onlyFollowed ? palette.onTint : palette.labelSecondary}
+              />
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.followChipText,
+                  { color: onlyFollowed ? palette.onTint : palette.labelSecondary },
+                ]}
+              >
+                {t('仅看关注')}
+              </Text>
+            </ScalePressable>
+          ) : null}
+        </View>
       </View>
 
       {loading && items.length === 0 ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator color={palette.tint} />
-        </View>
+        <ScheduleSkeletonList />
       ) : error && items.length === 0 ? (
         <ErrorState title={t('加载失败')} hint={error} onAction={() => void loadSchedule(false)} />
       ) : (
         <PerfFlatList
-          data={items}
+          data={filteredItems}
           keyExtractor={(it, idx) => String(it.id || it.showId || it.title || idx)}
           renderItem={renderItem}
           contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset }]}
@@ -280,15 +470,25 @@ export default function TripScheduleScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   controlsWrap: { paddingHorizontal: 16, gap: 8, marginBottom: 8 },
-  refreshIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderCurve: 'continuous',
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  searchFlex: { flex: 1 },
+  followChip: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 5,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
   },
-  centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  followChipText: {
+    fontSize: 12.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  skeletonWrap: { paddingHorizontal: 16, paddingTop: 4, gap: 10 },
   listContent: { paddingHorizontal: 16, paddingTop: 4, gap: 10 },
   card: {
     padding: 14,
@@ -312,14 +512,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 32,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 999,
     borderCurve: 'continuous',
     flexShrink: 0,
   },
   calendarBtnText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontFamily: fontFamily.system,
     fontWeight: '700',
   },
@@ -348,10 +549,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     alignSelf: 'flex-start',
-    paddingTop: 2,
+    minHeight: 32,
+    paddingVertical: 4,
   },
   linkText: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontFamily: fontFamily.system,
     fontWeight: '600',
   },

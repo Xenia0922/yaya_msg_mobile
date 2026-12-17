@@ -66,102 +66,168 @@ function isCheckedToday(res: any) {
   );
 }
 
+let batchCheckinInFlight: Promise<BatchCheckinSummary> | null = null;
+
 async function maybeAutoBatchCheckin(today: string) {
   const { settings } = useSettingsStore.getState();
   if (!settings.yaya_auto_checkin_all_accounts) return;
   if (settings.yaya_auto_checkin_batch_last_date === today) return;
+  if (batchCheckinInFlight) {
+    try {
+      await batchCheckinInFlight;
+    } catch {}
+    return;
+  }
   try {
     await runBatchCheckinAllAccounts();
   } catch {}
 }
 
 export async function runBatchCheckinAllAccounts(): Promise<BatchCheckinSummary> {
-  const { settings, setSettings } = useSettingsStore.getState();
-  const saved = await listSavedAccounts().catch(() => []);
-  const accounts = dedupeCheckinAccounts(
-    settings.p48Token || '',
-    settings.yaya_send_nickname || '当前账号',
-    saved,
-    settings.p48DeviceId,
-  );
-  if (!accounts.length) {
-    return { total: 0, successCount: 0, alreadyCount: 0, failedCount: 0, items: [] };
-  }
+  if (batchCheckinInFlight) return batchCheckinInFlight;
+  const job = (async (): Promise<BatchCheckinSummary> => {
+    const { settings, setSettings } = useSettingsStore.getState();
+    const saved = await listSavedAccounts().catch(() => []);
+    const accounts = dedupeCheckinAccounts(
+      settings.p48Token || '',
+      settings.yaya_send_nickname || '当前账号',
+      saved,
+      settings.p48DeviceId,
+    );
+    if (!accounts.length) {
+      return { total: 0, successCount: 0, alreadyCount: 0, failedCount: 0, items: [] };
+    }
 
-  const summary = await runBatchCheckin(accounts, {
-    delayMs: 350,
-    checkToday: async (acc) => {
-      const stateRes = await pocketApi
-        .getCheckinToday({ token: acc.token, deviceIdOverride: acc.deviceId })
-        .catch(() => null);
-      return isCheckedToday(stateRes);
-    },
-    doCheckin: async (acc) => {
-      const res: any = await pocketApi.checkIn({
-        token: acc.token,
-        deviceIdOverride: acc.deviceId,
-      });
-      return {
-        already: Boolean(res?.alreadyChecked),
-        message: res?.alreadyChecked ? '今日已经签到过了' : res?.message || res?.msg || '签到成功',
-      };
-    },
+    const summary = await runBatchCheckin(accounts, {
+      delayMs: 350,
+      checkToday: async (acc) => {
+        const stateRes = await pocketApi
+          .getCheckinToday({ token: acc.token, deviceIdOverride: acc.deviceId })
+          .catch(() => null);
+        return isCheckedToday(stateRes);
+      },
+      doCheckin: async (acc) => {
+        const res: any = await pocketApi.checkIn({
+          token: acc.token,
+          deviceIdOverride: acc.deviceId,
+        });
+        return {
+          already: Boolean(res?.alreadyChecked),
+          message: res?.alreadyChecked
+            ? '今日已经签到过了'
+            : res?.message || res?.msg || '签到成功',
+        };
+      },
+    });
+
+    // Only lock today's batch date when not every account failed (so transient offline boots retry later).
+    if (summary.failedCount === 0 || summary.successCount + summary.alreadyCount > 0) {
+      const today = todayKey();
+      const patch = { yaya_auto_checkin_batch_last_date: today };
+      setSettings(patch);
+      await saveSettings(patch);
+    }
+    return summary;
+  })();
+  batchCheckinInFlight = job.finally(() => {
+    if (batchCheckinInFlight === job) batchCheckinInFlight = null;
   });
-
-  const today = todayKey();
-  const patch = { yaya_auto_checkin_batch_last_date: today };
-  setSettings(patch);
-  await saveSettings(patch);
-  return summary;
+  return batchCheckinInFlight;
 }
 
-export async function runAutoCheckinIfNeeded() {
-  const { settings, setSettings } = useSettingsStore.getState();
-  if (!settings.yaya_auto_checkin_enabled || !settings.p48Token)
-    return { skipped: true, message: '自动签到未开启或未登录' };
+type AutoCheckinResult =
+  { skipped: true; message: string; alreadyChecked?: boolean } | { success: true; message: string };
 
-  const today = todayKey();
-  const profile = await pocketApi.getNimLoginInfo().catch(() => null);
-  const user = pickCurrentUserId(profile, settings.p48Token);
-  if (!user) return { skipped: true, message: '自动签到未获取到账号信息' };
-  if (
-    settings.yaya_auto_checkin_last_date === today &&
-    settings.yaya_auto_checkin_last_user === user
-  ) {
-    await maybeAutoBatchCheckin(today);
-    return { skipped: true, alreadyChecked: true, message: '今日已自动签到过' };
-  }
+let autoCheckinInFlight: Promise<AutoCheckinResult> | null = null;
 
-  const todayState = await pocketApi.getCheckinToday().catch(() => null);
-  if (isCheckedToday(todayState)) {
+export async function runAutoCheckinIfNeeded(): Promise<AutoCheckinResult> {
+  if (autoCheckinInFlight) return autoCheckinInFlight;
+  const run = (async (): Promise<AutoCheckinResult> => {
+    const { settings, setSettings } = useSettingsStore.getState();
+    const startToken = String(settings.p48Token || '');
+    if (!settings.yaya_auto_checkin_enabled || !startToken)
+      return { skipped: true, message: '自动签到未开启或未登录' };
+
+    const today = todayKey();
+    const tokenFp = tokenFingerprint(startToken);
+    const lastUser = String(settings.yaya_auto_checkin_last_user || '');
+    if (
+      settings.yaya_auto_checkin_last_date === today &&
+      (lastUser === tokenFp || lastUser.endsWith(`|${tokenFp}`))
+    ) {
+      await maybeAutoBatchCheckin(today);
+      return { skipped: true, alreadyChecked: true, message: '今日已自动签到过' };
+    }
+
+    const profile = await pocketApi.getNimLoginInfo().catch(() => null);
+    if (useSettingsStore.getState().settings.p48Token !== startToken) {
+      return { skipped: true, message: '账号已切换，取消本次自动签到' };
+    }
+    const user = pickCurrentUserId(profile, startToken);
+    if (!user) return { skipped: true, message: '自动签到未获取到账号信息' };
+    const userKey = user === tokenFp ? user : `${user}|${tokenFp}`;
+    if (
+      settings.yaya_auto_checkin_last_date === today &&
+      (lastUser === user || lastUser === userKey)
+    ) {
+      if (lastUser !== userKey) {
+        const upgradePatch = { yaya_auto_checkin_last_user: userKey };
+        setSettings(upgradePatch);
+        await saveSettings(upgradePatch);
+      }
+      await maybeAutoBatchCheckin(today);
+      return { skipped: true, alreadyChecked: true, message: '今日已自动签到过' };
+    }
+
+    const todayState = await pocketApi.getCheckinToday().catch(() => null);
+    if (useSettingsStore.getState().settings.p48Token !== startToken) {
+      return { skipped: true, message: '账号已切换，取消本次自动签到' };
+    }
+    if (isCheckedToday(todayState)) {
+      const patch = {
+        yaya_auto_checkin_last_date: today,
+        yaya_auto_checkin_last_user: userKey,
+      };
+      setSettings(patch);
+      await saveSettings(patch);
+      await maybeAutoBatchCheckin(today);
+      return { skipped: true, alreadyChecked: true, message: '今日已经签到过了' };
+    }
+
+    let message = '自动签到成功';
+    try {
+      const res: any = await pocketApi.checkIn();
+      message = res?.alreadyChecked
+        ? '今日已经签到过了'
+        : res?.message || res?.msg || '自动签到成功';
+    } catch (error: any) {
+      if (isAlreadyCheckedError(error)) {
+        message = '今日已经签到过了';
+      } else {
+        throw error;
+      }
+    }
+
+    if (useSettingsStore.getState().settings.p48Token !== startToken) {
+      return { skipped: true, message: '账号已切换，取消本次自动签到' };
+    }
     const patch = {
       yaya_auto_checkin_last_date: today,
-      yaya_auto_checkin_last_user: user,
+      yaya_auto_checkin_last_user: userKey,
     };
     setSettings(patch);
     await saveSettings(patch);
     await maybeAutoBatchCheckin(today);
-    return { skipped: true, alreadyChecked: true, message: '今日已经签到过了' };
-  }
+    return { success: true, message };
+  })();
 
-  let message = '自动签到成功';
-  try {
-    const res: any = await pocketApi.checkIn();
-    message = res?.alreadyChecked ? '今日已经签到过了' : res?.message || res?.msg || '自动签到成功';
-  } catch (error: any) {
-    if (isAlreadyCheckedError(error)) {
-      message = '今日已经签到过了';
-    } else {
-      throw error;
+  const ref: { p: Promise<AutoCheckinResult> | null } = { p: null };
+  const wrapped = run.finally(() => {
+    if (autoCheckinInFlight === ref.p) {
+      autoCheckinInFlight = null;
     }
-  }
-
-  const patch = {
-    yaya_auto_checkin_last_date: today,
-    yaya_auto_checkin_last_user: user,
-  };
-  setSettings(patch);
-  await saveSettings(patch);
-  await maybeAutoBatchCheckin(today);
-  return { success: true, message };
+  });
+  ref.p = wrapped;
+  autoCheckinInFlight = wrapped;
+  return wrapped;
 }

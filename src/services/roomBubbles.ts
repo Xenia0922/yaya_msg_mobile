@@ -1,4 +1,108 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import pocketApi from '../api/pocket48';
+
+const BUBBLE_DB_CACHE_KEY = 'yaya_bubble_db_v1';
+
+export interface OfficialBubbleDbEntry {
+  bubbleId: string;
+  bubbleName: string;
+  androidUrl: string;
+  iosUrl: string;
+  status: number;
+  updateTime: number;
+}
+
+interface BubbleDbCachePayload {
+  clientTime: number;
+  entries: Record<string, OfficialBubbleDbEntry>;
+}
+
+let bubbleDbMemory: Record<string, OfficialBubbleDbEntry> | null = null;
+let bubbleDbSyncInFlight: Promise<Record<string, OfficialBubbleDbEntry>> | null = null;
+
+export async function hydrateOfficialBubbleCatalog(): Promise<
+  Record<string, OfficialBubbleDbEntry>
+> {
+  if (bubbleDbMemory) return bubbleDbMemory;
+  try {
+    const raw = await AsyncStorage.getItem(BUBBLE_DB_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.entries === 'object' && parsed.entries !== null) {
+        const loaded: Record<string, OfficialBubbleDbEntry> = { ...parsed.entries };
+        bubbleDbMemory = loaded;
+        return loaded;
+      }
+    }
+  } catch {}
+  return bubbleDbMemory ?? {};
+}
+
+export async function syncOfficialBubbleCatalog(): Promise<Record<string, OfficialBubbleDbEntry>> {
+  if (bubbleDbSyncInFlight) return bubbleDbSyncInFlight;
+  bubbleDbSyncInFlight = (async () => {
+    let cached: BubbleDbCachePayload = { clientTime: 0, entries: {} };
+    try {
+      const raw = await AsyncStorage.getItem(BUBBLE_DB_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.entries === 'object' && parsed.entries !== null) {
+          cached = {
+            clientTime: Number(parsed.clientTime) || 0,
+            entries: { ...parsed.entries },
+          };
+        }
+      }
+    } catch {}
+
+    try {
+      const res = await pocketApi.getBubbleDbClient(cached.clientTime);
+      const list = Array.isArray(res?.content)
+        ? res.content
+        : Array.isArray(res?.data)
+          ? res.data
+          : [];
+      let maxTime = cached.clientTime;
+      let changed = false;
+      for (const raw of list) {
+        const bid = String(raw?.bubbleId ?? raw?.id ?? '').trim();
+        if (!bid) continue;
+        const ut = Number(raw?.updateTime ?? 0);
+        if (Number.isFinite(ut) && ut > maxTime) maxTime = ut;
+        cached.entries[bid] = {
+          bubbleId: bid,
+          bubbleName: String(raw?.bubbleName || raw?.title || raw?.name || '').trim() || '官方气泡',
+          androidUrl: String(raw?.androidUrl || '').trim(),
+          iosUrl: String(raw?.iosUrl || '').trim(),
+          status: Number(raw?.status ?? 1),
+          updateTime: ut,
+        };
+        changed = true;
+      }
+      if (changed || maxTime > cached.clientTime) {
+        if (maxTime > cached.clientTime) cached.clientTime = maxTime;
+        try {
+          await AsyncStorage.setItem(BUBBLE_DB_CACHE_KEY, JSON.stringify(cached));
+        } catch {}
+      }
+    } catch {}
+
+    bubbleDbMemory = cached.entries;
+    return cached.entries;
+  })().finally(() => {
+    bubbleDbSyncInFlight = null;
+  });
+  return bubbleDbSyncInFlight;
+}
+
+export function resolveBubbleById(
+  bubbleId: string | number | undefined | null,
+): OfficialBubbleDbEntry | null {
+  const key = String(bubbleId ?? '').trim();
+  if (!key || !bubbleDbMemory) return null;
+  const entry = bubbleDbMemory[key];
+  return entry && entry.status !== 0 ? entry : null;
+}
 
 export type OfficialRoomBubble = {
   id: string;
@@ -16,6 +120,13 @@ export type OfficialRoomBubble = {
 
 let catalog: OfficialRoomBubble[] | null = null;
 let catalogRequest: Promise<OfficialRoomBubble[]> | null = null;
+let catalogGeneration = 0;
+
+export function clearRoomBubblesCache(): void {
+  catalogGeneration += 1;
+  catalog = null;
+  catalogRequest = null;
+}
 
 const LIST_KEYS = [
   'bubbles',
@@ -125,21 +236,39 @@ function buildCatalog(response: any): OfficialRoomBubble[] {
 
 export function getOfficialRoomBubbles(force = false): Promise<OfficialRoomBubble[]> {
   if (force) {
+    catalogGeneration += 1;
     catalog = null;
     catalogRequest = null;
   }
   if (catalog) return Promise.resolve(catalog);
   if (catalogRequest) return catalogRequest;
-  catalogRequest = pocketApi
-    .getRoomBubbles()
-    .then((response) => {
-      const bubbles = buildCatalog(response);
-      catalog = bubbles;
+  const gen = catalogGeneration;
+  const request = Promise.all([
+    pocketApi.getRoomBubbles(),
+    syncOfficialBubbleCatalog().catch(() => ({}) as Record<string, OfficialBubbleDbEntry>),
+  ])
+    .then(([response, dbEntries]) => {
+      const bubbles = buildCatalog(response).map((item) => {
+        const db = dbEntries[item.serverId] || dbEntries[item.id];
+        if (!db) return item;
+        return {
+          ...item,
+          name: item.name === '官方气泡' && db.bubbleName ? db.bubbleName : item.name,
+          previewPath: item.previewPath || db.androidUrl || db.iosUrl || '',
+        };
+      });
+      if (gen === catalogGeneration) {
+        catalog = bubbles;
+        if (catalogRequest === request) catalogRequest = null;
+      }
       return bubbles;
     })
     .catch((error) => {
-      catalogRequest = null;
+      if (gen === catalogGeneration && catalogRequest === request) {
+        catalogRequest = null;
+      }
       throw error;
     });
-  return catalogRequest;
+  catalogRequest = request;
+  return request;
 }

@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -49,7 +50,7 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     private const val SEGMENT_WORKERS = 4
     private const val MAX_PLAYLIST_DEPTH = 4
     private const val MIN_PROGRESS_INTERVAL_MS = 220L
-    private const val RESOLVE_PEEK_BYTES = 16L
+    private const val RESOLVE_PEEK_BYTES = 4096L
     private const val MAX_PLAYLIST_TEXT_BYTES = 8L * 1024 * 1024
   }
 
@@ -151,12 +152,19 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
   fun cleanupTask(taskId: String) {
     val cleanId = taskId.trim()
     if (cleanId.isEmpty()) return
-    activeTasks[cleanId]?.cancelAll()
-    taskPool.execute {
-      try {
-        workDirForTask(cleanId).deleteRecursively()
-      } catch (_: Throwable) {
+    val existing = activeTasks[cleanId]
+    existing?.cancelAll()
+    try {
+      taskPool.execute {
+        try {
+          val cur = activeTasks[cleanId]
+          if (cur == null || cur === existing) {
+            workDirForTask(cleanId).deleteRecursively()
+          }
+        } catch (_: Throwable) {
+        }
       }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
     }
   }
 
@@ -190,7 +198,8 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     val control = TaskControl()
     activeTasks.put(cleanId, control)?.cancelAll()
 
-    taskPool.execute {
+    try {
+      taskPool.execute {
       val workDir = workDirForTask(cleanId)
       var lastEmitMs = 0L
       var shouldCleanupWorkDir = true
@@ -233,7 +242,9 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         val resolved = resolvePlaylistOrDirect(cleanUrl, headerMap, control, 0)
 
         if (resolved is ResolvedStream.DirectBinary) {
-          workDir.deleteRecursively()
+          if (activeTasks[cleanId] === control) {
+            workDir.deleteRecursively()
+          }
           try {
             resolved.response.use { res ->
               checkNotCancelled(control)
@@ -269,9 +280,12 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
           false
         }
         if (!metaMatches) {
-          workDir.deleteRecursively()
-          workDir.mkdirs()
-          metaFile.writeText(fingerprint)
+          checkNotCancelled(control)
+          if (activeTasks[cleanId] === control) {
+            workDir.deleteRecursively()
+            workDir.mkdirs()
+            metaFile.writeText(fingerprint)
+          }
         } else {
           workDir.listFiles()?.forEach { f ->
             if (f.name.endsWith(".part") || f.name == "combined.tmp") {
@@ -460,14 +474,18 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         shouldCleanupWorkDir = false
         promise.reject("EPAUSED", pauseEx.message ?: "下载已暂停", pauseEx)
       } catch (cancelEx: CancelledException) {
-        destFile.delete()
+        if (activeTasks[cleanId] === control) {
+          destFile.delete()
+        }
         promise.reject("ECANCEL", cancelEx.message ?: "下载已取消", cancelEx)
       } catch (e: Throwable) {
         if (control.paused.get()) {
           shouldCleanupWorkDir = false
           promise.reject("EPAUSED", "下载已暂停", e)
         } else {
-          destFile.delete()
+          if (activeTasks[cleanId] === control) {
+            destFile.delete()
+          }
           if (control.cancelled.get()) {
             promise.reject("ECANCEL", "下载已取消", e)
           } else {
@@ -478,8 +496,8 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
           }
         }
       } finally {
-        activeTasks.remove(cleanId, control)
-        if (shouldCleanupWorkDir) {
+        val wasActive = activeTasks.remove(cleanId, control)
+        if (shouldCleanupWorkDir && wasActive) {
           try {
             workDir.deleteRecursively()
           } catch (_: Throwable) {
@@ -487,10 +505,15 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         }
       }
     }
+    } catch (e: RejectedExecutionException) {
+      activeTasks.remove(cleanId, control)
+      promise.reject("HLS_DOWNLOAD_FAILED", "下载器已关闭，请重试", e)
+    }
   }
 
   private class CancelledException(message: String = "下载已取消") : IOException(message)
   private class PausedException(message: String = "下载已暂停") : IOException(message)
+  private class NonRetryableHttpException(val code: Int, message: String) : IOException(message)
 
   private fun checkNotCancelled(control: TaskControl) {
     if (control.paused.get()) {
@@ -573,6 +596,9 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       response = res
       checkNotCancelled(control)
       if (!res.isSuccessful) {
+        if (res.code == 478) {
+          throw NonRetryableHttpException(478, "官方服务器该录播源已失效 (HTTP 478)")
+        }
         throw IOException("获取播放列表失败: HTTP ${res.code}")
       }
       val finalUrl = res.request.url.toString()
@@ -587,15 +613,18 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       val isExplicitVideo =
         contentType.startsWith("video/") && !contentType.contains("mpegurl") && !contentType.contains("mp2t")
       val isMpegUrlType = contentType.contains("mpegurl") || contentType.contains("m3u8")
+      val finalPath = res.request.url.encodedPath.lowercase(Locale.US)
+      val isM3u8Path = finalPath.endsWith(".m3u8") || finalPath.endsWith(".m3u")
       val peekText = peek.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
       val startsLikeHls = peekText.startsWith("#EXTM3U") ||
         peekText.startsWith("#EXTINF") ||
-        peekText.startsWith("#EXT-X-")
+        peekText.startsWith("#EXT-X-") ||
+        peekText.contains("#EXTM3U")
       val contentLength = res.body?.contentLength() ?: -1L
       val isLikelyBinary =
         isExplicitVideo ||
           HlsPlaylist.looksLikeMp4Header(peek) ||
-          (!isMpegUrlType && !startsLikeHls &&
+          (!isMpegUrlType && !isM3u8Path && !startsLikeHls &&
             (contentLength < 0L || contentLength > MAX_PLAYLIST_TEXT_BYTES ||
               (!contentType.startsWith("text/") && !peekText.startsWith("<"))))
       if (isLikelyBinary) {
@@ -686,6 +715,10 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         throw pauseEx
       } catch (cancelEx: CancelledException) {
         throw cancelEx
+      } catch (nonRetryEx: NonRetryableHttpException) {
+        outFile.delete()
+        File(outFile.parentFile, "${outFile.name}.part").delete()
+        throw nonRetryEx
       } catch (e: Throwable) {
         lastError = e
         outFile.delete()
@@ -721,17 +754,23 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       call.execute().use { res ->
         checkNotCancelled(control)
         if (!res.isSuccessful) {
-          throw IOException("分片请求失败: HTTP ${res.code}")
+          when (res.code) {
+            478 -> throw NonRetryableHttpException(478, "官方服务器该录播分片已失效 (HTTP 478)")
+            404, 410 -> throw NonRetryableHttpException(res.code, "官方服务器未找到该录播分片 (HTTP ${res.code})")
+            else -> throw IOException("分片请求失败: HTTP ${res.code}")
+          }
         }
         val ct = (res.header("Content-Type") ?: "").lowercase(Locale.US)
         if (ct.contains("text/html")) {
           throw IOException("分片返回异常网页内容，可能地址已过期")
         }
         var data = res.body?.bytes() ?: throw IOException("分片响应体为空")
-        if (byteRange != null && res.code == 200 && byteRange.offset < data.size) {
+        if (byteRange != null && res.code == 200 && byteRange.length > 0L && byteRange.offset < data.size) {
           val start = byteRange.offset.toInt().coerceAtLeast(0)
-          val end = (start + byteRange.length.toInt()).coerceAtMost(data.size)
-          data = data.copyOfRange(start, end)
+          val end = (start.toLong() + byteRange.length).coerceAtMost(data.size.toLong()).toInt()
+          if (end > start) {
+            data = data.copyOfRange(start, end)
+          }
         }
         rawBytes = data
       }
@@ -1268,6 +1307,10 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
       }
 
       if (sampleCount == 0L) throw IllegalStateException("未写入任何音视频帧")
+      muxer?.close()
+      muxer = null
+      outStream?.close()
+      outStream = null
     } finally {
       try { muxer?.close() } catch (_: Throwable) {}
       try { outStream?.close() } catch (_: Throwable) {}

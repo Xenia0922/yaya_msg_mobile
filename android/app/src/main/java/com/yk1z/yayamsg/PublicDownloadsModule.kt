@@ -43,7 +43,7 @@ class PublicDownloadsModule(context: ReactApplicationContext) : ReactContextBase
         if (resolver.update(destination!!, ready, null, null) <= 0) throw IllegalStateException("无法完成系统下载文件")
         promise.resolve(destination.toString())
       } catch (error: Throwable) {
-        destination?.let { reactApplicationContext.contentResolver.delete(it, null, null) }
+        destination?.let { runCatching { reactApplicationContext.contentResolver.delete(it, null, null) } }
         promise.reject("PUBLIC_DOWNLOADS_FAILED", error.message, error)
       }
     }.start()
@@ -72,7 +72,9 @@ class PublicDownloadsModule(context: ReactApplicationContext) : ReactContextBase
   }
 
   private fun isOwnDownloadUri(uri: Uri): Boolean =
-    uri.scheme == "content" && uri.toString().startsWith(MediaStore.Downloads.EXTERNAL_CONTENT_URI.toString())
+    uri.scheme == "content" &&
+      uri.authority == MediaStore.AUTHORITY &&
+      Regex("^/(external|external_primary)/downloads/\\d+$").matches(uri.path.orEmpty())
 
   @ReactMethod
   fun deletePublicDownload(uri: String, promise: Promise) {

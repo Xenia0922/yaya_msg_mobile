@@ -34,7 +34,7 @@ export function StateView({
       <View
         style={[
           styles.iconWrap,
-          { backgroundColor: error ? 'rgba(255,59,48,0.12)' : palette.tintSoft },
+          { backgroundColor: error ? palette.dangerSoft : palette.tintSoft },
         ]}
       >
         <MaterialCommunityIcons
@@ -43,7 +43,10 @@ export function StateView({
           color={error ? palette.danger : palette.tint}
         />
       </View>
-      <Text style={[typography.headline, { color: palette.label, textAlign: 'center' }]}>
+      <Text
+        accessibilityRole="header"
+        style={[typography.headline, { color: palette.label, textAlign: 'center' }]}
+      >
         {title}
       </Text>
       {hint ? (
@@ -53,7 +56,7 @@ export function StateView({
       ) : null}
       {actionLabel && onAction ? (
         <View style={styles.actionWrap}>
-          <Button title={actionLabel || t('重试')} onPress={onAction} variant="filled" size="sm" />
+          <Button title={actionLabel || t('重试')} onPress={onAction} variant="filled" size="md" />
         </View>
       ) : null}
     </View>

@@ -205,8 +205,8 @@ export default function MemberPicker({
           style={[
             styles.pickedCard,
             {
-              backgroundColor: palette.fill2,
-              borderColor: palette.tint,
+              backgroundColor: palette.surfaceGlassStrong,
+              borderColor: palette.hairline,
             },
           ]}
         >
@@ -246,12 +246,12 @@ export default function MemberPicker({
 
   return (
     <View style={[styles.wrap, sidePad === 0 && styles.wrapCompact]}>
-      <View style={styles.searchRow}>
+      <View style={[styles.searchRow, { paddingHorizontal: sidePad }]}>
         <SearchBar
           value={query}
           onChangeText={setQuery}
           placeholder={ph}
-          style={[styles.searchBar, { marginHorizontal: sidePad }]}
+          style={styles.searchBar}
         />
         {collapsible && selectedMember ? (
           <Pill label={t('收起')} onPress={() => setExpanded(false)} />

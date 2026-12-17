@@ -15,12 +15,38 @@ let cachedToken = '';
 
 let selfProfileCache: NimSelfProfile | null = null;
 let selfProfileCacheToken = '';
+let selfProfileCacheExpiresAt = 0;
 let selfProfileInflight: Promise<NimSelfProfile | null> | null = null;
 let selfProfileInflightToken = '';
 
+const SELF_PROFILE_FALLBACK_TTL_MS = 60_000;
+
+const normalizePocketTokenFn: (raw: unknown) => string = (() => {
+  try {
+    const mod = require('../../utils/pocketToken');
+    if (typeof mod?.normalizePocketToken === 'function') {
+      return mod.normalizePocketToken as (raw: unknown) => string;
+    }
+  } catch {
+    // Graceful fallback in isolated unit-test sandboxes without ../../utils/pocketToken mock
+  }
+  return (raw: unknown) => String(raw || '').trim();
+})();
+
+function isAuthFailureError(err: unknown): boolean {
+  const rec = (err && typeof err === 'object' ? err : null) as Record<string, any> | null;
+  if (rec?.status === 401 || rec?.apiStatus === 401) return true;
+  const text = String(rec?.message ?? err ?? '');
+  if (!text) return false;
+  if (/token/i.test(text) && /(解析|parse|invalid|expired|失效|过期|无效)/i.test(text)) {
+    return true;
+  }
+  return /登录.*(失效|过期|无效)|login.*(expired|invalid|required)|401|未登录|请先登录/i.test(text);
+}
+
 function currentPocketToken(): string {
   try {
-    return String(useSettingsStore.getState().settings.p48Token || '');
+    return normalizePocketTokenFn(useSettingsStore.getState().settings.p48Token);
   } catch {
     return '';
   }
@@ -166,8 +192,16 @@ async function resolveSelfProfile(force: boolean): Promise<NimSelfProfile | null
   const requestToken = currentPocketToken();
   const base = await loadNimCredentials(force).then((c) => (c ? credentialsToProfile(c) : null));
   if (requestGeneration !== generation || requestToken !== currentPocketToken()) return null;
-  if (!force && selfProfileCache && selfProfileCacheToken === requestToken) return selfProfileCache;
-  if (!selfProfileInflight || selfProfileInflightToken !== requestToken) {
+  if (!base) return null;
+  if (
+    !force &&
+    selfProfileCache &&
+    selfProfileCacheToken === requestToken &&
+    (selfProfileCacheExpiresAt === 0 || Date.now() < selfProfileCacheExpiresAt)
+  ) {
+    return selfProfileCache;
+  }
+  if (force || !selfProfileInflight || selfProfileInflightToken !== requestToken) {
     const requestRef: { current: Promise<NimSelfProfile | null> | null } = { current: null };
     const request = (async () => {
       try {
@@ -175,7 +209,7 @@ async function resolveSelfProfile(force: boolean): Promise<NimSelfProfile | null
         if (requestGeneration !== generation || requestToken !== currentPocketToken()) return null;
         const content = (res && (res.content || res.data)) || {};
         const u = (content.userInfo || content.user || content) as Record<string, any>;
-        if (base && u && typeof u === 'object') {
+        if (u && typeof u === 'object') {
           const baseInfo = (u.baseUserInfo || {}) as Record<string, unknown>;
           const nick = String(baseInfo.nickname || u.nickName || u.nickname || '').trim();
           if (nick) base.nickName = nick;
@@ -193,12 +227,17 @@ async function resolveSelfProfile(force: boolean): Promise<NimSelfProfile | null
         if (requestGeneration === generation && requestToken === currentPocketToken()) {
           selfProfileCache = base;
           selfProfileCacheToken = requestToken;
+          selfProfileCacheExpiresAt = 0;
         }
         return base;
-      } catch {
-        return requestGeneration === generation && requestToken === currentPocketToken()
-          ? base
-          : null;
+      } catch (err) {
+        if (requestGeneration !== generation || requestToken !== currentPocketToken()) return null;
+        if (!isAuthFailureError(err)) {
+          selfProfileCache = base;
+          selfProfileCacheToken = requestToken;
+          selfProfileCacheExpiresAt = Date.now() + SELF_PROFILE_FALLBACK_TTL_MS;
+        }
+        return base;
       } finally {
         if (selfProfileInflight === requestRef.current) {
           selfProfileInflight = null;
@@ -209,6 +248,7 @@ async function resolveSelfProfile(force: boolean): Promise<NimSelfProfile | null
     requestRef.current = request;
     selfProfileInflight = request;
     selfProfileInflightToken = requestToken;
+    return request;
   }
   return selfProfileInflight;
 }
@@ -219,6 +259,7 @@ export function clearNimCredentials(): void {
   cachedToken = '';
   selfProfileCache = null;
   selfProfileCacheToken = '';
+  selfProfileCacheExpiresAt = 0;
   selfProfileInflight = null;
   selfProfileInflightToken = '';
   inflight = null;

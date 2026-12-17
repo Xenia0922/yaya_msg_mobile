@@ -9,7 +9,7 @@ import {
   pickText,
   messageText,
 } from '../../utils/data';
-import { type MediaType } from './mediaUtils';
+import type { MediaType } from './mediaUtils';
 import {
   messageBody,
   extraInfo,

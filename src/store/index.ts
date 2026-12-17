@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { parseMaybeJson } from '../utils/data';
+import { parseMaybeJson } from '../utils/json';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppSettings, Member } from '../types';
 import { APP_VERSION } from '../constants';

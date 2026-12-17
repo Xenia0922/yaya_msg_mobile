@@ -29,10 +29,35 @@ export type ChatroomStatus = 'connecting' | 'connected' | 'reconnecting' | 'clos
 let lbsAddresses: string[] | null = null;
 let lbsInflight: Promise<string[]> | null = null;
 
+function resolveFetchWithTimeout(): (
+  url: string,
+  options?: RequestInit,
+  timeoutMs?: number,
+) => Promise<Response> {
+  try {
+    const mod = require('../../utils/network');
+    if (typeof mod?.fetchWithTimeout === 'function') {
+      return mod.fetchWithTimeout;
+    }
+  } catch {
+    // Graceful fallback in isolated unit-test sandboxes without ../../utils/network mock
+  }
+  return (url: string, options: RequestInit = {}, timeoutMs = 5000) => {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    return fetch(url, controller ? { ...options, signal: controller.signal } : options).finally(
+      () => {
+        if (timer) clearTimeout(timer);
+      },
+    );
+  };
+}
+
 async function resolveChatroomAddresses(): Promise<string[]> {
   if (lbsAddresses && lbsAddresses.length) return lbsAddresses;
   if (!lbsInflight) {
-    lbsInflight = (async () => {
+    const fetchWithTimeoutFn = resolveFetchWithTimeout();
+    const task = (async () => {
       const FALLBACK_LBS = [
         'chatwl02.yunxinfw.com:443',
         'weblink-bgp.netease.im:443',
@@ -40,7 +65,11 @@ async function resolveChatroomAddresses(): Promise<string[]> {
         'weblink02.yunxinfw.com:443',
       ];
       try {
-        const res = await fetch(`https://lbs.netease.im/lbs/webconf.jsp?appkey=${NIM_APP_KEY}`);
+        const res = await fetchWithTimeoutFn(
+          `https://lbs.netease.im/lbs/webconf.jsp?appkey=${NIM_APP_KEY}`,
+          {},
+          5000,
+        );
         const text = await res.text();
         let json: any = {};
         try {
@@ -69,6 +98,12 @@ async function resolveChatroomAddresses(): Promise<string[]> {
       } catch {}
       return NIM_CHATROOM_ADDRESSES;
     })();
+    lbsInflight = task;
+    void task.finally(() => {
+      if (lbsInflight === task) {
+        lbsInflight = null;
+      }
+    });
   }
   return lbsInflight;
 }
@@ -109,9 +144,14 @@ export async function webImLoginProbe(
   return new Promise((resolve) => {
     let settled = false;
     let inst: any = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const finish = (ok: boolean, detail: string) => {
       if (settled) return;
       settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
       try {
         inst && inst.destroy && inst.destroy();
       } catch {}
@@ -130,7 +170,9 @@ export async function webImLoginProbe(
         ondisconnect: (err: any) =>
           finish(false, `disconnect:${String(err?.message || err?.code || '')}`),
       });
-      setTimeout(() => finish(false, 'timeout'), 12000);
+      if (!settled) {
+        timer = setTimeout(() => finish(false, 'timeout'), 12000);
+      }
     } catch (e: any) {
       finish(false, String(e?.message || e));
     }

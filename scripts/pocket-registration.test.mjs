@@ -83,8 +83,9 @@ await api.registerByCode('000000', '1234', '86', 'mock-encrypted');
 assert.ok(calls[2].url.endsWith('/user/api/v1/register/mobile'));
 assert.equal(calls[2].body.mobilePwd, 'mock-encrypted');
 await api.loginByPassword('000000', 'mock-encrypted');
-assert.ok(calls[3].url.endsWith('/user/api/v1/login/app/mobile'));
+assert.ok(calls[3].url.endsWith('/user/api/v2/login/app/app_login'));
 assert.equal(calls[3].body.loginType, 'MOBILE_PWD');
+assert.equal(calls[3].body.loginMobile?.mobile, '000000');
 assert.equal(calls[3].headers.token, undefined);
 
 // 塞纳河48 登录已合并：旧设置残留也统一按口袋48身份发送

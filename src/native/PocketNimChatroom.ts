@@ -1,4 +1,4 @@
-import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
 interface PocketNimChatroomNative {
   connect(appKey: string, account: string, token: string, roomId: string): Promise<boolean>;
@@ -12,6 +12,19 @@ interface PocketNimChatroomNative {
     token: string,
     roomId: string,
   ): Promise<boolean>;
+  connectChannelAuto?(
+    channelKey: string,
+    appKey: string,
+    account: string,
+    token: string,
+    roomId: string,
+    autoReconnect: boolean,
+  ): Promise<boolean>;
+  fetchChannelHistory?(
+    channelKey: string,
+    limit: number,
+    anchorTime: number,
+  ): Promise<ChatroomChannelNativeMessage[]>;
   switchChannelRoom?(
     channelKey: string,
     appKey: string,
@@ -27,8 +40,17 @@ interface PocketNimChatroomNative {
 
 const native: PocketNimChatroomNative | undefined = (NativeModules as any)?.PocketNimChatroom;
 
+let chatroomEmitter: NativeEventEmitter | null = null;
+function getChatroomEmitter() {
+  if (Platform.OS === 'ios' && native && typeof NativeEventEmitter === 'function') {
+    if (!chatroomEmitter) chatroomEmitter = new NativeEventEmitter(native as any);
+    return chatroomEmitter;
+  }
+  return DeviceEventEmitter;
+}
+
 export function isPocketNimChatroomAvailable(): boolean {
-  return Platform.OS === 'android' && !!native;
+  return (Platform.OS === 'android' || Platform.OS === 'ios') && !!native;
 }
 
 export type ChatroomNativeState =
@@ -102,6 +124,44 @@ export async function chatroomConnectChannel(
   await native.connectChannel(channelKey, appKey, account, token, roomId);
 }
 
+export async function chatroomConnectChannelAuto(
+  channelKey: string,
+  appKey: string,
+  account: string,
+  token: string,
+  roomId: string,
+  autoReconnect = true,
+): Promise<void> {
+  if (native?.connectChannelAuto) {
+    await native.connectChannelAuto(channelKey, appKey, account, token, roomId, autoReconnect);
+    return;
+  }
+  await chatroomConnectChannel(channelKey, appKey, account, token, roomId);
+}
+
+export async function chatroomFetchChannelHistory(
+  channelKey: string,
+  limit = 30,
+  anchorTime = 0,
+): Promise<ChatroomChannelNativeMessage[]> {
+  if (!native?.fetchChannelHistory) return [];
+  const raw = await native.fetchChannelHistory(channelKey, limit, anchorTime);
+  if (!Array.isArray(raw)) return [];
+  return raw.map((e: any) => ({
+    channelKey: String(e?.channelKey || channelKey),
+    roomId: String(e?.roomId || ''),
+    uuid: String(e?.uuid || ''),
+    msgType: Number(e?.msgType ?? -1),
+    text: String(e?.text || ''),
+    fromNick: String(e?.fromNick || ''),
+    fromAvatar: String(e?.fromAvatar || ''),
+    fromAccount: String(e?.fromAccount || ''),
+    time: Number(e?.time) || 0,
+    ext: String(e?.ext || '{}'),
+    customRaw: String(e?.customRaw || ''),
+  }));
+}
+
 export async function chatroomSwitchChannelRoom(
   channelKey: string,
   appKey: string,
@@ -130,7 +190,7 @@ export function onChatroomChannelStatus(
   channelKey: string,
   listener: (status: ChatroomChannelNativeStatus) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:channelStatus', (e: any) => {
+  const sub = getChatroomEmitter().addListener('PocketNimChatroom:channelStatus', (e: any) => {
     if (String(e?.channelKey || '') !== channelKey) return;
     listener({
       channelKey: String(e?.channelKey || ''),
@@ -146,7 +206,7 @@ export function onChatroomChannelMessage(
   channelKey: string,
   listener: (message: ChatroomChannelNativeMessage) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:channelMessage', (e: any) => {
+  const sub = getChatroomEmitter().addListener('PocketNimChatroom:channelMessage', (e: any) => {
     if (String(e?.channelKey || '') !== channelKey) return;
     listener({
       channelKey: String(e?.channelKey || ''),
@@ -157,7 +217,7 @@ export function onChatroomChannelMessage(
       fromNick: String(e?.fromNick || ''),
       fromAvatar: String(e?.fromAvatar || ''),
       fromAccount: String(e?.fromAccount || ''),
-      time: Number(e?.time) || Date.now(),
+      time: Number(e?.time) || 0,
       ext: String(e?.ext || '{}'),
       customRaw: String(e?.customRaw || ''),
     });
@@ -166,7 +226,7 @@ export function onChatroomChannelMessage(
 }
 
 export function onChatroomStatus(listener: (status: ChatroomNativeStatus) => void): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:status', (e: any) => {
+  const sub = getChatroomEmitter().addListener('PocketNimChatroom:status', (e: any) => {
     listener({
       state: String(e?.state || 'idle') as ChatroomNativeState,
       detail: String(e?.detail || ''),
@@ -176,7 +236,7 @@ export function onChatroomStatus(listener: (status: ChatroomNativeStatus) => voi
 }
 
 export function onChatroomMessage(listener: (message: ChatroomNativeMessage) => void): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:message', (e: any) => {
+  const sub = getChatroomEmitter().addListener('PocketNimChatroom:message', (e: any) => {
     listener({
       uuid: String(e?.uuid || ''),
       msgType: Number(e?.msgType ?? -1),
@@ -184,7 +244,7 @@ export function onChatroomMessage(listener: (message: ChatroomNativeMessage) => 
       fromNick: String(e?.fromNick || ''),
       fromAvatar: String(e?.fromAvatar || ''),
       fromAccount: String(e?.fromAccount || ''),
-      time: Number(e?.time) || Date.now(),
+      time: Number(e?.time) || 0,
       ext: String(e?.ext || '{}'),
     });
   });
@@ -194,7 +254,7 @@ export function onChatroomMessage(listener: (message: ChatroomNativeMessage) => 
 export function onChatroomSendResult(
   listener: (result: { idClient: string; ok: boolean; detail: string }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:sendResult', (e: any) => {
+  const sub = getChatroomEmitter().addListener('PocketNimChatroom:sendResult', (e: any) => {
     listener({
       idClient: String(e?.idClient || ''),
       ok: !!e?.ok,
@@ -205,7 +265,7 @@ export function onChatroomSendResult(
 }
 
 export function onChatroomOnline(listener: (count: number) => void): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimChatroom:online', (e: any) => {
+  const sub = getChatroomEmitter().addListener('PocketNimChatroom:online', (e: any) => {
     if (e?.count == null) return;
     const count = Number(e.count);
     if (Number.isInteger(count) && count >= 0) listener(count);

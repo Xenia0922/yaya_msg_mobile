@@ -22,7 +22,9 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -62,6 +64,7 @@ public class PipModule extends ReactContextBaseJavaModule {
   private static volatile ReactApplicationContext savedReactContext;
   private static volatile Context savedAppContext;
   private static final Handler main = new Handler(Looper.getMainLooper());
+  private boolean receiverRegistered = false;
   private final BroadcastReceiver toggleReceiver = new BroadcastReceiver() {
     @Override public void onReceive(Context context, Intent intent) {
       emitToggleToJs();
@@ -83,13 +86,16 @@ public class PipModule extends ReactContextBaseJavaModule {
   @Override
   public void initialize() {
     super.initialize();
+    Context appCtx = savedAppContext;
+    if (appCtx == null) return;
     try {
       IntentFilter f = new IntentFilter(ACTION_PIP_TOGGLE);
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        savedAppContext.registerReceiver(toggleReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        appCtx.registerReceiver(toggleReceiver, f, Context.RECEIVER_NOT_EXPORTED);
       } else {
-        savedAppContext.registerReceiver(toggleReceiver, f);
+        appCtx.registerReceiver(toggleReceiver, f);
       }
+      receiverRegistered = true;
     } catch (Throwable ignored) {
 
     }
@@ -179,6 +185,14 @@ public class PipModule extends ReactContextBaseJavaModule {
       Window window = activity.getWindow();
       if (window != null) {
         window.setBackgroundDrawable(new ColorDrawable(isDark ? 0xFF0B0B0F : 0xFFECEDF1));
+        try {
+          WindowInsetsControllerCompat controller =
+              WindowCompat.getInsetsController(window, window.getDecorView());
+          if (controller != null) {
+            controller.setAppearanceLightStatusBars(!isDark);
+            controller.setAppearanceLightNavigationBars(!isDark);
+          }
+        } catch (Throwable ignored) {}
       }
     } catch (Throwable ignored) {}
   }
@@ -346,14 +360,26 @@ public class PipModule extends ReactContextBaseJavaModule {
     });
   }
 
-  @Override
-  public void onCatalystInstanceDestroy() {
-    try {
-      if (savedAppContext != null) savedAppContext.unregisterReceiver(toggleReceiver);
-    } catch (Throwable ignored) {}
-
+  private synchronized void cleanupModule() {
+    if (receiverRegistered && savedAppContext != null) {
+      try {
+        savedAppContext.unregisterReceiver(toggleReceiver);
+      } catch (Throwable ignored) {}
+    }
+    receiverRegistered = false;
     savedReactContext = null;
     savedAppContext = null;
+  }
+
+  @Override
+  public void invalidate() {
+    cleanupModule();
+    super.invalidate();
+  }
+
+  @Override
+  public void onCatalystInstanceDestroy() {
+    cleanupModule();
     super.onCatalystInstanceDestroy();
   }
 
@@ -408,7 +434,9 @@ public class PipModule extends ReactContextBaseJavaModule {
     final boolean vp = videoPlaying, pe = pipEnabled;
     main.post(() -> {
       try {
-        Activity activity = savedReactContext.getCurrentActivity();
+        ReactApplicationContext rc = savedReactContext;
+        if (rc == null) return;
+        Activity activity = rc.getCurrentActivity();
         if (activity == null || activity.isDestroyed()) {
           android.util.Log.w(TAG, "refreshPip: activity=" + activity);
           return;

@@ -12,11 +12,10 @@ export function SquircleView({ radius, clipOutline, style, children, ...rest }: 
   const incoming = style ? (StyleSheet.flatten(style) as ViewStyle | undefined) : undefined;
   const r = radius ?? (typeof incoming?.borderRadius === 'number' ? incoming.borderRadius : 0);
 
-  if (
-    Platform.OS === 'android' &&
-    (r > 0 || clipOutline !== undefined) &&
-    NativeContinuousCornerView
-  ) {
+  // Only mount NativeContinuousCornerView on Android when descendant SurfaceView outline
+  // clipping is explicitly requested (e.g. MiniPlayer / video preview cards). Regular UI
+  // containers use standard Fabric hardware RoundRect clipping directly with zero extra view cost.
+  if (Platform.OS === 'android' && clipOutline && r > 0 && NativeContinuousCornerView) {
     const strokeWidth = typeof incoming?.borderWidth === 'number' ? incoming.borderWidth : 0;
     const strokeColor =
       typeof incoming?.borderColor === 'string' ? incoming.borderColor : 'transparent';

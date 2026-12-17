@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.core.view.ViewCompat
+import androidx.lifecycle.Lifecycle
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
@@ -353,11 +354,19 @@ class MainActivity : ReactActivity() {
 
   private fun reassertExoSession() {
     if (!YayaExoService.serviceAlive) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    ) {
+      YayaExoService.refreshSessionState()
+      return
+    }
     try {
       val i = android.content.Intent(this, YayaExoService::class.java)
           .setAction(YayaExoService.ACTION_REASSERT)
       startService(i)
-    } catch (_: Throwable) { }
+    } catch (_: Throwable) {
+      YayaExoService.refreshSessionState()
+    }
   }
 
   private fun probeWindowPipGate(params: android.app.PictureInPictureParams) {
@@ -419,7 +428,7 @@ class MainActivity : ReactActivity() {
               android.util.Log.w("YayaPip", "enterPictureInPictureMode(autoEnter=false) 返回 false")
               PipModule.diag("WARN", "enterPictureInPictureMode(autoEnter=false) 返回 false")
 
-              android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+              reassertHandler.postDelayed({
                 try {
                   if (isInPictureInPictureMode || isFinishing || isDestroyed) return@postDelayed
                   val retry = PipModule.buildPipParams(false)
@@ -427,7 +436,7 @@ class MainActivity : ReactActivity() {
                   android.util.Log.i("YayaPip", "第 2 次 enterPictureInPictureMode(+150ms)=$ok2")
                   PipModule.diag(if (ok2) "INFO" else "WARN", "第 2 次 enterPictureInPictureMode(+150ms)=$ok2")
                   if (ok2) return@postDelayed
-                  android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                  reassertHandler.postDelayed({
                     try {
                       if (isInPictureInPictureMode || isFinishing || isDestroyed) return@postDelayed
                       val minimal = android.app.PictureInPictureParams.Builder().build()
@@ -470,9 +479,10 @@ class MainActivity : ReactActivity() {
 
         PipModule.emitPipChanged(true)
 
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        reassertHandler.postDelayed({
+          if (isFinishing || isDestroyed) return@postDelayed
           try {
-            if (!isInPictureInPictureMode && !isFinishing && !isDestroyed) {
+            if (!isInPictureInPictureMode) {
               enterPipSafely(PipModule.buildPipParams())
             }
           } catch (_: Exception) {
@@ -480,7 +490,8 @@ class MainActivity : ReactActivity() {
             PipModule.emitPipDenied("enter-failed")
           }
 
-          android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+          reassertHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
             if (!isCompactPlayerWindow() && !isInPictureInPictureModeNow()) {
               pipTransitionActive = false
               PipModule.setCompactWindowMode(false)
@@ -502,11 +513,19 @@ class MainActivity : ReactActivity() {
   private fun stopMusicIfIdle() {
     if (!YayaExoService.serviceAlive || YayaExoService.musicActuallyPlaying) return
     try {
-      startService(
-        android.content.Intent(this, YayaExoService::class.java)
-          .putExtra("cmd", "stop")
-      )
-    } catch (_: Throwable) { }
+      val stopIntent = android.content.Intent(this, YayaExoService::class.java)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+      ) {
+        stopService(stopIntent)
+      } else {
+        startService(stopIntent.putExtra("cmd", "stop"))
+      }
+    } catch (_: Throwable) {
+      try {
+        stopService(android.content.Intent(this, YayaExoService::class.java))
+      } catch (_: Throwable) { }
+    }
   }
 
   override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {

@@ -1,25 +1,38 @@
-import React, { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  InteractionManager,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { InteractionManager, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ScreenHeader from '../components/ScreenHeader';
+import { HeaderAction } from '../components/HeaderAction';
+import { ErrorState } from '../components/StateViews';
+import { Skeleton } from '../components/Skeleton';
 import { useDockInset } from '../hooks/useDockInset';
 import { useI18n } from '../i18n';
-import { usePalette, fontFamily } from '../theme';
+import { usePalette, radii } from '../theme';
 
 const DB_URL = 'https://gnz.hk/database';
+
+function DatabaseSkeleton() {
+  return (
+    <View style={styles.skeletonWrap} pointerEvents="none">
+      <Skeleton width="100%" height={44} radius={14} />
+      <View style={styles.skeletonRow}>
+        <Skeleton width="48%" height={110} radius={16} />
+        <Skeleton width="48%" height={110} radius={16} />
+      </View>
+      <Skeleton width="100%" height={84} radius={16} />
+      <Skeleton width="100%" height={84} radius={16} />
+    </View>
+  );
+}
 
 export default function DatabaseScreen() {
   const { t } = useI18n();
   const palette = usePalette();
+  const insets = useSafeAreaInsets();
   const bottomInset = useDockInset(0, false, 'DatabaseScreen');
   const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [webReady, setWebReady] = useState(false);
 
@@ -28,52 +41,68 @@ export default function DatabaseScreen() {
     return () => task.cancel();
   }, []);
 
+  const handleRefresh = useCallback(() => {
+    setFailed(false);
+    setLoading(true);
+    setReloadKey((k) => k + 1);
+  }, []);
+
   return (
     <View style={styles.container}>
-      <ScreenHeader title={t('数据库')} />
-      <View style={[styles.body, bottomInset > 0 ? { paddingBottom: bottomInset } : null]}>
+      <ScreenHeader
+        title={t('数据库')}
+        right={<HeaderAction label={t('刷新')} loading={loading} onPress={handleRefresh} />}
+      />
+      <View
+        style={[
+          styles.body,
+          {
+            marginBottom: Math.max(bottomInset, insets.bottom, 8),
+            borderColor: palette.hairline,
+            backgroundColor: palette.surface,
+          },
+        ]}
+      >
         {webReady ? (
           <WebView
             key={reloadKey}
             source={{ uri: DB_URL }}
-            style={styles.web}
+            style={[styles.web, { backgroundColor: palette.surface }]}
             javaScriptEnabled
             domStorageEnabled
-            startInLoadingState
-            originWhitelist={['*']}
-            mixedContentMode="always"
+            originWhitelist={['https://*', 'http://*']}
+            mixedContentMode="compatibility"
             onLoadStart={() => {
               setFailed(false);
+              setLoading(true);
+            }}
+            onLoadEnd={() => {
+              setLoading(false);
             }}
             onError={() => {
+              setLoading(false);
               setFailed(true);
             }}
-            renderLoading={() => (
-              <View style={styles.center} pointerEvents="none">
-                <ActivityIndicator size="large" color={palette.tint} />
-              </View>
-            )}
+            onHttpError={(e) => {
+              if (e.nativeEvent.statusCode >= 400) {
+                setLoading(false);
+                setFailed(true);
+              }
+            }}
           />
-        ) : (
-          <View style={styles.center} pointerEvents="none">
-            <ActivityIndicator size="large" color={palette.tint} />
+        ) : null}
+        {(!webReady || loading) && !failed ? (
+          <View style={[styles.overlay, { backgroundColor: palette.surface }]}>
+            <DatabaseSkeleton />
           </View>
-        )}
+        ) : null}
         {failed ? (
-          <View style={styles.failWrap}>
-            <Text style={[styles.failText, { color: palette.labelSecondary }]}>
-              {t('页面加载失败，请检查网络')}
-            </Text>
-            <TouchableOpacity
-              style={[styles.retryBtn, { backgroundColor: palette.tint }]}
-              activeOpacity={0.85}
-              onPress={() => {
-                setFailed(false);
-                setReloadKey((k) => k + 1);
-              }}
-            >
-              <Text style={[styles.retryText, { color: palette.onTint }]}>{t('重试')}</Text>
-            </TouchableOpacity>
+          <View style={[styles.overlay, { backgroundColor: palette.surface }]}>
+            <ErrorState
+              icon="web-off"
+              title={t('页面加载失败，请检查网络')}
+              onAction={handleRefresh}
+            />
           </View>
         ) : null}
       </View>
@@ -83,21 +112,29 @@ export default function DatabaseScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  body: { flex: 1 },
-  web: { flex: 1, backgroundColor: 'transparent' },
-  center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
-  failWrap: {
+  body: {
+    flex: 1,
+    marginHorizontal: 12,
+    marginTop: 6,
+    borderRadius: radii.md,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  web: { flex: 1 },
+  overlay: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
+    padding: 20,
+  },
+  skeletonWrap: {
+    width: '100%',
     gap: 12,
   },
-  failText: { fontSize: 13, fontFamily: fontFamily.system },
-  retryBtn: {
-    paddingHorizontal: 20,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderCurve: 'continuous',
+  skeletonRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 12,
   },
-  retryText: { fontSize: 13, fontWeight: '700' },
 });

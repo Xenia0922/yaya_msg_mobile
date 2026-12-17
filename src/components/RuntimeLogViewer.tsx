@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Modal, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { showDialog } from '../components/AppDialog';
 import { useUiStore } from '../store';
 import { useI18n } from '../i18n';
@@ -26,16 +27,23 @@ const LEVELS: { key: FilterKey; label: string }[] = [
   { key: 'crash', label: '崩溃' },
 ];
 
-function levelColor(level: LogLevel): string {
+function levelStyle(
+  level: LogLevel,
+  palette: ReturnType<typeof usePalette>,
+): { accent: string; badgeBg: string; badgeFg: string } {
   switch (level) {
     case 'crash':
-      return '#ff3b30';
+      return { accent: palette.danger, badgeBg: '#C81E1E', badgeFg: '#FFFFFF' };
     case 'error':
-      return '#e74c3c';
+      return { accent: palette.danger, badgeBg: '#D93829', badgeFg: '#FFFFFF' };
     case 'warn':
-      return '#e6a700';
+      return { accent: palette.warning, badgeBg: '#B45309', badgeFg: '#FFFFFF' };
     default:
-      return '#888';
+      return {
+        accent: palette.labelTertiary,
+        badgeBg: palette.fill2,
+        badgeFg: palette.labelSecondary,
+      };
   }
 }
 
@@ -53,6 +61,7 @@ export default function RuntimeLogViewer({
   onClose: () => void;
 }) {
   const palette = usePalette();
+  const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const showToast = useUiStore((s) => s.showToast);
   const [entries, setEntries] = useState(getLogEntries());
@@ -113,12 +122,22 @@ export default function RuntimeLogViewer({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}
+    >
       <View style={[styles.container, { backgroundColor: palette.background }]}>
         <View
           style={[
             styles.header,
-            { backgroundColor: palette.surface, borderBottomColor: palette.hairline },
+            {
+              backgroundColor: palette.surface,
+              borderBottomColor: palette.hairline,
+              paddingTop: Math.max(insets.top + 10, 20),
+            },
           ]}
         >
           <Text style={[typography.title3, { color: palette.label }]}>{t('运行日志')}</Text>
@@ -162,50 +181,65 @@ export default function RuntimeLogViewer({
           {filtered.length === 0 ? (
             <CenterSpinner text={t('暂无记录')} style={{ marginTop: 60 }} />
           ) : (
-            filtered.map((e) => (
-              <TouchableOpacity
-                key={e.id}
-                style={[
-                  styles.row,
-                  {
-                    backgroundColor: palette.surface,
-                    borderLeftColor: levelColor(e.level),
-                  },
-                ]}
-                onLongPress={() => onCopyEntry(e)}
-                activeOpacity={0.8}
-                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
-              >
-                <View style={styles.rowTop}>
-                  <Text style={[styles.time, { color: palette.labelTertiary }]}>
-                    {fmtTime(e.t)}
-                  </Text>
-                  <View style={[styles.badge, { backgroundColor: levelColor(e.level) }]}>
-                    <Text style={styles.badgeText}>{e.level.toUpperCase()}</Text>
+            filtered.map((e) => {
+              const lvStyle = levelStyle(e.level, palette);
+              return (
+                <TouchableOpacity
+                  key={e.id}
+                  style={[
+                    styles.row,
+                    {
+                      backgroundColor: palette.surface,
+                      borderLeftColor: lvStyle.accent,
+                    },
+                  ]}
+                  onLongPress={() => onCopyEntry(e)}
+                  activeOpacity={0.8}
+                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                >
+                  <View style={styles.rowTop}>
+                    <Text style={[styles.time, { color: palette.labelTertiary }]}>
+                      {fmtTime(e.t)}
+                    </Text>
+                    <View style={[styles.badge, { backgroundColor: lvStyle.badgeBg }]}>
+                      <Text style={[styles.badgeText, { color: lvStyle.badgeFg }]}>
+                        {e.level.toUpperCase()}
+                      </Text>
+                    </View>
+                    {e.ctx ? (
+                      <Text
+                        style={[styles.ctx, { color: palette.labelTertiary }]}
+                        numberOfLines={1}
+                      >
+                        {e.ctx}
+                      </Text>
+                    ) : null}
                   </View>
-                  {e.ctx ? (
-                    <Text style={[styles.ctx, { color: palette.labelTertiary }]} numberOfLines={1}>
-                      {e.ctx}
+                  <Text style={[typography.subhead, styles.msg, { color: palette.label }]}>
+                    {e.msg}
+                  </Text>
+                  {e.stack ? (
+                    <Text
+                      style={[styles.stack, { color: palette.labelTertiary }]}
+                      numberOfLines={6}
+                    >
+                      {e.stack}
                     </Text>
                   ) : null}
-                </View>
-                <Text style={[typography.subhead, styles.msg, { color: palette.label }]}>
-                  {e.msg}
-                </Text>
-                {e.stack ? (
-                  <Text style={[styles.stack, { color: palette.labelTertiary }]} numberOfLines={6}>
-                    {e.stack}
-                  </Text>
-                ) : null}
-              </TouchableOpacity>
-            ))
+                </TouchableOpacity>
+              );
+            })
           )}
         </ScrollView>
 
         <View
           style={[
             styles.toolbar,
-            { backgroundColor: palette.surface, borderTopColor: palette.hairline },
+            {
+              backgroundColor: palette.surface,
+              borderTopColor: palette.hairline,
+              paddingBottom: Math.max(insets.bottom + 8, 12),
+            },
           ]}
         >
           <TouchableOpacity
@@ -249,7 +283,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.md,
-    paddingTop: 48,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -274,7 +307,7 @@ const styles = StyleSheet.create({
   rowTop: { flexDirection: 'row', alignItems: 'center', marginBottom: 4, gap: 8 },
   time: { fontSize: 11, fontFamily: fontFamily.system },
   badge: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, borderCurve: 'continuous' },
-  badgeText: { fontSize: 9, color: '#fff', fontWeight: '800' },
+  badgeText: { fontSize: 9, fontWeight: '800' },
   ctx: { fontSize: 11, fontStyle: 'italic', flexShrink: 1 },
   msg: { lineHeight: 18 },
   stack: { fontSize: 10, fontFamily: fontFamily.system, marginTop: 4, lineHeight: 14 },

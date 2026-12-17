@@ -8,6 +8,9 @@ type RadioExoNativeModule = {
   setSkipHints?: (...args: [string, string]) => void;
   updateArt?: (trackId: string, artPath: string) => void;
   getMusicCacheStats?: () => Promise<Record<string, unknown>>;
+  getCachedMusicSnapshot?: () => Promise<Record<string, unknown>>;
+  precacheTracks?: (urlsJson: string, headersJson: string) => Promise<Record<string, unknown>>;
+  removeCachedTrack?: (url: string) => Promise<Record<string, unknown>>;
   setMusicCacheLimitMb?: (mb: number) => void;
   clearMusicCache?: () => Promise<Record<string, unknown>>;
   consumePendingOpenFullScreen?: () => Promise<boolean>;
@@ -49,6 +52,15 @@ export interface ExoPlaybackSnapshot {
 export interface MusicCacheStats {
   usedBytes: number;
   limitMb: number;
+}
+
+export interface MusicCacheSnapshot {
+  usedBytes: number;
+  limitMb: number;
+  fullyCachedUrls: string[];
+  partialUrls: string[];
+  activeUrl: string;
+  queuedCount: number;
 }
 
 export async function exoGetPlaybackSnapshot(): Promise<ExoPlaybackSnapshot> {
@@ -186,6 +198,78 @@ export function exoSetCacheLimitMb(mb: number): void {
   } catch {}
 }
 
+function normalizeCacheSnapshot(
+  res: Record<string, unknown> | null | undefined,
+): MusicCacheSnapshot {
+  const toUrlList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map((item) => String(item || '').trim()).filter(Boolean) : [];
+  return {
+    usedBytes: Math.max(0, Number(res?.usedBytes) || 0),
+    limitMb: Math.max(100, Number(res?.limitMb) || 300),
+    fullyCachedUrls: toUrlList(res?.fullyCachedUrls),
+    partialUrls: toUrlList(res?.partialUrls),
+    activeUrl: String(res?.activeUrl || ''),
+    queuedCount: Math.max(0, Math.floor(Number(res?.queuedCount) || 0)),
+  };
+}
+
+export async function exoGetCachedMusicSnapshot(): Promise<MusicCacheSnapshot> {
+  const empty: MusicCacheSnapshot = {
+    usedBytes: 0,
+    limitMb: 300,
+    fullyCachedUrls: [],
+    partialUrls: [],
+    activeUrl: '',
+    queuedCount: 0,
+  };
+  const mod = getModule();
+  if (Platform.OS !== 'android' || !mod?.getCachedMusicSnapshot) return empty;
+  try {
+    return normalizeCacheSnapshot(await mod.getCachedMusicSnapshot());
+  } catch {
+    return empty;
+  }
+}
+
+export async function exoPrecacheTracks(
+  urls: string[],
+  headers?: Record<string, string>,
+): Promise<{ queued: number; skipped: number }> {
+  const mod = getModule();
+  const cleanUrls = (urls || []).map((u) => String(u || '').trim()).filter(Boolean);
+  if (Platform.OS !== 'android' || !mod?.precacheTracks || !cleanUrls.length) {
+    return { queued: 0, skipped: cleanUrls.length };
+  }
+  try {
+    const res = await mod.precacheTracks(JSON.stringify(cleanUrls), JSON.stringify(headers || {}));
+    return {
+      queued: Math.max(0, Math.floor(Number(res?.queued) || 0)),
+      skipped: Math.max(0, Math.floor(Number(res?.skipped) || 0)),
+    };
+  } catch {
+    return { queued: 0, skipped: cleanUrls.length };
+  }
+}
+
+export async function exoRemoveCachedTrack(url: string): Promise<MusicCacheSnapshot> {
+  const empty: MusicCacheSnapshot = {
+    usedBytes: 0,
+    limitMb: 300,
+    fullyCachedUrls: [],
+    partialUrls: [],
+    activeUrl: '',
+    queuedCount: 0,
+  };
+  const mod = getModule();
+  const target = String(url || '').trim();
+  if (Platform.OS !== 'android' || !mod?.removeCachedTrack || !target) return empty;
+  try {
+    return normalizeCacheSnapshot(await mod.removeCachedTrack(target));
+  } catch {
+    return empty;
+  }
+}
+
 export async function exoClearCache(): Promise<MusicCacheStats> {
   const fallback: MusicCacheStats = { usedBytes: 0, limitMb: 300 };
   const mod = getModule();
@@ -212,14 +296,14 @@ export async function exoConsumePendingOpenFullScreen(): Promise<boolean> {
 }
 
 let nativeExoActive = false;
-let nativeExoDisabled = false;
+let nativeExoDisabled = Platform.OS !== 'android';
 const nativeExoDisabledListeners = new Set<(disabled: boolean) => void>();
 export const setNativeExoActive = (v: boolean) => {
   nativeExoActive = v;
 };
 export const isNativeExoActive = () => nativeExoActive;
 export const setNativeExoDisabled = (v: boolean) => {
-  const next = !!v;
+  const next = Platform.OS !== 'android' ? true : !!v;
   if (nativeExoDisabled === next) {
     if (next) nativeExoActive = false;
     return;

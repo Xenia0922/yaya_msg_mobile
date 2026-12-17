@@ -36,7 +36,7 @@ export function createDeviceId(): string {
 export const DEVICE_ID_KEY = 'yaya_device_id_v1';
 export let DEVICE_ID = createDeviceId();
 export let deviceIdLoaded = false;
-AsyncStorage.getItem(DEVICE_ID_KEY)
+const deviceIdReadyPromise: Promise<string> = AsyncStorage.getItem(DEVICE_ID_KEY)
   .then((saved) => {
     if (saved) {
       DEVICE_ID = saved;
@@ -44,21 +44,26 @@ AsyncStorage.getItem(DEVICE_ID_KEY)
       AsyncStorage.setItem(DEVICE_ID_KEY, DEVICE_ID).catch(() => {});
     }
     deviceIdLoaded = true;
+    return DEVICE_ID;
   })
   .catch(() => {
     deviceIdLoaded = true;
+    return DEVICE_ID;
   });
 
 export async function ensureDeviceId(): Promise<string> {
   if (deviceIdLoaded) return DEVICE_ID;
-  const deadline = Date.now() + 800;
-  while (!deviceIdLoaded && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 40));
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      deviceIdReadyPromise,
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve(DEVICE_ID), 800);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (deviceIdLoaded) return DEVICE_ID;
-
-  AsyncStorage.setItem(DEVICE_ID_KEY, DEVICE_ID).catch(() => {});
-  return DEVICE_ID;
 }
 
 export function appInfo(modern = false, deviceId = DEVICE_ID) {

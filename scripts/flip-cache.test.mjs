@@ -30,10 +30,12 @@ function loadTs(relPath, mocks = {}) {
 }
 
 const htmlMod = loadTs('src/utils/html.ts');
+const jsonMod = loadTs('src/utils/json.ts');
 const dataMod = loadTs('src/utils/data.ts', {
   '../i18n': { translate: (s) => s },
   './html': htmlMod,
   './imageThumb': { normalizeImageHost: (u) => u },
+  './json': jsonMod,
   './emojiMap': { default: {} },
 });
 const formatMod = loadTs('src/utils/format.ts');

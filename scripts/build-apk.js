@@ -17,6 +17,23 @@ if (!['plus', 'public'].includes(requestedFlavor))
   throw new Error('YAYA_FLAVOR 必须为 plus 或 public');
 const FLAVOR = requestedFlavor === 'plus' ? 'plus' : '';
 const originalChannel = fs.readFileSync(channelFile, 'utf8');
+let channelRestored = false;
+const restoreChannel = () => {
+  if (channelRestored) return;
+  channelRestored = true;
+  try {
+    fs.writeFileSync(channelFile, originalChannel);
+  } catch {}
+};
+process.on('SIGINT', () => {
+  restoreChannel();
+  process.exit(130);
+});
+process.on('SIGTERM', () => {
+  restoreChannel();
+  process.exit(143);
+});
+process.on('exit', restoreChannel);
 
 console.log('🔨 Building Android release APK...');
 const gradleCmd = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
@@ -26,6 +43,7 @@ const gradleCmd = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
 //   全量 4 包 + Compose dexing 约 15 分钟；单 ABI 约 1-2 分钟
 const abiList = String(process.env.YAYA_ABIS || 'arm64-v8a,x86_64').trim();
 const extraProps = [
+  `-Pyaya.flavor=${requestedFlavor}`,
   `-Pyaya.abis=${abiList}`,
   process.env.YAYA_UNIVERSAL ? `-Pyaya.universal=${process.env.YAYA_UNIVERSAL}` : '',
 ]
@@ -53,7 +71,7 @@ try {
   console.error('❌ Build failed');
   buildFailed = true;
 } finally {
-  fs.writeFileSync(channelFile, originalChannel);
+  restoreChannel();
 }
 if (buildFailed) process.exit(1);
 

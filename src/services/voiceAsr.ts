@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { ROOM_MEDIA_HEADERS } from '../native/MediaProbe';
 import {
   type AsrTranscribePhase,
+  type AsrTranscriptSegment,
   cleanupAsrTempFile,
   getAsrPluginStatus,
   isLocalAsrAvailable,
@@ -11,6 +12,7 @@ import {
   transcribeLocalAudio,
 } from '../native/LocalAsr';
 import { useSettingsStore } from '../store';
+import { saveSettings } from './settings';
 import {
   type AsrScene,
   cleanAsrTranscript,
@@ -134,6 +136,7 @@ export interface TranscriptCacheEntry {
   engine: 'local' | 'cloud';
   modelId?: string;
   elapsedMs?: number;
+  segments?: AsrTranscriptSegment[];
   updatedAt: number;
 }
 
@@ -146,6 +149,23 @@ export interface AsrLiveProgress {
 
 const CACHE_FILENAME = 'voice_asr_cache_v1.json';
 const MAX_CACHE_ENTRIES = 1500;
+const MAX_ERROR_ENTRIES = 200;
+const PERSIST_DEBOUNCE_MS = 1_500;
+
+function trimTranscriptMap(
+  map: Record<string, TranscriptCacheEntry>,
+): Record<string, TranscriptCacheEntry> {
+  const keys = Object.keys(map);
+  if (keys.length <= MAX_CACHE_ENTRIES) return map;
+  const kept = Object.values(map)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_CACHE_ENTRIES);
+  const trimmed: Record<string, TranscriptCacheEntry> = {};
+  for (const item of kept) {
+    trimmed[item.url] = item;
+  }
+  return trimmed;
+}
 
 interface VoiceAsrStoreState {
   loaded: boolean;
@@ -163,6 +183,7 @@ interface VoiceAsrStoreState {
     engine: 'local' | 'cloud',
     modelId?: string,
     elapsedMs?: number,
+    segments?: AsrTranscriptSegment[],
   ) => void;
   clearAll: () => Promise<void>;
 }
@@ -174,6 +195,8 @@ function cacheFilePath(): string | null {
 }
 
 let cacheWriteChain: Promise<unknown> = Promise.resolve();
+let persistDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPersistMap: Record<string, TranscriptCacheEntry> | null = null;
 let hydratedOnce = false;
 let hydratePromise: Promise<void> | null = null;
 let nativeProgressSubscribed = false;
@@ -194,9 +217,9 @@ function ensureNativeProgressListener(): void {
   });
 }
 
-function persistTranscriptMap(map: Record<string, TranscriptCacheEntry>): void {
+function writeTranscriptMapNow(map: Record<string, TranscriptCacheEntry>): Promise<unknown> {
   const path = cacheFilePath();
-  if (!path) return;
+  if (!path) return Promise.resolve();
   const entries = Object.values(map)
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
     .slice(0, MAX_CACHE_ENTRIES);
@@ -204,6 +227,38 @@ function persistTranscriptMap(map: Record<string, TranscriptCacheEntry>): void {
     .catch(() => undefined)
     .then(() => FileSystem.writeAsStringAsync(path, JSON.stringify({ version: 1, entries })))
     .catch(() => undefined);
+  return cacheWriteChain;
+}
+
+function schedulePersistTranscriptMap(map: Record<string, TranscriptCacheEntry>): void {
+  pendingPersistMap = map;
+  if (persistDebounceTimer) {
+    clearTimeout(persistDebounceTimer);
+  }
+  const timer = setTimeout(() => {
+    persistDebounceTimer = null;
+    const nextMap = pendingPersistMap;
+    pendingPersistMap = null;
+    if (nextMap) {
+      void writeTranscriptMapNow(nextMap);
+    }
+  }, PERSIST_DEBOUNCE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  persistDebounceTimer = timer;
+}
+
+export async function flushVoiceAsrCache(): Promise<void> {
+  if (persistDebounceTimer) {
+    clearTimeout(persistDebounceTimer);
+    persistDebounceTimer = null;
+  }
+  const nextMap = pendingPersistMap;
+  pendingPersistMap = null;
+  if (nextMap) {
+    await writeTranscriptMapNow(nextMap);
+  } else {
+    await cacheWriteChain.catch(() => undefined);
+  }
 }
 
 export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
@@ -229,6 +284,24 @@ export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
               for (const item of parsed.entries) {
                 const u = String(item?.url || '').trim();
                 if (!u || !item?.text) continue;
+                const segments = Array.isArray(item.segments)
+                  ? item.segments
+                      .filter(
+                        (seg) =>
+                          seg &&
+                          typeof seg.startSec === 'number' &&
+                          Number.isFinite(seg.startSec) &&
+                          typeof seg.endSec === 'number' &&
+                          Number.isFinite(seg.endSec) &&
+                          typeof seg.text === 'string' &&
+                          seg.text.trim().length > 0,
+                      )
+                      .map((seg) => ({
+                        startSec: seg.startSec,
+                        endSec: seg.endSec,
+                        text: String(seg.text).trim(),
+                      }))
+                  : [];
                 map[u] = {
                   url: u,
                   text: String(item.text),
@@ -241,10 +314,11 @@ export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
                   item.elapsedMs > 0
                     ? { elapsedMs: Math.round(item.elapsedMs) }
                     : {}),
+                  ...(segments.length > 0 ? { segments } : {}),
                   updatedAt: Number(item.updatedAt) || Date.now(),
                 };
               }
-              set({ transcriptsByUrl: map, loaded: true });
+              set({ transcriptsByUrl: trimTranscriptMap(map), loaded: true });
               hydratedOnce = true;
               return;
             }
@@ -273,8 +347,18 @@ export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
   setError: (url, msg) => {
     set((s) => {
       const next = { ...s.errorByUrl };
-      if (msg) next[url] = msg;
-      else delete next[url];
+      if (msg) {
+        delete next[url];
+        next[url] = msg;
+        const keys = Object.keys(next);
+        if (keys.length > MAX_ERROR_ENTRIES) {
+          for (let i = 0; i < keys.length - MAX_ERROR_ENTRIES; i += 1) {
+            delete next[keys[i]];
+          }
+        }
+      } else {
+        delete next[url];
+      }
       return { errorByUrl: next };
     });
   },
@@ -288,9 +372,21 @@ export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
     });
   },
 
-  saveTranscript: (url, text, engine, modelId, elapsedMs) => {
+  saveTranscript: (url, text, engine, modelId, elapsedMs, segments) => {
     const clean = String(url || '').trim();
     if (!clean) return;
+    const validSegments = Array.isArray(segments)
+      ? segments.filter(
+          (seg) =>
+            seg &&
+            typeof seg.startSec === 'number' &&
+            Number.isFinite(seg.startSec) &&
+            typeof seg.endSec === 'number' &&
+            Number.isFinite(seg.endSec) &&
+            typeof seg.text === 'string' &&
+            seg.text.trim().length > 0,
+        )
+      : [];
     const entry: TranscriptCacheEntry = {
       url: clean,
       text,
@@ -299,17 +395,24 @@ export const useVoiceAsrStore = create<VoiceAsrStoreState>((set, get) => ({
       ...(typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs > 0
         ? { elapsedMs: Math.round(elapsedMs) }
         : {}),
+      ...(validSegments.length > 0 ? { segments: validSegments } : {}),
       updatedAt: Date.now(),
     };
-    const nextMap = { ...get().transcriptsByUrl, [clean]: entry };
+    const nextMap = trimTranscriptMap({ ...get().transcriptsByUrl, [clean]: entry });
     const nextErr = { ...get().errorByUrl };
     delete nextErr[clean];
     set({ transcriptsByUrl: nextMap, errorByUrl: nextErr });
-    persistTranscriptMap(nextMap);
+    schedulePersistTranscriptMap(nextMap);
   },
 
   clearAll: async () => {
+    if (persistDebounceTimer) {
+      clearTimeout(persistDebounceTimer);
+      persistDebounceTimer = null;
+    }
+    pendingPersistMap = null;
     set({ transcriptsByUrl: {}, errorByUrl: {}, progressByUrl: {} });
+    await cacheWriteChain.catch(() => undefined);
     const path = cacheFilePath();
     if (path) {
       await FileSystem.deleteAsync(path, { idempotent: true }).catch(() => {});
@@ -479,6 +582,7 @@ export async function transcribeVoiceUrl(params: {
       let finalText = '';
       let usedModelId = '';
       let elapsedMs = 0;
+      let segments: AsrTranscriptSegment[] | undefined;
       if (perm.engine === 'local') {
         ensureNativeProgressListener();
         const configuredModelId = String(settings.yaya_asr_local_model || '').trim();
@@ -497,6 +601,7 @@ export async function transcribeVoiceUrl(params: {
             modelId = resolvedId;
             if (resolvedId !== settings.yaya_asr_local_model) {
               useSettingsStore.getState().setSettings({ yaya_asr_local_model: resolvedId });
+              void saveSettings({ yaya_asr_local_model: resolvedId }).catch(() => {});
             }
           }
         }
@@ -510,6 +615,9 @@ export async function transcribeVoiceUrl(params: {
         usedModelId = String(res.modelId || modelId).trim() || modelId;
         elapsedMs = Number(res.elapsedMs) > 0 ? Number(res.elapsedMs) : Date.now() - startedAt;
         finalText = cleanAsrTranscript(res.text);
+        if (Array.isArray(res.segments) && res.segments.length > 0) {
+          segments = res.segments;
+        }
       } else {
         const { endpoint, model } = resolveCloudAsrEndpoint(settings);
         usedModelId = model;
@@ -530,7 +638,7 @@ export async function transcribeVoiceUrl(params: {
 
       useVoiceAsrStore
         .getState()
-        .saveTranscript(cleanUrl, finalText, perm.engine, usedModelId, elapsedMs);
+        .saveTranscript(cleanUrl, finalText, perm.engine, usedModelId, elapsedMs, segments);
       return useVoiceAsrStore.getState().transcriptsByUrl[cleanUrl];
     } catch (err: any) {
       const msg = String(err?.message || err || '转文字失败');

@@ -2,7 +2,7 @@ const THUMB_HOST = 'https://source1.48.cn';
 
 const LEGACY_IMAGE_HOST_RE = /^https?:\/\/source[23]\.48\.cn(?=\/)/i;
 const HTTPS_UPGRADE_HOST_RE =
-  /^http:\/\/([^/]*(?:\.48\.cn|\.yunxinsvr\.com|\.netease\.im|\.netease\.com|\.127\.net|\.163yun\.com))(?=\/|$)/i;
+  /^http:\/\/([^/]*(?:\.48\.cn|\.sinaimg\.cn|\.yunxinsvr\.com|\.netease\.im|\.netease\.com|\.127\.net|\.163yun\.com))(?=\/|$)/i;
 const NOS_IMAGE_HOST_RE =
   /^https?:\/\/[^/]*(?:\.yunxinsvr\.com|\.netease\.im|\.netease\.com|\.127\.net|\.163yun\.com)(?=\/)/i;
 const POCKET_IMAGE_HOST_RE = /^https?:\/\/[^/]*\.48\.cn(?=\/|$)/i;

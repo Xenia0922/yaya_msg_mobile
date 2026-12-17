@@ -146,38 +146,44 @@ export async function hydrateR2MusicFromCache(): Promise<any[] | null> {
   return null;
 }
 
-async function fetchR2MusicAndCache(): Promise<any[]> {
-  if (inflight) return inflight;
-
-  inflight = (async () => {
-    const tracks = await fetchR2MusicRaw();
-    const normalized = normalizeR2Tracks(tracks);
-    if (!normalized.length) throw new Error('R2 音乐列表为空');
-    memoryCache = normalized;
-    memoryAt = Date.now();
-    try {
-      await AsyncStorage.setItem(
-        R2_MUSIC_CACHE_KEY,
-        JSON.stringify({ t: memoryAt, list: normalized }),
-      );
-    } catch {}
-    notifyR2MusicUpdated(normalized);
-    return normalized;
-  })();
+async function fetchR2MusicAndCache(allowStaleFallback = true): Promise<any[]> {
+  let req = inflight;
+  if (!req) {
+    req = (async () => {
+      const tracks = await fetchR2MusicRaw();
+      const normalized = normalizeR2Tracks(tracks);
+      if (!normalized.length) throw new Error('R2 音乐列表为空');
+      memoryCache = normalized;
+      memoryAt = Date.now();
+      try {
+        await AsyncStorage.setItem(
+          R2_MUSIC_CACHE_KEY,
+          JSON.stringify({ t: memoryAt, list: normalized }),
+        );
+      } catch {}
+      notifyR2MusicUpdated(normalized);
+      return normalized;
+    })();
+    inflight = req;
+    const clearInflight = () => {
+      if (inflight === req) inflight = null;
+    };
+    req.then(clearInflight, clearInflight);
+  }
 
   try {
-    return await inflight;
+    return await req;
   } catch (error) {
-    if (memoryCache && memoryCache.length) return memoryCache;
-    const cached = await readR2Cache();
-    if (cached && cached.list.length) {
-      memoryCache = cached.list;
-      memoryAt = cached.t;
-      return cached.list;
+    if (allowStaleFallback) {
+      if (memoryCache && memoryCache.length) return memoryCache;
+      const cached = await readR2Cache();
+      if (cached && cached.list.length) {
+        memoryCache = cached.list;
+        memoryAt = cached.t;
+        return cached.list;
+      }
     }
     throw error;
-  } finally {
-    inflight = null;
   }
 }
 
@@ -223,7 +229,7 @@ export async function loadR2Music(force = false): Promise<any[]> {
       return memoryCache;
     }
   }
-  return fetchR2MusicAndCache();
+  return fetchR2MusicAndCache(!force);
 }
 
 export async function prefetchR2Music(): Promise<void> {

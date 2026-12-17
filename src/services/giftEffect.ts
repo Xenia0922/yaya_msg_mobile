@@ -9,7 +9,7 @@ export interface GiftEffectPayload {
 }
 
 export function isGiftEffectSupported(): boolean {
-  return Platform.OS === 'android' && !!Native?.playEffect;
+  return (Platform.OS === 'android' || Platform.OS === 'ios') && !!Native?.playEffect;
 }
 
 export function playGiftEffect(payload: GiftEffectPayload): void {

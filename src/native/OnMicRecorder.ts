@@ -1,4 +1,4 @@
-import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
 export type OnMicRecordNativeStatus =
   'idle' | 'connecting' | 'recording' | 'reconnecting' | 'finalizing';
@@ -53,14 +53,25 @@ type NativeOnMicRecorderModule = {
   recoverOrphanedRecordings?: () => Promise<OnMicRecordFinishedPayload[]>;
 };
 
-const M =
-  Platform.OS === 'android'
-    ? (NativeModules.OnMicRecorder as NativeOnMicRecorderModule | undefined)
-    : undefined;
+const IS_SUPPORTED_OS = Platform.OS === 'android' || Platform.OS === 'ios';
+
+const M = IS_SUPPORTED_OS
+  ? (NativeModules.OnMicRecorder as NativeOnMicRecorderModule | undefined)
+  : undefined;
 
 function getMod(): NativeOnMicRecorderModule | undefined {
-  if (Platform.OS !== 'android') return undefined;
+  if (!IS_SUPPORTED_OS) return undefined;
   return (NativeModules.OnMicRecorder as NativeOnMicRecorderModule | undefined) || M;
+}
+
+let onMicEmitter: NativeEventEmitter | null = null;
+function getOnMicEmitter() {
+  const mod = getMod();
+  if (Platform.OS === 'ios' && mod && typeof NativeEventEmitter === 'function') {
+    if (!onMicEmitter) onMicEmitter = new NativeEventEmitter(mod as any);
+    return onMicEmitter;
+  }
+  return DeviceEventEmitter;
 }
 
 export function isOnMicRecorderAvailable(): boolean {
@@ -112,31 +123,31 @@ export async function recoverNativeOrphanedRecordings(): Promise<OnMicRecordFini
 }
 
 export function onOnMicRecordState(cb: (payload: OnMicRecordStatePayload) => void): () => void {
-  if (Platform.OS !== 'android') return () => {};
-  const sub = DeviceEventEmitter.addListener('OnMicRecord:state', cb);
+  if (!IS_SUPPORTED_OS) return () => {};
+  const sub = getOnMicEmitter().addListener('OnMicRecord:state', cb);
   return () => sub.remove();
 }
 
 export function onOnMicRecordNeedRefreshUrl(
   cb: (payload: { sessionId: string; memberId: string; mode: 'big' | 'small' }) => void,
 ): () => void {
-  if (Platform.OS !== 'android') return () => {};
-  const sub = DeviceEventEmitter.addListener('OnMicRecord:needRefreshUrl', cb);
+  if (!IS_SUPPORTED_OS) return () => {};
+  const sub = getOnMicEmitter().addListener('OnMicRecord:needRefreshUrl', cb);
   return () => sub.remove();
 }
 
 export function onOnMicRecordFinished(
   cb: (payload: OnMicRecordFinishedPayload) => void,
 ): () => void {
-  if (Platform.OS !== 'android') return () => {};
-  const sub = DeviceEventEmitter.addListener('OnMicRecord:finished', cb);
+  if (!IS_SUPPORTED_OS) return () => {};
+  const sub = getOnMicEmitter().addListener('OnMicRecord:finished', cb);
   return () => sub.remove();
 }
 
 export function onOnMicRecordError(
   cb: (payload: { sessionId: string; message: string }) => void,
 ): () => void {
-  if (Platform.OS !== 'android') return () => {};
-  const sub = DeviceEventEmitter.addListener('OnMicRecord:error', cb);
+  if (!IS_SUPPORTED_OS) return () => {};
+  const sub = getOnMicEmitter().addListener('OnMicRecord:error', cb);
   return () => sub.remove();
 }

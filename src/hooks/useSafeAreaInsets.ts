@@ -59,7 +59,8 @@ function normalizeNavMode(
 function applyNativeInsets(raw: any) {
   if (!raw || typeof raw !== 'object') return;
   const fallbackTop = StatusBar.currentHeight || (Platform.OS === 'ios' ? 44 : 24);
-  const top = Math.max(fallbackTop, normalizeNonNegative(raw.top, fallbackTop));
+  const rawTop = normalizeNonNegative(raw.top, fallbackTop);
+  const top = Platform.OS === 'ios' ? rawTop : Math.max(fallbackTop, rawTop);
   const bottom = normalizeNonNegative(raw.bottom, currentSnapshot.bottom);
   const left = normalizeNonNegative(raw.left, 0);
   const right = normalizeNonNegative(raw.right, 0);
@@ -135,6 +136,17 @@ function subscribe(listener: () => void): () => void {
 
 function getSnapshot(): SystemInsetsSnapshot {
   return currentSnapshot;
+}
+
+export function syncIosSafeAreaInsets(insets: SafeAreaInsets): void {
+  if (Platform.OS !== 'ios') return;
+  applyNativeInsets({
+    top: insets.top,
+    bottom: insets.bottom,
+    left: insets.left,
+    right: insets.right,
+    navMode: 'gesture',
+  });
 }
 
 export function setNativeWindowTheme(isDark: boolean): void {

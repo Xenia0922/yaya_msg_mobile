@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette } from '../theme';
 
 interface GlassToggleProps {
@@ -10,9 +11,9 @@ interface GlassToggleProps {
   accessibilityLabel?: string;
 }
 
-const TRACK_W = 48;
-const TRACK_H = 28;
-const THUMB_SIZE = 22;
+const TRACK_W = 50;
+const TRACK_H = 30;
+const THUMB_SIZE = 24;
 const THUMB_PAD = 3;
 const TRAVEL = TRACK_W - THUMB_SIZE - THUMB_PAD * 2;
 const TOGGLE_SPRING = { damping: 27, stiffness: 340, mass: 0.78 };
@@ -24,11 +25,13 @@ export function GlassToggle({
   accessibilityLabel,
 }: GlassToggleProps) {
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
   const posSV = useSharedValue(value ? TRAVEL : 0);
 
   useEffect(() => {
-    posSV.value = withSpring(value ? TRAVEL : 0, TOGGLE_SPRING);
-  }, [value, posSV]);
+    const target = value ? TRAVEL : 0;
+    posSV.value = reduceMotion ? target : withSpring(target, TOGGLE_SPRING);
+  }, [value, posSV, reduceMotion]);
 
   const thumbAnimStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: posSV.value }],
@@ -38,15 +41,15 @@ export function GlassToggle({
     <Pressable
       onPress={() => onValueChange(!value)}
       disabled={disabled}
-      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+      hitSlop={8}
       accessibilityRole="switch"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ checked: value, disabled }}
       style={({ pressed }) => [
         styles.track,
         {
-          backgroundColor: value ? palette.tint : palette.fill3,
-          borderColor: value ? palette.tint : palette.innerStroke,
+          backgroundColor: value ? palette.tint : palette.fill1,
+          borderColor: value ? palette.tint : palette.separator,
           opacity: disabled ? 0.45 : pressed ? 0.94 : 1,
         },
       ]}

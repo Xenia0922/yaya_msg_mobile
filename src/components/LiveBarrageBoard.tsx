@@ -24,12 +24,29 @@ const barrageKeyExtractor = (item: BarrageItem) => item.id;
 const BarrageRow = React.memo(function BarrageRow({
   text,
   color,
+  isMemberStar,
+  starTeam,
+  starBadgeLabel,
+  badgeBg,
+  badgeTextColor,
 }: {
   text: string;
   color: string;
+  isMemberStar?: boolean;
+  starTeam?: string;
+  starBadgeLabel?: string;
+  badgeBg?: string;
+  badgeTextColor?: string;
 }) {
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, isMemberStar && styles.starRow]}>
+      {isMemberStar ? (
+        <View style={[styles.starBadge, { backgroundColor: badgeBg || 'rgba(255,111,145,0.28)' }]}>
+          <Text style={[styles.starBadgeText, { color: badgeTextColor || '#FFE4EC' }]}>
+            {starTeam ? `★ ${starTeam}` : `★ ${starBadgeLabel || '成员空降'}`}
+          </Text>
+        </View>
+      ) : null}
       <Text style={[styles.rowText, { color }]}>{text}</Text>
     </View>
   );
@@ -181,11 +198,20 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, []);
 
+  const starDropLabel = t('成员空降');
   const renderItem = useCallback(
     ({ item }: { item: BarrageItem }) => (
-      <BarrageRow text={item.text} color={itemColor(item.kind)} />
+      <BarrageRow
+        text={item.text}
+        color={item.isMemberStar ? palette.tint : itemColor(item.kind)}
+        isMemberStar={item.isMemberStar}
+        starTeam={item.starTeam}
+        starBadgeLabel={starDropLabel}
+        badgeBg={plain ? 'rgba(255,111,145,0.28)' : palette.tintSoft}
+        badgeTextColor={plain ? '#FFE6EE' : palette.tint}
+      />
     ),
-    [itemColor],
+    [itemColor, palette.tint, palette.tintSoft, plain, starDropLabel],
   );
 
   const inputRow = (
@@ -443,7 +469,28 @@ const styles = StyleSheet.create({
   },
   listContent: { paddingVertical: 2 },
 
-  row: { minHeight: BARRAGE_ROW_MIN_HEIGHT, paddingVertical: 2 },
+  row: {
+    minHeight: BARRAGE_ROW_MIN_HEIGHT,
+    paddingVertical: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 5,
+  },
+  starRow: {
+    backgroundColor: 'rgba(255,111,145,0.14)',
+    borderRadius: 8,
+    borderCurve: 'continuous',
+    paddingHorizontal: 6,
+    marginVertical: 1,
+  },
+  starBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+  starBadgeText: { fontSize: 10, fontWeight: '700', fontFamily: fontFamily.system },
 
   rowText: { fontSize: 12, fontFamily: fontFamily.system, lineHeight: 17, flexShrink: 1 },
   empty: { fontSize: 11, textAlign: 'center', paddingVertical: 12 },

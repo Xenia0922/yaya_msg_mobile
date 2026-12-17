@@ -135,8 +135,8 @@ export const bilibiliApi = {
 
   async exchangeTicket(crossDomainUrl: string) {
     const M: any = (NativeModules as any)?.BiliLoginModule;
-    if (Platform.OS !== 'android' || !M?.fetchTicket) {
-      throw new Error('当前环境不支持 B站 ticket 换 cookie（需 Android 原生模块）');
+    if ((Platform.OS !== 'android' && Platform.OS !== 'ios') || !M?.fetchTicket) {
+      throw new Error('当前环境不支持 B站 ticket 换 cookie（需原生模块）');
     }
     const raw = await M.fetchTicket(String(crossDomainUrl));
     return String(raw || '');

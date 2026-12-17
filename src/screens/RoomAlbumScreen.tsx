@@ -11,6 +11,7 @@ import MemberPicker from '../components/MemberPicker';
 import ZoomImageModal from '../components/ZoomImageModal';
 import { RoomGateCard } from '../components/RoomGateCard';
 import { GlassSegmented } from '../components/GlassSegmented';
+import { GlassSurface } from '../components/GlassSurface';
 import { ScalePressable } from '../components/Motion';
 import { Skeleton } from '../components/Skeleton';
 import { EmptyState, ErrorState } from '../components/StateViews';
@@ -216,6 +217,7 @@ export default function RoomAlbumScreen() {
   const [items, setItems] = useState<AlbumItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
   const [playing, setPlaying] = useState<AlbumItem | null>(null);
@@ -225,6 +227,10 @@ export default function RoomAlbumScreen() {
   const [roomGateAnswer, setRoomGateAnswer] = useState('');
   const [roomGateSubmitting, setRoomGateSubmitting] = useState(false);
   const [roomGateError, setRoomGateError] = useState('');
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video'>('all');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchDownloading, setBatchDownloading] = useState(false);
 
   const reqRef = useRef(0);
   const busyRef = useRef(false);
@@ -251,7 +257,7 @@ export default function RoomAlbumScreen() {
   }, [members]);
 
   const load = useCallback(
-    async (target: Member, roomMode: RoomMode, append: boolean) => {
+    async (target: Member, roomMode: RoomMode, append: boolean, isRefresh = false) => {
       if (!append) {
         setRoomGate(null);
         setRoomGateAnswer('');
@@ -263,6 +269,7 @@ export default function RoomAlbumScreen() {
         ++reqRef.current;
         busyRef.current = false;
         setLoading(false);
+        setRefreshing(false);
         setError(roomMode === 'small' ? t('这个成员没有小房间') : t('这个成员没有大房间'));
         setItems([]);
         setHasMore(false);
@@ -271,6 +278,7 @@ export default function RoomAlbumScreen() {
       const rid = ++reqRef.current;
       busyRef.current = true;
       setLoading(true);
+      setRefreshing(!append && isRefresh);
       if (!append) setError('');
       const sentCursor = append ? cursorRef.current : 0;
       try {
@@ -371,6 +379,7 @@ export default function RoomAlbumScreen() {
         if (rid === reqRef.current) {
           busyRef.current = false;
           setLoading(false);
+          setRefreshing(false);
         }
       }
     },
@@ -384,6 +393,9 @@ export default function RoomAlbumScreen() {
       setItems([]);
       setHasMore(false);
       setError('');
+      setMediaFilter('all');
+      setSelectMode(false);
+      setSelectedIds([]);
       setRoomGate(null);
       setRoomGateAnswer('');
       setRoomGateError('');
@@ -412,6 +424,9 @@ export default function RoomAlbumScreen() {
     setMode(initialMode);
     setItems([]);
     setHasMore(false);
+    setMediaFilter('all');
+    setSelectMode(false);
+    setSelectedIds([]);
     setRoomGate(null);
     setRoomGateAnswer('');
     setRoomGateError('');
@@ -427,6 +442,9 @@ export default function RoomAlbumScreen() {
       setItems([]);
       setHasMore(false);
       setError('');
+      setMediaFilter('all');
+      setSelectMode(false);
+      setSelectedIds([]);
       setRoomGate(null);
       setRoomGateAnswer('');
       setRoomGateError('');
@@ -466,29 +484,13 @@ export default function RoomAlbumScreen() {
   const refresh = useCallback(() => {
     if (!member) return;
     cursorRef.current = 0;
-    load(member, mode, false);
+    load(member, mode, false, true);
   }, [member, mode, load]);
 
   const loadMore = useCallback(() => {
     if (!member || loading || busyRef.current || !hasMore) return;
     load(member, mode, true);
   }, [member, mode, loading, hasMore, load]);
-
-  const download = useCallback(
-    async (item: AlbumItem) => {
-      try {
-        await enqueueDownload({
-          url: item.url,
-          type: item.type,
-          name: `${member?.ownerName || 'room'}-${item.mode === 'small' ? t('小房间') : t('大房间')}-${item.id}`,
-        });
-        showToast(t('已加入下载管理'));
-      } catch (e) {
-        showToast(t('下载失败：{msg}', { msg: errorMessage(e) }));
-      }
-    },
-    [member, showToast, t],
-  );
 
   const openItem = useCallback((item: AlbumItem) => {
     if (item.type === 'video') setPlaying(item);
@@ -515,70 +517,186 @@ export default function RoomAlbumScreen() {
     return { image, video };
   }, [items]);
 
+  const filteredItems = useMemo(
+    () => (mediaFilter === 'all' ? items : items.filter((item) => item.type === mediaFilter)),
+    [items, mediaFilter],
+  );
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const toggleSelectItem = useCallback((id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }, []);
+
+  const enterSelectWithItem = useCallback((item: AlbumItem) => {
+    setSelectMode(true);
+    setSelectedIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
+  }, []);
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedIds([]);
+  }, []);
+
+  const toggleSelectAll = useCallback(() => {
+    const visibleIds = filteredItems.map((item) => item.id);
+    if (!visibleIds.length) return;
+    const allSelected = visibleIds.every((id) => selectedSet.has(id));
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(visibleIds);
+    }
+  }, [filteredItems, selectedSet]);
+
+  const runBatchDownload = useCallback(async () => {
+    if (batchDownloading || !selectedIds.length) return;
+    const picked = items.filter((item) => selectedSet.has(item.id));
+    if (!picked.length) return;
+    setBatchDownloading(true);
+    try {
+      const seenUrls = new Set<string>();
+      let queued = 0;
+      let failed = 0;
+      const memberLabel = member?.ownerName || 'room';
+      for (const item of picked) {
+        if (!item.url || seenUrls.has(item.url)) continue;
+        seenUrls.add(item.url);
+        try {
+          await enqueueDownload({
+            url: item.url,
+            type: item.type,
+            name: `${memberLabel}-${item.mode === 'small' ? t('小房间') : t('大房间')}-${item.id}`,
+          });
+          queued += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (queued > 0) {
+        showToast(
+          failed > 0
+            ? t('已加入 {count} 项下载（{failed} 项失败）', { count: queued, failed })
+            : t('已加入 {count} 项下载', { count: queued }),
+        );
+      } else if (failed > 0) {
+        showToast(t('批量下载失败，请稍后重试'));
+      }
+      setSelectMode(false);
+      setSelectedIds([]);
+    } finally {
+      setBatchDownloading(false);
+    }
+  }, [batchDownloading, items, member, selectedIds.length, selectedSet, showToast, t]);
+
   const renderItem = useCallback(
-    ({ item }: { item: AlbumItem }) => (
-      <View style={styles.cell}>
-        <ScalePressable
-          style={[styles.card, { backgroundColor: palette.fill3 }]}
-          onPress={() => openItem(item)}
-          onLongPress={() => download(item)}
-          accessibilityLabel={item.type === 'video' ? t('视频') : t('图片')}
-          pressedScale={0.96}
-        >
-          {item.type === 'video' ? (
-            item.coverUrl ? (
+    ({ item }: { item: AlbumItem }) => {
+      const isSelected = selectMode && selectedSet.has(item.id);
+      return (
+        <View style={styles.cell}>
+          <ScalePressable
+            style={[
+              styles.card,
+              { backgroundColor: palette.fill3 },
+              isSelected ? [styles.cardSelected, { borderColor: palette.tint }] : null,
+            ]}
+            onPress={() => {
+              if (selectMode) {
+                toggleSelectItem(item.id);
+              } else {
+                openItem(item);
+              }
+            }}
+            onLongPress={() => {
+              if (selectMode) toggleSelectItem(item.id);
+              else enterSelectWithItem(item);
+            }}
+            accessibilityLabel={item.type === 'video' ? t('视频') : t('图片')}
+            pressedScale={0.96}
+          >
+            {item.type === 'video' ? (
+              item.coverUrl ? (
+                <NetworkImage
+                  source={{ uri: item.coverUrl }}
+                  style={StyleSheet.absoluteFill}
+                  resizeMode="cover"
+                  thumbnail={THUMB_W}
+                />
+              ) : (
+                <View style={styles.videoFallbackBg} pointerEvents="none" />
+              )
+            ) : (
               <NetworkImage
-                source={{ uri: item.coverUrl }}
+                source={{ uri: item.url }}
                 style={StyleSheet.absoluteFill}
                 resizeMode="cover"
                 thumbnail={THUMB_W}
               />
-            ) : (
-              <View style={styles.videoFallbackBg} pointerEvents="none" />
-            )
-          ) : (
-            <NetworkImage
-              source={{ uri: item.url }}
-              style={StyleSheet.absoluteFill}
-              resizeMode="cover"
-              thumbnail={THUMB_W}
-            />
-          )}
-          {item.type === 'video' ? (
-            <>
-              <View style={styles.videoShade} pointerEvents="none" />
-              <View style={styles.playWrap} pointerEvents="none">
-                <MaterialCommunityIcons name="play" size={20} color="#FFFFFF" />
+            )}
+            {item.type === 'video' ? (
+              <>
+                <View style={styles.videoShade} pointerEvents="none" />
+                <View style={styles.playWrap} pointerEvents="none">
+                  <MaterialCommunityIcons name="play" size={20} color="#FFFFFF" />
+                </View>
+                {item.duration > 0 ? (
+                  <View style={styles.durationBadge} pointerEvents="none">
+                    <Text style={styles.durationText}>{formatDuration(item.duration)}</Text>
+                  </View>
+                ) : null}
+                {!item.coverUrl && item.time > 0 ? (
+                  <View style={styles.videoDateBadge} pointerEvents="none">
+                    <Text style={styles.durationText}>{formatAlbumDate(item.time)}</Text>
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+            {selectMode ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.selectCheck,
+                  {
+                    backgroundColor: isSelected ? palette.tint : 'rgba(0,0,0,0.42)',
+                    borderColor: isSelected ? palette.tint : 'rgba(255,255,255,0.82)',
+                  },
+                ]}
+              >
+                {isSelected ? (
+                  <MaterialCommunityIcons name="check" size={14} color={palette.onTint} />
+                ) : null}
               </View>
-              {item.duration > 0 ? (
-                <View style={styles.durationBadge} pointerEvents="none">
-                  <Text style={styles.durationText}>{formatDuration(item.duration)}</Text>
-                </View>
-              ) : null}
-              {!item.coverUrl && item.time > 0 ? (
-                <View style={styles.videoDateBadge} pointerEvents="none">
-                  <Text style={styles.durationText}>{formatAlbumDate(item.time)}</Text>
-                </View>
-              ) : null}
-            </>
-          ) : null}
-        </ScalePressable>
-      </View>
-    ),
-    [palette.fill3, openItem, download, t],
+            ) : null}
+          </ScalePressable>
+        </View>
+      );
+    },
+    [
+      palette.fill3,
+      palette.tint,
+      palette.onTint,
+      selectMode,
+      selectedSet,
+      toggleSelectItem,
+      enterSelectWithItem,
+      openItem,
+      t,
+    ],
   );
 
   const renderFooter = useCallback(() => {
     if (loading && items.length > 0) {
       return <Text style={[styles.footer, { color: palette.labelTertiary }]}>{t('加载中…')}</Text>;
     }
-    if (items.length > 0 && !hasMore) {
+    if (filteredItems.length > 0 && !hasMore) {
       return (
         <Text style={[styles.footer, { color: palette.labelTertiary }]}>{t('没有更多了')}</Text>
       );
     }
     return null;
-  }, [loading, items.length, hasMore, palette.labelTertiary, t]);
+  }, [loading, items.length, filteredItems.length, hasMore, palette.labelTertiary, t]);
 
   if (playing) {
     return (
@@ -598,6 +716,11 @@ export default function RoomAlbumScreen() {
     { key: 'big' as const, label: t('大房间') },
     { key: 'small' as const, label: t('小房间') },
   ];
+  const filterOptions: Array<{ key: 'all' | 'image' | 'video'; label: string }> = [
+    { key: 'all', label: t('全部 ({count})', { count: items.length }) },
+    { key: 'image', label: t('图片 ({count})', { count: counts.image }) },
+    { key: 'video', label: t('视频 ({count})', { count: counts.video }) },
+  ];
   const displayMemberName = String(member?.ownerName || '').trim();
   const headerTitle =
     lockedMember && displayMemberName ? `${displayMemberName} · ${t('房间相册')}` : t('房间相册');
@@ -607,6 +730,8 @@ export default function RoomAlbumScreen() {
     mode === 'small' ||
     !!roomGate ||
     (!!member && items.length > 0);
+  const allFilteredSelected =
+    filteredItems.length > 0 && filteredItems.every((item) => selectedSet.has(item.id));
 
   return (
     <View style={styles.container}>
@@ -614,11 +739,18 @@ export default function RoomAlbumScreen() {
         title={headerTitle}
         right={
           member ? (
-            <HeaderAction
-              label={t('刷新')}
-              onPress={refresh}
-              loading={loading && items.length > 0}
-            />
+            <View style={styles.headerRightRow}>
+              {items.length > 0 ? (
+                <HeaderAction
+                  label={selectMode ? t('取消') : t('多选')}
+                  onPress={() => {
+                    if (selectMode) exitSelectMode();
+                    else setSelectMode(true);
+                  }}
+                />
+              ) : null}
+              <HeaderAction label={t('刷新')} onPress={refresh} loading={refreshing} />
+            </View>
           ) : undefined
         }
       />
@@ -638,16 +770,15 @@ export default function RoomAlbumScreen() {
             <GlassSegmented options={modeOptions} value={mode} onChange={switchMode} />
           ) : null}
           {member && items.length > 0 ? (
-            <View style={styles.countRow}>
-              <MaterialCommunityIcons
-                name="image-multiple"
-                size={13}
-                color={palette.labelTertiary}
-              />
-              <Text style={[styles.countText, { color: palette.labelTertiary }]}>
-                {t('图片 {image} · 视频 {video}', { image: counts.image, video: counts.video })}
-              </Text>
-            </View>
+            <GlassSegmented
+              role="chip"
+              frostedOnly
+              height={34}
+              labelFontSize={12}
+              options={filterOptions}
+              value={mediaFilter}
+              onChange={(k) => setMediaFilter(k as 'all' | 'image' | 'video')}
+            />
           ) : null}
         </View>
       ) : null}
@@ -687,13 +818,22 @@ export default function RoomAlbumScreen() {
               : t('该成员的大房间还没有图片或视频')
           }
         />
+      ) : filteredItems.length === 0 ? (
+        <EmptyState
+          icon="image-multiple-outline"
+          title={t('当前筛选暂无内容')}
+          hint={t('切换其他媒体类型或点击右上角刷新试试')}
+        />
       ) : (
         <PerfFlatList
-          data={items}
+          data={filteredItems}
           numColumns={COLUMNS}
           keyExtractor={(item) => `${item.mode}-${item.id}`}
           renderItem={renderItem}
-          contentContainerStyle={[styles.grid, { paddingBottom: gridBottomInset }]}
+          contentContainerStyle={[
+            styles.grid,
+            { paddingBottom: selectMode ? gridBottomInset + 72 : gridBottomInset },
+          ]}
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
@@ -702,7 +842,7 @@ export default function RoomAlbumScreen() {
           ListFooterComponent={renderFooter}
           refreshControl={
             <RefreshControl
-              refreshing={loading && items.length > 0}
+              refreshing={refreshing}
               onRefresh={refresh}
               tintColor={palette.tint}
               colors={[palette.tint]}
@@ -710,6 +850,57 @@ export default function RoomAlbumScreen() {
           }
         />
       )}
+
+      {selectMode && member && items.length > 0 ? (
+        <GlassSurface
+          radius={20}
+          role="bar"
+          frostedOnly
+          style={[
+            styles.batchBar,
+            {
+              bottom: Math.max(14, gridBottomInset - 8),
+              borderColor: palette.innerStroke,
+            },
+          ]}
+        >
+          <View style={styles.batchLeft}>
+            <Text
+              style={[styles.batchCountText, { color: palette.label }]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              {t('已选 {count} 项', { count: selectedIds.length })}
+            </Text>
+            <ScalePressable
+              pressedScale={0.95}
+              onPress={toggleSelectAll}
+              style={[styles.batchSelectAllBtn, { backgroundColor: palette.fill2 }]}
+            >
+              <Text style={[styles.batchSelectAllText, { color: palette.labelSecondary }]}>
+                {allFilteredSelected ? t('取消全选') : t('全选')}
+              </Text>
+            </ScalePressable>
+          </View>
+          <ScalePressable
+            pressedScale={0.96}
+            disabled={batchDownloading || selectedIds.length === 0}
+            onPress={() => void runBatchDownload()}
+            style={[
+              styles.batchDlBtn,
+              {
+                backgroundColor: palette.tint,
+                opacity: batchDownloading || selectedIds.length === 0 ? 0.5 : 1,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons name="download" size={16} color={palette.onTint} />
+            <Text style={[styles.batchDlText, { color: palette.onTint }]}>
+              {batchDownloading ? t('加入中…') : t('批量下载')}
+            </Text>
+          </ScalePressable>
+        </GlassSurface>
+      ) : null}
 
       <ZoomImageModal
         url={previewUrl}
@@ -754,9 +945,8 @@ function SkeletonGrid() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
+  headerRightRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   top: { paddingHorizontal: 16, gap: 10, paddingBottom: 12 },
-  countRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 2 },
-  countText: { ...typography.footnote },
 
   grid: { paddingHorizontal: 11, paddingTop: 2 },
 
@@ -768,9 +958,75 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     overflow: 'hidden',
   },
+  cardSelected: {
+    borderWidth: 2.5,
+  },
+  selectCheck: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderCurve: 'continuous',
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  batchBar: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  batchLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 1,
+  },
+  batchCountText: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  batchSelectAllBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+  },
+  batchSelectAllText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  batchDlBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
+  batchDlText: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
 
   videoShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.16)' },
-  videoFallbackBg: { ...StyleSheet.absoluteFillObject, backgroundColor: '#181820' },
+  videoFallbackBg: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(20,20,26,0.88)' },
   playWrap: {
     position: 'absolute',
     top: '50%',
@@ -805,7 +1061,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 8,
     borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: 'rgba(0,0,0,0.58)',
   },
   durationText: {
     color: '#FFFFFF',

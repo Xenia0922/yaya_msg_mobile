@@ -4,6 +4,22 @@
 
 const HLS_EXT_RE = /\.m3u8(\?|$|#)/i;
 const HLS_QUERY_RE = /[?&](?:format|type|ext|suffix)=(?:hls|m3u8)\b/i;
+const REPLAY_HTTPS_UPGRADE_RE =
+  /^http:\/\/([^/]*(?:\.48\.cn|\.sinaimg\.cn|\.yunxinsvr\.com|\.netease\.im|\.netease\.com|\.127\.net|\.163yun\.com))(?=\/|$)/i;
+
+export function normalizeReplayStreamUrl(url: string): string {
+  const raw = String(url || '')
+    .trim()
+    .replace(/\\\//g, '/');
+  if (!raw) return '';
+  if (raw.startsWith('//')) {
+    return normalizeReplayStreamUrl(`https:${raw}`);
+  }
+  if (REPLAY_HTTPS_UPGRADE_RE.test(raw)) {
+    return raw.replace(REPLAY_HTTPS_UPGRADE_RE, 'https://$1');
+  }
+  return raw;
+}
 
 export function isHlsStreamUrl(url: string): boolean {
   const s = String(url || '').trim();
@@ -19,7 +35,7 @@ export function pickDownloadableReplayUrls(urls: Array<string | null | undefined
   const seen = new Set<string>();
   const valid: string[] = [];
   for (const raw of urls) {
-    const u = String(raw || '').trim();
+    const u = normalizeReplayStreamUrl(String(raw || ''));
     if (!/^https?:\/\//i.test(u)) continue;
     if (/\.html(\?|$|#)/i.test(u) || u.includes('h5.48.cn')) continue;
     if (seen.has(u)) continue;
@@ -58,6 +74,49 @@ export function formatReplayDateTag(startTime?: string | number | null): string 
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function formatDownloadDateTimeTag(ts?: string | number | null): string {
+  if (ts === undefined || ts === null || ts === '') return '';
+  let d: Date;
+  if (typeof ts === 'number' || /^\d+$/.test(String(ts).trim())) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    d = new Date(n < 1e12 ? n * 1000 : n);
+  } else {
+    d = new Date(String(ts).trim().replace(/-/g, '/'));
+  }
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day}_${hh}-${mm}`;
+}
+
+export function buildMediaDownloadName(meta: {
+  date?: string | number | null;
+  nickname?: string;
+  kind?: string;
+  snippet?: string;
+  fallbackPrefix?: string;
+}): string {
+  const dateTag = formatDownloadDateTimeTag(meta.date);
+  const nick = String(meta.nickname || '')
+    .trim()
+    .slice(0, 24);
+  const kind = String(meta.kind || '')
+    .trim()
+    .slice(0, 16);
+  const snippet = String(meta.snippet || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
+  const parts = [dateTag, nick, kind, snippet].filter(Boolean);
+  if (!parts.length) return `${meta.fallbackPrefix || 'media'}-${Date.now()}`;
+  return parts.join('_');
 }
 
 export function buildReplayDownloadName(meta: {

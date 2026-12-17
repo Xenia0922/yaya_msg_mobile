@@ -32,6 +32,17 @@ data class NimCustomNotification(
   val idServer: String,
 )
 
+data class NimQChatRtcOnlineMember(
+  val serverId: String,
+  val accid: String,
+  val nick: String,
+  val avatar: String,
+  val custom: String,
+  val type: Int,
+  val joinTime: Long,
+  val valid: Boolean,
+)
+
 class NimQChatClient(
   private val appKey: String,
   private val account: String,
@@ -364,9 +375,44 @@ class NimQChatClient(
     return sendMessage(serverId, channelId, "", extJson, attachment)
   }
 
-  private fun sendMessage(serverId: String, channelId: String, text: String, extJson: String, attachment: String?): String {
-    val session = qchatSession ?: throw IllegalStateException("成员房间尚未连接")
+  fun getRTCChannelOnlineMembers(serverId: String, channelId: String): List<NimQChatRtcOnlineMember> {
+    val session = synchronized(stateLock) { qchatSession }
+      ?: throw IllegalStateException("成员房间尚未连接")
     if (!session.connected) throw IllegalStateException("成员房间尚未连接")
+    val sid = serverId.trim().toLongOrNull() ?: throw IllegalArgumentException("无效的 serverId")
+    val cid = channelId.trim().toLongOrNull() ?: throw IllegalArgumentException("无效的 channelId")
+    val body = NimProtocol.encodeProperties(mapOf(1 to sid.toString(), 2 to cid.toString()))
+    val response = session.request(
+      QCHAT_SUBSCRIBE_SERVICE_ID,
+      QCHAT_RTC_ONLINE_MEMBERS_COMMAND_ID,
+      body,
+      10_000,
+    )
+    if (response.resultCode != 200) {
+      throw IllegalStateException("获取语音频道在线成员失败（${response.resultCode}）")
+    }
+    val propsList = NimProtocol.decodePropertyList(response.body)
+    return propsList.mapNotNull { props ->
+      val accid = props[3].orEmpty().trim()
+      if (accid.isEmpty()) return@mapNotNull null
+      val validRaw = props[10]
+      val valid = if (validRaw.isNullOrEmpty()) true else (validRaw.toIntOrNull() ?: 1) != 0
+      NimQChatRtcOnlineMember(
+        serverId = props[1] ?: serverId,
+        accid = accid,
+        nick = props[4] ?: "",
+        avatar = props[5] ?: "",
+        custom = props[6] ?: "",
+        type = (props[7] ?: "0").toIntOrNull() ?: 0,
+        joinTime = (props[8] ?: "0").toLongOrNull() ?: 0L,
+        valid = valid,
+      )
+    }
+  }
+
+  private fun sendMessage(serverId: String, channelId: String, text: String, extJson: String, attachment: String?): String {
+    val session = synchronized(stateLock) { qchatSession } ?: throw IllegalStateException("成员房间尚未连接")
+    if (stopped || destroyed || !session.connected) throw IllegalStateException("成员房间尚未连接")
     val content = text.trim()
     require(content.isNotEmpty() || !attachment.isNullOrBlank()) { "消息内容不能为空" }
     val msgIdClient = UUID.randomUUID().toString().replace("-", "")
@@ -562,6 +608,7 @@ class NimQChatClient(
     private const val QCHAT_LOGIN_COMMAND_ID = 2
     private const val QCHAT_MSG_COMMAND_ID = 11
     private const val QCHAT_SUBSCRIBE_SERVICE_ID = 25
+    private const val QCHAT_RTC_ONLINE_MEMBERS_COMMAND_ID = 4
     private const val QCHAT_SUBSCRIBE_ALL_COMMAND_ID = 7
     private const val QCHAT_SUBSCRIBE_BATCH_SIZE = 10
   }

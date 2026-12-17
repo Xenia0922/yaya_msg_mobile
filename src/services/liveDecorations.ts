@@ -61,6 +61,15 @@ let bubbleCache: LiveDecoration[] | null = null;
 let bubbleRequest: Promise<LiveDecoration[]> | null = null;
 let bubbleGeneration = 0;
 
+export function clearLiveDecorationsCache(): void {
+  effectGeneration += 1;
+  effectCache = null;
+  effectRequest = null;
+  bubbleGeneration += 1;
+  bubbleCache = null;
+  bubbleRequest = null;
+}
+
 export function getLiveEffects(force = false): Promise<LiveDecoration[]> {
   if (force) {
     effectGeneration += 1;

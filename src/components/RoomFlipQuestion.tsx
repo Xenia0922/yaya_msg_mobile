@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { usePalette, fontFamily } from '../theme';
 import { normalizeUrl } from '../utils/data';
 import { getRoomFlipUser, type RoomFlipUser } from '../services/roomFlipUser';
 import { useI18n } from '../i18n';
 import { NetworkImage } from './NetworkImage';
+import { RichEmojiText } from './RichEmojiText';
 import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 
 export default function RoomFlipQuestion({
@@ -24,6 +25,8 @@ export default function RoomFlipQuestion({
 }) {
   const palette = usePalette();
   const { t } = useI18n();
+  const { width: winWidth } = useWindowDimensions();
+  const questionMaxWidth = Math.max(120, Math.floor((winWidth - 24) * 0.74) - 56);
   const [user, setUser] = useState<RoomFlipUser | null>(null);
   useEffect(() => {
     let active = true;
@@ -83,9 +86,12 @@ export default function RoomFlipQuestion({
         </Text>
       </TouchableOpacity>
       {question ? (
-        <Text style={[styles.question, { color: mine ? palette.onTint : palette.label }]}>
-          {question}
-        </Text>
+        <RichEmojiText
+          text={question}
+          style={[styles.question, { color: mine ? palette.onTint : palette.label }]}
+          emojiSize={17}
+          maxLineWidth={questionMaxWidth}
+        />
       ) : null}
     </View>
   );

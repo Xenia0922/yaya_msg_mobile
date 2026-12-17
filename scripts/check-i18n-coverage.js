@@ -54,7 +54,7 @@ function loadDict(lang) {
       keys.add(m[1]);
       continue;
     }
-    m = line.match(/^\s*([^'":][^:\n]*?)\s*:\s*['"`]/);
+    m = line.match(/^\s*([^'":/\s][^:\n]*?)\s*:\s*(?:['"`]|$)/);
     if (m) keys.add(m[1].trim());
   }
   return keys;

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useRoute } from '@react-navigation/native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import { toMs } from '../utils/format';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -7,8 +7,9 @@ import { ScalePressable } from '../components/Motion';
 import { NetworkImage } from '../components/NetworkImage';
 import ScreenHeader from '../components/ScreenHeader';
 import { Button } from '../components/Button';
+import { Skeleton } from '../components/Skeleton';
 import { EmptyState } from '../components/StateViews';
-import { CenterSpinner } from '../components/Loaders';
+import ZoomImageModal from '../components/ZoomImageModal';
 import { Member } from '../types';
 import MemberPicker from '../components/MemberPicker';
 import { userCardFromUserRes } from '../components/UserProfileSheet';
@@ -19,7 +20,30 @@ import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { GlassSurface } from '../components/GlassSurface';
 import { hydrateFollowedIdsShared, mutateFollowedIdShared } from '../services/pocketSharedData';
 import { errorMessage } from '../utils/data';
+import { resolveTeamBadgeColors } from '../utils/members';
 import { useDockInset } from '../hooks/useDockInset';
+
+function ProfileSkeleton() {
+  return (
+    <GlassSurface radius={22} role="card" frostedOnly style={styles.card}>
+      <View style={styles.profileHead}>
+        <Skeleton width={68} height={68} radius={34} />
+        <View style={{ flex: 1, marginLeft: 14, gap: 8 }}>
+          <Skeleton width="52%" height={20} radius={10} />
+          <Skeleton width="38%" height={13} radius={7} />
+        </View>
+      </View>
+      <View style={styles.infoGrid}>
+        {[0, 1, 2, 3].map((i) => (
+          <View key={i} style={styles.infoItem}>
+            <Skeleton width="42%" height={11} radius={6} />
+            <Skeleton width="76%" height={14} radius={7} style={{ marginTop: 6 }} />
+          </View>
+        ))}
+      </View>
+    </GlassSurface>
+  );
+}
 
 type ArchiveState = {
   data: any;
@@ -64,6 +88,7 @@ function formatDateValue(value: any) {
 }
 
 export default function ProfileScreen() {
+  const navigation = useNavigation<any>();
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(28, false, 'ProfileScreen');
@@ -72,6 +97,8 @@ export default function ProfileScreen() {
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const [archive, setArchive] = useState<ArchiveState>({ data: null, history: [], error: '' });
   const [loading, setLoading] = useState(false);
+  const [techExpanded, setTechExpanded] = useState(false);
+  const [photoPreviewIdx, setPhotoPreviewIdx] = useState(-1);
   const [followState, setFollowState] = useState<{
     uid: string;
     following: boolean;
@@ -180,18 +207,34 @@ export default function ProfileScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeMemberId, routeNonce, members]);
 
-  const starInfo = archive.data?.starInfo || archive.data?.star || archive.data || {};
-  const fanRanks = normalizeList(archive.data?.fansRank || archive.data?.rankList);
+  const starInfo = useMemo(
+    () => archive.data?.starInfo || archive.data?.star || archive.data || {},
+    [archive.data],
+  );
+  const fanRanks = useMemo(
+    () => normalizeList(archive.data?.fansRank || archive.data?.rankList),
+    [archive.data],
+  );
   const avatar = firstText(starInfo?.starAvatar, starInfo?.avatar, selectedMember?.avatar);
   const name = displayName(selectedMember, starInfo);
-  const raw = selectedMember as any;
 
-  const profile = { ...(raw || {}) } as Record<string, any>;
-  for (const [key, value] of Object.entries(starInfo || {})) {
-    if (value !== undefined && value !== null && String(value).trim() !== '') {
-      profile[key] = value;
+  const profile = useMemo(() => {
+    const merged = { ...((selectedMember as any) || {}) } as Record<string, any>;
+    for (const [key, value] of Object.entries(starInfo || {})) {
+      if (value !== undefined && value !== null && String(value).trim() !== '') {
+        merged[key] = value;
+      }
     }
-  }
+    return merged;
+  }, [selectedMember, starInfo]);
+
+  const fullPhotos = useMemo(
+    () =>
+      ['fullPhoto1', 'fullPhoto2', 'fullPhoto3', 'fullPhoto4']
+        .map((k) => String(profile[k] || '').trim())
+        .filter(Boolean),
+    [profile],
+  );
 
   return (
     <ScrollView
@@ -199,7 +242,7 @@ export default function ProfileScreen() {
       contentContainerStyle={{ paddingBottom: bottomInset }}
       keyboardShouldPersistTaps="handled"
     >
-      <ScreenHeader title={t('成员档案')} />
+      <ScreenHeader title={t('成员档案')} frostedOnly />
 
       <>
         <View style={styles.pickerWrap}>
@@ -231,10 +274,49 @@ export default function ProfileScreen() {
                 <Text style={[styles.name, { color: palette.label }]} numberOfLines={1}>
                   {name}
                 </Text>
-                <Text style={[styles.subLine, { color: palette.labelSecondary }]} numberOfLines={1}>
-                  {firstText(profile.groupName, selectedMember.groupName)} ·{' '}
-                  {firstText(profile.teamName, profile.team, selectedMember.team)}
-                </Text>
+                <View style={styles.subLineRow}>
+                  {(() => {
+                    const groupLabel = firstText(profile.groupName, selectedMember.groupName);
+                    if (!groupLabel || groupLabel === '-') return null;
+                    return (
+                      <Text
+                        style={[styles.subLine, { color: palette.labelSecondary }]}
+                        numberOfLines={1}
+                      >
+                        {groupLabel}
+                      </Text>
+                    );
+                  })()}
+                  {(() => {
+                    const teamLabel = firstText(
+                      profile.teamName,
+                      profile.team,
+                      selectedMember.team,
+                    );
+                    if (!teamLabel || teamLabel === '-') return null;
+                    const tc = resolveTeamBadgeColors(
+                      selectedMember.teamColor || selectedMember.groupColor,
+                      palette.name === 'dark',
+                    );
+                    return (
+                      <View
+                        style={[
+                          styles.teamBadge,
+                          tc
+                            ? { backgroundColor: tc.bg, borderColor: tc.border }
+                            : { backgroundColor: palette.tintSoft, borderColor: palette.hairline },
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.teamBadgeText, { color: tc ? tc.text : palette.tint }]}
+                        >
+                          {teamLabel}
+                        </Text>
+                      </View>
+                    );
+                  })()}
+                </View>
               </View>
               {/^\d+$/.test(followState.uid) ? (
                 <ScalePressable
@@ -259,6 +341,9 @@ export default function ProfileScreen() {
                   disabled={followState.busy}
                   pressedScale={0.94}
                   activeOpacity={0.85}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={followState.following ? t('已关注') : t('关注')}
                   style={[
                     styles.followBtn,
                     {
@@ -284,6 +369,81 @@ export default function ProfileScreen() {
               ) : null}
             </View>
 
+            <View style={styles.quickActionRow}>
+              <ScalePressable
+                pressedScale={0.96}
+                onPress={() =>
+                  navigation.navigate('RoomAlbumScreen', {
+                    member: selectedMember,
+                    lockedMember: false,
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={t('房间相册')}
+                style={[
+                  styles.quickActionChip,
+                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="image-multiple-outline"
+                  size={14}
+                  color={palette.tint}
+                />
+                <Text style={[styles.quickActionText, { color: palette.label }]} numberOfLines={1}>
+                  {t('房间相册')}
+                </Text>
+              </ScalePressable>
+              <ScalePressable
+                pressedScale={0.96}
+                onPress={() =>
+                  navigation.navigate('RoomRadioScreen', {
+                    member: selectedMember,
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={t('口袋电台')}
+                style={[
+                  styles.quickActionChip,
+                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                ]}
+              >
+                <MaterialCommunityIcons name="radio" size={14} color={palette.tint} />
+                <Text style={[styles.quickActionText, { color: palette.label }]} numberOfLines={1}>
+                  {t('口袋电台')}
+                </Text>
+              </ScalePressable>
+              {/^\d+$/.test(followState.uid) ? (
+                <ScalePressable
+                  pressedScale={0.96}
+                  onPress={() =>
+                    navigation.navigate('PrivateMessagesScreen', {
+                      targetUserId: followState.uid,
+                      targetName: name,
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={t('私信')}
+                  style={[
+                    styles.quickActionChip,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="message-text-outline"
+                    size={14}
+                    color={palette.tint}
+                  />
+                  <Text
+                    style={[styles.quickActionText, { color: palette.label }]}
+                    numberOfLines={1}
+                  >
+                    {t('私信')}
+                  </Text>
+                </ScalePressable>
+              ) : null}
+            </View>
+
             {archive.error ? (
               <View
                 style={[
@@ -291,7 +451,7 @@ export default function ProfileScreen() {
                   { backgroundColor: palette.fill2, borderLeftColor: palette.warning },
                 ]}
               >
-                <Text style={[styles.noticeTitle, { color: palette.tint }]}>
+                <Text style={[styles.noticeTitle, { color: palette.warning }]}>
                   {t('在线档案暂不可用')}
                 </Text>
                 <Text style={[styles.noticeText, { color: palette.labelSecondary }]}>
@@ -385,26 +545,49 @@ export default function ProfileScreen() {
               ) : null}
             </View>
 
-            <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('技术参数')}</Text>
-            <View style={styles.infoGrid}>
-              <InfoItem label={t('大房间')} value={firstText(selectedMember.channelId)} />
-              <InfoItem label={t('服务器')} value={firstText(selectedMember.serverId)} />
-              {selectedMember.yklzId ? (
-                <InfoItem label={t('小房间')} value={firstText(selectedMember.yklzId)} />
-              ) : null}
-              {selectedMember.roomId ? (
-                <InfoItem label={t('房间ID')} value={firstText(selectedMember.roomId)} />
-              ) : null}
-              {selectedMember.liveRoomId ? (
-                <InfoItem label={t('直播间')} value={firstText(selectedMember.liveRoomId)} />
-              ) : null}
-              {profile.wbName ? (
-                <InfoItem label={t('微博')} value={firstText(profile.wbName)} />
-              ) : null}
-              {profile.wbUid ? (
-                <InfoItem label={t('微博UID')} value={firstText(profile.wbUid)} />
-              ) : null}
-            </View>
+            <ScalePressable
+              pressedScale={0.98}
+              onPress={() => setTechExpanded((v) => !v)}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={t('技术参数')}
+              style={styles.collapseHeader}
+            >
+              <Text
+                style={[
+                  styles.sectionTitle,
+                  { color: palette.labelSecondary, marginBottom: 0, marginTop: 0 },
+                ]}
+              >
+                {t('技术参数')}
+              </Text>
+              <MaterialCommunityIcons
+                name={techExpanded ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color={palette.labelSecondary}
+              />
+            </ScalePressable>
+            {techExpanded ? (
+              <View style={styles.infoGrid}>
+                <InfoItem label={t('大房间')} value={firstText(selectedMember.channelId)} />
+                <InfoItem label={t('服务器')} value={firstText(selectedMember.serverId)} />
+                {selectedMember.yklzId ? (
+                  <InfoItem label={t('小房间')} value={firstText(selectedMember.yklzId)} />
+                ) : null}
+                {selectedMember.roomId ? (
+                  <InfoItem label={t('房间ID')} value={firstText(selectedMember.roomId)} />
+                ) : null}
+                {selectedMember.liveRoomId ? (
+                  <InfoItem label={t('直播间')} value={firstText(selectedMember.liveRoomId)} />
+                ) : null}
+                {profile.wbName ? (
+                  <InfoItem label={t('微博')} value={firstText(profile.wbName)} />
+                ) : null}
+                {profile.wbUid ? (
+                  <InfoItem label={t('微博UID')} value={firstText(profile.wbUid)} />
+                ) : null}
+              </View>
+            ) : null}
 
             {profile.note ? (
               <View style={[styles.noteBox, { backgroundColor: palette.tintSoft }]}>
@@ -415,25 +598,32 @@ export default function ProfileScreen() {
               </View>
             ) : null}
 
-            {profile.fullPhoto1 ? (
+            {fullPhotos.length > 0 ? (
               <View>
                 <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('公式照')}</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  {['fullPhoto1', 'fullPhoto2', 'fullPhoto3', 'fullPhoto4']
-                    .filter((k) => profile[k])
-                    .map((k) => (
+                  {fullPhotos.map((uri, idx) => (
+                    <ScalePressable
+                      key={`${uri}-${idx}`}
+                      pressedScale={0.97}
+                      onPress={() => setPhotoPreviewIdx(idx)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${t('公式照')} ${idx + 1}`}
+                    >
                       <NetworkImage
-                        key={k}
-                        source={{ uri: profile[k] }}
+                        source={{ uri }}
                         style={[styles.photoItem, { backgroundColor: palette.fill2 }]}
                         resizeMode="cover"
                         thumbnail={360}
                       />
-                    ))}
+                    </ScalePressable>
+                  ))}
                 </ScrollView>
               </View>
             ) : null}
           </GlassSurface>
+        ) : loading ? (
+          <ProfileSkeleton />
         ) : (
           <View style={styles.emptyCard}>
             <EmptyState
@@ -494,7 +684,13 @@ export default function ProfileScreen() {
           </GlassSurface>
         ) : null}
       </>
-      {loading ? <CenterSpinner /> : null}
+      {loading && selectedMember ? <ProfileSkeleton /> : null}
+      <ZoomImageModal
+        url={photoPreviewIdx >= 0 ? fullPhotos[photoPreviewIdx] || '' : ''}
+        images={fullPhotos}
+        initialIndex={Math.max(0, photoPreviewIdx)}
+        onClose={() => setPhotoPreviewIdx(-1)}
+      />
     </ScrollView>
   );
 }
@@ -504,7 +700,7 @@ function InfoItem({ label, value }: { label: string; value: string }) {
   return (
     <View style={[styles.infoItem, { backgroundColor: palette.fill2 }]}>
       <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>{label}</Text>
-      <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={1}>
+      <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={2}>
         {value}
       </Text>
     </View>
@@ -543,16 +739,63 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    minHeight: 38,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
     borderRadius: 999,
     borderCurve: 'continuous',
     marginLeft: 8,
     flexShrink: 0,
   },
-  followBtnText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
+  followBtnText: { fontSize: 12.5, fontFamily: fontFamily.system, fontWeight: '700' },
+  quickActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  quickActionChip: {
+    flex: 1,
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickActionText: {
+    fontSize: 12.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  collapseHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    marginBottom: 8,
+    minHeight: 34,
+  },
   name: { fontSize: 22, fontFamily: fontFamily.system, fontWeight: '800' },
-  subLine: { marginTop: 5, fontSize: 13 },
+  subLineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 5,
+  },
+  subLine: { fontSize: 13 },
+  teamBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  teamBadgeText: { fontSize: 11, fontWeight: '700', fontFamily: fontFamily.system },
   notice: {
     padding: 12,
     borderRadius: 14,
@@ -565,7 +808,14 @@ const styles = StyleSheet.create({
   retryWrap: { alignSelf: 'flex-start', marginTop: 10 },
   sectionTitle: { fontSize: 15, fontWeight: '800', marginBottom: 10, marginTop: 14 },
   infoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  infoItem: { width: '48.5%', padding: 10, borderRadius: 14, borderCurve: 'continuous' },
+  infoItem: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    minWidth: 130,
+    padding: 10,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
   infoLabel: { fontSize: 11, fontFamily: fontFamily.system, marginBottom: 4 },
   infoValue: { fontSize: 13, fontWeight: '600' },
   noteBox: { marginTop: 14, padding: 12, borderRadius: 14, borderCurve: 'continuous' },

@@ -223,4 +223,53 @@ class LocalAsrModelFilesTest {
     assertTrue(LocalAsrModelFiles.isDigitalSilence(FloatArray(1600) { 0.0002f }))
     assertFalse(LocalAsrModelFiles.isDigitalSilence(FloatArray(1600) { 0.05f }))
   }
+
+  @Test
+  fun rangeHeaderAndStaleTmpCleanupWorkReliably() {
+    assertEquals(1024L, LocalAsrModelFiles.parseContentRangeTotal("bytes 100-1023/1024", 100L))
+    assertEquals(2048L, LocalAsrModelFiles.parseContentRangeTotal("BYTES 0-511/2048", 0L))
+    assertEquals(-1L, LocalAsrModelFiles.parseContentRangeTotal("bytes 101-1023/1024", 100L))
+    assertEquals(-1L, LocalAsrModelFiles.parseContentRangeTotal("bytes */1024", 100L))
+    assertEquals(-1L, LocalAsrModelFiles.parseContentRangeTotal("bytes 500-500/500", 500L))
+    assertEquals(-1L, LocalAsrModelFiles.parseContentRangeTotal(null, 0L))
+
+    val root = Files.createTempDirectory("asr_tmp_cleanup_test").toFile()
+    try {
+      val now = 1_700_000_000_000L
+      val freshPart = File(root, "qwen3-asr-0.6b-int8.zip.part").apply {
+        writeBytes(dummyBytes(256))
+        setLastModified(now - 3_600_000L)
+      }
+      val freshMeta = File(root, "qwen3-asr-0.6b-int8.zip.part.meta").apply {
+        writeText("https://example.com/a.zip\nabc")
+        setLastModified(now - 3_600_000L)
+      }
+      val stalePart = File(root, "sensevoice-int8.zip.part").apply {
+        writeBytes(dummyBytes(128))
+        setLastModified(now - 48L * 3_600_000L)
+      }
+      val emptyPart = File(root, "zipformer-small.zip.part").apply {
+        writeBytes(ByteArray(0))
+        setLastModified(now)
+      }
+      val dlTmp = File(root, "dl_random.m4a").apply { writeBytes(dummyBytes(32)) }
+      val cloudTmp = File(root, "cloud_random.wav").apply { writeBytes(dummyBytes(32)) }
+
+      val removed = LocalAsrModelFiles.cleanupStaleTmpFiles(root, 24L * 3_600_000L, now)
+      assertEquals(4, removed)
+      assertTrue(freshPart.isFile)
+      assertTrue(freshMeta.isFile)
+      assertFalse(stalePart.exists())
+      assertFalse(emptyPart.exists())
+      assertFalse(dlTmp.exists())
+      assertFalse(cloudTmp.exists())
+
+      val pluginsRoot = File(root, "plugins").apply { mkdirs() }
+      LocalAsrModelFiles.cleanupModelLeftovers(pluginsRoot, root, "qwen3-asr-0.6b-int8")
+      assertFalse(freshPart.exists())
+      assertFalse(freshMeta.exists())
+    } finally {
+      root.deleteRecursively()
+    }
+  }
 }

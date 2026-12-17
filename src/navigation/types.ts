@@ -3,10 +3,8 @@ import type { Member } from '../types';
 
 export type RootStackParamList = {
   Main: NavigatorScreenParams<TabParamList>;
-  MessagesScreen: undefined;
   LoginScreen: undefined;
   RechargeScreen: undefined;
-  FetchScreen: undefined;
   FlipScreen: { mode?: 'view' | 'send' } | undefined;
 
   ProfileScreen: { memberId?: string; member?: Member; nonce?: number } | undefined;
@@ -18,10 +16,8 @@ export type RootStackParamList = {
   NetfaceScreen: { ticketId?: string } | undefined;
   PrivateMessagesScreen: { targetUserId?: string; targetName?: string } | undefined;
   BilibiliLiveScreen: { roomId?: string; roomName?: string } | undefined;
-  VideoLibraryScreen: undefined;
   MusicLibraryScreen: undefined;
-  AudioProgramsScreen: undefined;
-  DownloadScreen: undefined;
+  DownloadScreen: { playDownloadId?: string; playNonce?: number } | undefined;
   UsagePreferences: undefined;
   AboutScreen: undefined;
   DisclaimerScreen: undefined;
@@ -34,9 +30,11 @@ export type RootStackParamList = {
         lockedMember?: boolean;
       }
     | undefined;
-  MemberDynamicScreen: undefined;
   InvoiceScreen: undefined;
   TripScheduleScreen: undefined;
+  PresenceProbeScreen: undefined;
+  GlobalFeedScreen: undefined;
+  AccountCenterScreen: undefined;
 };
 
 export type TabParamList = {
@@ -53,6 +51,16 @@ export type TabParamList = {
         playPosition?: number;
       }
     | undefined;
-  Rooms: undefined;
+  Rooms:
+    | {
+        openMemberId?: string;
+        openChannelId?: string;
+        openServerId?: string;
+        openMsgId?: string;
+        openMsgTime?: number;
+        openNonce?: number;
+        returnToGlobalFeed?: boolean;
+      }
+    | undefined;
   Settings: undefined;
 };

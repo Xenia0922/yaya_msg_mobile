@@ -38,6 +38,7 @@ const indexMemoryCache = new Map<string, RoomCacheIndex>();
 const ensuredDirs = new Set<string>();
 const payloadMemoryCache = new Map<string, CachedRoomPayload>();
 const indexFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const indexFlushDirs = new Map<string, string>();
 
 function payloadMemKey(accountKey: string, cacheKey: string): string {
   return `${accountKey}\u0000${cacheKey}`;
@@ -82,6 +83,7 @@ function cancelPendingIndexFlush(accountKey: string): void {
     clearTimeout(timer);
     indexFlushTimers.delete(accountKey);
   }
+  indexFlushDirs.delete(accountKey);
 }
 
 function withAccountLock<T>(accountKey: string, task: () => Promise<T>): Promise<T> {
@@ -169,9 +171,11 @@ async function writeIndex(accountKey: string, dir: string, index: RoomCacheIndex
 }
 
 function scheduleIndexFlush(accountKey: string, dir: string): void {
+  indexFlushDirs.set(accountKey, dir);
   if (indexFlushTimers.has(accountKey)) return;
   const timer = setTimeout(() => {
     indexFlushTimers.delete(accountKey);
+    indexFlushDirs.delete(accountKey);
     void withAccountLock(accountKey, async () => {
       const current = indexMemoryCache.get(accountKey);
       if (current) {
@@ -183,47 +187,44 @@ function scheduleIndexFlush(accountKey: string, dir: string): void {
   indexFlushTimers.set(accountKey, timer);
 }
 
-export async function readCachedRoomMessages(
-  token: string,
+export async function flushRoomCacheIndexes(): Promise<void> {
+  const pending = Array.from(indexFlushTimers.keys());
+  if (pending.length === 0) return;
+  await Promise.all(
+    pending.map((accountKey) => {
+      const dir = indexFlushDirs.get(accountKey);
+      cancelPendingIndexFlush(accountKey);
+      if (!dir) return Promise.resolve();
+      return withAccountLock(accountKey, async () => {
+        const current = indexMemoryCache.get(accountKey);
+        if (current) {
+          await writeIndex(accountKey, dir, current).catch(() => {});
+        }
+      });
+    }),
+  );
+}
+
+export type RoomCacheMutatePayload = {
+  memberId?: string;
+  nextTime: number;
+  hasMore: boolean;
+  messages: RoomMessageWire[];
+  previewMsg?: RoomMessageWire | null;
+  previewIsIdol?: boolean;
+};
+
+async function readCachedPayloadUnlocked(
+  target: { accountKey: string; dir: string },
   channelId: string,
   scope: RoomCacheScope,
+  touchIndex = true,
 ): Promise<CachedRoomPayload | null> {
-  const target = accountDirFor(token);
-  if (!target || !channelId) return null;
   const cacheKey = makeCacheKey(channelId, scope);
-  return withAccountLock(target.accountKey, async () => {
-    try {
-      const memHit = payloadMemoryCache.get(payloadMemKey(target.accountKey, cacheKey));
-      if (memHit) {
-        touchPayloadCache(target.accountKey, cacheKey, memHit);
-        const idx = await readIndex(target.accountKey, target.dir);
-        const entry = idx.entries[cacheKey];
-        const now = Date.now();
-        if (entry && now - (entry.lastAccessedAt || 0) >= 60_000) {
-          entry.lastAccessedAt = now;
-          scheduleIndexFlush(target.accountKey, target.dir);
-        }
-        return clonePayload(memHit);
-      }
-
-      const filePath = `${target.dir}${cacheKey}.json`;
-      const info = await FileSystem.getInfoAsync(filePath);
-      if (!info.exists) return null;
-      const raw = await FileSystem.readAsStringAsync(filePath);
-      const parsed = JSON.parse(raw) as Partial<CachedRoomPayload>;
-      if (!parsed || !Array.isArray(parsed.messages)) return null;
-
-      const result: CachedRoomPayload = {
-        channelId: String(parsed.channelId || channelId),
-        scope,
-        memberId: parsed.memberId ? String(parsed.memberId) : undefined,
-        updatedAt: Number(parsed.updatedAt) || Date.now(),
-        nextTime: Number(parsed.nextTime) || 0,
-        hasMore: Boolean(parsed.hasMore),
-        messages: parsed.messages.filter(Boolean) as RoomMessageWire[],
-      };
-      touchPayloadCache(target.accountKey, cacheKey, result);
-
+  const memHit = payloadMemoryCache.get(payloadMemKey(target.accountKey, cacheKey));
+  if (memHit) {
+    touchPayloadCache(target.accountKey, cacheKey, memHit);
+    if (touchIndex) {
       const idx = await readIndex(target.accountKey, target.dir);
       const entry = idx.entries[cacheKey];
       const now = Date.now();
@@ -231,8 +232,119 @@ export async function readCachedRoomMessages(
         entry.lastAccessedAt = now;
         scheduleIndexFlush(target.accountKey, target.dir);
       }
+    }
+    return clonePayload(memHit);
+  }
 
-      return clonePayload(result);
+  const filePath = `${target.dir}${cacheKey}.json`;
+  const info = await FileSystem.getInfoAsync(filePath);
+  if (!info.exists) return null;
+  const raw = await FileSystem.readAsStringAsync(filePath);
+  const parsed = JSON.parse(raw) as Partial<CachedRoomPayload>;
+  if (!parsed || !Array.isArray(parsed.messages)) return null;
+
+  const result: CachedRoomPayload = {
+    channelId: String(parsed.channelId || channelId),
+    scope,
+    memberId: parsed.memberId ? String(parsed.memberId) : undefined,
+    updatedAt: Number(parsed.updatedAt) || Date.now(),
+    nextTime: Number(parsed.nextTime) || 0,
+    hasMore: Boolean(parsed.hasMore),
+    messages: parsed.messages.filter(Boolean) as RoomMessageWire[],
+  };
+  touchPayloadCache(target.accountKey, cacheKey, result);
+
+  if (touchIndex) {
+    const idx = await readIndex(target.accountKey, target.dir);
+    const entry = idx.entries[cacheKey];
+    const now = Date.now();
+    if (entry && now - (entry.lastAccessedAt || 0) >= 60_000) {
+      entry.lastAccessedAt = now;
+      scheduleIndexFlush(target.accountKey, target.dir);
+    }
+  }
+
+  return clonePayload(result);
+}
+
+async function writeCachedPayloadUnlocked(
+  target: { accountKey: string; dir: string },
+  channelId: string,
+  scope: RoomCacheScope,
+  payload: RoomCacheMutatePayload,
+  limitBytes: number,
+): Promise<void> {
+  const cacheKey = makeCacheKey(channelId, scope);
+  const clipped = Array.isArray(payload.messages)
+    ? payload.messages.filter(Boolean).slice(0, MAX_MESSAGES_PER_ROOM)
+    : [];
+
+  await ensureDir(target.dir);
+  const now = Date.now();
+  const bodyObj: CachedRoomPayload = {
+    channelId: String(channelId),
+    scope,
+    memberId: payload.memberId,
+    updatedAt: now,
+    nextTime: Number(payload.nextTime) || 0,
+    hasMore: Boolean(payload.hasMore),
+    messages: clipped,
+  };
+  const json = JSON.stringify(bodyObj);
+  const bytes = utf8Bytes(json);
+  const filePath = `${target.dir}${cacheKey}.json`;
+  await FileSystem.writeAsStringAsync(filePath, json);
+  touchPayloadCache(target.accountKey, cacheKey, bodyObj);
+
+  const index = await readIndex(target.accountKey, target.dir);
+  const latestMsgTime = clipped.length ? extractRoomMessageTimeMs(clipped[0]) : 0;
+  const preview =
+    payload.previewMsg !== undefined
+      ? payload.previewMsg
+      : scope === 'idol'
+        ? clipped[0] || null
+        : null;
+  const previewIsIdol =
+    payload.previewIsIdol !== undefined
+      ? payload.previewIsIdol
+      : scope === 'idol' && Boolean(preview);
+
+  index.entries[cacheKey] = {
+    cacheKey,
+    channelId: String(channelId),
+    scope,
+    memberId: payload.memberId,
+    lastAccessedAt: now,
+    updatedAt: now,
+    messageCount: clipped.length,
+    bytes,
+    latestMsgTime,
+    previewMsg: preview,
+    previewIsIdol,
+  };
+
+  const toEvict = planRoomCacheEviction(Object.values(index.entries), limitBytes, cacheKey);
+  for (const dropKey of toEvict) {
+    delete index.entries[dropKey];
+    evictAccountPayloads(target.accountKey, dropKey);
+    await FileSystem.deleteAsync(`${target.dir}${dropKey}.json`, { idempotent: true }).catch(
+      () => {},
+    );
+  }
+
+  await writeIndex(target.accountKey, target.dir, index);
+}
+
+export async function readCachedRoomMessages(
+  token: string,
+  channelId: string,
+  scope: RoomCacheScope,
+): Promise<CachedRoomPayload | null> {
+  const target = accountDirFor(token);
+  if (!target || !channelId) return null;
+  return withAccountLock(target.accountKey, async () => {
+    try {
+      return await readCachedPayloadUnlocked(target, channelId, scope, true);
     } catch {
       return null;
     }
@@ -243,14 +355,7 @@ export async function writeCachedRoomMessages(
   token: string,
   channelId: string,
   scope: RoomCacheScope,
-  payload: {
-    memberId?: string;
-    nextTime: number;
-    hasMore: boolean;
-    messages: RoomMessageWire[];
-    previewMsg?: RoomMessageWire | null;
-    previewIsIdol?: boolean;
-  },
+  payload: RoomCacheMutatePayload,
   limitMb: number,
 ): Promise<void> {
   const target = accountDirFor(token);
@@ -259,67 +364,32 @@ export async function writeCachedRoomMessages(
   const limitBytes = Math.max(0, Number(limitMb) || 0) * 1024 * 1024;
   if (limitBytes <= 0) return;
 
-  const cacheKey = makeCacheKey(channelId, scope);
-  const clipped = Array.isArray(payload.messages)
-    ? payload.messages.filter(Boolean).slice(0, MAX_MESSAGES_PER_ROOM)
-    : [];
+  await withAccountLock(target.accountKey, async () => {
+    try {
+      await writeCachedPayloadUnlocked(target, channelId, scope, payload, limitBytes);
+    } catch {}
+  });
+}
+
+export async function mutateCachedRoomMessages(
+  token: string,
+  channelId: string,
+  scope: RoomCacheScope,
+  limitMb: number,
+  updater: (existing: CachedRoomPayload | null) => RoomCacheMutatePayload | null | undefined,
+): Promise<void> {
+  const target = accountDirFor(token);
+  if (!target || !channelId) return;
+
+  const limitBytes = Math.max(0, Number(limitMb) || 0) * 1024 * 1024;
+  if (limitBytes <= 0) return;
 
   await withAccountLock(target.accountKey, async () => {
     try {
-      await ensureDir(target.dir);
-      const now = Date.now();
-      const bodyObj: CachedRoomPayload = {
-        channelId: String(channelId),
-        scope,
-        memberId: payload.memberId,
-        updatedAt: now,
-        nextTime: Number(payload.nextTime) || 0,
-        hasMore: Boolean(payload.hasMore),
-        messages: clipped,
-      };
-      const json = JSON.stringify(bodyObj);
-      const bytes = utf8Bytes(json);
-      const filePath = `${target.dir}${cacheKey}.json`;
-      await FileSystem.writeAsStringAsync(filePath, json);
-      touchPayloadCache(target.accountKey, cacheKey, bodyObj);
-
-      const index = await readIndex(target.accountKey, target.dir);
-      const latestMsgTime = clipped.length ? extractRoomMessageTimeMs(clipped[0]) : 0;
-      const preview =
-        payload.previewMsg !== undefined
-          ? payload.previewMsg
-          : scope === 'idol'
-            ? clipped[0] || null
-            : null;
-      const previewIsIdol =
-        payload.previewIsIdol !== undefined
-          ? payload.previewIsIdol
-          : scope === 'idol' && Boolean(preview);
-
-      index.entries[cacheKey] = {
-        cacheKey,
-        channelId: String(channelId),
-        scope,
-        memberId: payload.memberId,
-        lastAccessedAt: now,
-        updatedAt: now,
-        messageCount: clipped.length,
-        bytes,
-        latestMsgTime,
-        previewMsg: preview,
-        previewIsIdol,
-      };
-
-      const toEvict = planRoomCacheEviction(Object.values(index.entries), limitBytes, cacheKey);
-      for (const dropKey of toEvict) {
-        delete index.entries[dropKey];
-        evictAccountPayloads(target.accountKey, dropKey);
-        await FileSystem.deleteAsync(`${target.dir}${dropKey}.json`, { idempotent: true }).catch(
-          () => {},
-        );
-      }
-
-      await writeIndex(target.accountKey, target.dir, index);
+      const existing = await readCachedPayloadUnlocked(target, channelId, scope, false);
+      const nextPayload = updater(existing);
+      if (!nextPayload) return;
+      await writeCachedPayloadUnlocked(target, channelId, scope, nextPayload, limitBytes);
     } catch {}
   });
 }
@@ -341,22 +411,17 @@ export async function removeCachedRoomMessages(
   };
 
   for (const scope of ['idol', 'all'] as const) {
-    const payload = await readCachedRoomMessages(token, channelId, scope);
-    if (!payload?.messages?.length) continue;
-    const next = payload.messages.filter((message) => !matches(message));
-    if (next.length === payload.messages.length) continue;
-    await writeCachedRoomMessages(
-      token,
-      channelId,
-      scope,
-      {
+    await mutateCachedRoomMessages(token, channelId, scope, limitMb, (payload) => {
+      if (!payload?.messages?.length) return null;
+      const next = payload.messages.filter((message) => !matches(message));
+      if (next.length === payload.messages.length) return null;
+      return {
         memberId: payload.memberId,
         nextTime: payload.nextTime,
         hasMore: payload.hasMore,
         messages: next,
-      },
-      limitMb,
-    );
+      };
+    });
   }
 }
 

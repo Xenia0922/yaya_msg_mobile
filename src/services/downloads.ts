@@ -3,8 +3,19 @@ import { USER_AGENT } from '../constants';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library';
 import { logError } from '../utils/runtimeLog';
-import { applyDownloadedExtension, isHlsStreamUrl } from '../utils/hlsParse';
-import { Linking, Platform, Alert, NativeModules, DeviceEventEmitter } from 'react-native';
+import {
+  applyDownloadedExtension,
+  isHlsStreamUrl,
+  normalizeReplayStreamUrl,
+} from '../utils/hlsParse';
+import {
+  Linking,
+  Platform,
+  Alert,
+  NativeEventEmitter,
+  NativeModules,
+  DeviceEventEmitter,
+} from 'react-native';
 
 export type DownloadType = 'replay' | 'voice' | 'image' | 'video' | 'audio' | 'file';
 export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'done' | 'failed';
@@ -66,6 +77,21 @@ const DOWNLOAD_DIR = `${FileSystem.documentDirectory || ''}downloads/`;
 
 const MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024;
 let cachedDownloadItems: DownloadItem[] | null = null;
+let hlsEmitterSingleton: NativeEventEmitter | null = null;
+
+function getHlsEmitter() {
+  if (
+    Platform.OS === 'ios' &&
+    NativeModules.HlsDownloader &&
+    typeof NativeEventEmitter === 'function'
+  ) {
+    if (!hlsEmitterSingleton) {
+      hlsEmitterSingleton = new NativeEventEmitter(NativeModules.HlsDownloader);
+    }
+    return hlsEmitterSingleton;
+  }
+  return DeviceEventEmitter;
+}
 
 export function peekDownloadItems(): DownloadItem[] | null {
   return cachedDownloadItems ? [...cachedDownloadItems] : null;
@@ -124,7 +150,8 @@ async function tryExportToPublicDownloads(
   localUri: string,
   name: string,
 ): Promise<{ publicUri?: string; exportError?: string }> {
-  if (Platform.OS !== 'android') return {};
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return {};
+  if (!NativeModules.PublicDownloads?.saveToDownloads) return {};
   try {
     return { publicUri: await exportToPublicDownloads(localUri, name) };
   } catch (error: any) {
@@ -133,7 +160,11 @@ async function tryExportToPublicDownloads(
 }
 
 async function deletePublicCopy(uri?: string) {
-  if (Platform.OS !== 'android' || !uri || !NativeModules.PublicDownloads?.deletePublicDownload)
+  if (
+    (Platform.OS !== 'android' && Platform.OS !== 'ios') ||
+    !uri ||
+    !NativeModules.PublicDownloads?.deletePublicDownload
+  )
     return;
   await NativeModules.PublicDownloads.deletePublicDownload(uri).catch(() => undefined);
 }
@@ -213,7 +244,8 @@ export function guessDownloadName(url: string, type: DownloadType, title?: strin
   } catch {
     decodedFromUrl = fromUrl;
   }
-  const base = sanitizeName(title || decodedFromUrl || `${type}-${Date.now()}`);
+  const cleanTitle = String(title || '').trim();
+  const base = sanitizeName(cleanTitle || decodedFromUrl || `${type}-${Date.now()}`);
   const hasExt = /\.[a-z0-9]{2,5}$/i.test(base);
   if (hasExt) {
     return /\.m3u8$/i.test(base) ? applyDownloadedExtension(base, '.mp4') : base;
@@ -241,16 +273,18 @@ function notifyDownloadListeners(items: DownloadItem[] | null) {
 }
 
 export function peekDownloadByUrl(url: string): DownloadItem | null {
-  const target = String(url || '').trim();
-  if (!target || !cachedDownloadItems) return null;
-  return cachedDownloadItems.find((i) => i.url === target) || null;
+  const raw = String(url || '').trim();
+  if (!raw || !cachedDownloadItems) return null;
+  const normalized = normalizeReplayStreamUrl(raw);
+  return cachedDownloadItems.find((i) => i.url === raw || i.url === normalized) || null;
 }
 
 export async function findDownloadByUrl(url: string): Promise<DownloadItem | null> {
-  const target = String(url || '').trim();
-  if (!target) return null;
+  const raw = String(url || '').trim();
+  if (!raw) return null;
+  const normalized = normalizeReplayStreamUrl(raw);
   const items = await loadDownloadItems();
-  return items.find((i) => i.url === target) || null;
+  return items.find((i) => i.url === raw || i.url === normalized) || null;
 }
 
 export async function loadDownloadItems(): Promise<DownloadItem[]> {
@@ -394,8 +428,8 @@ const activeTaskPromises = new Map<string, Promise<unknown>>();
 
 const MAX_CONCURRENT_DOWNLOADS = 2;
 const PROGRESS_UI_NOTIFY_MS = 300;
-const PROGRESS_PERSIST_MS = 500;
-const DANMAKU_FINALIZE_TIMEOUT_MS = 8000;
+const PROGRESS_PERSIST_MS = 2500;
+const DANMAKU_FINALIZE_TIMEOUT_MS = 15000;
 
 type SlotWaiter = { resolve: () => void; cancelled: boolean };
 let runningDownloadCount = 0;
@@ -482,13 +516,31 @@ async function writeDanmakuSidecarFile(
   }
 }
 
+async function countLocalDanmakuSidecar(uri: string): Promise<number> {
+  try {
+    const reader = (FileSystem as any).readAsStringAsync;
+    if (typeof reader !== 'function') return 0;
+    const raw = await reader(uri);
+    if (!raw || !raw.trim()) return 0;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function attachDanmakuToDownload(
   id: string,
   entries: DownloadDanmakuEntry[],
+  extraMeta?: { liveId?: string; danmakuUrl?: string },
 ): Promise<string | undefined> {
   const saved = await writeDanmakuSidecarFile(id, entries);
   if (!saved.danmakuLocalUri) return undefined;
-  await updateItem(id, saved).catch(() => undefined);
+  await updateItem(id, {
+    ...saved,
+    ...(extraMeta?.liveId ? { liveId: extraMeta.liveId } : {}),
+    ...(extraMeta?.danmakuUrl ? { danmakuUrl: extraMeta.danmakuUrl } : {}),
+  }).catch(() => undefined);
   return saved.danmakuLocalUri;
 }
 
@@ -505,7 +557,7 @@ function executeDownloadTask(
   options: DownloadExecutionOptions,
 ): Promise<DownloadItem> {
   const { localUri, onProgress } = options;
-  const url = item.url;
+  const url = normalizeReplayStreamUrl(item.url) || item.url;
   const type = item.type;
   const isHls = isHlsStreamUrl(url);
   let replaced = options.replaced ? [...options.replaced] : [];
@@ -599,6 +651,7 @@ function executeDownloadTask(
   const run = async (): Promise<DownloadItem> => {
     let slotAcquired = false;
     let savedDanmakuPath: string | undefined;
+    let savedDanmakuCount: number | undefined;
     let danmakuPromise: Promise<{ danmakuLocalUri?: string; danmakuCount?: number }> =
       Promise.resolve({});
     let progressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -645,7 +698,11 @@ function executeDownloadTask(
           : savedDanmakuPath
             ? { danmakuLocalUri: savedDanmakuPath }
             : {}),
-        ...(dmMeta.danmakuCount ? { danmakuCount: dmMeta.danmakuCount } : {}),
+        ...(dmMeta.danmakuCount
+          ? { danmakuCount: dmMeta.danmakuCount }
+          : savedDanmakuCount
+            ? { danmakuCount: savedDanmakuCount }
+            : {}),
       };
       await updateItem(item.id, pausedPatch);
       // 新任务暂停后不会再继续下载；必须把被它替换掉的旧完成记录恢复回来，否则旧文件会失去引用成为孤儿。
@@ -675,9 +732,15 @@ function executeDownloadTask(
             if (item.danmakuLocalUri) {
               const info = await FileSystem.getInfoAsync(item.danmakuLocalUri).catch(() => null);
               if (info?.exists && (info.size || 0) > 0) {
+                const recoveredCount =
+                  item.danmakuCount && item.danmakuCount > 0
+                    ? item.danmakuCount
+                    : await countLocalDanmakuSidecar(item.danmakuLocalUri);
+                savedDanmakuPath = item.danmakuLocalUri;
+                savedDanmakuCount = recoveredCount > 0 ? recoveredCount : undefined;
                 return {
                   danmakuLocalUri: item.danmakuLocalUri,
-                  danmakuCount: item.danmakuCount,
+                  ...(recoveredCount > 0 ? { danmakuCount: recoveredCount } : {}),
                 };
               }
             }
@@ -688,6 +751,7 @@ function executeDownloadTask(
             }
             const res = await writeDanmakuSidecarFile(item.id, entries);
             savedDanmakuPath = res.danmakuLocalUri;
+            savedDanmakuCount = res.danmakuCount;
             return res;
           } catch {
             return {};
@@ -790,15 +854,21 @@ function executeDownloadTask(
           resolveWithTimeout(danmakuPromise, DANMAKU_FINALIZE_TIMEOUT_MS, {}),
         ]);
         if (!danmakuMeta.danmakuLocalUri) {
-          // 8 秒超时后才返回的弹幕文件不能变成孤儿文件。
+          // 即使弹幕在视频完成后稍晚返回，也自动回写挂接到已完成记录上，不再直接丢弃。
           void danmakuPromise
-            .then((late) =>
-              late?.danmakuLocalUri
-                ? FileSystem.deleteAsync(late.danmakuLocalUri, { idempotent: true }).catch(
-                    () => undefined,
-                  )
-                : undefined,
-            )
+            .then((late) => {
+              if (!late?.danmakuLocalUri) return;
+              if (cancelled) {
+                void FileSystem.deleteAsync(late.danmakuLocalUri, { idempotent: true }).catch(
+                  () => undefined,
+                );
+                return;
+              }
+              void updateItem(item.id, {
+                danmakuLocalUri: late.danmakuLocalUri,
+                ...(late.danmakuCount ? { danmakuCount: late.danmakuCount } : {}),
+              }).catch(() => undefined);
+            })
             .catch(() => undefined);
         }
         const donePatch: Partial<DownloadItem> = {
@@ -839,8 +909,9 @@ function executeDownloadTask(
       };
 
       if (isHls) {
-        if (typeof DeviceEventEmitter?.addListener === 'function') {
-          hlsSub = DeviceEventEmitter.addListener('HlsDownloadProgress', (ev: any) => {
+        const hlsEmitter = getHlsEmitter();
+        if (typeof hlsEmitter?.addListener === 'function') {
+          hlsSub = hlsEmitter.addListener('HlsDownloadProgress', (ev: any) => {
             if (ev?.id !== item.id) return;
             updateProgress(
               Number(ev?.downloadedBytes) || 0,
@@ -957,15 +1028,24 @@ function executeDownloadTask(
       if (pauseRequested || error?.code === 'EPAUSED') {
         return await persistPausedState();
       }
-      // 失败收尾不 await 无超时弹幕；迟到的弹幕 sidecar 自行清理。
-      void resolveWithTimeout(danmakuPromise, DANMAKU_FINALIZE_TIMEOUT_MS, {}).then((late) => {
-        if (!hadExistingDanmaku && late?.danmakuLocalUri)
-          return FileSystem.deleteAsync(late.danmakuLocalUri, { idempotent: true }).catch(
-            () => undefined,
-          );
-        return undefined;
-      });
-      if (!hadExistingDanmaku && savedDanmakuPath && (cancelled || httpErrorStatus)) {
+      // 仅在主动取消或 4xx/5xx 终止失败时清理弹幕文件；网络抖动可重试失败则保留已拉取的弹幕供断点续传复用。
+      const dropDanmakuOnFailure = !hadExistingDanmaku && (cancelled || httpErrorStatus);
+      void resolveWithTimeout(danmakuPromise, DANMAKU_FINALIZE_TIMEOUT_MS, {})
+        .then((late) => {
+          if (!late?.danmakuLocalUri) return;
+          if (dropDanmakuOnFailure) {
+            void FileSystem.deleteAsync(late.danmakuLocalUri, { idempotent: true }).catch(
+              () => undefined,
+            );
+            return;
+          }
+          void updateItem(item.id, {
+            danmakuLocalUri: late.danmakuLocalUri,
+            ...(late.danmakuCount ? { danmakuCount: late.danmakuCount } : {}),
+          }).catch(() => undefined);
+        })
+        .catch(() => undefined);
+      if (dropDanmakuOnFailure && savedDanmakuPath) {
         await FileSystem.deleteAsync(savedDanmakuPath, { idempotent: true }).catch(() => undefined);
       }
 
@@ -1000,7 +1080,8 @@ function executeDownloadTask(
                   : lastKnownProgress,
             }
           : {}),
-        ...(savedDanmakuPath ? { danmakuLocalUri: savedDanmakuPath } : {}),
+        ...(!dropDanmakuOnFailure && savedDanmakuPath ? { danmakuLocalUri: savedDanmakuPath } : {}),
+        ...(!dropDanmakuOnFailure && savedDanmakuCount ? { danmakuCount: savedDanmakuCount } : {}),
       };
       await updateItem(item.id, failedPatch);
       await restoreReplacedItems();
@@ -1030,7 +1111,7 @@ export async function enqueueDownload(params: {
   resolveDanmaku?: () => Promise<DownloadDanmakuEntry[] | null>;
   onProgress?: (item: DownloadItem) => void;
 }): Promise<DownloadItem> {
-  const url = String(params.url || '').trim();
+  const url = normalizeReplayStreamUrl(String(params.url || ''));
   if (!/^https?:\/\//i.test(url)) throw new Error('下载地址无效');
 
   const isHls = isHlsStreamUrl(url);
@@ -1292,11 +1373,13 @@ export async function resolveDownloadItemUri(item: DownloadItem): Promise<string
 }
 
 export async function resolvePlayableUri(url: string): Promise<string | null> {
-  const target = String(url || '').trim();
-  if (!/^https?:\/\//i.test(target)) return null;
+  const raw = String(url || '').trim();
+  const normalized = normalizeReplayStreamUrl(raw);
+  if (!/^https?:\/\//i.test(normalized)) return null;
   const items = await loadDownloadItems();
   const hit = items.find(
-    (i) => i.status === 'done' && i.url === target && (i.localUri || i.publicUri),
+    (i) =>
+      i.status === 'done' && (i.url === raw || i.url === normalized) && (i.localUri || i.publicUri),
   );
   if (!hit) return null;
   if (hit.localUri) {
@@ -1308,7 +1391,7 @@ export async function resolvePlayableUri(url: string): Promise<string | null> {
 
 export async function openDownloadItem(item: DownloadItem) {
   if (
-    Platform.OS === 'android' &&
+    (Platform.OS === 'android' || Platform.OS === 'ios') &&
     item.publicUri &&
     NativeModules.PublicDownloads?.openPublicDownload
   ) {

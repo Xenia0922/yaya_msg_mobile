@@ -1,6 +1,9 @@
 import { translate } from '../i18n';
 import { sanitizeText } from './html';
 import { normalizeImageHost } from './imageThumb';
+import { parseMaybeJson } from './json';
+
+export { parseMaybeJson };
 
 export function getPath(obj: any, path: string): any {
   return path.split('.').reduce((acc, key) => acc?.[key], obj);
@@ -68,23 +71,6 @@ export function normalizeUrl(value: any): string {
   if (raw.startsWith('/'))
     return `https://${/^(avatar|mediasource|backstage)\b/i.test(raw.slice(1)) ? 'source.48.cn' : 'source1.48.cn'}${raw}`;
   return raw;
-}
-
-export function parseMaybeJson(value: any): any {
-  if (!value) return null;
-  if (typeof value === 'object') return value;
-  if (typeof value !== 'string') return null;
-
-  const fixed = value.replace(/:\s*([0-9]{15,})/g, ':"$1"');
-  try {
-    return JSON.parse(fixed);
-  } catch {
-    try {
-      return JSON.parse(value);
-    } catch {
-      return null;
-    }
-  }
 }
 
 import EMOJI_MAP from './emojiMap';

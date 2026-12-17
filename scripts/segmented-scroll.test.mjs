@@ -76,4 +76,14 @@ assert.equal(
   'noop',
 );
 
+// NetfaceScreen filterRow wraps GlassSegmented without explicit width/flex; must not be flexDirection: 'row'
+const netfaceSrc = fs.readFileSync(path.join(root, 'src/screens/NetfaceScreen.tsx'), 'utf8');
+const filterRowMatch = netfaceSrc.match(/filterRow:\s*\{([\s\S]*?)\}/);
+assert.ok(filterRowMatch, 'NetfaceScreen filterRow style exists');
+assert.equal(/flexDirection\s*:\s*'row'/.test(filterRowMatch[1]), false);
+
+// GlassSegmented must use Pressable cells so taps also work inside Android <Modal> (outside GestureHandlerRootView)
+const segSrc = fs.readFileSync(path.join(root, 'src/components/GlassSegmented.tsx'), 'utf8');
+assert.equal(/<Pressable[\s\S]*?onPress=\{\(\)\s*=>\s*handleCellPress/.test(segSrc), true);
+
 console.log('横滑分段控件坐标与滚动目标测试通过');

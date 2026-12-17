@@ -7,6 +7,7 @@ import {
   FlatList,
   Modal,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,7 +21,9 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMusicPlayerStore, LyricLine } from '../store/musicPlayerStore';
-import { MusicEngine } from '../services/musicPlayer';
+import { useMusicCacheStore } from '../store/musicCacheStore';
+import { useUiStore } from '../store';
+import { MusicEngine, MUSIC_HTTP_HEADERS, getTrackPlayableUrlSync } from '../services/musicPlayer';
 import { lyricIndexAt, lyricTimeForIndex } from '../utils/lyrics';
 import CoverArt from './CoverArt';
 import { NetworkImage } from './NetworkImage';
@@ -30,6 +33,7 @@ import { typography } from '../theme/typography';
 import { useI18n } from '../i18n';
 import { formatTrackSubtitle } from '../utils/format';
 import { normalizeImageHost } from '../utils/imageThumb';
+import { IosAirPlayButton, isIosAirPlayAvailable } from '../native/IosAirPlayButton';
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
@@ -224,8 +228,7 @@ const FullScreenLyricPreview = React.memo(function FullScreenLyricPreview({
   emptyText: string;
   onPress: () => void;
 }) {
-  const position = useMusicPlayerStore((s) => s.position);
-  const idx = useMemo(() => lyricIndexAt(lyrics, position), [lyrics, position]);
+  const idx = useMusicPlayerStore((s) => lyricIndexAt(lyrics, s.position));
   const currentLine = idx >= 0 ? lyrics[idx]?.text : lyrics[0]?.text || '';
   const nextLine = idx >= 0 ? lyrics[idx + 1]?.text || '' : lyrics[1]?.text || '';
 
@@ -422,6 +425,21 @@ const FullScreenLyricsList = React.memo(function FullScreenLyricsList({
         <View style={{ height: spacerH }} />
       </ScrollView>
 
+      {Platform.OS === 'ios' ? (
+        <>
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(10,11,17,0.72)', 'rgba(10,11,17,0)']}
+            style={styles.lyricEdgeFadeTop}
+          />
+          <LinearGradient
+            pointerEvents="none"
+            colors={['rgba(10,11,17,0)', 'rgba(10,11,17,0.78)']}
+            style={styles.lyricEdgeFadeBottom}
+          />
+        </>
+      ) : null}
+
       {manualLine ? (
         <View pointerEvents="box-none" style={styles.centerSeekGuide}>
           <Text style={styles.centerSeekTime}>{formatTime(manualLine.time)}</Text>
@@ -459,8 +477,7 @@ function FullScreenLyricsPanel({
 }) {
   const { t } = useI18n();
   const palette = usePalette();
-  const position = useMusicPlayerStore((s) => s.position);
-  const lrcIdx = useMemo(() => lyricIndexAt(lyrics, position), [lyrics, position]);
+  const lrcIdx = useMusicPlayerStore((s) => lyricIndexAt(lyrics, s.position));
 
   return (
     <View style={styles.lyricsPanel}>
@@ -567,6 +584,17 @@ function FullScreenPlayerInner({
 
   const trackFavId = track ? String(track.musicId || track.id || '') : '';
   const isFav = trackFavId ? useMusicPlayerStore.getState().isFavorite(trackFavId, track) : false;
+  const showToast = useUiStore((s) => s.showToast);
+  const storeUrl = useMusicPlayerStore((s) => s.url);
+  const fullyCachedSet = useMusicCacheStore((s) => s.fullyCachedSet);
+  const activeCacheUrl = useMusicCacheStore((s) => s.activeUrl);
+  const currentPlayUrl = storeUrl || getTrackPlayableUrlSync(track);
+  const isTrackCached = !!currentPlayUrl && fullyCachedSet.has(currentPlayUrl);
+  const isTrackCaching = !!currentPlayUrl && !isTrackCached && activeCacheUrl === currentPlayUrl;
+
+  useEffect(() => {
+    void useMusicCacheStore.getState().refreshSnapshot(false);
+  }, []);
   const rawCover = (track?.coverUrl || track?.cover || track?.thumbPath || '') as string;
   const coverUri = useMemo(
     () =>
@@ -901,9 +929,9 @@ function FullScreenPlayerInner({
               style={[styles.playBtn, { backgroundColor: palette.tint }]}
             >
               {isLoading ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color={palette.onTint} />
               ) : (
-                <Icon name={isPlaying ? 'pause' : 'play'} size={34} color="#FFFFFF" />
+                <Icon name={isPlaying ? 'pause' : 'play'} size={34} color={palette.onTint} />
               )}
             </ScalePressable>
 
@@ -970,6 +998,62 @@ function FullScreenPlayerInner({
                 sleepAfterTrack={sleepAfterTrack}
               />
             </ScalePressable>
+
+            {Platform.OS === 'android' ? (
+              <ScalePressable
+                onPress={async () => {
+                  let targetUrl = currentPlayUrl;
+                  if (!targetUrl && track) {
+                    targetUrl = (await MusicEngine.resolvePlayUrl(track)) || '';
+                  }
+                  if (!targetUrl) {
+                    showToast(t('当前无法获取歌曲地址'));
+                    return;
+                  }
+                  if (useMusicCacheStore.getState().fullyCachedSet.has(targetUrl)) {
+                    showToast(t('该歌曲已离线缓存'));
+                    return;
+                  }
+                  const res = await useMusicCacheStore
+                    .getState()
+                    .cacheUrls([targetUrl], MUSIC_HTTP_HEADERS);
+                  showToast(res.queued > 0 ? t('正在离线缓存…') : t('该歌曲已在缓存中'));
+                }}
+                pressedScale={0.94}
+                style={[styles.utilPill, isTrackCached && styles.utilPillActive]}
+              >
+                <Icon
+                  name={
+                    isTrackCached
+                      ? 'check-circle'
+                      : isTrackCaching
+                        ? 'progress-download'
+                        : 'cloud-download-outline'
+                  }
+                  size={15}
+                  color={
+                    isTrackCached
+                      ? '#34C759'
+                      : isTrackCaching
+                        ? palette.tint
+                        : 'rgba(255,255,255,0.72)'
+                  }
+                />
+                <Text style={isTrackCached ? styles.utilPillTextActive : styles.utilPillText}>
+                  {isTrackCached ? t('已缓存') : isTrackCaching ? t('缓存中') : t('缓存')}
+                </Text>
+              </ScalePressable>
+            ) : null}
+
+            {Platform.OS === 'ios' && isIosAirPlayAvailable ? (
+              <View style={styles.airPlayPill}>
+                <IosAirPlayButton
+                  tintColorHex="#FFFFFF"
+                  activeTintColorHex={palette.tint}
+                  style={styles.airPlayPicker}
+                />
+              </View>
+            ) : null}
           </View>
         </View>
       </Animated.View>
@@ -1056,6 +1140,7 @@ function FullScreenPlayerInner({
             <FlatList
               ref={queueListRef}
               data={queue}
+              extraData={`${currentIndex}:${fullyCachedSet.size}:${activeCacheUrl}`}
               keyExtractor={(item, i) => String(item.musicId || item.id || i)}
               initialNumToRender={14}
               maxToRenderPerBatch={14}
@@ -1075,6 +1160,8 @@ function FullScreenPlayerInner({
               renderItem={({ item, index }) => {
                 const active = index === currentIndex;
                 const id = String(item.musicId || item.id || index);
+                const rowUrl = getTrackPlayableUrlSync(item);
+                const rowCached = !!rowUrl && fullyCachedSet.has(rowUrl);
                 const cu = (item.coverUrl || item.cover || item.thumbPath || '') as string;
                 const uri = cu
                   ? cu.startsWith('http')
@@ -1118,6 +1205,7 @@ function FullScreenPlayerInner({
                           {formatTrackSubtitle(item) || t('官方音乐')}
                         </Text>
                       </View>
+                      {rowCached ? <Icon name="check-circle" size={14} color="#34C759" /> : null}
                       {active ? <Icon name="volume-high" size={18} color={palette.tint} /> : null}
                     </TouchableOpacity>
 
@@ -1417,6 +1505,20 @@ const styles = StyleSheet.create({
   },
   lyricListWrap: { flex: 1, position: 'relative', marginTop: 4, marginBottom: 8 },
   lyricScroll: { flex: 1 },
+  lyricEdgeFadeTop: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    height: 36,
+  },
+  lyricEdgeFadeBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 36,
+  },
   lyricLine: {
     textAlign: 'center',
     paddingVertical: 9,
@@ -1587,6 +1689,20 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+  },
+  airPlayPill: {
+    height: 30,
+    minWidth: 38,
+    paddingHorizontal: 8,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  airPlayPicker: {
+    width: 24,
+    height: 24,
   },
   sheetMask: { flex: 1, backgroundColor: 'rgba(0,0,0,0.58)', justifyContent: 'flex-end' },
   sheetHandle: {

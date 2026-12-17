@@ -40,7 +40,9 @@ export function HeaderAction({ label, onPress, disabled, loading, icon }: Header
           styles.iconBtn,
           {
             backgroundColor:
-              palette.name === 'light' ? 'rgba(255,255,255,0.86)' : 'rgba(255,255,255,0.12)',
+              palette.name === 'light' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)',
+            borderColor: palette.hairline,
+            borderWidth: StyleSheet.hairlineWidth,
             opacity: inactive && !loading ? 0.4 : 1,
           },
         ]}
@@ -53,7 +55,7 @@ export function HeaderAction({ label, onPress, disabled, loading, icon }: Header
         ) : (
           <MaterialCommunityIcons
             name={resolvedIcon}
-            size={19}
+            size={20}
             color={resolvedIcon === 'send-outline' ? palette.tint : palette.label}
           />
         )}
@@ -71,7 +73,9 @@ export function HeaderAction({ label, onPress, disabled, loading, icon }: Header
         styles.pillBtn,
         {
           backgroundColor:
-            palette.name === 'light' ? 'rgba(255,255,255,0.86)' : 'rgba(255,255,255,0.12)',
+            palette.name === 'light' ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)',
+          borderColor: palette.hairline,
+          borderWidth: StyleSheet.hairlineWidth,
           opacity: inactive && !loading ? 0.45 : 1,
         },
       ]}
@@ -102,18 +106,18 @@ export function HeaderAction({ label, onPress, disabled, loading, icon }: Header
 
 const styles = StyleSheet.create({
   iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
   pillBtn: {
     minWidth: 48,
-    height: 36,
-    paddingHorizontal: 12,
-    borderRadius: 18,
+    height: 38,
+    paddingHorizontal: 14,
+    borderRadius: 19,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',

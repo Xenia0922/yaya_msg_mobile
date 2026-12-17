@@ -293,10 +293,12 @@ await (async () => {
   // 7. qchatRoomCache：隐藏控制消息直接跳过、多条合批写盘、重复消息无变更时不写盘
   const htmlMod = loadTs('../src/utils/html.ts');
   const imageThumbMod = loadTs('../src/utils/imageThumb.ts');
+  const jsonMod = loadTs('../src/utils/json.ts');
   const dataMod = loadTs('../src/utils/data.ts', {
     '../i18n': { translate: (/** @type {any} */ s) => s },
     './html': htmlMod,
     './imageThumb': imageThumbMod,
+    './json': jsonMod,
     './emojiMap': { __esModule: true, default: {} },
   });
   const formatMod = loadTs('../src/utils/format.ts');

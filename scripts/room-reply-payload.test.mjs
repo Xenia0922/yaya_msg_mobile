@@ -14,9 +14,19 @@ vm.runInNewContext(
   ts.transpileModule(htmlSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
   { module: htmlMod, exports: htmlMod.exports },
 );
+const jsonSrc = readFileSync(new URL('../src/utils/json.ts', import.meta.url), 'utf8');
+const jsonMod = { exports: {} };
+vm.runInNewContext(
+  ts.transpileModule(jsonSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
+  { module: jsonMod, exports: jsonMod.exports },
+);
 const sandbox = {
   exports: {},
-  require: (n) => (n === './html' ? htmlMod.exports : { translate: (s) => s }),
+  require: (n) => {
+    if (n === './html') return htmlMod.exports;
+    if (n === './json') return jsonMod.exports;
+    return { translate: (s) => s };
+  },
 };
 vm.runInNewContext(compiled, sandbox);
 const { messagePayload, messageText, messagePreviewText, humanizeRawMessageText } = sandbox.exports;
@@ -121,6 +131,7 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     '../i18n': { translate: (/** @type {any} */ s) => s },
     './html': htmlMod.exports,
     './imageThumb': imageThumbMod,
+    './json': jsonMod.exports,
     './emojiMap': { __esModule: true, default: {} },
   });
   const streamResolverMod = loadTs('../src/player/resolve/streamResolver.ts', {

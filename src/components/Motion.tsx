@@ -17,6 +17,7 @@ import Reanimated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 
 export const EASE_OUT = Easing.out(Easing.cubic);
 
@@ -40,9 +41,14 @@ export function FadeInView({
   style,
   pointerEvents,
 }: FadeInViewProps) {
-  const progress = useSharedValue(delay > 0 ? 0 : 0.45);
+  const { reduceMotion } = useAccessibilityPrefs();
+  const progress = useSharedValue(reduceMotion ? 1 : delay > 0 ? 0 : 0.45);
 
   useEffect(() => {
+    if (reduceMotion) {
+      progress.value = 1;
+      return;
+    }
     progress.value = delay > 0 ? 0 : 0.45;
     progress.value = withDelay(
       delay,
@@ -56,11 +62,11 @@ export function FadeInView({
       delay + duration + 160,
     );
     return () => clearTimeout(guard);
-  }, [delay, duration, progress]);
+  }, [delay, duration, progress, reduceMotion]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: progress.value,
-    transform: [{ translateY: distance * (1 - progress.value) }],
+    transform: [{ translateY: reduceMotion ? 0 : distance * (1 - progress.value) }],
   }));
 
   return (
@@ -86,9 +92,10 @@ export function ScalePressable({
   disabled,
   ...props
 }: ScalePressableProps) {
+  const { reduceMotion } = useAccessibilityPrefs();
   const pressProgress = useSharedValue(0);
-  const subtleScale = Math.max(0.975, 1 - (1 - pressedScale) * 0.25);
-  const subtleOpacity = Math.max(0.92, 1 - (1 - activeOpacity) * 0.35);
+  const subtleScale = reduceMotion ? 1 : Math.max(0.975, 1 - (1 - pressedScale) * 0.25);
+  const subtleOpacity = reduceMotion ? 0.84 : Math.max(0.92, 1 - (1 - activeOpacity) * 0.35);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: 1 - (1 - subtleOpacity) * pressProgress.value,
@@ -101,12 +108,14 @@ export function ScalePressable({
       disabled={disabled}
       onPressIn={(event) => {
         if (!disabled) {
-          pressProgress.value = withTiming(1, { duration: 55 });
+          pressProgress.value = reduceMotion ? 1 : withTiming(1, { duration: 55 });
         }
         onPressIn?.(event);
       }}
       onPressOut={(event) => {
-        pressProgress.value = withSpring(0, { damping: 28, stiffness: 380, mass: 0.7 });
+        pressProgress.value = reduceMotion
+          ? 0
+          : withSpring(0, { damping: 28, stiffness: 380, mass: 0.7 });
         onPressOut?.(event);
       }}
       style={[style, animatedStyle]}
@@ -123,9 +132,14 @@ export function MotionIcon({
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
 }) {
-  const value = useRef(new Animated.Value(0)).current;
+  const { reduceMotion } = useAccessibilityPrefs();
+  const value = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
 
   useEffect(() => {
+    if (reduceMotion) {
+      value.setValue(1);
+      return;
+    }
     value.setValue(0);
     Animated.spring(value, {
       toValue: 1,
@@ -133,7 +147,7 @@ export function MotionIcon({
       friction: 26,
       useNativeDriver: true,
     }).start();
-  }, [value]);
+  }, [value, reduceMotion]);
 
   return (
     <Animated.View

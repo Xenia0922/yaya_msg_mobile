@@ -127,6 +127,9 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
   private val teardownExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "nim-chatroom-teardown").also { it.isDaemon = true }
   }
+  private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "nim-chatroom-io").also { it.isDaemon = true }
+  }
 
   private fun stopClientAsync(client: NimChatroomClient?) {
     val target = client ?: return
@@ -265,6 +268,68 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     connectInternal(key, appKey, account, token, roomId, autoReconnect = false, promise = promise)
   }
 
+  @ReactMethod
+  fun connectChannelAuto(
+    channelKey: String,
+    appKey: String,
+    account: String,
+    token: String,
+    roomId: String,
+    autoReconnect: Boolean,
+    promise: Promise,
+  ) {
+    val key = channelKey.trim()
+    if (key.isEmpty() || key == DEFAULT_CHANNEL) {
+      promise.reject("E_PARAM", "无效的聊天室通道标识")
+      return
+    }
+    connectInternal(key, appKey, account, token, roomId, autoReconnect = autoReconnect, promise = promise)
+  }
+
+  @ReactMethod
+  fun fetchChannelHistory(channelKey: String, limit: Int, anchorTime: Double, promise: Promise) {
+    val key = channelKey.trim().ifEmpty { DEFAULT_CHANNEL }
+    val slot = synchronized(channelsLock) { channels[key] }
+    val active = slot?.client
+    if (slot == null || active == null) {
+      promise.reject("E_STATE", "聊天室通道尚未连接")
+      return
+    }
+    val roomIdSnapshot = slot.roomId
+    val safeAnchor = if (anchorTime > 0.0) anchorTime.toLong() else System.currentTimeMillis()
+    ioExecutor.execute {
+      try {
+        active.fetchHistory(limit = limit.coerceIn(1, 100), anchorTime = safeAnchor) { ok, list, err ->
+          if (!ok) {
+            runCatching { promise.reject("E_HISTORY", err ?: "拉取聊天室历史失败") }
+            return@fetchHistory
+          }
+          val arr = Arguments.createArray()
+          for (message in list) {
+            arr.pushMap(
+              Arguments.createMap().apply {
+                putString("channelKey", key)
+                putString("roomId", roomIdSnapshot)
+                putString("uuid", message.uuid)
+                putInt("msgType", message.msgType)
+                putString("text", message.text)
+                putString("fromNick", message.fromNick)
+                putString("fromAvatar", message.fromAvatar)
+                putString("fromAccount", message.fromAccount)
+                putDouble("time", message.time.toDouble())
+                putString("ext", message.remoteExtension.toString())
+                putString("customRaw", message.customRaw)
+              },
+            )
+          }
+          runCatching { promise.resolve(arr) }
+        }
+      } catch (t: Throwable) {
+        runCatching { promise.reject("E_HISTORY", t.message ?: "拉取聊天室历史失败") }
+      }
+    }
+  }
+
   private fun connectInternal(
     channelKey: String,
     appKey: String,
@@ -283,7 +348,15 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
         return
       }
       val listener = SlotListener(slot)
-      val next = NimChatroomClient(appKey, account, token, roomId, listener, autoReconnect = autoReconnect)
+      val next = NimChatroomClient(
+        appKey,
+        account,
+        token,
+        roomId,
+        listener,
+        autoReconnect = autoReconnect,
+        pollOnlineCount = (channelKey == DEFAULT_CHANNEL),
+      )
       created = next
       listener.owner = next
       synchronized(channelsLock) {
@@ -335,7 +408,15 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     }
     val slot = getOrCreateSlot(key)
     val listener = SlotListener(slot)
-    val nextClient = NimChatroomClient(appKey, account, token, nextRoomId, listener, autoReconnect = false)
+    val nextClient = NimChatroomClient(
+      appKey,
+      account,
+      token,
+      nextRoomId,
+      listener,
+      autoReconnect = false,
+      pollOnlineCount = false,
+    )
     listener.owner = nextClient
 
     val timeoutRunnable = Runnable {
@@ -416,8 +497,11 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
         synchronized(slot.sendLock) { slot.sendPromises[id] = promise }
       }
     } catch (t: Throwable) {
-      registeredId?.let { id -> synchronized(slot.sendLock) { slot.sendPromises.remove(id) } }
-      promise.reject("E_SEND", t)
+      val id = registeredId
+      val shouldReject = id == null || synchronized(slot.sendLock) { slot.sendPromises.remove(id) } != null
+      if (shouldReject) {
+        promise.reject("E_SEND", t)
+      }
     }
   }
 
@@ -505,6 +589,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     }
     // 不阻塞等待队列跑完；守护线程会继续把已排队的 stop 执行完，随后自行退出。
     try { teardownExecutor.shutdown() } catch (_: Throwable) {}
+    try { ioExecutor.shutdown() } catch (_: Throwable) {}
     super.invalidate()
   }
 

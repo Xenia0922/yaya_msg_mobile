@@ -33,6 +33,7 @@ export function resetNimSession(reason: string): void {
     if (isPocketNimChatroomAvailable()) {
       chatroomDisconnect();
       chatroomDisconnectChannel('netface');
+      chatroomDisconnectChannel('global:59260116');
     }
   } catch {}
   logInfo(`[nim] 会话已重置（${reason}）→ epoch ${sessionEpoch}`, 'nim');

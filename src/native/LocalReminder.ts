@@ -8,7 +8,9 @@ interface LocalReminderNative {
 
 const nativeMod: LocalReminderNative | undefined = NativeModules.LocalReminder;
 
-export const isLocalReminderAvailable = Platform.OS === 'android' && Boolean(nativeMod);
+const IS_SUPPORTED_OS = Platform.OS === 'android' || Platform.OS === 'ios';
+
+export const isLocalReminderAvailable = IS_SUPPORTED_OS && Boolean(nativeMod);
 
 export async function scheduleLocalReminder(
   id: string,
@@ -16,16 +18,16 @@ export async function scheduleLocalReminder(
   title: string,
   body: string,
 ): Promise<boolean> {
-  if (Platform.OS !== 'android' || !nativeMod?.scheduleReminder) return false;
+  if (!IS_SUPPORTED_OS || !nativeMod?.scheduleReminder) return false;
   return Boolean(await nativeMod.scheduleReminder(id, triggerAtMs, title, body));
 }
 
 export async function cancelLocalReminder(id: string): Promise<boolean> {
-  if (Platform.OS !== 'android' || !nativeMod?.cancelReminder) return false;
+  if (!IS_SUPPORTED_OS || !nativeMod?.cancelReminder) return false;
   return Boolean(await nativeMod.cancelReminder(id));
 }
 
 export async function cancelAllLocalReminders(): Promise<boolean> {
-  if (Platform.OS !== 'android' || !nativeMod?.cancelAllReminders) return false;
+  if (!IS_SUPPORTED_OS || !nativeMod?.cancelAllReminders) return false;
   return Boolean(await nativeMod.cancelAllReminders());
 }

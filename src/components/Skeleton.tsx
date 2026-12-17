@@ -1,5 +1,6 @@
 import React from 'react';
 import { Animated, Easing, StyleProp, ViewStyle } from 'react-native';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette, radii } from '../theme';
 
 export interface SkeletonProps {
@@ -16,9 +17,14 @@ export function Skeleton({
   style,
 }: SkeletonProps) {
   const palette = usePalette();
-  const opacity = React.useRef(new Animated.Value(0.55)).current;
+  const { reduceMotion } = useAccessibilityPrefs();
+  const opacity = React.useRef(new Animated.Value(reduceMotion ? 0.75 : 0.55)).current;
 
   React.useEffect(() => {
+    if (reduceMotion) {
+      opacity.setValue(0.75);
+      return undefined;
+    }
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(opacity, {
@@ -37,7 +43,7 @@ export function Skeleton({
     );
     loop.start();
     return () => loop.stop();
-  }, [opacity]);
+  }, [opacity, reduceMotion]);
 
   return (
     <Animated.View

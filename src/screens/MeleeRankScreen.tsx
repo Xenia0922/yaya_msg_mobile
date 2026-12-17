@@ -521,12 +521,15 @@ export default function MeleeRankScreen() {
         ? t('查询成员历届周榜排名')
         : t('选择成员查看鸡腿贡献用户');
 
-  const selectWeek = (week: WeekItem) => {
-    if (selectedWeekRef.current?.weekRankId === week.weekRankId) return;
-    selectedWeekRef.current = week;
-    setSelectedWeek(week);
-    void loadWeekRank(week);
-  };
+  const selectWeek = useCallback(
+    (week: WeekItem) => {
+      if (selectedWeekRef.current?.weekRankId === week.weekRankId) return;
+      selectedWeekRef.current = week;
+      setSelectedWeek(week);
+      void loadWeekRank(week);
+    },
+    [loadWeekRank],
+  );
 
   const handleSelectMember = (nextMember: Member) => {
     const nextKey = toMemberKey(nextMember);
@@ -589,7 +592,21 @@ export default function MeleeRankScreen() {
     [rankMax],
   );
 
-  const renderScanHit = useCallback(({ item }: { item: ScanHit }) => <ScanHitRow hit={item} />, []);
+  const handleOpenScanHitWeek = useCallback(
+    (week: WeekItem) => {
+      setMode('week');
+      setSelectedWeek(week);
+      void loadWeekRank(week);
+    },
+    [loadWeekRank],
+  );
+
+  const renderScanHit = useCallback(
+    ({ item }: { item: ScanHit }) => (
+      <ScanHitRow hit={item} onPress={() => handleOpenScanHitWeek(item.week)} />
+    ),
+    [handleOpenScanHitWeek],
+  );
 
   const renderContributionItem = useCallback(
     ({ item, index }: { item: any; index: number }) => (
@@ -723,7 +740,7 @@ export default function MeleeRankScreen() {
             renderItem={renderScanHit}
             refreshControl={
               <RefreshControl
-                refreshing={false}
+                refreshing={scanState.status === 'scanning'}
                 onRefresh={() => {
                   if (member && scanState.status !== 'scanning') {
                     void startMemberScan(member, true);
@@ -818,7 +835,7 @@ export default function MeleeRankScreen() {
   );
 }
 
-function WeekRail({
+const WeekRail = React.memo(function WeekRail({
   weeks,
   selectedWeekId,
   latestWeekId,
@@ -831,48 +848,63 @@ function WeekRail({
 }) {
   const palette = usePalette();
   const { t } = useI18n();
-  const renderWeek = ({ item }: { item: WeekItem }) => {
-    const active = item.weekRankId === selectedWeekId;
-    const latest = item.weekRankId === latestWeekId;
-    return (
-      <Pressable
-        onPress={() => onSelect(item)}
-        accessibilityRole="button"
-        accessibilityLabel={item.weekRankName}
-        accessibilityState={{ selected: active }}
-        style={({ pressed }) => [
-          styles.weekCard,
-          {
-            backgroundColor: active ? palette.tint : palette.fill2,
-            borderColor: active ? 'rgba(255,255,255,0.22)' : palette.hairline,
-            opacity: pressed && !active ? 0.78 : 1,
-          },
-        ]}
-      >
-        <Text
-          numberOfLines={1}
-          style={[
-            styles.weekKicker,
-            { color: active ? 'rgba(255,255,255,0.82)' : palette.labelSecondary },
+  const keyExtractor = useCallback((item: WeekItem) => String(item.weekRankId), []);
+  const renderWeek = useCallback(
+    ({ item }: { item: WeekItem }) => {
+      const active = item.weekRankId === selectedWeekId;
+      const latest = item.weekRankId === latestWeekId;
+      return (
+        <Pressable
+          onPress={() => onSelect(item)}
+          accessibilityRole="button"
+          accessibilityLabel={item.weekRankName}
+          accessibilityState={{ selected: active }}
+          style={({ pressed }) => [
+            styles.weekCard,
+            {
+              backgroundColor: active ? palette.tint : palette.fill2,
+              borderColor: active ? 'rgba(255,255,255,0.22)' : palette.hairline,
+              opacity: pressed && !active ? 0.78 : 1,
+            },
           ]}
         >
-          {latest ? t('最新周榜') : t('历史周榜')}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={[styles.weekTitle, { color: active ? '#FFFFFF' : palette.label }]}
-        >
-          {item.weekRankName}
-        </Text>
-      </Pressable>
-    );
-  };
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.weekKicker,
+              { color: active ? 'rgba(255,255,255,0.82)' : palette.labelSecondary },
+            ]}
+          >
+            {latest ? t('最新周榜') : t('历史周榜')}
+          </Text>
+          <Text
+            numberOfLines={1}
+            style={[styles.weekTitle, { color: active ? palette.onTint : palette.label }]}
+          >
+            {item.weekRankName}
+          </Text>
+        </Pressable>
+      );
+    },
+    [
+      latestWeekId,
+      onSelect,
+      palette.fill2,
+      palette.hairline,
+      palette.label,
+      palette.labelSecondary,
+      palette.onTint,
+      palette.tint,
+      selectedWeekId,
+      t,
+    ],
+  );
 
   return (
     <PerfFlatList
       horizontal
       data={weeks}
-      keyExtractor={(item: WeekItem) => String(item.weekRankId)}
+      keyExtractor={keyExtractor}
       renderItem={renderWeek}
       style={styles.weekRail}
       contentContainerStyle={styles.weekRailContent}
@@ -882,7 +914,7 @@ function WeekRail({
       windowSize={5}
     />
   );
-}
+});
 
 function ListFooter({ loadingMore, hasMore }: { loadingMore: boolean; hasMore: boolean }) {
   const palette = usePalette();
@@ -909,7 +941,7 @@ function InlineErrorBanner({ message, onRetry }: { message: string; onRetry: () 
     <View
       style={[
         styles.inlineError,
-        { backgroundColor: 'rgba(255,59,48,0.10)', borderColor: 'rgba(255,59,48,0.25)' },
+        { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
       ]}
     >
       <MaterialCommunityIcons name="alert-circle-outline" size={16} color={palette.danger} />
@@ -1296,34 +1328,52 @@ function MemberScanHeader({
   );
 }
 
-const ScanHitRow = React.memo(function ScanHitRow({ hit }: { hit: ScanHit }) {
+const ScanHitRow = React.memo(function ScanHitRow({
+  hit,
+  onPress,
+}: {
+  hit: ScanHit;
+  onPress?: () => void;
+}) {
   const palette = usePalette();
   const { t } = useI18n();
   const rank = getMeleeRankNumber(hit.item, hit.fallbackRank);
   const melee = getMeleeRankValue(hit.item);
   return (
-    <GlassSurface
-      radius={radiiAlias.cardCompact}
-      role="card"
-      frostedOnly
-      tintColor={palette.surface}
-      style={[styles.hitRow, { borderColor: palette.innerStroke }]}
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={hit.week.weekRankName}
+      style={({ pressed }) => (pressed ? { opacity: 0.82 } : undefined)}
     >
-      <Text style={[styles.hitWeekText, { color: palette.label }]} numberOfLines={1}>
-        {hit.week.weekRankName}
-      </Text>
-      <View style={styles.hitBottomRow}>
-        <Text style={[styles.hitRank, { color: palette.labelSecondary }]}>
-          {rank > 0 ? t('第 {rank} 名', { rank }) : '--'}
-        </Text>
-        <View style={styles.meleeWrap}>
-          <MaterialCommunityIcons name="food-drumstick-outline" size={14} color={palette.tint} />
-          <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
-            {formatMeleeCount(melee)}
+      <GlassSurface
+        radius={radiiAlias.cardCompact}
+        role="card"
+        frostedOnly
+        tintColor={palette.surface}
+        style={[styles.hitRow, { borderColor: palette.innerStroke }]}
+      >
+        <View
+          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+        >
+          <Text style={[styles.hitWeekText, { color: palette.label, flex: 1 }]} numberOfLines={1}>
+            {hit.week.weekRankName}
           </Text>
+          <MaterialCommunityIcons name="chevron-right" size={16} color={palette.labelTertiary} />
         </View>
-      </View>
-    </GlassSurface>
+        <View style={styles.hitBottomRow}>
+          <Text style={[styles.hitRank, { color: palette.labelSecondary }]}>
+            {rank > 0 ? t('第 {rank} 名', { rank }) : '--'}
+          </Text>
+          <View style={styles.meleeWrap}>
+            <MaterialCommunityIcons name="food-drumstick-outline" size={14} color={palette.tint} />
+            <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
+              {formatMeleeCount(melee)}
+            </Text>
+          </View>
+        </View>
+      </GlassSurface>
+    </Pressable>
   );
 });
 
@@ -1577,13 +1627,13 @@ const styles = StyleSheet.create({
   rankName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700', flexShrink: 1 },
   teamPill: {
     flexShrink: 0,
-    maxWidth: 64,
+    maxWidth: 88,
     borderRadius: 999,
     borderCurve: 'continuous',
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
   },
-  teamText: { fontSize: 9.5, lineHeight: 12, fontWeight: '700' },
+  teamText: { fontSize: 10.5, lineHeight: 13, fontWeight: '700' },
   rankMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 7 },
   rankMeta: { fontSize: 11, lineHeight: 14, flex: 1 },
   miniTrack: {

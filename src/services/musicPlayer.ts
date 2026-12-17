@@ -1,12 +1,16 @@
-import { AppState, DeviceEventEmitter, NativeModules, ToastAndroid } from 'react-native';
+import { AppState, DeviceEventEmitter, NativeModules, Platform, ToastAndroid } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import {
   flushMusicPlayerStorage,
+  PlayMode,
   resolveTrackDurationSec,
   useMusicPlayerStore,
   Track,
   LyricLine,
 } from '../store/musicPlayerStore';
+import { useMusicCacheStore } from '../store/musicCacheStore';
+import { useUiStore } from '../store';
 import {
   claimAudioFocus,
   isRadioForegroundActive,
@@ -72,15 +76,17 @@ function setLyricMemory(cacheKey: string, lines: LyricLine[]): void {
   }
 }
 
-async function readLyricDisk(cacheKey: string): Promise<string | null> {
+async function readLyricDisk(cacheKey: string, allowExpired = false): Promise<string | null> {
   try {
     const ok = await ensureLyricDir();
     if (!ok) return null;
     const path = lyricFileFor(cacheKey);
     const info: any = await FileSystem.getInfoAsync(path);
     if (!info?.exists) return null;
-    const mtimeMs = info.modificationTime ? info.modificationTime * 1000 : 0;
-    if (mtimeMs > 0 && Date.now() - mtimeMs >= LYRICS_CACHE_TTL) return null;
+    if (!allowExpired) {
+      const mtimeMs = info.modificationTime ? info.modificationTime * 1000 : 0;
+      if (mtimeMs > 0 && Date.now() - mtimeMs >= LYRICS_CACHE_TTL) return null;
+    }
     return await FileSystem.readAsStringAsync(path);
   } catch {
     return null;
@@ -149,6 +155,99 @@ type TrackUrlResolver = (track: Track) => Promise<string | null>;
 
 const PLAY_UA = USER_AGENT;
 const PLAY_REFERER = 'https://h5.48.cn/';
+export const MUSIC_HTTP_HEADERS: Record<string, string> = {
+  'User-Agent': USER_AGENT,
+  Referer: 'https://h5.48.cn/',
+  Origin: 'https://h5.48.cn',
+};
+const RESOLVED_URL_STORAGE_KEY = 'yaya_music_resolved_urls_v1';
+const RESOLVED_URL_MAX = 500;
+const persistedResolvedUrls = new Map<string, string>();
+let persistedUrlsTimer: ReturnType<typeof setTimeout> | null = null;
+let persistedUrlsHydrated = false;
+
+function schedulePersistResolvedUrls(): void {
+  if (persistedUrlsTimer) return;
+  persistedUrlsTimer = setTimeout(() => {
+    persistedUrlsTimer = null;
+    try {
+      const entries = Array.from(persistedResolvedUrls.entries()).slice(-RESOLVED_URL_MAX);
+      AsyncStorage.setItem(RESOLVED_URL_STORAGE_KEY, JSON.stringify(entries)).catch(() => {});
+    } catch {}
+  }, 1500);
+}
+
+export async function hydratePersistedResolvedUrls(): Promise<void> {
+  if (persistedUrlsHydrated) return;
+  persistedUrlsHydrated = true;
+  try {
+    const raw = await AsyncStorage.getItem(RESOLVED_URL_STORAGE_KEY);
+    if (!raw) return;
+    const entries = JSON.parse(raw);
+    if (!Array.isArray(entries)) return;
+    for (const pair of entries) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        const k = String(pair[0] || '').trim();
+        const v = String(pair[1] || '').trim();
+        if (k && v && /^https?:/i.test(v) && isPlayableHost(v)) {
+          persistedResolvedUrls.set(k, v);
+        }
+      }
+    }
+  } catch {}
+}
+
+export function getTrackPlayableUrlSync(track: Track | null | undefined): string {
+  if (!track) return '';
+  const direct = String(track.mp3 || '').trim();
+  if (direct && /^https?:/i.test(direct) && isPlayableHost(direct)) return direct;
+  const key = trackKey(track);
+  if (key) {
+    const warm = MusicEngine._warmUrls.get(key) || persistedResolvedUrls.get(key);
+    if (warm && /^https?:/i.test(warm) && isPlayableHost(warm)) return warm;
+  }
+  const fb = String(
+    (track as any).filePath ||
+      (track as any).musicPath ||
+      (track as any).playStreamPath ||
+      (track as any).audioPath ||
+      (track as any).url ||
+      '',
+  ).trim();
+  if (fb) {
+    const normalized = /^https?:/i.test(fb) ? fb : mediaUrl(fb);
+    if (normalized && /^https?:/i.test(normalized) && isPlayableHost(normalized)) return normalized;
+  }
+  return '';
+}
+
+export function findNextCachedQueueIndex(
+  queue: Track[],
+  currentIndex: number,
+  playMode: PlayMode,
+  fullyCachedSet: ReadonlySet<string>,
+  excludeIndex = currentIndex,
+): number {
+  if (!queue.length || !fullyCachedSet.size) return -1;
+  const isTrackCachedHere = (t: Track | undefined) => {
+    const u = getTrackPlayableUrlSync(t);
+    return !!u && fullyCachedSet.has(u);
+  };
+  if (playMode === 'random') {
+    const candidates: number[] = [];
+    for (let i = 0; i < queue.length; i += 1) {
+      if (i !== excludeIndex && isTrackCachedHere(queue[i])) candidates.push(i);
+    }
+    if (!candidates.length) return -1;
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+  for (let step = 1; step <= queue.length; step += 1) {
+    const idx = (Math.max(0, currentIndex) + step) % queue.length;
+    if (idx === excludeIndex) continue;
+    if (isTrackCachedHere(queue[idx])) return idx;
+  }
+  return -1;
+}
 
 export function trackKey(track: Track): string {
   return String(
@@ -320,11 +419,7 @@ export const MusicEngine = {
   _skipTs: 0,
 
   getWarmUrl(track: Track): string {
-    const hit = this._warmUrls.get(trackKey(track));
-    if (hit) return hit;
-    const direct = String(track?.mp3 || '').trim();
-    if (direct && /^https?:/i.test(direct) && isPlayableHost(direct)) return direct;
-    return '';
+    return getTrackPlayableUrlSync(track);
   },
 
   syncFromNativeTrack(params: {
@@ -418,6 +513,7 @@ export const MusicEngine = {
         .then((url) => {
           if (!url || !/^https?:/i.test(url)) return;
           this._cacheWarmUrl(trackKey(nextTrack), url);
+          if (useMusicCacheStore.getState().fullyCachedSet.has(url)) return;
           this._warmUrl(url);
         })
         .catch(() => {});
@@ -425,11 +521,26 @@ export const MusicEngine = {
   },
 
   _cacheWarmUrl(key: string, url: string): void {
+    if (!key || !url) return;
+    this._warmUrls.delete(key);
     this._warmUrls.set(key, url);
     while (this._warmUrls.size > this._warmUrlsMax) {
       const oldest = this._warmUrls.keys().next();
       if (!oldest.done) this._warmUrls.delete(oldest.value);
       else break;
+    }
+    if (/^https?:/i.test(url) && isPlayableHost(url)) {
+      const prev = persistedResolvedUrls.get(key);
+      if (prev !== url) {
+        persistedResolvedUrls.delete(key);
+        persistedResolvedUrls.set(key, url);
+        while (persistedResolvedUrls.size > RESOLVED_URL_MAX) {
+          const oldest = persistedResolvedUrls.keys().next();
+          if (!oldest.done) persistedResolvedUrls.delete(oldest.value);
+          else break;
+        }
+        schedulePersistResolvedUrls();
+      }
     }
   },
 
@@ -495,6 +606,9 @@ export const MusicEngine = {
       if (normalized) {
         if (isPlayableHost(normalized)) return normalized;
       }
+      const key = trackKey(track);
+      const cachedUrl = (key && persistedResolvedUrls.get(key)) || '';
+      if (cachedUrl && isPlayableHost(cachedUrl)) return cachedUrl;
       return null;
     };
   },
@@ -575,11 +689,11 @@ export const MusicEngine = {
         if (this._autoSkipDepth < st.queue.length - 1) {
           this._autoSkipDepth += 1;
           const waitMs = 250 - (Date.now() - this._skipTs);
-          if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+          if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs + 16));
           if (seq !== this._playSeq || useMusicPlayerStore.getState().playbackState === 'idle')
             return;
           try {
-            await this.next();
+            await this.next({ bypassDebounce: true });
           } catch {}
         } else {
           this._autoSkipDepth = 0;
@@ -635,14 +749,18 @@ export const MusicEngine = {
     }
   },
 
-  async next() {
-    const now = Date.now();
-    if (now - this._skipTs < 250) return null;
-    this._skipTs = now;
+  async _advanceNext() {
+    this._skipTs = Date.now();
     const nextTrack = useMusicPlayerStore.getState().next();
     if (!nextTrack) return null;
     await this.playTrack(nextTrack);
     return nextTrack;
+  },
+
+  async next(options?: { bypassDebounce?: boolean }) {
+    const now = Date.now();
+    if (!options?.bypassDebounce && now - this._skipTs < 250) return null;
+    return await this._advanceNext();
   },
 
   async prev() {
@@ -814,21 +932,32 @@ export const MusicEngine = {
         commit(memHit);
         return;
       }
-      const diskHit = await readLyricDisk(cacheKey);
+      const diskHit = await readLyricDisk(cacheKey, false);
       if (diskHit !== null) {
         const parsed = parseLrc(diskHit);
         setLyricMemory(cacheKey, parsed);
         commit(parsed);
         return;
       }
-      const url = `${LYRICS_BASE_URL}/${encodeURI(filePath)}`;
-      const lrcResp = await fetchWithTimeout(url, {}, 10000);
-      if (!lrcResp?.ok) throw new Error(`lyrics HTTP ${lrcResp?.status}`);
-      const raw = await lrcResp.text();
-      const parsed = parseLrc(raw);
-      setLyricMemory(cacheKey, parsed);
-      commit(parsed);
-      saveLyricDisk(cacheKey, raw);
+      try {
+        const url = `${LYRICS_BASE_URL}/${encodeURI(filePath)}`;
+        const lrcResp = await fetchWithTimeout(url, {}, 10000);
+        if (!lrcResp?.ok) throw new Error(`lyrics HTTP ${lrcResp?.status}`);
+        const raw = await lrcResp.text();
+        const parsed = parseLrc(raw);
+        setLyricMemory(cacheKey, parsed);
+        commit(parsed);
+        saveLyricDisk(cacheKey, raw);
+      } catch (e) {
+        const staleDiskHit = await readLyricDisk(cacheKey, true);
+        if (staleDiskHit !== null) {
+          const parsed = parseLrc(staleDiskHit);
+          setLyricMemory(cacheKey, parsed);
+          commit(parsed);
+          return;
+        }
+        throw e;
+      }
     };
 
     const title = String(track.title || '').trim();
@@ -903,8 +1032,10 @@ function installMusicBridge() {
   if (musicBridgeInstalled) return;
   musicBridgeInstalled = true;
 
+  void hydratePersistedResolvedUrls();
   AppState.addEventListener('change', (state) => {
     if (state === 'active') {
+      void useMusicCacheStore.getState().refreshSnapshot(false);
       void syncNativePlaybackSnapshot();
     } else {
       flushMusicPlayerStorage();
@@ -953,7 +1084,13 @@ function installMusicBridge() {
         return;
       }
       if (!st.queue.length || st.playbackState === 'idle') {
-        if (action === 'favorite') ToastAndroid.show('当前没有正在播放的歌曲', ToastAndroid.SHORT);
+        if (action === 'favorite') {
+          if (Platform.OS === 'android') {
+            ToastAndroid.show('当前没有正在播放的歌曲', ToastAndroid.SHORT);
+          } else {
+            useUiStore.getState().showToast('当前没有正在播放的歌曲');
+          }
+        }
         return;
       }
       const cur = st.queue[st.currentIndex];
@@ -984,7 +1121,11 @@ function installMusicBridge() {
           const was = st.isFavorite(key, cur);
           st.toggleFavorite(key, cur);
           syncFavoriteToNative();
-          ToastAndroid.show(was ? '已取消收藏' : '已收藏', ToastAndroid.SHORT);
+          if (Platform.OS === 'android') {
+            ToastAndroid.show(was ? '已取消收藏' : '已收藏', ToastAndroid.SHORT);
+          } else {
+            useUiStore.getState().showToast(was ? '已取消收藏' : '已收藏');
+          }
           break;
         }
         case 'stop':

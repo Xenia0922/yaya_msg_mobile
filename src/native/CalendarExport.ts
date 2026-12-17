@@ -21,7 +21,9 @@ type NativeCalendarExport = {
 };
 
 const native: NativeCalendarExport | undefined =
-  Platform.OS === 'android' ? (NativeModules as any).CalendarExport : undefined;
+  Platform.OS === 'android' || Platform.OS === 'ios'
+    ? (NativeModules as any).CalendarExport
+    : undefined;
 
 export const isCalendarExportAvailable = !!native;
 

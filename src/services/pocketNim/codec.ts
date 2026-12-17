@@ -1,6 +1,7 @@
 import { BarrageItem, BarrageKind, NimModule, NimMsgType, NimSelfProfile } from './types';
 import { looksLikeHtml, sanitizeText } from '../../utils/html';
 import { logInfo } from '../../utils/runtimeLog';
+import { findMemberBySender } from '../../utils/members';
 
 function buildConfig() {
   return {
@@ -274,8 +275,11 @@ export function parseChatroomMessage(msg: any): BarrageItem | null {
     msg.fromAvatar,
   );
   const userId = toUserId(user.userId, user.id, user.uid, ext.userId);
+  const fromAccount = firstString(msg.fromAccount, msg.from, user.accId, user.accid);
   const roleId = toNumber(user.roleId);
   const level = toNumber(user.level, user.userLevel, ext.level, ext.userLevel);
+  const matchedStar = findMemberBySender({ accId: fromAccount, userId });
+  const isMemberStar = Boolean(matchedStar || kind === 'member');
 
   let text = firstString(ext.text, msg.text);
   let gift: BarrageItem['gift'];
@@ -358,6 +362,13 @@ export function parseChatroomMessage(msg: any): BarrageItem | null {
     nick,
     avatar,
     userId,
+    ...(fromAccount ? { fromAccount } : {}),
+    ...(isMemberStar ? { isMemberStar: true } : {}),
+    ...(matchedStar?.ownerName ? { starName: matchedStar.ownerName } : {}),
+    ...(matchedStar?.team ? { starTeam: matchedStar.team } : {}),
+    ...(matchedStar?.teamColor || matchedStar?.groupColor
+      ? { starTeamColor: matchedStar.teamColor || matchedStar.groupColor }
+      : {}),
     roleId,
     level,
     time: toNumber(msg.time, Date.now()),

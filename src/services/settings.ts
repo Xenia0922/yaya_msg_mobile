@@ -1,9 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppSettings } from '../types';
 import { logError } from '../utils/runtimeLog';
+import { deleteCustomBackgroundFiles, migrateLegacyDataUriBackground } from './customBackground';
 import { getSecret, setSecret, deleteSecret } from './secretStore';
 
 const SETTINGS_KEY = 'yaya_settings';
+const SMALL_ROOM_CACHE_PREF_KEY = 'yaya_qchat_small_room_cache_pref_v1';
 let settingsCache: AppSettings | null = null;
 let settingsLoadPromise: Promise<AppSettings> | null = null;
 let settingsWriteChain: Promise<void> = Promise.resolve();
@@ -34,6 +36,29 @@ function decodeSecret(raw: string, isStringField: boolean): unknown {
   if (isStringField) return raw;
   try {
     return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function parseSmallRoomCachePref(
+  raw: string | null,
+): Partial<
+  Pick<AppSettings, 'yaya_qchat_small_room_cache_enabled' | 'yaya_qchat_small_room_cache_scope'>
+> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Partial<
+      Pick<AppSettings, 'yaya_qchat_small_room_cache_enabled' | 'yaya_qchat_small_room_cache_scope'>
+    > = {};
+    if (typeof parsed.enabled === 'boolean') {
+      out.yaya_qchat_small_room_cache_enabled = parsed.enabled;
+    }
+    if (parsed.scope === 'all' || parsed.scope === 'idol') {
+      out.yaya_qchat_small_room_cache_scope = parsed.scope;
+    }
+    return Object.keys(out).length > 0 ? out : null;
   } catch {
     return null;
   }
@@ -104,7 +129,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   home_modules_order: [],
   home_modules_hidden: [],
+  yaya_vod_playback_rate: 1,
 };
+
+export function clampVodPlaybackRate(rate: unknown): number {
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.min(3, Math.max(0.5, n));
+}
 
 export async function loadSettings(): Promise<AppSettings> {
   if (settingsCache) return { ...settingsCache };
@@ -119,10 +151,18 @@ export async function loadSettings(): Promise<AppSettings> {
         rawObj = JSON.parse(raw) as Record<string, unknown>;
         settings = { ...DEFAULT_SETTINGS, ...rawObj } as AppSettings;
       }
+      settings.yaya_vod_playback_rate = clampVodPlaybackRate(settings.yaya_vod_playback_rate);
     } catch (e) {
       settingsLoadFailed = true;
       logError(e, 'settings.loadSettings');
     }
+
+    try {
+      const pref = parseSmallRoomCachePref(await AsyncStorage.getItem(SMALL_ROOM_CACHE_PREF_KEY));
+      if (pref) {
+        settings = { ...settings, ...pref };
+      }
+    } catch {}
 
     const migratedFields = new Set<SecretField>();
     if (rawObj) {
@@ -169,6 +209,24 @@ export async function loadSettings(): Promise<AppSettings> {
     });
 
     settingsCache = settings;
+    if (
+      typeof settings.customBackgroundFile === 'string' &&
+      settings.customBackgroundFile.startsWith('data:')
+    ) {
+      try {
+        const migrated = await migrateLegacyDataUriBackground(settings.customBackgroundFile);
+        if (migrated) {
+          settings.customBackgroundFile = migrated;
+          const persisted: Record<string, unknown> = { ...settings };
+          for (const f of SECRET_FIELDS) {
+            if (!unmigratedSecretFields.has(f)) delete persisted[f];
+          }
+          await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(persisted));
+        }
+      } catch (e) {
+        logError(e, 'settings.migrateCustomBackground');
+      }
+    }
     return { ...settings };
   })();
 
@@ -180,14 +238,63 @@ export async function loadSettings(): Promise<AppSettings> {
 }
 
 export async function saveSettings(settings: Partial<AppSettings>): Promise<void> {
-  if (settingsLoadFailed) {
+  const keys = Object.keys(settings);
+  const touchesCachePref =
+    Object.prototype.hasOwnProperty.call(settings, 'yaya_qchat_small_room_cache_enabled') ||
+    Object.prototype.hasOwnProperty.call(settings, 'yaya_qchat_small_room_cache_scope');
+  const isCachePrefOnly =
+    keys.length > 0 &&
+    keys.every(
+      (k) =>
+        k === 'yaya_qchat_small_room_cache_enabled' || k === 'yaya_qchat_small_room_cache_scope',
+    );
+  if (settingsLoadFailed && !isCachePrefOnly) {
     throw new Error('设置读取失败，为防止覆盖原数据已拒绝保存；请重启应用后重试');
   }
   const operation = settingsWriteChain
     .catch(() => undefined)
     .then(async () => {
+      if (settingsLoadFailed && isCachePrefOnly) {
+        const diskPref = parseSmallRoomCachePref(
+          await AsyncStorage.getItem(SMALL_ROOM_CACHE_PREF_KEY).catch(() => null),
+        );
+        const base = { ...(settingsCache ?? DEFAULT_SETTINGS), ...diskPref };
+        const nextEnabled =
+          (Object.prototype.hasOwnProperty.call(settings, 'yaya_qchat_small_room_cache_enabled')
+            ? settings.yaya_qchat_small_room_cache_enabled
+            : base.yaya_qchat_small_room_cache_enabled) === true;
+        const rawScope = Object.prototype.hasOwnProperty.call(
+          settings,
+          'yaya_qchat_small_room_cache_scope',
+        )
+          ? settings.yaya_qchat_small_room_cache_scope
+          : base.yaya_qchat_small_room_cache_scope;
+        const nextScope = rawScope === 'all' ? 'all' : 'idol';
+        await AsyncStorage.setItem(
+          SMALL_ROOM_CACHE_PREF_KEY,
+          JSON.stringify({ enabled: nextEnabled, scope: nextScope }),
+        );
+        settingsCache = {
+          ...base,
+          yaya_qchat_small_room_cache_enabled: nextEnabled,
+          yaya_qchat_small_room_cache_scope: nextScope,
+        };
+        return;
+      }
+
       const current = await loadSettings();
       const merged = { ...current, ...settings };
+      merged.yaya_vod_playback_rate = clampVodPlaybackRate(merged.yaya_vod_playback_rate);
+
+      if (touchesCachePref) {
+        await AsyncStorage.setItem(
+          SMALL_ROOM_CACHE_PREF_KEY,
+          JSON.stringify({
+            enabled: merged.yaya_qchat_small_room_cache_enabled === true,
+            scope: merged.yaya_qchat_small_room_cache_scope === 'all' ? 'all' : 'idol',
+          }),
+        );
+      }
 
       for (const f of SECRET_FIELDS) {
         const touched = Object.prototype.hasOwnProperty.call(settings, f);
@@ -210,7 +317,12 @@ export async function saveSettings(settings: Partial<AppSettings>): Promise<void
       for (const f of SECRET_FIELDS) {
         if (!unmigratedSecretFields.has(f)) delete persisted[f];
       }
-      await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(persisted));
+      try {
+        await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(persisted));
+      } catch (e) {
+        if (!isCachePrefOnly) throw e;
+        logError(e, 'settings.saveSmallRoomCacheMirror');
+      }
 
       settingsCache = merged;
     });
@@ -235,6 +347,8 @@ export async function clearSettings(): Promise<void> {
     .catch(() => undefined)
     .then(async () => {
       await AsyncStorage.removeItem(SETTINGS_KEY);
+      await AsyncStorage.removeItem(SMALL_ROOM_CACHE_PREF_KEY);
+      await deleteCustomBackgroundFiles().catch(() => {});
 
       for (const f of SECRET_FIELDS) {
         await deleteSecret(f);

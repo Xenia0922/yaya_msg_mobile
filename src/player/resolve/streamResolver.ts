@@ -35,8 +35,23 @@ export function classifyUrl(url: string, msgType = '', text = ''): StreamKind {
   return 'link';
 }
 
+function isIosRuntime(): boolean {
+  try {
+    return (require('react-native') as { Platform?: { OS?: string } })?.Platform?.OS === 'ios';
+  } catch {
+    return false;
+  }
+}
+
 export function streamScore(url: string, preferLive = false): number {
   const lower = String(url || '').toLowerCase();
+  if (isIosRuntime()) {
+    if (lower.includes('.m3u8') || lower.includes('format=hls')) return 200;
+    if (isRtmpUrl(lower) || lower.includes('.flv')) return -100;
+    if (lower.includes('hls')) return 200;
+    if (RE_VIDEO_EXT.test(lower) || RE_AUDIO_EXT.test(lower)) return 80;
+    return 40;
+  }
   if (preferLive && isRtmpUrl(lower)) return 130;
   if (lower.includes('.m3u8') || lower.includes('format=hls')) return preferLive ? 100 : 90;
   if (lower.includes('.flv')) return preferLive ? 110 : 70;

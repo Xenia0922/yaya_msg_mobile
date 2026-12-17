@@ -29,6 +29,7 @@ import com.google.android.exoplayer2.ext.rtmp.RtmpDataSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultDataSource;
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
 import com.google.android.exoplayer2.video.VideoSize;
 
 import java.lang.ref.WeakReference;
@@ -127,6 +128,9 @@ public class LiveExoView extends FrameLayout {
   private final com.facebook.react.uimanager.ThemedReactContext reactContext;
   private SurfaceTexture lastSurfaceTexture = null;
   private boolean lastInPip = false;
+  private int lastDecorHostW = -1;
+  private int lastDecorHostH = -1;
+  private String pillarboxSettledUrl = "";
   private final Runnable bufferingStallRunnable = () -> {
     if (released || paused || player == null) return;
     if (player.getPlaybackState() == Player.STATE_BUFFERING) {
@@ -155,7 +159,10 @@ public class LiveExoView extends FrameLayout {
       @Override
       public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
         applyAspectTransform(width, height);
-        post(() -> applyAspectTransform());
+        post(() -> {
+          if (released) return;
+          applyAspectTransform();
+        });
       }
 
       @Override
@@ -193,21 +200,42 @@ public class LiveExoView extends FrameLayout {
     });
 
     this.decorLayoutListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-      if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
-        post(() -> {
-
-          requestLayout();
-          ensurePlayerSurface();
-          applyAspectTransform();
-        });
-      }
+      if (released) return;
+      if (left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom) return;
+      int hostW = getWidth();
+      int hostH = getHeight();
+      if (hostW == lastDecorHostW && hostH == lastDecorHostH) return;
+      lastDecorHostW = hostW;
+      lastDecorHostH = hostH;
+      post(() -> {
+        if (released) return;
+        requestLayout();
+        ensurePlayerSurface();
+        applyAspectTransform();
+      });
     };
+  }
+
+  private void updateKeepScreenOn() {
+    applyKeepScreenOn(!released && !paused && !audioOnly && !url.isEmpty());
+  }
+
+  private void applyKeepScreenOn(boolean keep) {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      handler.post(() -> applyKeepScreenOn(keep));
+      return;
+    }
+    setKeepScreenOn(keep);
+    if (textureView != null) {
+      textureView.setKeepScreenOn(keep);
+    }
   }
 
   public void setAudioOnly(boolean audioOnly) {
     if (this.audioOnly == audioOnly) return;
     this.audioOnly = audioOnly;
     applyAudioOnlyPresentation();
+    updateKeepScreenOn();
 
     if (!url.isEmpty()) {
       start();
@@ -226,6 +254,7 @@ public class LiveExoView extends FrameLayout {
 
   public void setPaused(boolean p) {
     paused = p;
+    updateKeepScreenOn();
     if (p) {
       handler.removeCallbacks(bufferingStallRunnable);
     } else if (!released && player != null && player.getPlaybackState() == Player.STATE_BUFFERING) {
@@ -262,6 +291,7 @@ public class LiveExoView extends FrameLayout {
   public void stop() {
     released = true;
     usingHubFeed = false;
+    applyKeepScreenOn(false);
     clearActiveInstance(this);
     OnMicStreamHub.Companion.getShared().removeListener(hubListener);
     handler.removeCallbacksAndMessages(null);
@@ -279,7 +309,9 @@ public class LiveExoView extends FrameLayout {
     detectedLandscape = false;
     detectedPillarboxed = false;
     detectedInnerRatio = 0f;
+    pillarboxSettledUrl = "";
     if (url.isEmpty()) {
+      applyKeepScreenOn(false);
       setStatus("No live url");
       return;
     }
@@ -291,12 +323,11 @@ public class LiveExoView extends FrameLayout {
           .build();
       player = new ExoPlayer.Builder(getContext()).setLoadControl(loadControl).build();
       player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+      player.setAudioAttributes(new AudioAttributes.Builder()
+          .setUsage(C.USAGE_MEDIA)
+          .setContentType(audioOnly ? C.AUDIO_CONTENT_TYPE_MUSIC : C.AUDIO_CONTENT_TYPE_MOVIE)
+          .build(), true);
       if (audioOnly) {
-
-        player.setAudioAttributes(new AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build(), true);
         player.setWakeMode(C.WAKE_MODE_LOCAL);
       } else {
         player.setVideoTextureView(textureView);
@@ -309,7 +340,9 @@ public class LiveExoView extends FrameLayout {
           ? OnMicStreamHub.Companion.getShared().createDataSourceFactory()
           : (isRtmp(url)
               ? new RtmpDataSource.Factory()
-              : new DefaultDataSource.Factory(getContext()));
+              : new DefaultDataSource.Factory(
+                  getContext(),
+                  new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)));
       player.setMediaSource(new ProgressiveMediaSource.Factory(factory)
           .createMediaSource(MediaItem.fromUri(Uri.parse(url))));
       player.setVolume(muted ? 0f : 1f);
@@ -321,18 +354,28 @@ public class LiveExoView extends FrameLayout {
             handler.removeCallbacks(bufferingStallRunnable);
             retryCount = 0;
             setStatus("Playing");
-            handler.postDelayed(() -> probeOrientationAndEmit(false), 250L);
-            handler.postDelayed(() -> probeOrientationAndEmit(false), 900L);
+            updateKeepScreenOn();
+            final String sizeUrl = url;
+            handler.postDelayed(() -> {
+              if (!released && sizeUrl.equals(url)) probeOrientationAndEmit(false);
+            }, 250L);
+            handler.postDelayed(() -> {
+              if (!released && sizeUrl.equals(url)) probeOrientationAndEmit(false);
+            }, 900L);
           } else if (state == Player.STATE_BUFFERING) {
             setStatus("Buffering...");
+            updateKeepScreenOn();
             handler.removeCallbacks(bufferingStallRunnable);
             if (!paused && !released) {
 
               handler.postDelayed(bufferingStallRunnable, BUFFERING_STALL_MS);
             }
           } else if (state == Player.STATE_ENDED) {
+            applyKeepScreenOn(false);
             handler.removeCallbacks(bufferingStallRunnable);
             scheduleRetry("Stream ended");
+          } else if (state == Player.STATE_IDLE) {
+            applyKeepScreenOn(false);
           }
         }
 
@@ -345,31 +388,40 @@ public class LiveExoView extends FrameLayout {
         @Override
         public void onVideoSizeChanged(VideoSize videoSize) {
           if (audioOnly) return;
+          int nextUnappliedRot = ((videoSize.unappliedRotationDegrees % 360) + 360) % 360;
+          boolean sizeChanged = videoWidth != videoSize.width
+              || videoHeight != videoSize.height
+              || videoUnappliedRotation != nextUnappliedRot;
           videoWidth = videoSize.width;
           videoHeight = videoSize.height;
           videoPixelRatio = videoSize.pixelWidthHeightRatio <= 0f ? 1f : videoSize.pixelWidthHeightRatio;
-          videoUnappliedRotation = ((videoSize.unappliedRotationDegrees % 360) + 360) % 360;
+          videoUnappliedRotation = nextUnappliedRot;
           detectedLandscape = false;
           detectedPillarboxed = false;
           detectedInnerRatio = 0f;
+          if (sizeChanged) {
+            pillarboxSettledUrl = "";
+          }
           applyAspectTransform();
           if (videoWidth > 0 && videoHeight > 0) {
             final String sizeUrl = url;
             probeOrientationAndEmit(true);
             handler.postDelayed(() -> {
-              if (sizeUrl.equals(url)) probeOrientationAndEmit(false);
+              if (!released && sizeUrl.equals(url)) probeOrientationAndEmit(false);
             }, 350L);
             handler.postDelayed(() -> {
-              if (sizeUrl.equals(url)) probeOrientationAndEmit(false);
+              if (!released && sizeUrl.equals(url)) probeOrientationAndEmit(false);
             }, 1000L);
             handler.postDelayed(() -> {
-              if (sizeUrl.equals(url)) probeOrientationAndEmit(false);
+              if (!released && sizeUrl.equals(url)) probeOrientationAndEmit(false);
             }, 2000L);
           }
         }
       });
       player.prepare();
+      updateKeepScreenOn();
     } catch (Throwable error) {
+      applyKeepScreenOn(false);
       scheduleRetry("Player init failed");
     }
   }
@@ -494,6 +546,7 @@ public class LiveExoView extends FrameLayout {
           textureView.postInvalidateOnAnimation();
         }, 120L);
         handler.postDelayed(() -> {
+          if (released) return;
           ensurePlayerSurface();
           applyAspectTransform(getWidth(), getHeight());
           textureView.invalidate();
@@ -504,6 +557,7 @@ public class LiveExoView extends FrameLayout {
   }
 
   private View.OnLayoutChangeListener decorLayoutListener;
+  private WeakReference<View> attachedDecorView;
 
   @Override
   protected void onAttachedToWindow() {
@@ -511,26 +565,51 @@ public class LiveExoView extends FrameLayout {
     if (!released) {
       markActiveInstance(this);
       OnMicStreamHub.Companion.getShared().addListener(hubListener);
+      if (!url.isEmpty() && usingHubFeed != OnMicStreamHub.Companion.getShared().isFeedReadyForUrl(url)) {
+        retryCount = 0;
+        start();
+      }
+    }
+    if (attachedDecorView != null) {
+      View prevDecor = attachedDecorView.get();
+      if (prevDecor != null) {
+        prevDecor.removeOnLayoutChangeListener(decorLayoutListener);
+      }
+      attachedDecorView = null;
     }
     Activity a = getActivity();
     if (a == null) {
       a = PipModule.getAppActivity();
     }
     if (a != null && a.getWindow() != null) {
-      a.getWindow().getDecorView().addOnLayoutChangeListener(decorLayoutListener);
+      View decor = a.getWindow().getDecorView();
+      if (decor != null) {
+        decor.addOnLayoutChangeListener(decorLayoutListener);
+        attachedDecorView = new WeakReference<>(decor);
+      }
     }
     ensurePlayerSurface();
   }
 
   @Override
   protected void onDetachedFromWindow() {
-    Activity a = getActivity();
-    if (a == null) {
-      a = PipModule.getAppActivity();
+    applyKeepScreenOn(false);
+    View decor = attachedDecorView != null ? attachedDecorView.get() : null;
+    if (decor != null) {
+      decor.removeOnLayoutChangeListener(decorLayoutListener);
+    } else {
+      Activity a = getActivity();
+      if (a == null) {
+        a = PipModule.getAppActivity();
+      }
+      if (a != null && a.getWindow() != null) {
+        View fallbackDecor = a.getWindow().getDecorView();
+        if (fallbackDecor != null) {
+          fallbackDecor.removeOnLayoutChangeListener(decorLayoutListener);
+        }
+      }
     }
-    if (a != null && a.getWindow() != null) {
-      a.getWindow().getDecorView().removeOnLayoutChangeListener(decorLayoutListener);
-    }
+    attachedDecorView = null;
     OnMicStreamHub.Companion.getShared().removeListener(hubListener);
     clearActiveInstance(this);
     super.onDetachedFromWindow();
@@ -558,6 +637,7 @@ public class LiveExoView extends FrameLayout {
   protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
     super.onConfigurationChanged(newConfig);
     post(() -> {
+      if (released) return;
       ensurePlayerSurface();
       requestLayout();
       applyAspectTransform();
@@ -601,6 +681,7 @@ public class LiveExoView extends FrameLayout {
 
   private void probeOrientationAndEmit(boolean allowUnsettledEmit) {
     if (audioOnly || videoWidth <= 0 || videoHeight <= 0 || released) return;
+    if (!url.isEmpty() && pillarboxSettledUrl.equals(url)) return;
     boolean rotated = videoUnappliedRotation == 90 || videoUnappliedRotation == 270;
     int effW = rotated ? videoHeight : videoWidth;
     int effH = rotated ? videoWidth : videoHeight;
@@ -685,6 +766,9 @@ public class LiveExoView extends FrameLayout {
       detectedLandscape = nextLandscape;
       detectedPillarboxed = nextPillarboxed;
       detectedInnerRatio = nextInnerRatio;
+      if (!url.isEmpty()) {
+        pillarboxSettledUrl = url;
+      }
       if (changed) {
         applyAspectTransform();
       }
@@ -711,8 +795,10 @@ public class LiveExoView extends FrameLayout {
     } catch (Throwable ignored) {
     }
     final String sizeUrl = url;
-    handler.post(() ->
-        LivePlayerModule.emitLiveSize(sizeUrl, w, h, visualW, visualH, isLandscape, isPillarboxed));
+    handler.post(() -> {
+      if (released) return;
+      LivePlayerModule.emitLiveSize(sizeUrl, w, h, visualW, visualH, isLandscape, isPillarboxed);
+    });
   }
 
   private void applyAspectTransform() {
@@ -720,7 +806,7 @@ public class LiveExoView extends FrameLayout {
   }
 
   private void applyAspectTransform(int explicitW, int explicitH) {
-    if (audioOnly) return;
+    if (released || audioOnly) return;
 
     int hostW = explicitW > 0 ? explicitW : textureView.getWidth();
     int hostH = explicitH > 0 ? explicitH : textureView.getHeight();

@@ -1,4 +1,12 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Animated,
   AppState,
@@ -89,7 +97,6 @@ import {
   userCardFromUserRes,
   messageKey,
   mergeMessages,
-  getRoomMessageSearchHaystack,
   buildRoomMetaSearchHaystack,
   roomGiftInfo,
   mediaLabel,
@@ -103,12 +110,22 @@ import {
   matchesDeletedMessageId,
   type LiveRankItem,
 } from './followedRooms/roomDomain';
+import { extractRoomVoiceUrl, messageMatchesSearchQuery } from './followedRooms/voiceSearch';
+import {
+  buildRoomVideoFeed,
+  findRoomVideoIndex,
+  stepRoomVideoIndex,
+  type RoomVideoFeedItem,
+} from './followedRooms/roomVideoFeed';
+import { RoomVideoSwipeDeck } from './followedRooms/RoomVideoSwipeDeck';
+import { RoomFilterPanel } from './followedRooms/RoomFilterPanel';
 
 import {
   ActivityIndicator,
   Image,
   Linking,
   Modal,
+  RefreshControl,
   ScrollView,
   View,
   Text,
@@ -122,7 +139,8 @@ import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useScrollToTop } from '@react-navigation/native';
+import { useGlobalFeedBridge } from './followedRooms/useGlobalFeedBridge';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../navigation/types';
 import { useSystemInsets } from '../hooks/useSafeAreaInsets';
@@ -142,6 +160,12 @@ import { type Member, type RoomMessage, type RoomMessageWire, type WireRecord } 
 import { formatTimestamp } from '../utils/format';
 import { fetchLiveEndSummary, type LiveEndSummary } from '../utils/liveSummary';
 import { findMediaDurationSeconds } from '../utils/mediaDuration';
+import { computeBoundedMediaSize, extractMediaDimensions } from '../utils/mediaAspect';
+import {
+  extractVideoThumbnail,
+  invalidateVideoThumbnail,
+  peekVideoThumbnail,
+} from '../native/VideoSnapshot';
 import { normalizePrivateMediaUrl } from '../utils/mediaUrl';
 import { normalizeGiftList } from '../utils/giftList';
 import {
@@ -173,7 +197,6 @@ import {
   messagePreviewText,
   messageText,
   normalizeUrl,
-  splitEmojiParts,
   unwrapList,
 } from '../utils/data';
 import { UserDecorRow, AvatarWithFrame, TeamLogoImage } from '../components/UserDecor';
@@ -190,9 +213,25 @@ import {
 } from '../services/giftEffect';
 import ZoomImageModal from '../components/ZoomImageModal';
 import { VoiceMessageBar } from '../components/VoiceMessageBar';
+import { StarredMessagesModal } from '../components/StarredMessagesModal';
+import { RoomGroupsModal } from '../components/RoomGroupsModal';
+import { useVoiceAsrStore } from '../services/voiceAsr';
+import {
+  useVoiceAsrBatchStore,
+  startBatchTranscribe,
+  cancelBatchTranscribe,
+} from '../services/voiceAsrBatch';
+import {
+  useStarredMessagesStore,
+  buildChatExportMarkdown,
+  exportMarkdownFile,
+} from '../services/starredMessages';
+import { useRoomGroupsStore } from '../services/roomGroups';
 import { RoomGateCard } from '../components/RoomGateCard';
 import { RoomDateJumpModal } from '../components/RoomDateJumpModal';
 import { enqueueDownload } from '../services/downloads';
+import { extractLiveIdFromReplayUrl, fetchReplayDanmakuItems } from '../services/replayDanmaku';
+import { buildMediaDownloadName } from '../utils/hlsParse';
 import { memberSearchText, isRoomMember, resolveOfficialTeamLogo } from '../utils/members';
 import {
   type CatalogMember,
@@ -225,11 +264,11 @@ import {
 } from '../services/roomMetaCache';
 import { readFollowedRoomsSnapshot, writeFollowedRoomsSnapshot } from '../services/followedIds';
 import {
-  classifyRoomMessageKind,
+  computeRoomMessageTypeCounts,
   formatLocalDateKey,
+  getIndexedRoomMessageDateKey,
   getRoomDateFilterFloorMs,
   matchesRoomDateFilter,
-  matchesRoomMessageTypeFilter,
   matchesRoomMessageTypeFilters,
   type RoomMessageDateFilter,
   type RoomMessageNonAllType,
@@ -249,6 +288,7 @@ import { GlassSurface } from '../components/GlassSurface';
 import { SearchBar } from '../components/SearchBar';
 import RoomStickerPanel from '../components/RoomStickerPanel';
 import RoomFlipQuestion from '../components/RoomFlipQuestion';
+import { RichEmojiText } from '../components/RichEmojiText';
 import { getRoomFlipInfo } from '../utils/roomFlip';
 import {
   clearRoomCache,
@@ -272,6 +312,24 @@ import { buildChronologicalVoiceQueue } from '../utils/voicePlaylist';
 import { useVoicePlayerStore } from '../store/voicePlayerStore';
 
 const USE_FROSTED_TOOLBAR = Platform.OS === 'android';
+
+const EMPTY_ROOM_TYPE_COUNTS: Record<RoomMessageTypeFilter, number> = {
+  all: 0,
+  text: 0,
+  image: 0,
+  voice: 0,
+  video: 0,
+  flip: 0,
+  live: 0,
+  gift: 0,
+};
+const EMPTY_DATE_COUNT_MAP = new Map<string, number>();
+const EMPTY_AVAILABLE_DATES: Array<{ key: string; label: string; count: number }> = [];
+const EMPTY_ROOM_VIDEO_FEED: Array<RoomVideoFeedItem<RoomMedia>> = [];
+const QUICK_FILTER_AUTO_TARGET_HITS = 24;
+const QUICK_FILTER_AUTO_MAX_PAGES = 12;
+const QUICK_FILTER_SCAN_DEBOUNCE_MS = 280;
+const SEARCH_BURST_COMMIT_INTERVAL_MS = 450;
 
 const ToolbarShell = (USE_FROSTED_TOOLBAR ? View : BlurView) as unknown as React.ComponentType<
   React.ComponentProps<typeof BlurView>
@@ -494,6 +552,9 @@ type RoomMedia = {
   urls?: string[];
 
   replayHint?: boolean;
+
+  width?: number;
+  height?: number;
 };
 
 function RoomPlayerDanmakuSheet({
@@ -959,6 +1020,10 @@ function computeRoomMedia(item: RoomMessageWire): RoomMedia | null {
         'poster',
         'videoCover',
         'videoPoster',
+        'videoImg',
+        'firstFrame',
+        'vframe',
+        'snapshot',
         'thumbnail',
         'thumbUrl',
         'message.coverUrl',
@@ -999,7 +1064,18 @@ function computeRoomMedia(item: RoomMessageWire): RoomMedia | null {
       `${url} ${String(body?.replayUrl || '')} ${String(body?.playbackUrl || '')} ${String(body?.recordUrl || '')}`,
     )
   );
-  const mediaResult = { type, url, title, duration, liveId, cover, replayHint };
+  const dims = extractMediaDimensions([body, ext, item]);
+  const mediaResult = {
+    type,
+    url,
+    title,
+    duration,
+    liveId,
+    cover,
+    replayHint,
+    width: dims.width,
+    height: dims.height,
+  };
   return mediaResult;
 }
 
@@ -1015,6 +1091,95 @@ function roomMedia(item: RoomMessageWire): RoomMedia | null {
   return value;
 }
 
+const roomImageDimsCache = new Map<string, { w: number; h: number }>();
+
+function cacheRoomImageDims(url: string, w: number, h: number): void {
+  if (!url || w < 16 || h < 16) return;
+  if (roomImageDimsCache.size >= 400 && !roomImageDimsCache.has(url)) {
+    const oldest = roomImageDimsCache.keys().next().value;
+    if (oldest) roomImageDimsCache.delete(oldest);
+  }
+  roomImageDimsCache.set(url, { w, h });
+}
+
+const RoomImageBubble = React.memo(function RoomImageBubble({
+  media,
+  isSticker,
+  hasTopSpacing,
+  onPress,
+  onLongPress,
+}: {
+  media: RoomMedia;
+  isSticker: boolean;
+  hasTopSpacing: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+}) {
+  const { t } = useI18n();
+  const initialDims = useMemo(() => {
+    if (media.width && media.height) return { w: media.width, h: media.height };
+    return roomImageDimsCache.get(media.url) || null;
+  }, [media.height, media.url, media.width]);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(initialDims);
+
+  useEffect(() => {
+    setDims(initialDims);
+  }, [initialDims]);
+
+  const box = useMemo(
+    () =>
+      isSticker
+        ? { width: 120, height: 120, isLongImage: false }
+        : computeBoundedMediaSize(dims?.w, dims?.h),
+    [dims?.h, dims?.w, isSticker],
+  );
+
+  const handleLoad = useCallback(
+    (e: any) => {
+      if (isSticker) return;
+      const src = e?.nativeEvent?.source || e?.source;
+      const w = Number(src?.width || 0);
+      const h = Number(src?.height || 0);
+      if (w >= 16 && h >= 16) {
+        cacheRoomImageDims(media.url, w, h);
+        setDims((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    },
+    [isSticker, media.url],
+  );
+
+  return (
+    <TouchableOpacity
+      style={[
+        styles.inlineImageWrap,
+        isSticker ? styles.inlineStickerWrap : { width: box.width },
+        hasTopSpacing && { marginTop: 8 },
+      ]}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      activeOpacity={0.9}
+      accessibilityLabel={isSticker ? t('表情') : t('图片')}
+    >
+      <NetworkImage
+        source={{ uri: media.url }}
+        style={
+          isSticker
+            ? styles.inlineSticker
+            : [styles.inlineImage, { width: box.width, height: box.height }]
+        }
+        resizeMode="cover"
+        thumbnail={isSticker ? 400 : 700}
+        onLoad={handleLoad}
+      />
+      {!isSticker && box.isLongImage ? (
+        <View style={styles.longImageBadge} pointerEvents="none">
+          <Text style={styles.longImageBadgeText}>{t('长图')}</Text>
+        </View>
+      ) : null}
+    </TouchableOpacity>
+  );
+});
+
 function VideoCoverCard({
   media,
   onPress,
@@ -1029,34 +1194,98 @@ function VideoCoverCard({
 
   const resolvedDur = media.duration || '';
   const [coverError, setCoverError] = useState(false);
-  const hasCover = !!media.cover && !coverError;
+  const [thumbRetry, setThumbRetry] = useState(0);
+  const cachedThumb = useMemo(() => peekVideoThumbnail(media.url), [media.url]);
+  const [extractedThumb, setExtractedThumb] = useState<{
+    uri: string;
+    width: number;
+    height: number;
+  } | null>(() => (cachedThumb ? cachedThumb : null));
+
+  useEffect(() => {
+    setCoverError(false);
+    setThumbRetry(0);
+  }, [media.cover, media.url]);
+
+  useEffect(() => {
+    if (media.cover && !coverError) {
+      setExtractedThumb(null);
+      return undefined;
+    }
+    const peeked = peekVideoThumbnail(media.url);
+    if (peeked) {
+      setExtractedThumb(peeked);
+      return undefined;
+    }
+    setExtractedThumb(null);
+    if (!media.url) return undefined;
+    let alive = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    void extractVideoThumbnail(media.url, { force: thumbRetry > 0 }).then((res) => {
+      if (!alive) return;
+      if (res?.uri) {
+        setExtractedThumb(res);
+      } else if (thumbRetry < 1) {
+        retryTimer = setTimeout(() => {
+          if (alive) setThumbRetry((n) => n + 1);
+        }, 3500);
+      }
+    });
+    return () => {
+      alive = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [coverError, media.cover, media.url, thumbRetry]);
+
+  const rawW = media.width || extractedThumb?.width || 0;
+  const rawH = media.height || extractedThumb?.height || 0;
+  const box = useMemo(
+    () => computeBoundedMediaSize(rawW, rawH, { defaultSize: 204 }),
+    [rawH, rawW],
+  );
+  const remoteCover = media.cover && !coverError ? media.cover : '';
+  const localThumbUri = !remoteCover && extractedThumb?.uri ? extractedThumb.uri : '';
 
   return (
     <TouchableOpacity
-      style={styles.videoCoverWrap as any}
+      style={[styles.videoCoverWrap as any, { width: box.width, height: box.height }]}
       onPress={onPress}
       onLongPress={onLongPress}
       activeOpacity={0.9}
       accessibilityLabel={t('视频')}
     >
-      {hasCover ? (
+      {remoteCover ? (
         <NetworkImage
-          source={{ uri: media.cover }}
-          style={styles.videoCoverImg as any}
+          source={{ uri: remoteCover }}
+          style={[styles.videoCoverImg as any, { width: box.width, height: box.height }]}
           resizeMode="cover"
           thumbnail={700}
           fallback={false}
           onError={() => setCoverError(true)}
         />
+      ) : localThumbUri ? (
+        <Image
+          source={{ uri: localThumbUri }}
+          style={[styles.videoCoverImg as any, { width: box.width, height: box.height }]}
+          resizeMode="cover"
+          fadeDuration={0}
+          onError={() => {
+            invalidateVideoThumbnail(media.url);
+            setExtractedThumb(null);
+            if (thumbRetry < 2) setThumbRetry((n) => n + 1);
+          }}
+        />
       ) : (
         <View
           style={[
             styles.videoCoverImg as any,
-            { backgroundColor: palette.fill2, alignItems: 'center', justifyContent: 'center' },
+            {
+              width: box.width,
+              height: box.height,
+              backgroundColor: palette.fill2,
+            },
           ]}
-        >
-          <MaterialCommunityIcons name="video-outline" size={36} color={palette.labelTertiary} />
-        </View>
+        />
       )}
       <View style={styles.videoCoverOverlay}>
         <View style={styles.livePlayCircle}>
@@ -1140,34 +1369,6 @@ type RoomChatListScrollEvent =
       readonly layoutMeasurement?: { readonly height?: number };
     };
 
-function renderHighlightedTextParts(
-  text: string,
-  qLower: string,
-  highlightStyle: { backgroundColor: string; color: string; fontWeight: '700' },
-  keyPrefix: string,
-) {
-  if (!qLower) return text;
-  const lower = text.toLowerCase();
-  const nodes: React.ReactNode[] = [];
-  let cursor = 0;
-  let matchIdx = lower.indexOf(qLower, cursor);
-  if (matchIdx === -1) return text;
-  let count = 0;
-  while (matchIdx !== -1) {
-    if (matchIdx > cursor) nodes.push(text.slice(cursor, matchIdx));
-    const end = matchIdx + qLower.length;
-    nodes.push(
-      <Text key={`${keyPrefix}-h-${count++}`} style={highlightStyle}>
-        {text.slice(matchIdx, end)}
-      </Text>,
-    );
-    cursor = end;
-    matchIdx = lower.indexOf(qLower, cursor);
-  }
-  if (cursor < text.length) nodes.push(text.slice(cursor));
-  return nodes;
-}
-
 interface RoomChatRowProps {
   row: ChatRow;
   room: Member;
@@ -1178,7 +1379,6 @@ interface RoomChatRowProps {
   memberIdSet: Set<string>;
   token: string;
   palette: Palette;
-  hideVideoCard: boolean;
   isMediaPlaying: boolean;
   highlightQuery: string;
   memberLookupRef: React.MutableRefObject<Map<string, Member>>;
@@ -1221,7 +1421,6 @@ const RoomBubbleText = React.memo(function RoomBubbleText({
   tintSoftColor: string;
   tintColor: string;
 }) {
-  const parts = useMemo(() => splitEmojiParts(text), [text]);
   const highlightStyle = useMemo(
     () => ({
       backgroundColor: mine ? 'rgba(255,255,255,0.28)' : tintSoftColor,
@@ -1230,23 +1429,18 @@ const RoomBubbleText = React.memo(function RoomBubbleText({
     }),
     [mine, onTintColor, tintColor, tintSoftColor],
   );
+  const textStyle = useMemo(
+    () => [styles.msgBody, (mine || idol) && styles.msgBodyHighlight, { color: labelColor }],
+    [mine, idol, labelColor],
+  );
   return (
-    <Text
-      style={[styles.msgBody, (mine || idol) && styles.msgBodyHighlight, { color: labelColor }]}
-    >
-      {parts.map((p, i) =>
-        typeof p === 'string' ? (
-          renderHighlightedTextParts(p, qLower, highlightStyle, `e-${i}`)
-        ) : (
-          <Image
-            key={`${p.emoji}-${i}`}
-            source={p.source}
-            style={{ width: 20, height: 20 }}
-            resizeMode="contain"
-          />
-        ),
-      )}
-    </Text>
+    <RichEmojiText
+      text={text}
+      style={textStyle}
+      highlightQuery={qLower}
+      highlightStyle={highlightStyle}
+      emojiSize={20}
+    />
   );
 });
 
@@ -1260,7 +1454,6 @@ const RoomChatRow = React.memo(function RoomChatRow({
   memberIdSet,
   token,
   palette,
-  hideVideoCard,
   isMediaPlaying,
   highlightQuery,
   memberLookupRef,
@@ -1583,26 +1776,15 @@ const RoomChatRow = React.memo(function RoomChatRow({
           ) : null}
           {media ? (
             media.type === 'image' && media.url ? (
-              <TouchableOpacity
-                style={[
-                  styles.inlineImageWrap,
-                  media.title === t('表情') && styles.inlineStickerWrap,
-                  (bubbleText || replyName || replyQuoted) && { marginTop: 8 },
-                ]}
+              <RoomImageBubble
+                media={media}
+                isSticker={media.title === t('表情')}
+                hasTopSpacing={Boolean(bubbleText || replyName || replyQuoted)}
                 onPress={() => onPreviewImage(media.url)}
                 onLongPress={() =>
                   onOpenActions(item, mine, (profile.name || '').trim() || t('未知用户'), media)
                 }
-                activeOpacity={0.9}
-                accessibilityLabel={media.title === t('表情') ? t('表情') : t('图片')}
-              >
-                <NetworkImage
-                  source={{ uri: media.url }}
-                  style={media.title === t('表情') ? styles.inlineSticker : styles.inlineImage}
-                  resizeMode="cover"
-                  thumbnail={media.title === t('表情') ? 400 : 700}
-                />
-              </TouchableOpacity>
+              />
             ) : media.type === 'live' && media.cover ? (
               <TouchableOpacity
                 style={styles.liveCardWrap}
@@ -1631,15 +1813,13 @@ const RoomChatRow = React.memo(function RoomChatRow({
                 </View>
               </TouchableOpacity>
             ) : media.type === 'video' && media.url ? (
-              hideVideoCard ? null : (
-                <VideoCoverCard
-                  media={media}
-                  onPress={() => onPlayMedia(media)}
-                  onLongPress={() =>
-                    onOpenActions(item, mine, (profile.name || '').trim() || t('未知用户'), media)
-                  }
-                />
-              )
+              <VideoCoverCard
+                media={media}
+                onPress={() => onPlayMedia(media)}
+                onLongPress={() =>
+                  onOpenActions(item, mine, (profile.name || '').trim() || t('未知用户'), media)
+                }
+              />
             ) : media.type === 'audio' ? (
               <View style={bubbleText || replyName || replyQuoted ? { marginTop: 8 } : null}>
                 <AudioMediaCard
@@ -2029,6 +2209,56 @@ const RoomComposerBar = React.memo(function RoomComposerBar({
   );
 });
 
+const RoomBatchAsrBanner = React.memo(function RoomBatchAsrBanner({
+  activeChannelId,
+  resolvedTheme,
+  palette,
+  t,
+  showToast,
+}: {
+  activeChannelId: string;
+  resolvedTheme: 'light' | 'dark';
+  palette: ReturnType<typeof usePalette>;
+  t: (key: string, params?: Record<string, string | number>) => string;
+  showToast: (msg: string) => void;
+}) {
+  const running = useVoiceAsrBatchStore((s) => s.running);
+  const roomId = useVoiceAsrBatchStore((s) => s.roomId);
+  const done = useVoiceAsrBatchStore((s) => s.done);
+  const total = useVoiceAsrBatchStore((s) => s.total);
+  if (!running || !roomId || roomId !== activeChannelId) return null;
+  return (
+    <View
+      style={[
+        styles.batchAsrBanner,
+        {
+          backgroundColor:
+            resolvedTheme === 'dark' ? 'rgba(28,28,34,0.88)' : 'rgba(255,255,255,0.92)',
+          borderColor: palette.tint,
+        },
+      ]}
+    >
+      <ActivityIndicator size="small" color={palette.tint} />
+      <Text style={[styles.batchAsrBannerText, { color: palette.label }]} numberOfLines={1}>
+        {t('正在批量转写语音 {done}/{total}', {
+          done,
+          total,
+        })}
+      </Text>
+      <ScalePressable
+        pressedScale={0.94}
+        onPress={() => {
+          cancelBatchTranscribe();
+          showToast(t('正在停止批量转写…'));
+        }}
+        style={[styles.batchAsrStopBtn, { backgroundColor: palette.tintSoft }]}
+      >
+        <Text style={[styles.batchAsrStopText, { color: palette.tint }]}>{t('停止')}</Text>
+      </ScalePressable>
+    </View>
+  );
+});
+
 export default function FollowedRoomsScreen() {
   const { navMode, ...insets } = useSystemInsets();
   const palette = usePalette();
@@ -2093,6 +2323,27 @@ export default function FollowedRoomsScreen() {
   const roomEnterRafRef = useRef<number | null>(null);
   const roomEnterPendingRef = useRef(false);
   const closeSeqRef = useRef(0);
+  const sendFollowupTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const clearSendFollowupTimers = useCallback(() => {
+    for (const timer of sendFollowupTimersRef.current) {
+      clearTimeout(timer);
+    }
+    sendFollowupTimersRef.current = [];
+  }, []);
+  const scheduleSendFollowupRefresh = useCallback(
+    (expectedChannelId: string) => {
+      clearSendFollowupTimers();
+      for (const delay of [500, 1500]) {
+        const timer = setTimeout(() => {
+          sendFollowupTimersRef.current = sendFollowupTimersRef.current.filter((t) => t !== timer);
+          if (activeRoomRef.current.channelId !== expectedChannelId) return;
+          refreshRoomMessagesRef.current?.();
+        }, delay);
+        sendFollowupTimersRef.current.push(timer);
+      }
+    },
+    [clearSendFollowupTimers],
+  );
   useEffect(
     () => () => {
       if (onMicStartTimerRef.current) {
@@ -2103,12 +2354,13 @@ export default function FollowedRoomsScreen() {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      clearSendFollowupTimers();
       if (roomEnterRafRef.current !== null) {
         cancelAnimationFrame(roomEnterRafRef.current);
         roomEnterRafRef.current = null;
       }
     },
-    [],
+    [clearSendFollowupTimers],
   );
   const [selectedRoom, setSelectedRoom] = useState<Member | null>(null);
   const selectedRoomRef = useRef<Member | null>(null);
@@ -2165,6 +2417,7 @@ export default function FollowedRoomsScreen() {
   const followedChannelOwnerMapRef = useRef(followedChannelOwnerMap);
   followedChannelOwnerMapRef.current = followedChannelOwnerMap;
   const [followedLoading, setFollowedLoading] = useState(false);
+  const [listRefreshing, setListRefreshing] = useState(false);
 
   const [liveNow, setLiveNow] = useState<{ ids: Set<string>; names: Set<string> }>({
     ids: new Set(),
@@ -2358,8 +2611,20 @@ export default function FollowedRoomsScreen() {
               const next = prev.map((entry) => {
                 const bigCid = String(entry.member?.channelId || '').trim();
                 const smallCid = String(entry.member?.yklzId || '').trim();
-                const bigMsg = bigCid ? batch.get(bigCid) : undefined;
-                const smallMsg = smallCid ? batch.get(smallCid) : undefined;
+                const rawBigMsg = bigCid ? batch.get(bigCid) : undefined;
+                const rawSmallMsg = smallCid ? batch.get(smallCid) : undefined;
+                const bigMsg =
+                  rawBigMsg &&
+                  (!entry.lastMessage ||
+                    getMessageTime(rawBigMsg) >= getMessageTime(entry.lastMessage))
+                    ? rawBigMsg
+                    : undefined;
+                const smallMsg =
+                  rawSmallMsg &&
+                  (!entry.lastSmallMessage ||
+                    getMessageTime(rawSmallMsg) >= getMessageTime(entry.lastSmallMessage))
+                    ? rawSmallMsg
+                    : undefined;
                 if (!bigMsg && !smallMsg) return entry;
                 changed = true;
                 return {
@@ -2474,6 +2739,34 @@ export default function FollowedRoomsScreen() {
     [recordRoomPreviewTime],
   );
   const [roomFilter, setRoomFilter] = useState<RoomListFilter>('all');
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const roomsFollowedListRef = useRef<any>(null);
+  const memberDbListRef = useRef<any>(null);
+  const roomsScrollToTopRef = useRef<{
+    scrollToOffset: (options: { offset: number; animated?: boolean }) => void;
+  }>({
+    scrollToOffset: (options) => {
+      if (!selectedRoomRef.current) {
+        roomsFollowedListRef.current?.scrollToOffset?.(options);
+      }
+    },
+  });
+  useScrollToTop(roomsScrollToTopRef);
+  const [groupsModalState, setGroupsModalState] = useState<{
+    visible: boolean;
+    memberId?: string;
+    memberName?: string;
+  }>({ visible: false });
+  const [starredOpen, setStarredOpen] = useState(false);
+  const roomGroups = useRoomGroupsStore((s) => s.groups);
+  const starredItems = useStarredMessagesStore((s) => s.items);
+  const starredIdSet = useMemo(() => new Set(starredItems.map((it) => it.id)), [starredItems]);
+  const asrTranscripts = useVoiceAsrStore((s) => s.transcriptsByUrl);
+  useEffect(() => {
+    void useVoiceAsrStore.getState().hydrate();
+    void useRoomGroupsStore.getState().hydrate();
+    void useStarredMessagesStore.getState().hydrate();
+  }, []);
   const [roomSearchQuery, setRoomSearchQuery] = useState('');
   const [debouncedRoomSearch, setDebouncedRoomSearch] = useState('');
   const debouncedRoomSearchRef = useRef('');
@@ -2486,6 +2779,7 @@ export default function FollowedRoomsScreen() {
     pausedByUser: boolean;
   }>({ scanning: false, scannedCount: 0, pausedAtLimit: false, pausedByUser: false });
   const searchScanSeqRef = useRef(0);
+  const searchBurstPromiseRef = useRef<Promise<void> | null>(null);
   const searchPausedByUserRef = useRef(false);
   const roomSearchInputRef = useRef<TextInput>(null);
   const roomChatInputRef = useRef<TextInput>(null);
@@ -2576,26 +2870,28 @@ export default function FollowedRoomsScreen() {
     const msgsSnapshot = roomMessages;
     const activeRoomObj = selectedRoomRef.current;
     const timer = setTimeout(() => {
-      lastPersistedCacheSigRef.current[cacheKey] = sig;
-      const idolPreviewMsg = activeRoomObj
-        ? msgsSnapshot.find((m) => isIdolMessage(m, activeRoomObj, true)) || null
-        : scope === 'idol'
-          ? msgsSnapshot[0] || null
-          : null;
-      void writeCachedRoomMessages(
-        tk,
-        cid,
-        scope,
-        {
-          memberId,
-          nextTime: nxt,
-          hasMore: more,
-          messages: msgsSnapshot,
-          previewMsg: idolPreviewMsg,
-          previewIsIdol: Boolean(idolPreviewMsg),
-        },
-        limitMb,
-      );
+      InteractionManager.runAfterInteractions(() => {
+        lastPersistedCacheSigRef.current[cacheKey] = sig;
+        const idolPreviewMsg = activeRoomObj
+          ? msgsSnapshot.find((m) => isIdolMessage(m, activeRoomObj, true)) || null
+          : scope === 'idol'
+            ? msgsSnapshot[0] || null
+            : null;
+        void writeCachedRoomMessages(
+          tk,
+          cid,
+          scope,
+          {
+            memberId,
+            nextTime: nxt,
+            hasMore: more,
+            messages: msgsSnapshot,
+            previewMsg: idolPreviewMsg,
+            previewIsIdol: Boolean(idolPreviewMsg),
+          },
+          limitMb,
+        );
+      });
     }, 1500);
     return () => clearTimeout(timer);
   }, [roomMessages, showFanMessages, roomNextTime, hasMoreMessages, roomLoadedOnce]);
@@ -2621,6 +2917,7 @@ export default function FollowedRoomsScreen() {
 
   const roomListRef = useRef<any>(null);
   const pendingScrollMsgIdRef = useRef<string | null>(null);
+  const pendingScrollMsgTimeRef = useRef<number | null>(null);
 
   const [roomMeta, setRoomMeta] = useState<RoomMeta>({ name: '', bg: '' });
   const roomMetaInflightRef = useRef<Map<string, Promise<{ meta: RoomMeta | null; ok: boolean }>>>(
@@ -3127,6 +3424,8 @@ export default function FollowedRoomsScreen() {
     roomPlayer ? s.hideEffects || s.cleanScreen : false,
   );
   const playerCleanScreen = usePlayerStore((s) => (roomPlayer ? s.cleanScreen : false));
+  const playerStoreFullscreen = usePlayerStore((s) => (roomPlayer ? s.fullscreen : false));
+  const playerControlsVisible = usePlayerStore((s) => (roomPlayer ? s.controlsVisible : true));
   const roomPlaybackState = usePlayerStore((s) => (roomPlayer ? s.state : 'idle'));
 
   const roomVideoAspectRef = useRef<{ w: number; h: number } | null>(null);
@@ -3287,6 +3586,9 @@ export default function FollowedRoomsScreen() {
             kind: item.kind,
             userId: item.userId || undefined,
             avatar: item.avatar || undefined,
+            isMemberStar: item.isMemberStar,
+            starTeam: item.starTeam,
+            starTeamColor: item.starTeamColor,
           }))
         : roomReplayDanmaku.map((item, index) => ({
             id: `replay-${index}`,
@@ -3397,7 +3699,7 @@ export default function FollowedRoomsScreen() {
   followedIdsRef.current = followedIds;
   followBusyRef.current = followBusy;
 
-  const loadFollowedRef = useRef<(silent?: boolean) => void>(() => {});
+  const loadFollowedRef = useRef<(silent?: boolean, fromPull?: boolean) => void>(() => {});
 
   const loadFollowedSeqRef = useRef(0);
 
@@ -3447,11 +3749,19 @@ export default function FollowedRoomsScreen() {
   }, [selectedRoom]);
 
   const isWideTablet = Math.min(roomWidth, roomHeight) >= 600;
+  const isRoomShortVideoActive = Boolean(
+    roomPlayer && roomPlayer.type === 'video' && !roomPlayer.isLive && !roomPlayer.liveId,
+  );
   useEffect(() => {
-    setLiveImmersiveMode(!!roomPlayer && roomPlayerFullscreen);
+    setLiveImmersiveMode(!!roomPlayer && (roomPlayerFullscreen || playerStoreFullscreen));
     if (roomPlayerFullscreen) {
       roomOrientationTouchedRef.current = true;
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+    } else if (playerStoreFullscreen) {
+      roomOrientationTouchedRef.current = true;
+    } else if (isRoomShortVideoActive) {
+      roomOrientationTouchedRef.current = true;
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     } else if (isWideTablet && selectedRoom) {
       roomOrientationTouchedRef.current = true;
       ScreenOrientation.unlockAsync().catch(() => {});
@@ -3460,7 +3770,14 @@ export default function FollowedRoomsScreen() {
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     }
     return () => setLiveImmersiveMode(false);
-  }, [roomPlayer, roomPlayerFullscreen, isWideTablet, selectedRoom]);
+  }, [
+    roomPlayer,
+    roomPlayerFullscreen,
+    playerStoreFullscreen,
+    isRoomShortVideoActive,
+    isWideTablet,
+    selectedRoom,
+  ]);
 
   const closeRoomRef = useRef<() => void>(() => {});
   const liveResolveRef = useRef(liveResolve);
@@ -3476,6 +3793,7 @@ export default function FollowedRoomsScreen() {
   searchOpenRef.current = searchOpen;
   const memberBrowseOpenRef = useRef(memberBrowseOpen);
   memberBrowseOpenRef.current = memberBrowseOpen;
+  const closeRoomPlayerRef = useRef<() => void>(() => {});
 
   useFocusedBackHandler(() => {
     if (roomToolsSheetOpenRef.current) {
@@ -3494,11 +3812,7 @@ export default function FollowedRoomsScreen() {
       return true;
     }
     if (roomPlayerRef.current) {
-      setRoomPlayer(null);
-      setRoomPlayerFullscreen(false);
-      setLiveImmersiveMode(false);
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-      setTabBarHidden(!!selectedRoomRef.current && !roomClosingRef.current);
+      closeRoomPlayerRef.current();
       return true;
     }
     if (roomSearchOpenRef.current) {
@@ -3533,12 +3847,15 @@ export default function FollowedRoomsScreen() {
     }
     setRoomLiveEnded(false);
     setRoomLiveSummary(null);
+    setShowRoomDanmakuList(false);
+    setShowRoomDanmakuSettings(false);
     setRoomPlayer(null);
     setRoomPlayerFullscreen(false);
     setLiveImmersiveMode(false);
     ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-    setTabBarHidden(!!selectedRoom);
-  }, [selectedRoom, setTabBarHidden]);
+    setTabBarHidden(!!selectedRoomRef.current && !roomClosingRef.current);
+  }, [setTabBarHidden]);
+  closeRoomPlayerRef.current = closeRoomPlayer;
 
   const openRoomGiftPanel = useCallback(async () => {
     const liveId = String(roomPlayer?.liveId || '');
@@ -3802,8 +4119,7 @@ export default function FollowedRoomsScreen() {
         roomAtBottomRef.current = true;
         setRoomAtBottom(true);
         setRoomFreezeKey(null);
-        setTimeout(() => refreshRoomMessagesRef.current?.(), 500);
-        setTimeout(() => refreshRoomMessagesRef.current?.(), 1500);
+        scheduleSendFollowupRefresh(target.channelId);
       } catch (err) {
         setRoomSendHint(errorMessage(err));
       } finally {
@@ -3811,7 +4127,7 @@ export default function FollowedRoomsScreen() {
         setRoomSending(false);
       }
     },
-    [sendBubbleId, t, selectedRoom?.id, selectedRoom?.userId],
+    [sendBubbleId, t, selectedRoom?.id, selectedRoom?.userId, scheduleSendFollowupRefresh],
   );
 
   const handleSendRoomMessage = useCallback(
@@ -3887,8 +4203,7 @@ export default function FollowedRoomsScreen() {
         setRoomAtBottom(true);
         setRoomFreezeKey(null);
 
-        setTimeout(() => refreshRoomMessagesRef.current?.(), 500);
-        setTimeout(() => refreshRoomMessagesRef.current?.(), 1500);
+        scheduleSendFollowupRefresh(channelId);
         return true;
       } catch (err) {
         setRoomSendHint(errorMessage(err));
@@ -3907,6 +4222,7 @@ export default function FollowedRoomsScreen() {
       sendBubbleId,
       selectedRoom?.id,
       selectedRoom?.userId,
+      scheduleSendFollowupRefresh,
     ],
   );
 
@@ -3983,6 +4299,7 @@ export default function FollowedRoomsScreen() {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      clearSendFollowupTimers();
       roomClosingRef.current = false;
       setRoomClosing(false);
       roomEnterPendingRef.current = false;
@@ -3998,7 +4315,10 @@ export default function FollowedRoomsScreen() {
       setRoomFilterOpen(false);
       setDateJumpOpen(false);
       pendingScrollMsgIdRef.current = null;
+      pendingScrollMsgTimeRef.current = null;
       setRoomToolsSheetOpen(false);
+      loadingMoreMessagesRef.current = false;
+      setLoadingMoreMessages(false);
       setSearchScanState({
         scanning: false,
         scannedCount: 0,
@@ -4009,6 +4329,8 @@ export default function FollowedRoomsScreen() {
       startTransition(() => {
         setRoomPlayer(null);
         setRoomPlayerFullscreen(false);
+        setShowRoomDanmakuList(false);
+        setShowRoomDanmakuSettings(false);
         setPlayingMedia(null);
         setImagePreview(null);
         setScreenBackdrop(null);
@@ -4024,11 +4346,15 @@ export default function FollowedRoomsScreen() {
         setRoomMessages([]);
       });
     },
-    [resetBgLayers, setScreenBackdrop, setTabBarHidden],
+    [clearSendFollowupTimers, resetBgLayers, setScreenBackdrop, setTabBarHidden],
   );
+
+  const returnToGlobalFeedRef = useRef(false);
 
   const closeRoom = useCallback(() => {
     if (roomClosingRef.current || !selectedRoomRef.current) return;
+    const shouldReturnToGlobalFeed = returnToGlobalFeedRef.current;
+    returnToGlobalFeedRef.current = false;
     notifyTransitionStart('room-overlay', 200);
     roomEnterPendingRef.current = false;
     if (roomEnterRafRef.current !== null) {
@@ -4056,6 +4382,15 @@ export default function FollowedRoomsScreen() {
       roomOrientationTouchedRef.current = false;
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     }
+    if (shouldReturnToGlobalFeed) {
+      roomClosingRef.current = true;
+      (navigation as any).navigate('GlobalFeedScreen');
+      closeTimerRef.current = setTimeout(() => {
+        roomEnter.value = 0;
+        finalizeCloseRoom(closeToken);
+      }, 220);
+      return;
+    }
     roomClosingRef.current = true;
     setRoomClosing(true);
     setTabBarHidden(false);
@@ -4071,7 +4406,7 @@ export default function FollowedRoomsScreen() {
         }
       },
     );
-  }, [finalizeCloseRoom, roomEnter, setTabBarHidden]);
+  }, [finalizeCloseRoom, navigation, roomEnter, setTabBarHidden]);
   closeRoomRef.current = closeRoom;
 
   const persistPinned = useCallback(
@@ -4195,14 +4530,16 @@ export default function FollowedRoomsScreen() {
   }, []);
 
   const loadFollowed = useCallback(
-    async (silent = false) => {
+    async (silent = false, fromPull = false) => {
       const seq = ++loadFollowedSeqRef.current;
       if (!token) {
         setFollowed([]);
         setFollowedLoading(false);
+        setListRefreshing(false);
         return;
       }
       if (!silent || followedRef.current.length === 0) setFollowedLoading(true);
+      if (fromPull) setListRefreshing(true);
       if (!silent) inaccessibleSmallChannelsRef.current.clear();
       try {
         const livePromise = fetchLiveListShared({ force: !silent }).catch(() => null);
@@ -4433,7 +4770,10 @@ export default function FollowedRoomsScreen() {
         setFollowedError(errorMessage(e));
         if (!silent) showToast(t('加载失败：{msg}', { msg: errorMessage(e) }));
       } finally {
-        if (seq === loadFollowedSeqRef.current) setFollowedLoading(false);
+        if (seq === loadFollowedSeqRef.current) {
+          setFollowedLoading(false);
+          setListRefreshing(false);
+        }
       }
     },
     [navigation, recordPreviewTimesFromList, showToast, t, token],
@@ -5061,8 +5401,11 @@ export default function FollowedRoomsScreen() {
       nextMode: RoomMode = 'big',
       includeFans = showFanMessages,
       mode: 'internal' | 'enter' = 'enter',
+      fromGlobalFeed = false,
+      targetMsg?: { msgId?: string; msgTime?: number },
     ) => {
       if (mode === 'enter') {
+        returnToGlobalFeedRef.current = Boolean(fromGlobalFeed);
         Keyboard.dismiss();
         setSearchOpen((prev) => (prev ? false : prev));
         setMemberBrowseOpen((prev) => (prev ? false : prev));
@@ -5103,6 +5446,7 @@ export default function FollowedRoomsScreen() {
         );
         return;
       }
+      clearSendFollowupTimers();
       if (mode === 'enter') {
         notifyTransitionStart('room-overlay', 200);
         const shouldAnimateEnter = !selectedRoomRef.current || roomClosingRef.current;
@@ -5117,7 +5461,10 @@ export default function FollowedRoomsScreen() {
         closeSeqRef.current += 1;
         roomClosingRef.current = false;
         setRoomClosing(false);
-        if (shouldAnimateEnter) {
+        if (fromGlobalFeed) {
+          roomEnterPendingRef.current = false;
+          roomEnter.value = 1;
+        } else if (shouldAnimateEnter) {
           roomEnter.value = 0;
           roomEnterPendingRef.current = true;
         }
@@ -5127,6 +5474,8 @@ export default function FollowedRoomsScreen() {
       roomPushCountRef.current = 0;
       const openSeq = ++roomSeqRef.current;
       searchScanSeqRef.current += 1;
+      loadingMoreMessagesRef.current = false;
+      setLoadingMoreMessages(false);
       const prevChannel = activeChannelRef.current;
       const prevVisibleMsgs =
         prevChannel && prevChannel !== channelId && roomMessagesChannelRef.current === prevChannel
@@ -5195,7 +5544,15 @@ export default function FollowedRoomsScreen() {
         setRoomFilterOpen(false);
         setDateJumpOpen(false);
         pendingScrollMsgIdRef.current = null;
+        pendingScrollMsgTimeRef.current = null;
         setRoomToolsSheetOpen(false);
+      }
+      if (targetMsg?.msgId || targetMsg?.msgTime) {
+        pendingScrollMsgIdRef.current = targetMsg.msgId ? String(targetMsg.msgId).trim() : null;
+        pendingScrollMsgTimeRef.current =
+          typeof targetMsg.msgTime === 'number' && Number.isFinite(targetMsg.msgTime)
+            ? targetMsg.msgTime
+            : null;
       }
       setSearchScanState({
         scanning: false,
@@ -5715,6 +6072,7 @@ export default function FollowedRoomsScreen() {
     },
     [
       applySelfFallback,
+      clearSendFollowupTimers,
       extractNimSelfPatch,
       fetchAndCacheRoomMeta,
       handleSmallRoomAccessError,
@@ -5755,7 +6113,12 @@ export default function FollowedRoomsScreen() {
         if (
           qLower &&
           !roomMatchesAll &&
-          !getRoomMessageSearchHaystack(item, room).includes(qLower)
+          !messageMatchesSearchQuery(
+            item,
+            room,
+            qLower,
+            useVoiceAsrStore.getState().transcriptsByUrl,
+          )
         ) {
           continue;
         }
@@ -5918,6 +6281,7 @@ export default function FollowedRoomsScreen() {
       dateFilter: RoomMessageDateFilter,
       targetMatches: number,
       scanToken: number,
+      maxPagesPerBurst: number = ROOM_SEARCH_BURST_PAGES,
     ) => {
       const qLower = qRaw.trim().toLowerCase();
       const typesKey = typeFilters.slice().sort().join(',');
@@ -5955,6 +6319,10 @@ export default function FollowedRoomsScreen() {
         );
       };
 
+      while (searchBurstPromiseRef.current) {
+        await searchBurstPromiseRef.current.catch(() => undefined);
+        if (!isStillRelevant()) return;
+      }
       if (historyInFlightRef.current) {
         await historyInFlightRef.current.catch(() => undefined);
       }
@@ -5975,7 +6343,7 @@ export default function FollowedRoomsScreen() {
           matchCount,
           targetMatchCount: targetMatches,
           pagesScannedInBurst: 0,
-          maxPagesPerBurst: ROOM_SEARCH_BURST_PAGES,
+          maxPagesPerBurst,
           hasMore: hasMoreMessagesRef.current,
           nextTime: roomNextTimeRef.current,
           pausedByUser: searchPausedByUserRef.current,
@@ -5994,186 +6362,229 @@ export default function FollowedRoomsScreen() {
       const uid = currentUserIdRef.current;
       const mids = memberIdSetRef.current;
       let hasUncommittedMerged = false;
+      let pendingHitCommit = false;
+      let lastCommitAt = Date.now();
       let lastStatusUpdateAt = Date.now();
 
-      loadingMoreMessagesRef.current = true;
-      setLoadingMoreMessages(true);
-      setSearchScanState({
-        scanning: true,
-        scannedCount: roomMessagesRef.current.length,
-        pausedAtLimit: false,
-        pausedByUser: false,
-      });
+      const burstPromise = (async () => {
+        loadingMoreMessagesRef.current = true;
+        setLoadingMoreMessages(true);
+        setSearchScanState({
+          scanning: true,
+          scannedCount: roomMessagesRef.current.length,
+          pausedAtLimit: false,
+          pausedByUser: false,
+        });
 
-      let burstPages = 0;
-      let hitError = false;
-      let consecutiveErrors = 0;
-      try {
-        while (
-          !isBeyondDateFloor() &&
-          shouldSearchAutoContinue({
-            query: policyQuery,
-            matchCount,
-            targetMatchCount: targetMatches,
-            pagesScannedInBurst: burstPages,
-            maxPagesPerBurst: ROOM_SEARCH_BURST_PAGES,
-            hasMore: hasMoreMessagesRef.current,
-            nextTime: roomNextTimeRef.current,
-            pausedByUser: searchPausedByUserRef.current,
-          })
-        ) {
-          if (!isStillRelevant()) return;
-          const stepRes = await fetchSingleOlderPage({
-            silent: true,
-            suppressErrorToast: true,
-          });
-          if (!isStillRelevant()) {
-            if (stepRes.added > 0) hasUncommittedMerged = true;
-            return;
-          }
-
-          if (stepRes.error) {
-            consecutiveErrors += 1;
-            if (consecutiveErrors <= ROOM_SEARCH_MAX_CONSECUTIVE_ERRORS) {
-              await new Promise<void>((resolve) => setTimeout(resolve, 700 * consecutiveErrors));
-              if (!isStillRelevant()) return;
-              continue;
-            }
-            showToast(t('继续加载失败：{msg}', { msg: stepRes.errorMessage || 'network error' }));
-            hitError = true;
-            break;
-          }
-          consecutiveErrors = 0;
-          burstPages += 1;
-
-          let newHits = 0;
-          const newItems = stepRes.newItems || [];
-          for (let i = 0; i < newItems.length; i += 1) {
-            const msgItem = newItems[i];
-            if (!msgItem) continue;
-            if (!includeFans && messageRole(msgItem, room, false, uid, mids) === 'fan') continue;
-            if (dateFilter !== 'all' && !matchesRoomDateFilter(msgItem, dateFilter)) continue;
-            if (typeFilters.length > 0 && !matchesRoomMessageTypeFilters(msgItem, typeFilters)) {
-              continue;
-            }
-            if (
-              !qLower ||
-              roomMetaMatches ||
-              getRoomMessageSearchHaystack(msgItem, room).includes(qLower)
-            ) {
-              newHits += 1;
-            }
-          }
-          matchCount += newHits;
-
-          if (stepRes.added > 0) {
-            if (newHits > 0) {
-              const snapshot = stepRes.merged || roomMessagesRef.current;
-              setRoomMessages((prev) => mergeMessages(prev, snapshot));
-              hasUncommittedMerged = false;
-            } else {
-              hasUncommittedMerged = true;
-            }
-          }
-
-          const now = Date.now();
-          if (newHits > 0 || now - lastStatusUpdateAt >= 220) {
-            lastStatusUpdateAt = now;
-            setSearchScanState({
-              scanning: true,
-              scannedCount: roomMessagesRef.current.length,
-              pausedAtLimit: false,
-              pausedByUser: false,
-            });
-          }
-
-          if (
+        let burstPages = 0;
+        let hitError = false;
+        let consecutiveErrors = 0;
+        try {
+          while (
             !isBeyondDateFloor() &&
             shouldSearchAutoContinue({
               query: policyQuery,
               matchCount,
               targetMatchCount: targetMatches,
               pagesScannedInBurst: burstPages,
-              maxPagesPerBurst: ROOM_SEARCH_BURST_PAGES,
+              maxPagesPerBurst,
               hasMore: hasMoreMessagesRef.current,
               nextTime: roomNextTimeRef.current,
               pausedByUser: searchPausedByUserRef.current,
             })
           ) {
-            await new Promise<void>((resolve) => setTimeout(resolve, ROOM_SEARCH_PAGE_DELAY_MS));
+            if (!isStillRelevant()) return;
+            const stepRes = await fetchSingleOlderPage({
+              silent: true,
+              suppressErrorToast: true,
+            });
+            if (!isStillRelevant()) {
+              if (stepRes.added > 0) hasUncommittedMerged = true;
+              return;
+            }
+
+            if (stepRes.error) {
+              consecutiveErrors += 1;
+              if (consecutiveErrors <= ROOM_SEARCH_MAX_CONSECUTIVE_ERRORS) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 700 * consecutiveErrors));
+                if (!isStillRelevant()) return;
+                continue;
+              }
+              showToast(t('继续加载失败：{msg}', { msg: stepRes.errorMessage || 'network error' }));
+              hitError = true;
+              break;
+            }
+            consecutiveErrors = 0;
+            burstPages += 1;
+
+            let newHits = 0;
+            const newItems = stepRes.newItems || [];
+            for (let i = 0; i < newItems.length; i += 1) {
+              const msgItem = newItems[i];
+              if (!msgItem) continue;
+              if (!includeFans && messageRole(msgItem, room, false, uid, mids) === 'fan') continue;
+              if (dateFilter !== 'all' && !matchesRoomDateFilter(msgItem, dateFilter)) continue;
+              if (typeFilters.length > 0 && !matchesRoomMessageTypeFilters(msgItem, typeFilters)) {
+                continue;
+              }
+              if (
+                !qLower ||
+                roomMetaMatches ||
+                messageMatchesSearchQuery(
+                  msgItem,
+                  room,
+                  qLower,
+                  useVoiceAsrStore.getState().transcriptsByUrl,
+                )
+              ) {
+                newHits += 1;
+              }
+            }
+            matchCount += newHits;
+
+            const now = Date.now();
+            if (stepRes.added > 0) {
+              hasUncommittedMerged = true;
+              if (newHits > 0) pendingHitCommit = true;
+              if (pendingHitCommit && now - lastCommitAt >= SEARCH_BURST_COMMIT_INTERVAL_MS) {
+                lastCommitAt = now;
+                const snapshot = stepRes.merged || roomMessagesRef.current;
+                startTransition(() => {
+                  setRoomMessages((prev) => mergeMessages(prev, snapshot));
+                });
+                hasUncommittedMerged = false;
+                pendingHitCommit = false;
+              }
+            }
+
+            if (now - lastStatusUpdateAt >= SEARCH_BURST_COMMIT_INTERVAL_MS) {
+              lastStatusUpdateAt = now;
+              const scannedNow = roomMessagesRef.current.length;
+              startTransition(() => {
+                setSearchScanState({
+                  scanning: true,
+                  scannedCount: scannedNow,
+                  pausedAtLimit: false,
+                  pausedByUser: false,
+                });
+              });
+            }
+
+            if (
+              !isBeyondDateFloor() &&
+              shouldSearchAutoContinue({
+                query: policyQuery,
+                matchCount,
+                targetMatchCount: targetMatches,
+                pagesScannedInBurst: burstPages,
+                maxPagesPerBurst,
+                hasMore: hasMoreMessagesRef.current,
+                nextTime: roomNextTimeRef.current,
+                pausedByUser: searchPausedByUserRef.current,
+              })
+            ) {
+              await new Promise<void>((resolve) => setTimeout(resolve, ROOM_SEARCH_PAGE_DELAY_MS));
+            }
+          }
+        } finally {
+          if (roomToken === roomSeqRef.current && activeChannelRef.current === channelId) {
+            loadingMoreMessagesRef.current = false;
+            setLoadingMoreMessages(false);
+          }
+          if (
+            hasUncommittedMerged &&
+            roomToken === roomSeqRef.current &&
+            activeChannelRef.current === channelId
+          ) {
+            const snapshot = roomMessagesRef.current;
+            startTransition(() => {
+              setRoomMessages((prev) => mergeMessages(prev, snapshot));
+            });
+          }
+          const currentQ = roomSearchOpenRef.current
+            ? debouncedRoomSearchRef.current.trim().toLowerCase()
+            : '';
+          const currentTypesKey = roomMsgTypeFiltersRef.current.slice().sort().join(',');
+          if (
+            scanToken === searchScanSeqRef.current &&
+            roomToken === roomSeqRef.current &&
+            activeChannelRef.current === channelId &&
+            currentQ === qLower &&
+            currentTypesKey === typesKey &&
+            roomDateFilterRef.current === dateFilter
+          ) {
+            const pausedAtLimit =
+              !searchPausedByUserRef.current &&
+              hasMoreMessagesRef.current &&
+              !isBeyondDateFloor() &&
+              (hitError ||
+                (Number.isFinite(targetMatches) && targetMatches > 0
+                  ? matchCount < targetMatches
+                  : burstPages >= maxPagesPerBurst));
+            setSearchScanState({
+              scanning: false,
+              scannedCount: roomMessagesRef.current.length,
+              pausedAtLimit,
+              pausedByUser: searchPausedByUserRef.current,
+            });
           }
         }
+      })();
+      searchBurstPromiseRef.current = burstPromise;
+      try {
+        await burstPromise;
       } finally {
-        loadingMoreMessagesRef.current = false;
-        setLoadingMoreMessages(false);
-        if (
-          hasUncommittedMerged &&
-          roomToken === roomSeqRef.current &&
-          activeChannelRef.current === channelId
-        ) {
-          const snapshot = roomMessagesRef.current;
-          startTransition(() => {
-            setRoomMessages((prev) => mergeMessages(prev, snapshot));
-          });
-        }
-        const currentQ = roomSearchOpenRef.current
-          ? debouncedRoomSearchRef.current.trim().toLowerCase()
-          : '';
-        const currentTypesKey = roomMsgTypeFiltersRef.current.slice().sort().join(',');
-        if (
-          scanToken === searchScanSeqRef.current &&
-          roomToken === roomSeqRef.current &&
-          activeChannelRef.current === channelId &&
-          currentQ === qLower &&
-          currentTypesKey === typesKey &&
-          roomDateFilterRef.current === dateFilter
-        ) {
-          const pausedAtLimit =
-            !searchPausedByUserRef.current &&
-            hasMoreMessagesRef.current &&
-            !isBeyondDateFloor() &&
-            (hitError ||
-              (Number.isFinite(targetMatches) && targetMatches > 0
-                ? matchCount < targetMatches
-                : burstPages >= ROOM_SEARCH_BURST_PAGES));
-          setSearchScanState({
-            scanning: false,
-            scannedCount: roomMessagesRef.current.length,
-            pausedAtLimit,
-            pausedByUser: searchPausedByUserRef.current,
-          });
+        if (searchBurstPromiseRef.current === burstPromise) {
+          searchBurstPromiseRef.current = null;
         }
       }
     },
     [countSearchMatches, fetchSingleOlderPage, showToast, t],
   );
 
+  const selectedRoomId = selectedRoom?.id;
   useEffect(() => {
     const q = roomSearchOpen ? debouncedRoomSearch.trim().toLowerCase() : '';
     const activeTypes = roomMsgTypeFilters;
     const activeDate = roomDateFilter;
-    if (!selectedRoom || loading || (!q && activeTypes.length === 0 && activeDate === 'all')) {
+    if (!selectedRoomId || loading || (!q && activeTypes.length === 0 && activeDate === 'all')) {
       if (!q && activeTypes.length === 0 && activeDate === 'all') {
         searchScanSeqRef.current += 1;
         searchPausedByUserRef.current = false;
-        setSearchScanState({
-          scanning: false,
-          scannedCount: 0,
-          pausedAtLimit: false,
-          pausedByUser: false,
-        });
+        setSearchScanState((prev) =>
+          !prev.scanning && prev.scannedCount === 0 && !prev.pausedAtLimit && !prev.pausedByUser
+            ? prev
+            : {
+                scanning: false,
+                scannedCount: 0,
+                pausedAtLimit: false,
+                pausedByUser: false,
+              },
+        );
       }
-      return;
+      return undefined;
     }
-    if (searchPausedByUserRef.current) return;
+    if (searchPausedByUserRef.current) return undefined;
     const scanToken = ++searchScanSeqRef.current;
-    void runSearchHistoryBurst(q, activeTypes, activeDate, Number.POSITIVE_INFINITY, scanToken);
+    const isSpecificDate = /^\d{4}-\d{2}-\d{2}$/.test(activeDate);
+    const isQuickFilter = !q && !isSpecificDate;
+    const targetHits = isQuickFilter ? QUICK_FILTER_AUTO_TARGET_HITS : Number.POSITIVE_INFINITY;
+    const maxPages = isQuickFilter ? QUICK_FILTER_AUTO_MAX_PAGES : ROOM_SEARCH_BURST_PAGES;
+    if (isQuickFilter) {
+      const timer = setTimeout(() => {
+        if (scanToken !== searchScanSeqRef.current) return;
+        void runSearchHistoryBurst(q, activeTypes, activeDate, targetHits, scanToken, maxPages);
+      }, QUICK_FILTER_SCAN_DEBOUNCE_MS);
+      return () => clearTimeout(timer);
+    }
+    void runSearchHistoryBurst(q, activeTypes, activeDate, targetHits, scanToken, maxPages);
+    return undefined;
   }, [
     debouncedRoomSearch,
     roomSearchOpen,
     roomMsgTypeFilters,
     roomDateFilter,
-    selectedRoom,
+    selectedRoomId,
     loading,
     roomMode,
     showFanMessages,
@@ -6219,8 +6630,10 @@ export default function FollowedRoomsScreen() {
       const stepRes = await fetchSingleOlderPage();
       fetchedHasMore = Boolean(stepRes?.hasMore);
     } finally {
-      loadingMoreMessagesRef.current = false;
-      setLoadingMoreMessages(false);
+      if (reqSeq === roomSeqRef.current && reqCid === activeChannelRef.current) {
+        loadingMoreMessagesRef.current = false;
+        setLoadingMoreMessages(false);
+      }
     }
     const scrollNow = lastRoomScrollRef.current;
     const remainingNow = Math.max(0, scrollNow.contentH - scrollNow.layoutH - scrollNow.y);
@@ -6407,11 +6820,27 @@ export default function FollowedRoomsScreen() {
     const appStateSub = AppState.addEventListener('change', (next) => {
       if (next === 'active') syncOnce();
     });
-    const focusSub = navigation.addListener('focus', syncOnce);
+    let focusSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelFocusSync = () => {
+      if (focusSyncTimer) {
+        clearTimeout(focusSyncTimer);
+        focusSyncTimer = null;
+      }
+    };
+    const focusSub = navigation.addListener('focus', () => {
+      cancelFocusSync();
+      focusSyncTimer = setTimeout(() => {
+        focusSyncTimer = null;
+        syncOnce();
+      }, 240);
+    });
+    const blurSub = navigation.addListener('blur', cancelFocusSync);
     return () => {
+      cancelFocusSync();
       offConnected();
       appStateSub.remove();
       focusSub();
+      blurSub();
     };
   }, [selectedRoom, refreshRoomMessages, navigation, rejoinActiveChannel]);
 
@@ -6470,7 +6899,10 @@ export default function FollowedRoomsScreen() {
       if (byChannel.size > 0) {
         if (!isRoomsFocusedRef.current && !selectedRoomRef.current) {
           byChannel.forEach((msg, chId) => {
-            pendingQChatByChannelRef.current.set(chId, msg);
+            const prevPending = pendingQChatByChannelRef.current.get(chId);
+            if (!prevPending || getMessageTime(msg) >= getMessageTime(prevPending)) {
+              pendingQChatByChannelRef.current.set(chId, msg);
+            }
           });
         } else {
           setFollowed((prev) => {
@@ -6478,8 +6910,20 @@ export default function FollowedRoomsScreen() {
             const next = prev.map((entry) => {
               const bigCid = String(entry.member?.channelId || '').trim();
               const smallCid = String(entry.member?.yklzId || '').trim();
-              const bigMsg = bigCid ? byChannel.get(bigCid) : undefined;
-              const smallMsg = smallCid ? byChannel.get(smallCid) : undefined;
+              const rawBigMsg = bigCid ? byChannel.get(bigCid) : undefined;
+              const rawSmallMsg = smallCid ? byChannel.get(smallCid) : undefined;
+              const bigMsg =
+                rawBigMsg &&
+                (!entry.lastMessage ||
+                  getMessageTime(rawBigMsg) >= getMessageTime(entry.lastMessage))
+                  ? rawBigMsg
+                  : undefined;
+              const smallMsg =
+                rawSmallMsg &&
+                (!entry.lastSmallMessage ||
+                  getMessageTime(rawSmallMsg) >= getMessageTime(entry.lastSmallMessage))
+                  ? rawSmallMsg
+                  : undefined;
               if (!bigMsg && !smallMsg) return entry;
               changed = true;
               return {
@@ -6639,6 +7083,12 @@ export default function FollowedRoomsScreen() {
           return;
         }
         if (next.type === 'video' || next.type === 'audio') {
+          const playerStore = usePlayerStore.getState();
+          if (playerStore.fullscreen) playerStore.setFullscreen(false);
+          if (playerStore.rotateDeg !== 0) playerStore.setRotateDeg(0);
+          ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(
+            () => {},
+          );
           setRoomPlayer({
             ...next,
             isLive: false,
@@ -6683,7 +7133,7 @@ export default function FollowedRoomsScreen() {
   }, [roomPlayer, t]);
 
   const downloadMedia = useCallback(
-    async (media: RoomMedia) => {
+    async (media: RoomMedia, sourceItem?: RoomMessageWire | null, senderName?: string) => {
       try {
         let next = media;
         if ((media.type === 'live' || media.liveId) && !media.url) {
@@ -6694,19 +7144,71 @@ export default function FollowedRoomsScreen() {
           showToast(t('没有可下载地址'));
           return;
         }
+        const dlType =
+          next.type === 'live'
+            ? 'replay'
+            : next.type === 'audio'
+              ? 'voice'
+              : next.type === 'image'
+                ? 'image'
+                : next.type === 'video'
+                  ? 'video'
+                  : 'file';
+        const room = selectedRoomRef.current;
+        const msgTs =
+          Number(
+            sourceItem?.msgTime ||
+              sourceItem?.time ||
+              sourceItem?.ctime ||
+              sourceItem?.sendTime ||
+              sourceItem?.timestamp ||
+              sourceItem?.createTime ||
+              0,
+          ) || undefined;
+        const payload = sourceItem ? messagePayload(sourceItem) : null;
+        const flipInfo =
+          sourceItem && payload
+            ? getRoomFlipInfo(payload, String(sourceItem?.msgType || sourceItem?.extMsgType || ''))
+            : null;
+        const nick = String(senderName || (room ? shortName(room) : '') || '').trim();
+        const kindLabel = flipInfo
+          ? next.type === 'audio'
+            ? t('语音翻牌')
+            : next.type === 'video'
+              ? t('视频翻牌')
+              : t('翻牌')
+          : next.title;
+        const builtName =
+          dlType === 'voice' || dlType === 'video' || dlType === 'image'
+            ? buildMediaDownloadName({
+                date: msgTs,
+                nickname: nick || undefined,
+                kind: kindLabel,
+                snippet: flipInfo?.question || '',
+                fallbackPrefix: flipInfo ? 'flip' : dlType,
+              })
+            : next.title;
+        const resolvedReplayLiveId =
+          dlType === 'replay'
+            ? String(next.liveId || media.liveId || extractLiveIdFromReplayUrl(url) || '').trim() ||
+              undefined
+            : undefined;
         await enqueueDownload({
           url,
-          type:
-            next.type === 'live'
-              ? 'replay'
-              : next.type === 'audio'
-                ? 'voice'
-                : next.type === 'image'
-                  ? 'image'
-                  : next.type === 'video'
-                    ? 'video'
-                    : 'file',
-          name: next.title,
+          type: dlType,
+          name: builtName,
+          replayMeta: {
+            liveId: resolvedReplayLiveId,
+            title: next.title || undefined,
+            cover: next.cover || media.cover || undefined,
+            nickname: nick || undefined,
+            avatar: room?.avatar || undefined,
+            startTime: msgTs,
+            durationSec: Number(next.duration) || undefined,
+          },
+          resolveDanmaku: resolvedReplayLiveId
+            ? () => fetchReplayDanmakuItems({ liveId: resolvedReplayLiveId })
+            : undefined,
         });
         showToast(t('已加入下载管理'));
       } catch (error) {
@@ -6758,6 +7260,13 @@ export default function FollowedRoomsScreen() {
           .isActiveLive;
       });
     }
+    if (activeGroupId) {
+      const grp = roomGroups.find((g) => g.id === activeGroupId);
+      if (grp) {
+        const gSet = new Set(grp.memberIds);
+        list = list.filter((item) => gSet.has(item.memberId));
+      }
+    }
 
     const pinRank = new Map<string, number>();
     pinned.forEach((id, idx) => pinRank.set(id, idx));
@@ -6773,9 +7282,94 @@ export default function FollowedRoomsScreen() {
     searchQuery,
     pinned,
     roomFilter,
+    activeGroupId,
+    roomGroups,
     effectiveLiveNow,
     onMicMap,
     voiceRooms,
+  ]);
+
+  useEffect(() => {
+    if (activeGroupId && !roomGroups.some((g) => g.id === activeGroupId)) {
+      setActiveGroupId(null);
+    }
+  }, [activeGroupId, roomGroups]);
+
+  const prevListFilterRef = useRef<{ groupId: string | null; roomFilter: RoomListFilter }>({
+    groupId: activeGroupId,
+    roomFilter,
+  });
+  useEffect(() => {
+    const prev = prevListFilterRef.current;
+    if (prev.groupId !== activeGroupId || prev.roomFilter !== roomFilter) {
+      prevListFilterRef.current = { groupId: activeGroupId, roomFilter };
+      if (!selectedRoom && !searchOpen && !memberBrowseOpen) {
+        roomsFollowedListRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+      }
+    }
+  }, [activeGroupId, roomFilter, selectedRoom, searchOpen, memberBrowseOpen]);
+
+  const roomsGroupHeader = useMemo(() => {
+    if (!token || followed.length === 0 || roomGroups.length === 0) return null;
+    const followedSet = followedIds;
+    const groupOptions = [
+      { key: '__all__', label: t('全部分组') },
+      ...roomGroups.map((grp) => {
+        let groupFollowedCount = 0;
+        for (const mid of grp.memberIds) {
+          if (followedSet.has(mid)) groupFollowedCount += 1;
+        }
+        const displayCount = groupFollowedCount > 0 ? groupFollowedCount : grp.memberIds.length;
+        return { key: grp.id, label: `${grp.name} (${displayCount})` };
+      }),
+    ];
+    return (
+      <View style={styles.groupStripWrap}>
+        <View style={styles.groupStripSegWrap}>
+          <GlassSegmentedScroll
+            role="chip"
+            frostedOnly
+            height={34}
+            labelFontSize={12}
+            cellPaddingHorizontal={11}
+            options={groupOptions}
+            value={activeGroupId || '__all__'}
+            onChange={(k) => startTransition(() => setActiveGroupId(k === '__all__' ? null : k))}
+          />
+        </View>
+        <ScalePressable
+          pressedScale={0.92}
+          onPress={() => setGroupsModalState({ visible: true })}
+          accessibilityRole="button"
+          accessibilityLabel={t('管理分组')}
+          hitSlop={6}
+        >
+          <GlassSurface
+            role="chip"
+            radius={17}
+            frostedOnly
+            style={[
+              styles.groupManageBtn,
+              {
+                borderColor:
+                  palette.name === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(18,22,36,0.07)',
+              },
+            ]}
+          >
+            <MaterialCommunityIcons name="folder-cog-outline" size={17} color={palette.tint} />
+          </GlassSurface>
+        </ScalePressable>
+      </View>
+    );
+  }, [
+    token,
+    followed.length,
+    followedIds,
+    activeGroupId,
+    roomGroups,
+    palette.name,
+    palette.tint,
+    t,
   ]);
 
   const roomsHeaderLeft = useMemo(
@@ -6926,6 +7520,44 @@ export default function FollowedRoomsScreen() {
     if (effectiveDbTeam !== dbTeam) setDbTeam(effectiveDbTeam);
   }, [dbTeam, effectiveDbTeam]);
 
+  const prevDbFilterRef = useRef<{
+    scope: MemberCatalogScope;
+    group: string;
+    team: string;
+    unfollowedOnly: boolean;
+  }>({
+    scope: dbScope,
+    group: effectiveDbGroup,
+    team: effectiveDbTeam,
+    unfollowedOnly: dbUnfollowedOnly,
+  });
+  useEffect(() => {
+    const prev = prevDbFilterRef.current;
+    if (
+      prev.scope !== dbScope ||
+      prev.group !== effectiveDbGroup ||
+      prev.team !== effectiveDbTeam ||
+      prev.unfollowedOnly !== dbUnfollowedOnly
+    ) {
+      prevDbFilterRef.current = {
+        scope: dbScope,
+        group: effectiveDbGroup,
+        team: effectiveDbTeam,
+        unfollowedOnly: dbUnfollowedOnly,
+      };
+      if (memberBrowseOpen && !selectedRoom) {
+        memberDbListRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+      }
+    }
+  }, [
+    dbScope,
+    effectiveDbGroup,
+    effectiveDbTeam,
+    dbUnfollowedOnly,
+    memberBrowseOpen,
+    selectedRoom,
+  ]);
+
   const dbGroupOptions = useMemo(
     () => [
       { key: 'ALL', label: `${t('全部')} ${dbScopeTotal}` },
@@ -7036,51 +7668,35 @@ export default function FollowedRoomsScreen() {
   }, [roomMessages, selectedRoom, showFanMessages, currentUserId, memberIdSet]);
 
   const hasActiveRoomFilters = roomMsgTypeFilters.length > 0 || roomDateFilter !== 'all';
+  const deferredMsgTypeFilters = useDeferredValue(roomMsgTypeFilters);
+  const deferredDateFilter = useDeferredValue(roomDateFilter);
+  const filterMetaNeeded = roomFilterOpen || dateJumpOpen || hasActiveRoomFilters;
 
   const roomDateFilteredBaseMessages = useMemo(
     () =>
-      roomDateFilter === 'all'
+      deferredDateFilter === 'all'
         ? roomBaseMessages
-        : roomBaseMessages.filter((item) => matchesRoomDateFilter(item, roomDateFilter)),
-    [roomBaseMessages, roomDateFilter],
+        : roomBaseMessages.filter((item) => matchesRoomDateFilter(item, deferredDateFilter)),
+    [roomBaseMessages, deferredDateFilter],
   );
 
   const roomTypeCounts = useMemo(() => {
-    const counts: Record<RoomMessageTypeFilter, number> = {
-      all: roomDateFilteredBaseMessages.length,
-      text: 0,
-      image: 0,
-      voice: 0,
-      video: 0,
-      flip: 0,
-      live: 0,
-      gift: 0,
-    };
-    for (const item of roomDateFilteredBaseMessages) {
-      const kind = classifyRoomMessageKind(item);
-      if (kind === 'text') counts.text += 1;
-      else if (kind === 'image') counts.image += 1;
-      else if (kind === 'video') counts.video += 1;
-      else if (kind === 'live') counts.live += 1;
-      else if (kind === 'flip') counts.flip += 1;
-      if (kind === 'voice' || matchesRoomMessageTypeFilter(item, 'voice')) counts.voice += 1;
-      if (kind === 'gift' || matchesRoomMessageTypeFilter(item, 'gift')) counts.gift += 1;
-    }
-    return counts;
-  }, [roomDateFilteredBaseMessages]);
+    if (!filterMetaNeeded) return EMPTY_ROOM_TYPE_COUNTS;
+    return computeRoomMessageTypeCounts(roomDateFilteredBaseMessages);
+  }, [filterMetaNeeded, roomDateFilteredBaseMessages]);
 
   const roomDateCountMap = useMemo(() => {
+    if (!filterMetaNeeded) return EMPTY_DATE_COUNT_MAP;
     const counts = new Map<string, number>();
-    for (const item of roomBaseMessages) {
-      const ts = getMessageTime(item);
-      if (ts <= 0) continue;
-      const key = formatLocalDateKey(ts);
+    for (let i = 0; i < roomBaseMessages.length; i += 1) {
+      const key = getIndexedRoomMessageDateKey(roomBaseMessages[i]);
       if (key) counts.set(key, (counts.get(key) || 0) + 1);
     }
     return counts;
-  }, [roomBaseMessages]);
+  }, [filterMetaNeeded, roomBaseMessages]);
 
   const roomAvailableDates = useMemo(() => {
+    if (!filterMetaNeeded || roomDateCountMap.size === 0) return EMPTY_AVAILABLE_DATES;
     const todayKey = formatLocalDateKey(Date.now());
     const currentYear = String(new Date().getFullYear());
     return Array.from(roomDateCountMap.entries())
@@ -7092,7 +7708,7 @@ export default function FollowedRoomsScreen() {
         label: key.startsWith(`${currentYear}-`) ? key.slice(5) : key.slice(2),
         count,
       }));
-  }, [roomDateCountMap]);
+  }, [filterMetaNeeded, roomDateCountMap]);
 
   const roomTypeFilterOptions = useMemo<Array<{ key: RoomMessageTypeFilter; label: string }>>(
     () => [
@@ -7191,18 +7807,26 @@ export default function FollowedRoomsScreen() {
 
   const filteredRoomMessages = useMemo(() => {
     const typed =
-      roomMsgTypeFilters.length === 0
+      deferredMsgTypeFilters.length === 0
         ? roomDateFilteredBaseMessages
         : roomDateFilteredBaseMessages.filter((item) =>
-            matchesRoomMessageTypeFilters(item, roomMsgTypeFilters),
+            matchesRoomMessageTypeFilters(item, deferredMsgTypeFilters),
           );
     if (!selectedRoom) return typed;
     const q = debouncedRoomSearch.trim().toLowerCase();
     if (!q) return typed;
     const roomMetaLower = buildRoomMetaSearchHaystack(selectedRoom);
     if (roomMetaLower.includes(q)) return typed;
-    return typed.filter((item) => getRoomMessageSearchHaystack(item, selectedRoom).includes(q));
-  }, [roomDateFilteredBaseMessages, roomMsgTypeFilters, debouncedRoomSearch, selectedRoom]);
+    return typed.filter((item) => messageMatchesSearchQuery(item, selectedRoom, q, asrTranscripts));
+  }, [
+    roomDateFilteredBaseMessages,
+    deferredMsgTypeFilters,
+    debouncedRoomSearch,
+    selectedRoom,
+    asrTranscripts,
+  ]);
+  const filteredRoomMessagesRef = useRef(filteredRoomMessages);
+  filteredRoomMessagesRef.current = filteredRoomMessages;
 
   const isSpecificDateActive = /^\d{4}-\d{2}-\d{2}$/.test(roomDateFilter);
   const customDateChipLabel = isSpecificDateActive
@@ -7225,38 +7849,239 @@ export default function FollowedRoomsScreen() {
     setDebouncedRoomSearch('');
   }, [filteredRoomMessages]);
 
-  const roomGalleryUrls = useMemo(() => {
-    const urls: string[] = [];
-    const seen = new Set<string>();
-    const stickerTitle = t('表情');
-    for (let i = filteredRoomMessages.length - 1; i >= 0; i -= 1) {
-      const msgItem = filteredRoomMessages[i];
-      if (!msgItem) continue;
+  const roomVideoFeed = useMemo<Array<RoomVideoFeedItem<RoomMedia>>>(() => {
+    if (!selectedRoom || !isRoomShortVideoActive) return EMPTY_ROOM_VIDEO_FEED;
+    const videoPlaceholder = mediaLabel('video');
+    return buildRoomVideoFeed<RoomMessageWire, RoomMedia>(filteredRoomMessages, (msgItem) => {
       const m = roomMedia(msgItem);
-      if (m?.type === 'image' && m.url && m.title !== stickerTitle && !seen.has(m.url)) {
-        seen.add(m.url);
-        urls.push(m.url);
+      if (!m || m.type !== 'video' || m.isLive || m.liveId || !m.url) return null;
+      const role = messageRole(msgItem, selectedRoom, showFanMessages, currentUserId, memberIdSet);
+      const mine = role === 'mine';
+      const prof = senderProfile(msgItem, selectedRoom);
+      const rawCaption = String(messageText(msgItem) || '').trim();
+      const caption =
+        rawCaption === videoPlaceholder ||
+        rawCaption === '[视频]' ||
+        rawCaption === '视频' ||
+        rawCaption === m.title
+          ? ''
+          : rawCaption;
+      return {
+        key: messageKey(msgItem),
+        media: m,
+        senderName: mine
+          ? selfName || selectedRoom.ownerName || ''
+          : String(prof?.name || selectedRoom.ownerName || ''),
+        senderAvatar: mine ? selfAvatar || '' : String(prof?.avatar || selectedRoom.avatar || ''),
+        timeMs: getMessageTime(msgItem),
+        caption,
+      };
+    });
+  }, [
+    isRoomShortVideoActive,
+    filteredRoomMessages,
+    selectedRoom,
+    showFanMessages,
+    currentUserId,
+    memberIdSet,
+    selfName,
+    selfAvatar,
+  ]);
+  const roomVideoFeedRef = useRef(roomVideoFeed);
+  roomVideoFeedRef.current = roomVideoFeed;
+
+  const activeRoomVideoIndex = isRoomShortVideoActive
+    ? findRoomVideoIndex(roomVideoFeed, roomPlayer?.url)
+    : -1;
+  const activeRoomVideoItem =
+    activeRoomVideoIndex >= 0 ? roomVideoFeed[activeRoomVideoIndex] : null;
+  const prevRoomVideoItem =
+    activeRoomVideoIndex > 0 ? roomVideoFeed[activeRoomVideoIndex - 1] : null;
+  const nextRoomVideoItem =
+    activeRoomVideoIndex >= 0 && activeRoomVideoIndex + 1 < roomVideoFeed.length
+      ? roomVideoFeed[activeRoomVideoIndex + 1]
+      : null;
+
+  useEffect(() => {
+    if (!isRoomShortVideoActive) return;
+    if (activeRoomVideoIndex < 0 || activeRoomVideoIndex > 1) return;
+    if (!hasMoreMessagesRef.current || loadingMoreMessagesRef.current) return;
+    void loadMoreRoomMessagesRef.current();
+  }, [isRoomShortVideoActive, activeRoomVideoIndex]);
+
+  const stepRoomVideo = useCallback(
+    (direction: 'next' | 'prev') => {
+      const current = roomPlayerRef.current;
+      const feed = roomVideoFeedRef.current;
+      if (!current || !feed.length) return;
+      const idx = findRoomVideoIndex(feed, current.url);
+      const { nextIndex, boundary } = stepRoomVideoIndex(idx, feed.length, direction);
+      if (boundary) {
+        if (boundary === 'start' && hasMoreMessagesRef.current && !loadingMoreMessagesRef.current) {
+          void loadMoreRoomMessagesRef.current();
+          return;
+        }
+        showToast(t(boundary === 'start' ? '已是第一个视频' : '已是最后一个视频'));
+        return;
       }
-    }
-    return urls;
-  }, [filteredRoomMessages, t]);
+      const target = feed[nextIndex];
+      if (!target) return;
+      const playerStore = usePlayerStore.getState();
+      if (playerStore.fullscreen) playerStore.setFullscreen(false);
+      if (playerStore.rotateDeg !== 0) playerStore.setRotateDeg(0);
+      setRoomPlayerFullscreen(false);
+      setRoomPlayer({
+        ...target.media,
+        isLive: false,
+        needsVlc: streamNeedsProxy(target.media.url),
+      });
+    },
+    [showToast, t],
+  );
 
-  const roomGalleryUrlsRef = useRef<string[]>([]);
-  roomGalleryUrlsRef.current = roomGalleryUrls;
+  const handleRoomVideoBoundary = useCallback(
+    (edge: 'start' | 'end') => {
+      if (edge === 'start' && hasMoreMessagesRef.current && !loadingMoreMessagesRef.current) {
+        void loadMoreRoomMessagesRef.current();
+        return;
+      }
+      showToast(t(edge === 'start' ? '已是第一个视频' : '已是最后一个视频'));
+    },
+    [showToast, t],
+  );
 
-  const openRoomImagePreview = useCallback((url: string) => {
-    if (!url) return;
-    const list = roomGalleryUrlsRef.current;
-    const idx = list.indexOf(url);
-    if (idx >= 0) {
-      setImagePreview({ url, images: list, index: idx });
-    } else {
-      setImagePreview({ url, images: [url], index: 0 });
-    }
-  }, []);
+  const openRoomImagePreview = useCallback(
+    (url: string) => {
+      if (!url) return;
+      const msgs = filteredRoomMessagesRef.current;
+      const list: string[] = [];
+      const seen = new Set<string>();
+      const stickerTitle = t('表情');
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        const msgItem = msgs[i];
+        if (!msgItem) continue;
+        const m = roomMedia(msgItem);
+        if (m?.type === 'image' && m.url && m.title !== stickerTitle && !seen.has(m.url)) {
+          seen.add(m.url);
+          list.push(m.url);
+        }
+      }
+      const idx = list.indexOf(url);
+      if (idx >= 0) {
+        setImagePreview({ url, images: list, index: idx });
+      } else {
+        setImagePreview({ url, images: [url], index: 0 });
+      }
+    },
+    [t],
+  );
 
   const imagePreviewRef = useRef<{ url: string; images?: string[]; index?: number } | null>(null);
   imagePreviewRef.current = imagePreview;
+
+  const handleToggleRoomFilterOpen = useCallback(() => {
+    setRoomFilterOpen((v) => !v);
+  }, []);
+
+  const handleOpenDateJump = useCallback(() => {
+    setDateJumpOpen(true);
+  }, []);
+
+  const roomFilterEmptyOverlay = useMemo(() => {
+    if (
+      loading ||
+      filteredRoomMessages.length > 0 ||
+      (!hasActiveRoomFilters && !(roomSearchOpen && !!debouncedRoomSearch))
+    ) {
+      return null;
+    }
+    return (
+      <View style={styles.roomFilterEmptyWrap} pointerEvents="box-none">
+        <View
+          style={[
+            styles.roomFilterEmptyCard,
+            {
+              backgroundColor: palette.surface,
+              borderColor: palette.hairline,
+            },
+          ]}
+        >
+          <MaterialCommunityIcons
+            name={searchScanState.scanning ? 'radar' : 'filter-off-outline'}
+            size={22}
+            color={palette.labelSecondary}
+          />
+          <Text style={[styles.roomFilterEmptyTitle, { color: palette.label }]}>
+            {searchScanState.scanning
+              ? t('正在深搜历史 · 已查 {scanned} 条', {
+                  scanned: Math.max(roomMessages.length, searchScanState.scannedCount),
+                })
+              : canScanEarlier
+                ? t('已加载消息中暂无匹配，可继续搜更早消息')
+                : beyondDateFloor
+                  ? t('该时间范围内暂无匹配消息')
+                  : t('已搜全部 {scanned} 条历史，暂无匹配消息', {
+                      scanned: roomMessages.length,
+                    })}
+          </Text>
+          <View style={styles.roomFilterEmptyActions}>
+            {canScanEarlier ? (
+              <TouchableOpacity
+                activeOpacity={0.78}
+                disabled={searchScanState.scanning}
+                onPress={() => void loadMoreRoomMessages()}
+                style={[
+                  styles.roomFilterEmptyBtn,
+                  {
+                    backgroundColor: palette.tint,
+                    borderColor: palette.tint,
+                    opacity: searchScanState.scanning ? 0.65 : 1,
+                  },
+                ]}
+              >
+                {searchScanState.scanning ? (
+                  <ActivityIndicator size="small" color={palette.onTint} />
+                ) : null}
+                <Text style={[styles.roomFilterEmptyBtnText, { color: palette.onTint }]}>
+                  {t('继续搜更早消息')}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              activeOpacity={0.78}
+              onPress={resetRoomFilters}
+              style={[
+                styles.roomFilterEmptyBtn,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.innerStroke,
+                },
+              ]}
+            >
+              <Text style={[styles.roomFilterEmptyBtnText, { color: palette.label }]}>
+                {t('重置筛选')}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    );
+  }, [
+    beyondDateFloor,
+    canScanEarlier,
+    debouncedRoomSearch,
+    filteredRoomMessages.length,
+    hasActiveRoomFilters,
+    loadMoreRoomMessages,
+    loading,
+    palette,
+    resetRoomFilters,
+    roomMessages.length,
+    roomSearchOpen,
+    searchScanState.scannedCount,
+    searchScanState.scanning,
+    t,
+  ]);
 
   const handleCloseImagePreview = useCallback(() => {
     setImagePreview(null);
@@ -7591,10 +8416,31 @@ export default function FollowedRoomsScreen() {
 
   useEffect(() => {
     const targetId = pendingScrollMsgIdRef.current;
-    if (!targetId || roomDateFilter !== 'all' || roomMsgTypeFilters.length > 0) return;
-    const idx = roomListIms.findIndex((m) => String(m._id) === targetId);
+    const targetTime = pendingScrollMsgTimeRef.current;
+    if (
+      (!targetId && !targetTime) ||
+      deferredDateFilter !== 'all' ||
+      deferredMsgTypeFilters.length > 0
+    ) {
+      return;
+    }
+    let idx = targetId ? roomListIms.findIndex((m) => String(m._id) === targetId) : -1;
+    if (idx < 0 && targetTime && targetTime > 0) {
+      let bestDelta = 4000;
+      for (let i = 0; i < roomListIms.length; i += 1) {
+        const rawT = roomListIms[i]?.createdAt;
+        const ms = rawT instanceof Date ? rawT.getTime() : typeof rawT === 'number' ? rawT : 0;
+        if (!ms) continue;
+        const delta = Math.abs(ms - targetTime);
+        if (delta <= bestDelta) {
+          bestDelta = delta;
+          idx = i;
+        }
+      }
+    }
     if (idx < 0) return;
     pendingScrollMsgIdRef.current = null;
+    pendingScrollMsgTimeRef.current = null;
     const timer = setTimeout(() => {
       try {
         roomListRef.current?.scrollToIndex?.({
@@ -7605,7 +8451,7 @@ export default function FollowedRoomsScreen() {
       } catch {}
     }, 60);
     return () => clearTimeout(timer);
-  }, [roomListIms, roomDateFilter, roomMsgTypeFilters]);
+  }, [roomListIms, deferredDateFilter, deferredMsgTypeFilters]);
 
   const playRoomRadioInline = useCallback(async () => {
     const room = selectedRoom;
@@ -7862,6 +8708,18 @@ export default function FollowedRoomsScreen() {
         onPress: run(() => movePin(item.memberId, 1)),
       });
     rows.push({
+      key: 'groups',
+      icon: 'folder-multiple-outline',
+      label: t('加入分组'),
+      onPress: run(() =>
+        setGroupsModalState({
+          visible: true,
+          memberId: item.memberId,
+          memberName: shortName(member, item.memberId),
+        }),
+      ),
+    });
+    rows.push({
       key: 'follow',
       icon: isFollowing ? 'account-remove-outline' : 'account-plus-outline',
       label: isFollowing ? t('取消关注') : t('关注'),
@@ -8015,19 +8873,117 @@ export default function FollowedRoomsScreen() {
     }
   }, [msgMenu, showToast, t]);
 
+  const handleToggleStarRoomMsg = useCallback(() => {
+    const cur = msgMenu;
+    const room = selectedRoomRef.current;
+    setMsgMenu(null);
+    if (!cur?.item || !room) return;
+    const voiceUrl = extractRoomVoiceUrl(cur.item);
+    const transcript = voiceUrl ? asrTranscripts[voiceUrl]?.text : undefined;
+    const id = `room:${activeChannelRef.current || room.memberId || room.id}:${messageKey(cur.item)}`;
+    const imageUrl = cur.media?.type === 'image' ? cur.media.url : undefined;
+    void useStarredMessagesStore
+      .getState()
+      .toggleStar({
+        id,
+        source: 'room',
+        roomId: String(room.channelId || room.memberId || ''),
+        roomName: shortName(room, room.memberId),
+        senderName: cur.name || shortName(room, room.memberId),
+        text: cur.text || '',
+        voiceUrl: voiceUrl || undefined,
+        voiceTranscript: transcript || undefined,
+        imageUrl,
+        createdAt: getMessageTime(cur.item) || Date.now(),
+      })
+      .then((added) => {
+        showToast(added ? t('已加入收藏夹') : t('已取消收藏'));
+      });
+  }, [asrTranscripts, msgMenu, showToast, t]);
+
+  const handleStartBatchAsr = useCallback(() => {
+    const mode = useSettingsStore.getState().settings.yaya_asr_mode || 'off';
+    if (mode === 'off') {
+      showToast(t('请先在「使用偏好 → 语音转文字」开启识别引擎'));
+      return;
+    }
+    if (useVoiceAsrBatchStore.getState().running) {
+      showToast(t('已有批量转写任务正在进行'));
+      return;
+    }
+    const cid = activeChannelRef.current || '';
+    const urls = filteredRoomMessages
+      .map((m) => extractRoomVoiceUrl(m))
+      .filter((u) => /^https?:\/\//i.test(u));
+    if (!urls.length) {
+      showToast(t('当前消息中没有可转写的语音'));
+      return;
+    }
+    const cached = useVoiceAsrStore.getState().transcriptsByUrl;
+    const pendingCount = new Set(urls.filter((u) => !cached[u]?.text)).size;
+    if (!pendingCount) {
+      showToast(t('当前筛选语音已全部转写完成'));
+      return;
+    }
+    showToast(t('开始批量转写 {count} 条语音…', { count: pendingCount }));
+    void startBatchTranscribe(cid, urls, 'room').then((res) => {
+      if (!res.cancelled) {
+        showToast(t('批量转写完成：成功 {done} 条', { done: res.completed }));
+      }
+    });
+  }, [filteredRoomMessages, showToast, t]);
+
+  const handleExportRoomHistory = useCallback(() => {
+    const room = selectedRoomRef.current;
+    if (!room || !filteredRoomMessages.length) {
+      showToast(t('当前没有可导出的房间消息'));
+      return;
+    }
+    const roomTitle = shortName(room, room.memberId);
+    const cachedAsr = useVoiceAsrStore.getState().transcriptsByUrl;
+    const ordered = [...filteredRoomMessages].reverse();
+    const md = buildChatExportMarkdown({
+      title: `${roomTitle} · ${roomModeRef.current === 'small' ? t('小房间') : t('大房间')}`,
+      subtitle: t('导出 {count} 条当前筛选消息', { count: ordered.length }),
+      items: ordered.map((m) => {
+        const sender = senderProfile(m, room).name;
+        const ts = getMessageTime(m);
+        const text = humanizeRawMessageText(String(messageText(m) || '').trim());
+        const vUrl = extractRoomVoiceUrl(m);
+        const transcript = vUrl ? cachedAsr[vUrl]?.text : undefined;
+        return {
+          sender,
+          time: ts ? formatTimestamp(ts) : '',
+          text,
+          transcript,
+          mediaLabel: vUrl ? t('语音') : undefined,
+        };
+      }),
+    });
+    void exportMarkdownFile(`room-${roomTitle}`, md)
+      .then((res) => {
+        if (res === 'copied') showToast(t('已复制房间记录 Markdown 到剪贴板'));
+      })
+      .catch(() => showToast(t('导出失败')));
+  }, [filteredRoomMessages, showToast, t]);
+
   const handleBeforePlayRoomVoice = useCallback(() => {
     const autoPlay = Boolean(useSettingsStore.getState().settings.yaya_voice_autoplay_next);
     if (!autoPlay) {
       useVoicePlayerStore.getState().clearPlaylist();
       return;
     }
-    const queue = buildChronologicalVoiceQueue(filteredRoomMessages, 'desc', (msgItem) => {
-      const m = roomMedia(msgItem);
-      if (m?.type !== 'audio' || !m.url) return null;
-      return { url: m.url, duration: Number(m.duration) || 0 };
-    });
+    const queue = buildChronologicalVoiceQueue(
+      filteredRoomMessagesRef.current,
+      'desc',
+      (msgItem) => {
+        const m = roomMedia(msgItem);
+        if (m?.type !== 'audio' || !m.url) return null;
+        return { url: m.url, duration: Number(m.duration) || 0 };
+      },
+    );
     useVoicePlayerStore.getState().setPlaylist(queue);
-  }, [filteredRoomMessages]);
+  }, []);
 
   const renderChatMessage = useCallback(
     ({ currentMessage }: { currentMessage?: { __row?: ChatRow } }) => {
@@ -8035,11 +8991,6 @@ export default function FollowedRoomsScreen() {
       const item = row?.item;
       if (!row || !item || !selectedRoom) return <View />;
       const media = roomMedia(item);
-      const hideVideoCard = Boolean(
-        media?.type === 'video' &&
-        media.url &&
-        (roomPlayerFullscreen || roomPlayer?.url === media.url || playingMedia?.url === media.url),
-      );
       const isMediaPlaying = Boolean(
         playingMedia?.url && media?.url && playingMedia.url === media.url,
       );
@@ -8054,7 +9005,6 @@ export default function FollowedRoomsScreen() {
           memberIdSet={memberIdSet}
           token={token || ''}
           palette={palette}
-          hideVideoCard={hideVideoCard}
           isMediaPlaying={isMediaPlaying}
           highlightQuery={debouncedRoomSearch}
           memberLookupRef={memberLookupRef}
@@ -8076,8 +9026,6 @@ export default function FollowedRoomsScreen() {
       memberIdSet,
       token,
       palette,
-      roomPlayerFullscreen,
-      roomPlayer?.url,
       playingMedia?.url,
       debouncedRoomSearch,
       t,
@@ -8093,6 +9041,16 @@ export default function FollowedRoomsScreen() {
   openRoomRef.current = openRoom;
   const toggleFollowRef = useRef(toggleFollow);
   toggleFollowRef.current = toggleFollow;
+
+  useGlobalFeedBridge({
+    tokenTrimmed,
+    openRoomRef,
+    isRoomsFocusedRef,
+    selectedRoomRef,
+    pendingQChatByChannelRef,
+    recordRoomPreviewTime,
+    setFollowed,
+  });
 
   const handleListOpenRoom = useCallback((member: Member, mode?: RoomMode) => {
     void openRoomRef.current(member, mode);
@@ -8494,6 +9452,8 @@ export default function FollowedRoomsScreen() {
         : t('房间');
     const roomScrim = resolvedTheme === 'dark' ? 'rgba(0,0,0,0.5)' : 'rgba(255,255,255,0.42)';
     const roomSolidBg = resolvedTheme === 'dark' ? '#0B0B0F' : '#ECEDF1';
+    const isRoomLiveStream = Boolean(roomPlayer && (roomPlayer.isLive || roomPlayer.liveId));
+    const useDualPlayerPane = Boolean(dual && isRoomLiveStream && !roomPlayerFullscreen);
     return (
       <Reanimated.View
         pointerEvents="auto"
@@ -8516,6 +9476,7 @@ export default function FollowedRoomsScreen() {
                   source={bgBase.source}
                   resizeMode="cover"
                   style={StyleSheet.absoluteFill}
+                  thumbnail={720}
                   fallback={false}
                   fadeDuration={0}
                   onLoad={() => onBgBaseLoad(bgBase.seq)}
@@ -8533,6 +9494,7 @@ export default function FollowedRoomsScreen() {
                   source={bgOverlay.source}
                   resizeMode="cover"
                   style={StyleSheet.absoluteFill}
+                  thumbnail={720}
                   fallback={false}
                   fadeDuration={0}
                   onLoad={() => onBgOverlayLoad(bgOverlay)}
@@ -8549,14 +9511,14 @@ export default function FollowedRoomsScreen() {
         <View
           style={[
             styles.container,
-            { paddingBottom: roomPlayer && !dual ? 0 : roomKeyboardHeight },
+            { paddingBottom: roomPlayer && !useDualPlayerPane ? 0 : roomKeyboardHeight },
           ]}
         >
-          <View style={{ flex: 1, flexDirection: dual ? 'row-reverse' : 'column' }}>
+          <View style={{ flex: 1, flexDirection: useDualPlayerPane ? 'row-reverse' : 'column' }}>
             {roomPlayer ? (
               <View
                 style={
-                  dual && !roomPlayerFullscreen
+                  useDualPlayerPane
                     ? styles.roomPlayerPaneDual
                     : [styles.roomPlayerPage, { backgroundColor: '#000' }]
                 }
@@ -8599,231 +9561,295 @@ export default function FollowedRoomsScreen() {
                     </TouchableOpacity>
                   )
                 ) : null}
-                <PlayerScreen
-                  source={{
-                    kind: roomPlayer.isLive ? 'live' : 'vod',
-                    url: roomPlayer.url,
-                    urls: roomPlayer.urls,
-                    liveId: roomPlayer.liveId,
-                    needsNativeExo: roomPlayer.needsVlc,
-
-                    audioOnly: roomPlayer.type === 'audio',
-                    coverPortrait: roomPlayer.type !== 'audio',
-                    headers: {
-                      'User-Agent': USER_AGENT,
-                      Referer: 'https://h5.48.cn/',
-                      Origin: 'https://h5.48.cn',
-                    },
-                  }}
-                  meta={{ title: roomPlayer.title, cover: roomPlayer.cover }}
-                  pocket={
-                    roomPlayer.type !== 'audio'
-                      ? {
-                          name:
-                            roomBarrage.liveInfo.hostName ||
-                            roomPlayer.title ||
-                            selectedRoom?.ownerName ||
-                            '',
-                          avatar: normalizeUrl(roomBarrage.liveInfo.hostAvatar || ''),
-                          liveId: roomPlayer.liveId,
-                          audience: roomBarrage.liveInfo.audience,
-                          rankAvatars: roomBarrage.liveInfo.rankAvatars,
-                          comments: roomPlayer.isLive
-                            ? roomBarrage.items
-                                .slice()
-                                .reverse()
-                                .map((item) => ({
-                                  id: item.id,
-                                  text: item.text,
-                                  nick: item.nick,
-                                  level: item.level,
-                                  kind: item.kind,
-                                  userId: item.userId,
-                                  avatar: item.avatar,
-                                }))
-                            : [],
-                          replayComments: roomPlayer.isLive ? undefined : roomReplayDanmaku,
-                          onRankPress: openRoomRankPanel,
-                          onHostPress: () => {
-                            const hostName =
-                              roomBarrage.liveInfo.hostName ||
-                              roomPlayer.title ||
-                              selectedRoom?.ownerName ||
-                              '';
-                            const hostAvatar = normalizeUrl(
-                              roomBarrage.liveInfo.hostAvatar || selectedRoom?.avatar || '',
-                            );
-                            const hostId = String(
-                              roomBarrage.liveInfo.hostId ||
-                                selectedRoom?.userId ||
-                                selectedRoom?.id ||
-                                '',
-                            ).trim();
-                            const matched = members.find((m) =>
-                              [m.id, m.userId].some((v) => String(v ?? '').trim() === hostId),
-                            );
-                            openSenderProfile({
-                              id: hostId,
-                              name: hostName,
-                              avatar: hostAvatar,
-                              member: matched || selectedRoom,
-                              userIds: [
-                                roomBarrage.liveInfo.hostId || '',
-                                String(selectedRoom?.userId || ''),
-                                String(selectedRoom?.id || ''),
-                              ].filter(Boolean),
-                            });
-                          },
-                          onCommentPress: (item) =>
-                            openSenderProfile({
-                              id: String(item.userId || ''),
-                              name: item.nick || '',
-                              avatar: item.avatar || '',
-                              missingIdMessage: roomPlayer.isLive
-                                ? undefined
-                                : t('录播弹幕未提供用户 ID，无法加载完整资料'),
-                            }),
-                        }
-                      : undefined
+                <RoomVideoSwipeDeck
+                  enabled={
+                    isRoomShortVideoActive &&
+                    activeRoomVideoIndex >= 0 &&
+                    !playerStoreFullscreen &&
+                    !inRoomSystemPip
                   }
-                  onVideoSize={(w, h) => {
-                    if (w > 0 && h > 0) roomVideoAspectRef.current = { w, h };
-                  }}
-                  danmaku={
-                    roomPlayer.isLive
-                      ? { type: 'poll', liveId: roomBarrageLiveId }
-                      : { type: 'lrc', lrcUrl: '' }
-                  }
-                  features={{
-                    rate: !roomPlayer.isLive,
-                    danmaku: true,
-                    kernelSwitch: true,
-                    resume: !roomPlayer.isLive,
-                  }}
-                  chromeHidden={inRoomSystemPip}
-                  extraActions={[
-                    ...(roomPlayer.isLive
-                      ? [
-                          {
-                            key: 'gift',
-                            icon: 'gift',
-                            label: t('礼物'),
-                            onPress: () => openRoomGiftPanel(),
-                          },
-                        ]
-                      : []),
-                    { key: 'rank', icon: 'trophy', label: t('贡献榜'), onPress: openRoomRankPanel },
-                    {
-                      key: 'danmaku',
-                      icon: 'cog',
-                      label: t('弹幕设置'),
-                      onPress: () => setShowRoomDanmakuSettings(true),
-                    },
-                    {
-                      key: 'danmakuList',
-                      icon: 'format-list-bulleted',
-                      label: t('弹幕列表'),
-                      active: showRoomDanmakuList,
-                      onPress: () => setShowRoomDanmakuList((v) => !v),
-                    },
-
-                    ...(dual
-                      ? []
-                      : [
-                          {
-                            key: 'pip',
-                            icon: 'picture-in-picture-bottom-right-outline',
-                            label: t('小窗'),
-                            onPress: handleRoomMiniPlayer,
-                          },
-                        ]),
-                  ]}
-                  barrageInput={
-                    roomPlayer.isLive ? (
-                      <LiveBarrageBoard
-                        source={roomBarrage}
-                        liveId={roomBarrageLiveId}
-                        module="live"
-                        inputOnly
-                        variant="pocket"
-                      />
-                    ) : undefined
-                  }
-                  onClose={closeRoomPlayer}
-                  liveTransitionKey={roomBarrage.streamRevision}
-                  onRetry={
-                    roomPlayer.isLive
-                      ? () => {
-                          const retryRoomLive = async (allowFollowup: boolean) => {
-                            const current = roomPlayerRef.current;
-                            if (!current?.liveId) {
-                              usePlayerStore.getState().requestKernelRebuild();
-                              return;
-                            }
-                            if (roomRetryFollowupRef.current) {
-                              clearTimeout(roomRetryFollowupRef.current);
-                              roomRetryFollowupRef.current = null;
-                            }
-                            const detail =
-                              (await pocketApi.getLiveOne(current.liveId).catch(() => null)) ||
-                              (await pocketApi.getOpenLiveOne(current.liveId).catch(() => null));
-                            if (roomPlayerRef.current !== current) return;
-                            const rawDetail = (detail?.content ||
-                              detail?.data ||
-                              detail ||
-                              {}) as Record<string, any>;
-                            const urls = pickPlayableUrls(detail, true).filter(isPlayableMediaUrl);
-                            if (urls[0] && urls[0] !== current.url) {
-                              setRoomPlayer({
-                                ...current,
-                                url: urls[0],
-                                urls,
-                                needsVlc: streamNeedsProxy(urls[0]),
-                              });
-                              return;
-                            }
-                            if (!urls.length && Number(rawDetail.status) === 2) {
-                              useDiscoveredLivesStore
-                                .getState()
-                                .removeDiscoveredLive(current.liveId);
-                              setRoomLiveEnded(true);
-                              return;
-                            }
-                            usePlayerStore.getState().requestKernelRebuild();
-                            if (allowFollowup) {
-                              roomRetryFollowupRef.current = setTimeout(() => {
-                                roomRetryFollowupRef.current = null;
-                                if (roomPlayerRef.current === current) {
-                                  void retryRoomLive(false);
-                                }
-                              }, 1800);
-                            }
-                          };
-                          void retryRoomLive(true);
-                        }
-                      : undefined
-                  }
-                  persistent
+                  currentIndex={activeRoomVideoIndex}
+                  totalCount={roomVideoFeed.length}
+                  currentItem={activeRoomVideoItem}
+                  prevItem={prevRoomVideoItem}
+                  nextItem={nextRoomVideoItem}
+                  controlsVisible={playerControlsVisible}
+                  cleanScreen={playerCleanScreen}
+                  inPip={inRoomSystemPip}
+                  topInset={insets.top}
+                  bottomInset={insets.bottom}
+                  onStep={stepRoomVideo}
+                  onBoundary={handleRoomVideoBoundary}
                 >
-                  {showRoomDanmakuList ? (
-                    <RoomPlayerDanmakuSheet
-                      onClose={() => setShowRoomDanmakuList(false)}
-                      entries={roomDanmakuEntries}
-                      live={!!roomPlayer.isLive}
-                      loading={
-                        !!roomPlayer.isLive &&
-                        (roomBarrage.status === 'connecting' || roomBarrage.status === 'resolving')
-                      }
-                      onOpenProfile={(entry) =>
-                        openSenderProfile({
-                          id: String(entry.userId || ''),
-                          name: entry.nick || '',
-                          avatar: entry.avatar || '',
-                        })
-                      }
-                    />
-                  ) : null}
-                </PlayerScreen>
+                  <PlayerScreen
+                    source={{
+                      kind: roomPlayer.isLive ? 'live' : 'vod',
+                      url: roomPlayer.url,
+                      urls: roomPlayer.urls,
+                      liveId: roomPlayer.liveId,
+                      needsNativeExo: roomPlayer.needsVlc,
+
+                      audioOnly: roomPlayer.type === 'audio',
+                      coverPortrait: isRoomLiveStream,
+                      headers: {
+                        'User-Agent': USER_AGENT,
+                        Referer: 'https://h5.48.cn/',
+                        Origin: 'https://h5.48.cn',
+                      },
+                    }}
+                    meta={{
+                      title: isRoomShortVideoActive
+                        ? activeRoomVideoItem?.senderName ||
+                          selectedRoom?.ownerName ||
+                          roomPlayer.title
+                        : roomPlayer.title,
+                      cover: roomPlayer.cover,
+                    }}
+                    pocket={
+                      roomPlayer.type !== 'audio'
+                        ? {
+                            name: isRoomShortVideoActive
+                              ? activeRoomVideoItem?.senderName ||
+                                selectedRoom?.ownerName ||
+                                roomPlayer.title ||
+                                ''
+                              : roomBarrage.liveInfo.hostName ||
+                                roomPlayer.title ||
+                                selectedRoom?.ownerName ||
+                                '',
+                            avatar: normalizeUrl(
+                              isRoomShortVideoActive
+                                ? activeRoomVideoItem?.senderAvatar || selectedRoom?.avatar || ''
+                                : roomBarrage.liveInfo.hostAvatar || '',
+                            ),
+                            liveId: roomPlayer.liveId,
+                            audience: roomBarrage.liveInfo.audience,
+                            rankAvatars: roomBarrage.liveInfo.rankAvatars,
+                            comments: roomPlayer.isLive
+                              ? roomBarrage.items
+                                  .slice()
+                                  .reverse()
+                                  .map((item) => ({
+                                    id: item.id,
+                                    text: item.text,
+                                    nick: item.nick,
+                                    level: item.level,
+                                    kind: item.kind,
+                                    userId: item.userId,
+                                    avatar: item.avatar,
+                                  }))
+                              : [],
+                            replayComments: roomPlayer.isLive ? undefined : roomReplayDanmaku,
+                            onRankPress: isRoomLiveStream ? openRoomRankPanel : undefined,
+                            onHostPress: () => {
+                              const hostName = isRoomShortVideoActive
+                                ? activeRoomVideoItem?.senderName ||
+                                  selectedRoom?.ownerName ||
+                                  roomPlayer.title ||
+                                  ''
+                                : roomBarrage.liveInfo.hostName ||
+                                  roomPlayer.title ||
+                                  selectedRoom?.ownerName ||
+                                  '';
+                              const hostAvatar = normalizeUrl(
+                                isRoomShortVideoActive
+                                  ? activeRoomVideoItem?.senderAvatar || selectedRoom?.avatar || ''
+                                  : roomBarrage.liveInfo.hostAvatar || selectedRoom?.avatar || '',
+                              );
+                              const hostId = String(
+                                roomBarrage.liveInfo.hostId ||
+                                  selectedRoom?.userId ||
+                                  selectedRoom?.id ||
+                                  '',
+                              ).trim();
+                              const matched = members.find((m) =>
+                                [m.id, m.userId].some((v) => String(v ?? '').trim() === hostId),
+                              );
+                              openSenderProfile({
+                                id: hostId,
+                                name: hostName,
+                                avatar: hostAvatar,
+                                member: matched || selectedRoom,
+                                userIds: [
+                                  roomBarrage.liveInfo.hostId || '',
+                                  String(selectedRoom?.userId || ''),
+                                  String(selectedRoom?.id || ''),
+                                ].filter(Boolean),
+                              });
+                            },
+                            onCommentPress: (item) =>
+                              openSenderProfile({
+                                id: String(item.userId || ''),
+                                name: item.nick || '',
+                                avatar: item.avatar || '',
+                                missingIdMessage: roomPlayer.isLive
+                                  ? undefined
+                                  : t('录播弹幕未提供用户 ID，无法加载完整资料'),
+                              }),
+                          }
+                        : undefined
+                    }
+                    onVideoSize={(w, h) => {
+                      if (w > 0 && h > 0) roomVideoAspectRef.current = { w, h };
+                    }}
+                    danmaku={
+                      roomPlayer.isLive
+                        ? { type: 'poll', liveId: roomBarrageLiveId }
+                        : { type: 'lrc', lrcUrl: '' }
+                    }
+                    features={{
+                      rate: !roomPlayer.isLive,
+                      danmaku: isRoomLiveStream,
+                      kernelSwitch: true,
+                      resume: !roomPlayer.isLive,
+                      autoLandscape: isRoomLiveStream,
+                    }}
+                    chromeHidden={inRoomSystemPip}
+                    extraActions={[
+                      ...(roomPlayer.isLive
+                        ? [
+                            {
+                              key: 'gift',
+                              icon: 'gift',
+                              label: t('礼物'),
+                              onPress: () => openRoomGiftPanel(),
+                            },
+                          ]
+                        : []),
+                      ...(isRoomLiveStream
+                        ? [
+                            {
+                              key: 'rank',
+                              icon: 'trophy',
+                              label: t('贡献榜'),
+                              onPress: openRoomRankPanel,
+                            },
+                            {
+                              key: 'danmaku',
+                              icon: 'cog',
+                              label: t('弹幕设置'),
+                              onPress: () => setShowRoomDanmakuSettings(true),
+                            },
+                            {
+                              key: 'danmakuList',
+                              icon: 'format-list-bulleted',
+                              label: t('弹幕列表'),
+                              active: showRoomDanmakuList,
+                              onPress: () => setShowRoomDanmakuList((v) => !v),
+                            },
+                          ]
+                        : []),
+                      ...(dual && isRoomLiveStream
+                        ? [
+                            {
+                              key: 'dualToggle',
+                              icon: roomPlayerFullscreen ? 'fullscreen-exit' : 'fullscreen',
+                              label: roomPlayerFullscreen ? t('分屏') : t('全屏'),
+                              onPress: () => setRoomPlayerFullscreen((v) => !v),
+                            },
+                          ]
+                        : []),
+                      ...(useDualPlayerPane
+                        ? []
+                        : [
+                            {
+                              key: 'pip',
+                              icon: 'picture-in-picture-bottom-right-outline',
+                              label: t('小窗'),
+                              onPress: handleRoomMiniPlayer,
+                            },
+                          ]),
+                    ]}
+                    barrageInput={
+                      roomPlayer.isLive ? (
+                        <LiveBarrageBoard
+                          source={roomBarrage}
+                          liveId={roomBarrageLiveId}
+                          module="live"
+                          inputOnly
+                          variant="pocket"
+                        />
+                      ) : undefined
+                    }
+                    onClose={closeRoomPlayer}
+                    liveTransitionKey={roomBarrage.streamRevision}
+                    onRetry={
+                      roomPlayer.isLive
+                        ? () => {
+                            const retryRoomLive = async (allowFollowup: boolean) => {
+                              const current = roomPlayerRef.current;
+                              if (!current?.liveId) {
+                                usePlayerStore.getState().requestKernelRebuild();
+                                return;
+                              }
+                              if (roomRetryFollowupRef.current) {
+                                clearTimeout(roomRetryFollowupRef.current);
+                                roomRetryFollowupRef.current = null;
+                              }
+                              const detail =
+                                (await pocketApi.getLiveOne(current.liveId).catch(() => null)) ||
+                                (await pocketApi.getOpenLiveOne(current.liveId).catch(() => null));
+                              if (roomPlayerRef.current !== current) return;
+                              const rawDetail = (detail?.content ||
+                                detail?.data ||
+                                detail ||
+                                {}) as Record<string, any>;
+                              const urls = pickPlayableUrls(detail, true).filter(
+                                isPlayableMediaUrl,
+                              );
+                              if (urls[0] && urls[0] !== current.url) {
+                                setRoomPlayer({
+                                  ...current,
+                                  url: urls[0],
+                                  urls,
+                                  needsVlc: streamNeedsProxy(urls[0]),
+                                });
+                                return;
+                              }
+                              if (!urls.length && Number(rawDetail.status) === 2) {
+                                useDiscoveredLivesStore
+                                  .getState()
+                                  .removeDiscoveredLive(current.liveId);
+                                setRoomLiveEnded(true);
+                                return;
+                              }
+                              usePlayerStore.getState().requestKernelRebuild();
+                              if (allowFollowup) {
+                                roomRetryFollowupRef.current = setTimeout(() => {
+                                  roomRetryFollowupRef.current = null;
+                                  if (roomPlayerRef.current === current) {
+                                    void retryRoomLive(false);
+                                  }
+                                }, 1800);
+                              }
+                            };
+                            void retryRoomLive(true);
+                          }
+                        : undefined
+                    }
+                    persistent
+                  >
+                    {showRoomDanmakuList ? (
+                      <RoomPlayerDanmakuSheet
+                        onClose={() => setShowRoomDanmakuList(false)}
+                        entries={roomDanmakuEntries}
+                        live={!!roomPlayer.isLive}
+                        loading={
+                          !!roomPlayer.isLive &&
+                          (roomBarrage.status === 'connecting' ||
+                            roomBarrage.status === 'resolving')
+                        }
+                        onOpenProfile={(entry) =>
+                          openSenderProfile({
+                            id: String(entry.userId || ''),
+                            name: entry.nick || '',
+                            avatar: entry.avatar || '',
+                          })
+                        }
+                      />
+                    ) : null}
+                  </PlayerScreen>
+                </RoomVideoSwipeDeck>
 
                 {roomLiveEnded && !playerCleanScreen && !inRoomSystemPip ? (
                   <View style={styles.roomLiveEndedOverlay} pointerEvents="auto">
@@ -9618,6 +10644,60 @@ export default function FollowedRoomsScreen() {
                         style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                         onPress={() => {
                           setRoomToolsSheetOpen(false);
+                          handleStartBatchAsr();
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <MaterialCommunityIcons
+                          name="text-to-speech"
+                          size={18}
+                          color={palette.label}
+                        />
+                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          {t('批量转写本房语音')}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          setRoomToolsSheetOpen(false);
+                          handleExportRoomHistory();
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <MaterialCommunityIcons
+                          name="file-export-outline"
+                          size={18}
+                          color={palette.label}
+                        />
+                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          {t('导出本房记录')}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          setRoomToolsSheetOpen(false);
+                          setStarredOpen(true);
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <MaterialCommunityIcons
+                          name="star-outline"
+                          size={18}
+                          color={palette.label}
+                        />
+                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          {t('收藏夹')}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          setRoomToolsSheetOpen(false);
                           setRoomFilterOpen((v) => !v);
                         }}
                         activeOpacity={0.85}
@@ -9815,7 +10895,7 @@ export default function FollowedRoomsScreen() {
                     >
                       <GlassSurface
                         role="bar"
-                        radius={17}
+                        radius={19}
                         frostedOnly
                         tintColor={palette.tint}
                         style={styles.roomOnMicPill}
@@ -9842,7 +10922,7 @@ export default function FollowedRoomsScreen() {
                   >
                     <GlassSurface
                       role="bar"
-                      radius={17}
+                      radius={19}
                       frostedOnly
                       tintColor={isFollowingRoom ? undefined : palette.tint}
                       style={[
@@ -9868,21 +10948,21 @@ export default function FollowedRoomsScreen() {
                     </GlassSurface>
                   </ScalePressable>
 
-                  <ScalePressable
+                  <TouchableOpacity
                     onPress={() => setRoomToolsSheetOpen(true)}
-                    pressedScale={0.92}
+                    activeOpacity={0.75}
                     accessibilityRole="button"
                     accessibilityLabel={t('房间工具')}
                     hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   >
-                    <GlassSurface role="bar" radius={17} frostedOnly style={styles.roomMoreBtn}>
+                    <GlassSurface role="bar" radius={19} frostedOnly style={styles.roomMoreBtn}>
                       <MaterialCommunityIcons
                         name="dots-horizontal"
                         size={19}
                         color={palette.label}
                       />
                     </GlassSurface>
-                  </ScalePressable>
+                  </TouchableOpacity>
                 </View>
               </View>
 
@@ -9939,8 +11019,10 @@ export default function FollowedRoomsScreen() {
                             fontFamily: fontFamily.system,
                             color: palette.label,
                             padding: 0,
-                            height: 34,
+                            height: 36,
                             alignSelf: 'center',
+                            includeFontPadding: false,
+                            textAlignVertical: 'center',
                           }}
                           placeholder={t('搜索聊天记录...')}
                           placeholderTextColor={palette.labelTertiary}
@@ -10002,11 +11084,11 @@ export default function FollowedRoomsScreen() {
                           value={roomMode}
                           onChange={handleRoomModeChange}
                           height={36}
-                          labelFontSize={13.5}
-                          style={{ width: 156, flexShrink: 0 }}
+                          labelFontSize={13}
+                          style={{ width: 144, flexShrink: 0 }}
                         />
                         <View style={styles.chatToolsRight}>
-                          <ScalePressable
+                          <TouchableOpacity
                             style={[
                               styles.chatPerspectivePill,
                               {
@@ -10021,7 +11103,7 @@ export default function FollowedRoomsScreen() {
                               openRoom(selectedRoom, roomMode, !showFanMessages, 'internal')
                             }
                             hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-                            pressedScale={0.94}
+                            activeOpacity={0.72}
                           >
                             <MaterialCommunityIcons
                               name={showFanMessages ? 'account-group' : 'account'}
@@ -10030,6 +11112,8 @@ export default function FollowedRoomsScreen() {
                             />
                             <Text
                               numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.82}
                               maxFontSizeMultiplier={1.15}
                               style={[
                                 styles.chatPerspectivePillText,
@@ -10038,8 +11122,8 @@ export default function FollowedRoomsScreen() {
                             >
                               {showFanMessages ? t('含粉丝') : t('只看成员')}
                             </Text>
-                          </ScalePressable>
-                          <ScalePressable
+                          </TouchableOpacity>
+                          <TouchableOpacity
                             style={[
                               styles.chatToolCircle,
                               {
@@ -10051,9 +11135,9 @@ export default function FollowedRoomsScreen() {
                                       : 'rgba(255,255,255,0.88)',
                               },
                             ]}
-                            onPress={() => setRoomFilterOpen((v) => !v)}
+                            onPress={handleToggleRoomFilterOpen}
                             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                            pressedScale={0.9}
+                            activeOpacity={0.72}
                             accessibilityLabel={t('消息类型筛选')}
                           >
                             <MaterialCommunityIcons
@@ -10065,8 +11149,8 @@ export default function FollowedRoomsScreen() {
                                   : palette.label
                               }
                             />
-                          </ScalePressable>
-                          <ScalePressable
+                          </TouchableOpacity>
+                          <TouchableOpacity
                             style={[
                               styles.chatToolCircle,
                               {
@@ -10078,7 +11162,7 @@ export default function FollowedRoomsScreen() {
                             ]}
                             onPress={() => setRoomSearchOpen(true)}
                             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                            pressedScale={0.9}
+                            activeOpacity={0.72}
                             accessibilityLabel={t('搜索聊天记录')}
                           >
                             <MaterialCommunityIcons
@@ -10086,7 +11170,7 @@ export default function FollowedRoomsScreen() {
                               size={17}
                               color={palette.label}
                             />
-                          </ScalePressable>
+                          </TouchableOpacity>
                         </View>
                       </>
                     )}
@@ -10094,148 +11178,23 @@ export default function FollowedRoomsScreen() {
                 </View>
 
                 {roomFilterOpen ? (
-                  <View style={styles.roomTypeFilterWrap}>
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.roomTypeFilterScroll}
-                    >
-                      {roomTypeFilterOptions.map((opt) => {
-                        const active =
-                          opt.key === 'all'
-                            ? roomMsgTypeFilters.length === 0
-                            : roomMsgTypeFilters.includes(opt.key);
-                        const cnt = roomTypeCounts[opt.key];
-                        return (
-                          <ScalePressable
-                            key={opt.key}
-                            pressedScale={0.95}
-                            onPress={() => toggleRoomMsgTypeFilter(opt.key)}
-                            style={[
-                              styles.roomTypeFilterChip,
-                              {
-                                backgroundColor: active ? palette.tint : palette.surface,
-                                borderColor: active ? palette.tint : palette.innerStroke,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.roomTypeFilterChipText,
-                                { color: active ? palette.onTint : palette.labelSecondary },
-                              ]}
-                            >
-                              {cnt > 0 ? `${opt.label} ${cnt}` : opt.label}
-                            </Text>
-                          </ScalePressable>
-                        );
-                      })}
-                    </ScrollView>
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.roomTypeFilterScroll}
-                    >
-                      <ScalePressable
-                        key="__calendar_jump__"
-                        pressedScale={0.95}
-                        onPress={() => setDateJumpOpen(true)}
-                        style={[
-                          styles.roomDateFilterChip,
-                          {
-                            flexDirection: 'row',
-                            gap: 4,
-                            backgroundColor: isSpecificDateActive ? palette.tint : palette.surface,
-                            borderColor: isSpecificDateActive ? palette.tint : palette.innerStroke,
-                          },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name="calendar-month-outline"
-                          size={12}
-                          color={isSpecificDateActive ? palette.onTint : palette.tint}
-                        />
-                        <Text
-                          style={[
-                            styles.roomDateFilterChipText,
-                            { color: isSpecificDateActive ? palette.onTint : palette.tint },
-                          ]}
-                        >
-                          {customDateChipLabel}
-                        </Text>
-                      </ScalePressable>
-                      {roomDateFilterOptions.map((opt) => {
-                        const active = roomDateFilter === opt.key;
-                        return (
-                          <ScalePressable
-                            key={opt.key}
-                            pressedScale={0.95}
-                            onPress={() => selectRoomDateFilter(opt.key)}
-                            style={[
-                              styles.roomDateFilterChip,
-                              {
-                                backgroundColor: active ? palette.tint : palette.surface,
-                                borderColor: active ? palette.tint : palette.innerStroke,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.roomDateFilterChipText,
-                                { color: active ? palette.onTint : palette.labelSecondary },
-                              ]}
-                            >
-                              {opt.label}
-                            </Text>
-                          </ScalePressable>
-                        );
-                      })}
-                      {roomAvailableDates.map((d) => {
-                        const active = roomDateFilter === d.key;
-                        return (
-                          <ScalePressable
-                            key={d.key}
-                            pressedScale={0.95}
-                            onPress={() => selectRoomDateFilter(d.key)}
-                            style={[
-                              styles.roomDateFilterChip,
-                              {
-                                backgroundColor: active ? palette.tint : palette.surface,
-                                borderColor: active ? palette.tint : palette.innerStroke,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.roomDateFilterChipText,
-                                { color: active ? palette.onTint : palette.labelSecondary },
-                              ]}
-                            >
-                              {`${d.label} ${d.count}`}
-                            </Text>
-                          </ScalePressable>
-                        );
-                      })}
-                      {hasActiveRoomFilters ? (
-                        <ScalePressable
-                          key="__reset__"
-                          pressedScale={0.95}
-                          onPress={resetRoomFilters}
-                          style={[
-                            styles.roomDateFilterChip,
-                            {
-                              backgroundColor: palette.tintSoft,
-                              borderColor: palette.tint,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.roomDateFilterChipText, { color: palette.tint }]}>
-                            {t('重置')}
-                          </Text>
-                        </ScalePressable>
-                      ) : null}
-                    </ScrollView>
-                  </View>
+                  <RoomFilterPanel
+                    typeOptions={roomTypeFilterOptions}
+                    dateOptions={roomDateFilterOptions}
+                    availableDates={roomAvailableDates}
+                    selectedTypes={roomMsgTypeFilters}
+                    selectedDate={roomDateFilter}
+                    typeCounts={roomTypeCounts}
+                    isSpecificDateActive={isSpecificDateActive}
+                    customDateChipLabel={customDateChipLabel}
+                    hasActiveFilters={hasActiveRoomFilters}
+                    palette={palette}
+                    resetLabel={t('重置')}
+                    onToggleType={toggleRoomMsgTypeFilter}
+                    onSelectDate={selectRoomDateFilter}
+                    onOpenCalendar={handleOpenDateJump}
+                    onReset={resetRoomFilters}
+                  />
                 ) : null}
               </View>
 
@@ -10258,14 +11217,14 @@ export default function FollowedRoomsScreen() {
                     maxWidth: '92%',
                   }}
                 >
-                  <ScalePressable
+                  <TouchableOpacity
                     disabled={searchScanState.scanning || !canScanEarlier}
                     onPress={() => {
                       if (!searchScanState.scanning && canScanEarlier) {
                         void loadMoreRoomMessages();
                       }
                     }}
-                    pressedScale={0.97}
+                    activeOpacity={0.75}
                     style={{
                       flexDirection: 'row',
                       alignItems: 'center',
@@ -10320,10 +11279,10 @@ export default function FollowedRoomsScreen() {
                                   hits: filteredRoomMessages.length,
                                 })}
                     </Text>
-                  </ScalePressable>
+                  </TouchableOpacity>
                   {searchScanState.scanning ? (
-                    <ScalePressable
-                      pressedScale={0.92}
+                    <TouchableOpacity
+                      activeOpacity={0.72}
                       hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
                       onPress={() => {
                         searchPausedByUserRef.current = true;
@@ -10353,12 +11312,12 @@ export default function FollowedRoomsScreen() {
                       >
                         {t('暂停')}
                       </Text>
-                    </ScalePressable>
+                    </TouchableOpacity>
                   ) : (
                     <>
                       {isSpecificDateActive && filteredRoomMessages.length > 0 ? (
-                        <ScalePressable
-                          pressedScale={0.92}
+                        <TouchableOpacity
+                          activeOpacity={0.72}
                           hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                           onPress={handleJumpToDateContext}
                           style={{
@@ -10379,11 +11338,11 @@ export default function FollowedRoomsScreen() {
                           >
                             {t('看上下文')}
                           </Text>
-                        </ScalePressable>
+                        </TouchableOpacity>
                       ) : null}
                       {hasActiveRoomFilters && !roomFilterOpen ? (
-                        <ScalePressable
-                          pressedScale={0.92}
+                        <TouchableOpacity
+                          activeOpacity={0.72}
                           hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
                           onPress={resetRoomFilters}
                           style={{
@@ -10404,12 +11363,20 @@ export default function FollowedRoomsScreen() {
                           >
                             {t('重置')}
                           </Text>
-                        </ScalePressable>
+                        </TouchableOpacity>
                       ) : null}
                     </>
                   )}
                 </View>
               ) : null}
+
+              <RoomBatchAsrBanner
+                activeChannelId={activeChannelRef.current}
+                resolvedTheme={resolvedTheme}
+                palette={palette}
+                t={t}
+                showToast={showToast}
+              />
 
               <RoomChatListPane
                 messages={roomListIms}
@@ -10421,86 +11388,7 @@ export default function FollowedRoomsScreen() {
                 showJumpBtn={!roomAtBottom || roomPendingCount > 0}
                 pendingCount={roomPendingCount}
                 onJumpOut={roomJumpOut}
-                emptyOverlay={
-                  !loading &&
-                  filteredRoomMessages.length === 0 &&
-                  (hasActiveRoomFilters || (roomSearchOpen && !!debouncedRoomSearch)) ? (
-                    <View style={styles.roomFilterEmptyWrap} pointerEvents="box-none">
-                      <View
-                        style={[
-                          styles.roomFilterEmptyCard,
-                          {
-                            backgroundColor: palette.surface,
-                            borderColor: palette.hairline,
-                          },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name={searchScanState.scanning ? 'radar' : 'filter-off-outline'}
-                          size={22}
-                          color={palette.labelSecondary}
-                        />
-                        <Text style={[styles.roomFilterEmptyTitle, { color: palette.label }]}>
-                          {searchScanState.scanning
-                            ? t('正在深搜历史 · 已查 {scanned} 条', {
-                                scanned: Math.max(
-                                  roomMessages.length,
-                                  searchScanState.scannedCount,
-                                ),
-                              })
-                            : canScanEarlier
-                              ? t('已加载消息中暂无匹配，可继续搜更早消息')
-                              : beyondDateFloor
-                                ? t('该时间范围内暂无匹配消息')
-                                : t('已搜全部 {scanned} 条历史，暂无匹配消息', {
-                                    scanned: roomMessages.length,
-                                  })}
-                        </Text>
-                        <View style={styles.roomFilterEmptyActions}>
-                          {canScanEarlier ? (
-                            <ScalePressable
-                              pressedScale={0.96}
-                              disabled={searchScanState.scanning}
-                              onPress={() => void loadMoreRoomMessages()}
-                              style={[
-                                styles.roomFilterEmptyBtn,
-                                {
-                                  backgroundColor: palette.tint,
-                                  borderColor: palette.tint,
-                                  opacity: searchScanState.scanning ? 0.65 : 1,
-                                },
-                              ]}
-                            >
-                              {searchScanState.scanning ? (
-                                <ActivityIndicator size="small" color={palette.onTint} />
-                              ) : null}
-                              <Text
-                                style={[styles.roomFilterEmptyBtnText, { color: palette.onTint }]}
-                              >
-                                {t('继续搜更早消息')}
-                              </Text>
-                            </ScalePressable>
-                          ) : null}
-                          <ScalePressable
-                            pressedScale={0.96}
-                            onPress={resetRoomFilters}
-                            style={[
-                              styles.roomFilterEmptyBtn,
-                              {
-                                backgroundColor: palette.surface,
-                                borderColor: palette.innerStroke,
-                              },
-                            ]}
-                          >
-                            <Text style={[styles.roomFilterEmptyBtnText, { color: palette.label }]}>
-                              {t('重置筛选')}
-                            </Text>
-                          </ScalePressable>
-                        </View>
-                      </View>
-                    </View>
-                  ) : null
-                }
+                emptyOverlay={roomFilterEmptyOverlay}
                 palette={palette}
                 t={t}
               />
@@ -10610,8 +11498,10 @@ export default function FollowedRoomsScreen() {
                           style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                           onPress={() => {
                             const m = msgMenu?.media;
+                            const srcItem = msgMenu?.item;
+                            const sender = msgMenu?.name;
                             setMsgMenu(null);
-                            if (m) void downloadMedia(m);
+                            if (m) void downloadMedia(m, srcItem, sender);
                           }}
                           activeOpacity={0.85}
                         >
@@ -10649,6 +11539,34 @@ export default function FollowedRoomsScreen() {
                         </TouchableOpacity>
                       </>
                     )}
+                    {(() => {
+                      const starId =
+                        msgMenu?.item && selectedRoom
+                          ? `room:${activeChannelRef.current || selectedRoom.memberId || selectedRoom.id}:${messageKey(msgMenu.item)}`
+                          : '';
+                      const isMsgStarred = Boolean(starId && starredIdSet.has(starId));
+                      return (
+                        <TouchableOpacity
+                          style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                          onPress={handleToggleStarRoomMsg}
+                          activeOpacity={0.85}
+                        >
+                          <MaterialCommunityIcons
+                            name={isMsgStarred ? 'star-off-outline' : 'star-outline'}
+                            size={18}
+                            color={isMsgStarred ? palette.tint : palette.label}
+                          />
+                          <Text
+                            style={[
+                              styles.roomMenuItemText,
+                              { color: isMsgStarred ? palette.tint : palette.label },
+                            ]}
+                          >
+                            {isMsgStarred ? t('取消收藏') : t('收藏')}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })()}
                     {msgMenu?.mine ? (
                       <TouchableOpacity
                         style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
@@ -10921,6 +11839,7 @@ export default function FollowedRoomsScreen() {
               />
             ) : (
               <PerfFlatList
+                ref={memberDbListRef}
                 key="member-db-list"
                 data={dbMembers}
                 extraData={roomsExtraData}
@@ -10962,11 +11881,26 @@ export default function FollowedRoomsScreen() {
             )
           ) : (
             <PerfFlatList
+              ref={roomsFollowedListRef}
               key="rooms-list"
               data={filtered}
               extraData={roomsExtraData}
               keyExtractor={roomsKeyExtractor}
               contentContainerStyle={roomsListContentStyle}
+              refreshControl={
+                <RefreshControl
+                  refreshing={listRefreshing}
+                  onRefresh={() => {
+                    smallRoomProbedRef.current.clear();
+                    inaccessibleSmallChannelsRef.current.clear();
+                    void loadFollowed(false, true);
+                  }}
+                  colors={[palette.tint]}
+                  tintColor={palette.tint}
+                  progressViewOffset={searchOpen ? 0 : roomsHeaderOffset}
+                />
+              }
+              ListHeaderComponent={roomsGroupHeader}
               ListFooterComponent={ROOMS_LIST_FOOTER}
               keyboardDismissMode="on-drag"
               keyboardShouldPersistTaps="handled"
@@ -10986,6 +11920,14 @@ export default function FollowedRoomsScreen() {
                     title={t('加载失败')}
                     hint={followedError}
                     onAction={() => loadFollowed(true)}
+                  />
+                ) : followed.length > 0 && activeGroupId ? (
+                  <EmptyState
+                    icon="folder-outline"
+                    title={t('当前分组下暂无关注房间')}
+                    hint={t('长按任意房间卡片点击「加入分组」即可添加成员')}
+                    actionLabel={t('查看全部分组')}
+                    onAction={() => setActiveGroupId(null)}
                   />
                 ) : followed.length > 0 && roomFilter === 'pinned' ? (
                   <EmptyState
@@ -11028,6 +11970,16 @@ export default function FollowedRoomsScreen() {
         onDownload={handleDownloadPreviewImage}
         onShare={handleSharePreviewImage}
       />
+      <RoomGroupsModal
+        visible={groupsModalState.visible}
+        memberId={groupsModalState.memberId}
+        memberName={groupsModalState.memberName}
+        onGroupDeleted={(gid) => {
+          setActiveGroupId((prev) => (prev === gid ? null : prev));
+        }}
+        onClose={() => setGroupsModalState({ visible: false })}
+      />
+      <StarredMessagesModal visible={starredOpen} onClose={() => setStarredOpen(false)} />
     </View>
   );
 }

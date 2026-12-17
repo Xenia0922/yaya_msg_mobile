@@ -13,10 +13,18 @@ import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
+import com.facebook.react.bridge.WritableArray;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -184,6 +192,85 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void setMusicCacheLimitMb(int mb) {
     MusicCacheManager.setLimitMb(getReactApplicationContext(), mb);
+  }
+
+  private static WritableMap snapshotToWritableMap(MusicCacheManager.CacheSnapshot snap) {
+    WritableMap m = Arguments.createMap();
+    m.putDouble("usedBytes", (double) snap.usedBytes);
+    m.putInt("limitMb", snap.limitMb);
+    m.putString("activeUrl", snap.activeUrl == null ? "" : snap.activeUrl);
+    m.putInt("queuedCount", snap.queuedCount);
+    WritableArray fullArr = Arguments.createArray();
+    if (snap.fullyCachedUrls != null) {
+      for (String u : snap.fullyCachedUrls) fullArr.pushString(u);
+    }
+    WritableArray partialArr = Arguments.createArray();
+    if (snap.partialUrls != null) {
+      for (String u : snap.partialUrls) partialArr.pushString(u);
+    }
+    m.putArray("fullyCachedUrls", fullArr);
+    m.putArray("partialUrls", partialArr);
+    return m;
+  }
+
+  @ReactMethod
+  public void getCachedMusicSnapshot(Promise promise) {
+    final Context ctx = getReactApplicationContext();
+    CACHE_EXECUTOR.execute(() -> {
+      try {
+        MusicCacheManager.CacheSnapshot snap = MusicCacheManager.getCachedSnapshot(ctx);
+        promise.resolve(snapshotToWritableMap(snap));
+      } catch (Throwable t) {
+        promise.reject("cache_snapshot_error", t);
+      }
+    });
+  }
+
+  @ReactMethod
+  public void precacheTracks(String urlsJson, String headersJson, Promise promise) {
+    final Context ctx = getReactApplicationContext();
+    CACHE_EXECUTOR.execute(() -> {
+      try {
+        List<String> urls = new ArrayList<>();
+        if (urlsJson != null && !urlsJson.isEmpty()) {
+          JSONArray arr = new JSONArray(urlsJson);
+          for (int i = 0; i < arr.length(); i++) {
+            String u = arr.optString(i, "").trim();
+            if (!u.isEmpty()) urls.add(u);
+          }
+        }
+        Map<String, String> headers = new HashMap<>();
+        if (headersJson != null && !headersJson.isEmpty()) {
+          JSONObject jo = new JSONObject(headersJson);
+          Iterator<String> it = jo.keys();
+          while (it.hasNext()) {
+            String k = it.next();
+            headers.put(k, jo.optString(k, ""));
+          }
+        }
+        int[] counts = MusicCacheManager.enqueueFullCaches(ctx, urls, headers);
+        WritableMap res = Arguments.createMap();
+        res.putInt("queued", counts[0]);
+        res.putInt("skipped", counts[1]);
+        promise.resolve(res);
+      } catch (Throwable t) {
+        promise.reject("precache_tracks_error", t);
+      }
+    });
+  }
+
+  @ReactMethod
+  public void removeCachedTrack(String url, Promise promise) {
+    final Context ctx = getReactApplicationContext();
+    CACHE_EXECUTOR.execute(() -> {
+      try {
+        MusicCacheManager.removeCachedTrack(ctx, url);
+        MusicCacheManager.CacheSnapshot snap = MusicCacheManager.getCachedSnapshot(ctx);
+        promise.resolve(snapshotToWritableMap(snap));
+      } catch (Throwable t) {
+        promise.reject("remove_cached_track_error", t);
+      }
+    });
   }
 
   @ReactMethod

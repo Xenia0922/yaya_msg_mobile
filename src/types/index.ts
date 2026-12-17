@@ -20,6 +20,10 @@ export interface Member {
   teamId: string;
 
   teamLogo?: string;
+  teamColor?: string;
+  groupColor?: string;
+  seineTeamLogo?: string;
+  accId?: string;
 
   state?: string;
 }
@@ -536,4 +540,6 @@ export interface AppSettings {
   home_modules_order: string[];
 
   home_modules_hidden: string[];
+
+  yaya_vod_playback_rate?: number;
 }

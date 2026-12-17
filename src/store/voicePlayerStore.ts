@@ -227,6 +227,9 @@ export const useVoicePlayerStore = create<VoicePlayerState>((set, get) => ({
     const state = get();
     if (state.url !== progUrl) return;
     const safePos = Number.isFinite(pos) && pos >= 0 ? pos : 0;
+    if (!state.buffering && !state.ended && Math.abs(safePos - state.position) < 0.2) {
+      return;
+    }
     set({
       position: safePos,
       buffering: false,

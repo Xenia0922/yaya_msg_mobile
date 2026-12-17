@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from '../../utils/network';
+import { normalizeUrl } from '../../utils/data';
 import { USER_AGENT } from '../../constants';
 
 export function isSharePageUrl(u: string): boolean {
@@ -28,6 +29,7 @@ export async function resolveSharePageUrl(
   const json: any = await resp.json();
   const direct =
     json?.content?.playStreamPath || json?.content?.playUrl || json?.data?.playStreamPath || '';
-  if (direct) return { url: String(direct), urls: [String(direct)] };
+  const normalized = direct ? normalizeUrl(String(direct)) : '';
+  if (normalized) return { url: normalized, urls: [normalized] };
   return null;
 }

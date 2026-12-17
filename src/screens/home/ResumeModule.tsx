@@ -1,16 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
 import { GlassCard } from '../../components/GlassCard';
 import { FadeInView, ScalePressable } from '../../components/Motion';
-import { MarqueeText } from '../../components/MarqueeText';
 import { SectionTitle } from '../../components/SectionTitle';
 import { usePalette, fontFamily } from '../../theme';
 import { typography } from '../../theme/typography';
 import { useI18n } from '../../i18n';
+import { formatDuration } from '../../utils/format';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
+import { computeTightLyricFontSize } from '../../utils/lyricFit';
+import type { RecentWatchEntry } from '../../utils/resumePosition';
 import { useMusicPlayerStore, type PlaybackState, type Track } from '../../store/musicPlayerStore';
 import { styles } from './styles';
 
@@ -21,6 +23,9 @@ export interface ResumeModuleProps {
   resumeLabel: string;
   lyricLine?: string;
   playbackState: PlaybackState;
+  recentWatch?: RecentWatchEntry | null;
+  onOpenRecentWatch?: (_entry: RecentWatchEntry) => void;
+  onDismissRecentWatch?: (_id: string) => void;
   onOpenPlayer: () => void;
   onOpenLibrary: () => void;
   onPrev: () => void;
@@ -28,6 +33,54 @@ export interface ResumeModuleProps {
   onToggle: () => void;
   onStop: () => void;
 }
+
+const TightLyricRow = React.memo(function TightLyricRow({
+  text,
+  fallback,
+  color,
+  onPress,
+}: {
+  text: string;
+  fallback: string;
+  color: string;
+  onPress: () => void;
+}) {
+  const [boxWidth, setBoxWidth] = useState(0);
+  const handleLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
+    const w = Math.floor(e.nativeEvent.layout.width);
+    if (w > 0) setBoxWidth((prev) => (prev === w ? prev : w));
+  }, []);
+  const clean = text.trim();
+  const { fontSize, lineHeight } = clean
+    ? computeTightLyricFontSize(clean, boxWidth, { min: 9, max: 13, edgeReserve: 0.5 })
+    : { fontSize: 13, lineHeight: 16 };
+
+  return (
+    <ScalePressable onPress={onPress} pressedScale={0.99} style={{ marginTop: 4 }}>
+      <View style={styles.lyricBox} onLayout={handleLayout}>
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          adjustsFontSizeToFit
+          minimumFontScale={0.72}
+          allowFontScaling={false}
+          style={[
+            typography.footnote,
+            {
+              color,
+              fontSize,
+              lineHeight,
+              letterSpacing: 0,
+              includeFontPadding: false,
+            },
+          ]}
+        >
+          {clean || fallback}
+        </Text>
+      </View>
+    </ScalePressable>
+  );
+});
 
 const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPress: () => void }) {
   const { t } = useI18n();
@@ -128,15 +181,33 @@ const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPre
 
   const lyricLine = lyricIdx >= 0 ? lyricsList[lyricIdx]?.text || '' : '';
   return (
-    <ScalePressable onPress={onPress} pressedScale={0.99} style={{ marginTop: 6 }}>
-      <MarqueeText
-        text={lyricLine || t('暂无歌词')}
-        style={[typography.footnote, { color: palette.labelSecondary }]}
-        containerStyle={{ minHeight: 17 }}
-        speed={22}
-        pause={1400}
+    <TightLyricRow
+      text={lyricLine}
+      fallback={t('暂无歌词')}
+      color={palette.labelSecondary}
+      onPress={onPress}
+    />
+  );
+});
+
+const ResumeMusicProgress = React.memo(function ResumeMusicProgress() {
+  const palette = usePalette();
+  const duration = useMusicPlayerStore((s) => s.duration);
+  const position = useMusicPlayerStore((s) => s.position);
+  if (!duration || duration <= 0) return null;
+  const pct = Math.max(0, Math.min(100, Math.round((position / duration) * 100)));
+  return (
+    <View style={[styles.musicProgressTrack, { backgroundColor: palette.fill3 }]}>
+      <View
+        style={[
+          styles.watchFill,
+          {
+            backgroundColor: palette.tint,
+            width: `${pct}%`,
+          },
+        ]}
       />
-    </ScalePressable>
+    </View>
   );
 });
 
@@ -147,6 +218,9 @@ export default React.memo(function ResumeModule({
   resumeLabel,
   lyricLine,
   playbackState,
+  recentWatch,
+  onOpenRecentWatch,
+  onDismissRecentWatch,
   onOpenPlayer,
   onOpenLibrary,
   onPrev,
@@ -157,123 +231,245 @@ export default React.memo(function ResumeModule({
   const { t } = useI18n();
   const palette = usePalette();
 
-  if (!currentTrack || !trackTitle) return null;
+  const hasMusic = Boolean(currentTrack && trackTitle);
+  const hasWatch = Boolean(recentWatch);
+  if (!hasMusic && !hasWatch) return null;
+
+  const watchRatio =
+    recentWatch && recentWatch.durationSec > 0
+      ? Math.max(0, Math.min(1, recentWatch.positionSec / recentWatch.durationSec))
+      : 0;
+  const watchMeta = recentWatch
+    ? recentWatch.durationSec > 0
+      ? t('继续观看 · {pos} / {dur}', {
+          pos: formatDuration(recentWatch.positionSec),
+          dur: formatDuration(recentWatch.durationSec),
+        })
+      : t('继续观看 · {pos}', { pos: formatDuration(recentWatch.positionSec) })
+    : '';
 
   return (
     <View style={styles.sectionOuter}>
       <SectionTitle
         icon="history"
-        title={t('最近播放')}
-        actionLabel={t('曲库')}
-        onAction={onOpenLibrary}
+        title={hasMusic ? t('最近播放') : t('继续观看')}
+        actionLabel={hasMusic ? t('曲库') : undefined}
+        onAction={hasMusic ? onOpenLibrary : undefined}
       />
-      <FadeInView delay={0} duration={320}>
-        <GlassCard strong padding={12} radius={22}>
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <ScalePressable onPress={onOpenPlayer} pressedScale={0.94} hitSlop={4}>
-              <View style={[styles.musicCover, { backgroundColor: palette.tintSoft }]}>
-                {currentTrack?.coverUrl || currentTrack?.cover ? (
-                  <NetworkImage
-                    source={{ uri: (currentTrack.coverUrl || currentTrack.cover || '') as string }}
-                    style={styles.musicCover}
-                    resizeMode="cover"
-                    thumbnail={AVATAR_THUMB_WIDTH}
-                  />
-                ) : (
-                  <MaterialCommunityIcons name="music-note" color={palette.tint} size={22} />
-                )}
-              </View>
-            </ScalePressable>
-            <ScalePressable
-              onPress={onOpenPlayer}
-              pressedScale={0.98}
-              style={{ flex: 1, marginHorizontal: 8, minWidth: 0 }}
-            >
-              <Text
-                style={[
-                  {
-                    fontSize: 16,
-                    fontFamily: fontFamily.system,
-                    lineHeight: 21,
-                    fontWeight: '600',
-                  },
-                  { color: palette.label },
-                ]}
-                numberOfLines={1}
-              >
-                {trackTitle}
-              </Text>
-              <Text
-                style={[typography.footnote, { color: palette.labelSecondary, marginTop: 2 }]}
-                numberOfLines={1}
-              >
-                {trackArtist || resumeLabel}
-              </Text>
-            </ScalePressable>
-
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <ScalePressable
-                onPress={onPrev}
-                pressedScale={0.9}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                style={[styles.miniBtn, { backgroundColor: 'rgba(128,128,128,0.14)' }]}
-              >
-                <MaterialCommunityIcons name="skip-previous" color={palette.label} size={20} />
+      {hasMusic ? (
+        <FadeInView delay={0} duration={320}>
+          <GlassCard strong padding={14} radius={22}>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <ScalePressable onPress={onOpenPlayer} pressedScale={0.94} hitSlop={4}>
+                <View style={[styles.musicCover, { backgroundColor: palette.tintSoft }]}>
+                  {currentTrack?.coverUrl || currentTrack?.cover ? (
+                    <NetworkImage
+                      source={{
+                        uri: (currentTrack.coverUrl || currentTrack.cover || '') as string,
+                      }}
+                      style={styles.musicCover}
+                      resizeMode="cover"
+                      thumbnail={AVATAR_THUMB_WIDTH}
+                    />
+                  ) : (
+                    <MaterialCommunityIcons name="music-note" color={palette.tint} size={22} />
+                  )}
+                </View>
               </ScalePressable>
               <ScalePressable
-                onPress={onToggle}
-                pressedScale={0.9}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                style={[styles.miniBtn, { backgroundColor: palette.tint }]}
+                onPress={onOpenPlayer}
+                pressedScale={0.98}
+                style={{ flex: 1, marginLeft: 10, marginRight: 8, minWidth: 0 }}
               >
-                <MaterialCommunityIcons
-                  name={
-                    playbackState === 'playing'
-                      ? 'pause'
-                      : playbackState === 'loading'
-                        ? 'dots-horizontal'
-                        : 'play'
-                  }
-                  color={palette.onTint}
-                  size={22}
-                />
-              </ScalePressable>
-              <ScalePressable
-                onPress={onNext}
-                pressedScale={0.9}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                style={[styles.miniBtn, { backgroundColor: 'rgba(128,128,128,0.14)' }]}
-              >
-                <MaterialCommunityIcons name="skip-next" color={palette.label} size={20} />
-              </ScalePressable>
-              {playbackState === 'playing' || playbackState === 'paused' ? (
-                <ScalePressable
-                  onPress={onStop}
-                  pressedScale={0.85}
-                  hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
-                  style={{ width: 16, height: 30, alignItems: 'center', justifyContent: 'center' }}
+                <Text
+                  style={[
+                    {
+                      fontSize: 16,
+                      fontFamily: fontFamily.system,
+                      lineHeight: 21,
+                      fontWeight: '600',
+                    },
+                    { color: palette.label },
+                  ]}
+                  numberOfLines={1}
                 >
-                  <MaterialCommunityIcons name="close" color={palette.labelTertiary} size={15} />
-                </ScalePressable>
-              ) : null}
-            </View>
-          </View>
+                  {trackTitle}
+                </Text>
+                <Text
+                  style={[typography.footnote, { color: palette.labelSecondary, marginTop: 2 }]}
+                  numberOfLines={1}
+                >
+                  {trackArtist || resumeLabel}
+                </Text>
+              </ScalePressable>
 
-          {lyricLine !== undefined ? (
-            <ScalePressable onPress={onOpenPlayer} pressedScale={0.99} style={{ marginTop: 6 }}>
-              <MarqueeText
-                text={lyricLine || t('暂无歌词')}
-                style={[typography.footnote, { color: palette.labelSecondary }]}
-                containerStyle={{ minHeight: 17 }}
-                speed={22}
-                pause={1400}
+              <View style={styles.musicControls}>
+                <ScalePressable
+                  onPress={onPrev}
+                  pressedScale={0.9}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                  style={[styles.miniBtn, { backgroundColor: palette.fill1 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('上一首')}
+                >
+                  <MaterialCommunityIcons name="skip-previous" color={palette.label} size={19} />
+                </ScalePressable>
+                <ScalePressable
+                  onPress={onToggle}
+                  pressedScale={0.9}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                  style={[styles.miniBtn, { backgroundColor: palette.tint }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    playbackState === 'playing'
+                      ? t('暂停')
+                      : playbackState === 'loading'
+                        ? t('取消')
+                        : t('播放')
+                  }
+                >
+                  <MaterialCommunityIcons
+                    name={
+                      playbackState === 'playing'
+                        ? 'pause'
+                        : playbackState === 'loading'
+                          ? 'dots-horizontal'
+                          : 'play'
+                    }
+                    color={palette.onTint}
+                    size={21}
+                  />
+                </ScalePressable>
+                <ScalePressable
+                  onPress={onNext}
+                  pressedScale={0.9}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                  style={[styles.miniBtn, { backgroundColor: palette.fill1 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('下一首')}
+                >
+                  <MaterialCommunityIcons name="skip-next" color={palette.label} size={19} />
+                </ScalePressable>
+                {playbackState === 'playing' || playbackState === 'paused' ? (
+                  <>
+                    <View
+                      style={[styles.musicCtrlDivider, { backgroundColor: palette.separator }]}
+                    />
+                    <ScalePressable
+                      onPress={onStop}
+                      pressedScale={0.86}
+                      hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('关闭')}
+                      style={[styles.musicClosePill, { backgroundColor: palette.fill2 }]}
+                    >
+                      <MaterialCommunityIcons
+                        name="close"
+                        color={palette.labelSecondary}
+                        size={14}
+                      />
+                    </ScalePressable>
+                  </>
+                ) : null}
+              </View>
+            </View>
+
+            {lyricLine !== undefined ? (
+              <TightLyricRow
+                text={lyricLine}
+                fallback={t('暂无歌词')}
+                color={palette.labelSecondary}
+                onPress={onOpenPlayer}
               />
-            </ScalePressable>
-          ) : (
-            <ResumeLyricLine onPress={onOpenPlayer} />
-          )}
-        </GlassCard>
-      </FadeInView>
+            ) : (
+              <ResumeLyricLine onPress={onOpenPlayer} />
+            )}
+            <ResumeMusicProgress />
+          </GlassCard>
+        </FadeInView>
+      ) : null}
+
+      {recentWatch ? (
+        <FadeInView delay={0} duration={320}>
+          <GlassCard
+            strong
+            padding={11}
+            radius={20}
+            style={hasMusic ? styles.watchCardGap : undefined}
+          >
+            <View style={styles.watchRow}>
+              <ScalePressable
+                onPress={() => onOpenRecentWatch?.(recentWatch)}
+                pressedScale={0.98}
+                style={styles.watchMainTap}
+              >
+                <View style={[styles.watchThumb, { backgroundColor: palette.tintSoft }]}>
+                  {recentWatch.cover ? (
+                    <NetworkImage
+                      source={{ uri: recentWatch.cover }}
+                      style={styles.watchThumbImg}
+                      resizeMode="cover"
+                      thumbnail={AVATAR_THUMB_WIDTH}
+                    />
+                  ) : (
+                    <MaterialCommunityIcons
+                      name="play-box-outline"
+                      color={palette.tint}
+                      size={20}
+                    />
+                  )}
+                </View>
+                <View style={styles.watchBody}>
+                  <Text style={[styles.watchTitle, { color: palette.label }]} numberOfLines={1}>
+                    {recentWatch.title}
+                  </Text>
+                  <Text
+                    style={[styles.watchMeta, { color: palette.labelSecondary }]}
+                    numberOfLines={1}
+                  >
+                    {recentWatch.memberName
+                      ? `${recentWatch.memberName} · ${watchMeta}`
+                      : watchMeta}
+                  </Text>
+                  {watchRatio > 0 ? (
+                    <View style={[styles.watchTrack, { backgroundColor: palette.fill3 }]}>
+                      <View
+                        style={[
+                          styles.watchFill,
+                          {
+                            backgroundColor: palette.tint,
+                            width: `${Math.round(watchRatio * 100)}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              </ScalePressable>
+              <ScalePressable
+                onPress={() => onOpenRecentWatch?.(recentWatch)}
+                pressedScale={0.9}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                style={[styles.miniBtn, { backgroundColor: palette.tintSoft }]}
+                accessibilityRole="button"
+                accessibilityLabel={t('继续观看')}
+              >
+                <MaterialCommunityIcons name="play" color={palette.tint} size={18} />
+              </ScalePressable>
+              <ScalePressable
+                onPress={() => onDismissRecentWatch?.(recentWatch.id)}
+                pressedScale={0.85}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                style={styles.watchCloseBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+              >
+                <MaterialCommunityIcons name="close" color={palette.labelTertiary} size={15} />
+              </ScalePressable>
+            </View>
+          </GlassCard>
+        </FadeInView>
+      ) : null}
     </View>
   );
 });

@@ -63,6 +63,12 @@ if (!displayVersionPattern.test(displayVersion)) {
 }
 
 // 1) app.json
+const iosBuildNumber = appJson?.expo?.ios?.buildNumber;
+if (iosBuildNumber !== undefined && Number(iosBuildNumber) !== expectedVersionCode) {
+  fail(
+    `app.json expo.ios.buildNumber=${iosBuildNumber} ≠ android.versionCode ${expectedVersionCode}`,
+  );
+}
 // 2) build.gradle
 const vcMatch = buildGradle.match(/versionCode\s+(\d+)/);
 if (!vcMatch || Number(vcMatch[1]) !== expectedVersionCode) {

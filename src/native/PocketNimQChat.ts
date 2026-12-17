@@ -1,4 +1,4 @@
-import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
 interface PocketNimQChatNative {
   connect(appKey: string, account: string, token: string): Promise<boolean>;
@@ -11,6 +11,7 @@ interface PocketNimQChatNative {
     attachment: string,
     extJson: string,
   ): Promise<string>;
+  getRTCChannelOnlineMembers?(serverId: string, channelId: string): Promise<QChatRtcOnlineMember[]>;
   status?(): Promise<{
     state: string;
     nimState: string;
@@ -22,8 +23,17 @@ interface PocketNimQChatNative {
 
 const native: PocketNimQChatNative | undefined = (NativeModules as any)?.PocketNimQChat;
 
+let qchatEmitter: NativeEventEmitter | null = null;
+function getQChatEmitter() {
+  if (Platform.OS === 'ios' && native && typeof NativeEventEmitter === 'function') {
+    if (!qchatEmitter) qchatEmitter = new NativeEventEmitter(native as any);
+    return qchatEmitter;
+  }
+  return DeviceEventEmitter;
+}
+
 export function isPocketNimQChatAvailable(): boolean {
-  return Platform.OS === 'android' && !!native;
+  return (Platform.OS === 'android' || Platform.OS === 'ios') && !!native;
 }
 
 export interface QChatNativeMessage {
@@ -97,6 +107,36 @@ export async function qchatSendCustom(
   return native.sendCustom(serverId, channelId, attachment, extJson);
 }
 
+export interface QChatRtcOnlineMember {
+  serverId: string;
+  accid: string;
+  nick: string;
+  avatar: string;
+  custom: string;
+  type: number;
+  joinTime: number;
+  valid: boolean;
+}
+
+export async function qchatGetRTCChannelOnlineMembers(
+  serverId: string,
+  channelId: string,
+): Promise<QChatRtcOnlineMember[]> {
+  if (!native?.getRTCChannelOnlineMembers) return [];
+  const raw = await native.getRTCChannelOnlineMembers(String(serverId), String(channelId));
+  if (!Array.isArray(raw)) return [];
+  return raw.map((m: any) => ({
+    serverId: String(m?.serverId || serverId),
+    accid: String(m?.accid || ''),
+    nick: String(m?.nick || ''),
+    avatar: String(m?.avatar || ''),
+    custom: String(m?.custom || ''),
+    type: Number(m?.type ?? 0),
+    joinTime: Number(m?.joinTime) || 0,
+    valid: m?.valid !== false,
+  }));
+}
+
 export interface QChatCustomNotification {
   type: number;
   fromAccount: string;
@@ -121,7 +161,7 @@ export async function qchatStatus(): Promise<{
 export function onQChatStatus(
   listener: (status: { state: string; detail: string }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimQChat:status', (e: any) => {
+  const sub = getQChatEmitter().addListener('PocketNimQChat:status', (e: any) => {
     listener({ state: String(e?.state || 'idle'), detail: String(e?.detail || '') });
   });
   return () => sub.remove();
@@ -130,7 +170,7 @@ export function onQChatStatus(
 export function onQChatNimStatus(
   listener: (status: { state: string; detail: string }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimQChat:nimStatus', (e: any) => {
+  const sub = getQChatEmitter().addListener('PocketNimQChat:nimStatus', (e: any) => {
     listener({ state: String(e?.state || 'idle'), detail: String(e?.detail || '') });
   });
   return () => sub.remove();
@@ -139,7 +179,7 @@ export function onQChatNimStatus(
 export function onQChatCustomNotification(
   listener: (notification: QChatCustomNotification) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('PocketNimQChat:customNotification', (e: any) => {
+  const sub = getQChatEmitter().addListener('PocketNimQChat:customNotification', (e: any) => {
     listener({
       type: Number(e?.type ?? 0),
       fromAccount: String(e?.fromAccount || ''),
@@ -170,7 +210,7 @@ export function onQChatMessage(listener: (message: QChatNativeMessage) => void):
     msgIdClient: String(e?.msgIdClient || e?.uuid || ''),
     msgIdServer: String(e?.msgIdServer || ''),
   });
-  const subOld = DeviceEventEmitter.addListener('PocketNimQChat:message', (e: any) => {
+  const subOld = getQChatEmitter().addListener('PocketNimQChat:message', (e: any) => {
     listener(mapOne(e));
   });
   return () => {

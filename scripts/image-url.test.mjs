@@ -39,6 +39,10 @@ assert.equal(
 );
 assert.equal(normalizeImageHost('https://mp4.48.cn/video.mp4'), 'https://mp4.48.cn/video.mp4');
 assert.equal(
+  normalizeImageHost('http://live.us.sinaimg.cn/live/abc.m3u8'),
+  'https://live.us.sinaimg.cn/live/abc.m3u8',
+);
+assert.equal(
   thumbUrl('https://source2.48.cn/2020/a.jpg', 180),
   'https://source1.48.cn/resize_180x180/2020/a.jpg',
 );

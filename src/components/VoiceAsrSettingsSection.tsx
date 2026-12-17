@@ -10,6 +10,7 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import {
   cancelAsrPluginDownload,
+  clearAsrPartialDownload,
   downloadAsrPlugin,
   getAsrPluginStatus,
   getDeviceAsrProfile,
@@ -76,6 +77,7 @@ export function VoiceAsrSettingsSection({
     installedModels: [],
     totalBytes: 0,
     activeLoadedModel: '',
+    partialDownloads: {},
   });
   const [dlProgress, setDlProgress] = useState<AsrPluginProgressEvent | null>(null);
   const [downloadingId, setDownloadingId] = useState('');
@@ -401,6 +403,118 @@ export function VoiceAsrSettingsSection({
     );
   };
 
+  const partialDownloadsMap = pluginStatus.partialDownloads || {};
+
+  const handleClearPartial = (meta: AsrPluginModelMeta) => {
+    if (downloadingId || uninstallingId) return;
+    setUninstallingId(`partial:${meta.id}`);
+    void clearAsrPartialDownload(meta.id)
+      .then(async (res) => {
+        await refreshNativeState();
+        onPluginChangedRef.current?.();
+        showToast(
+          t('已清理缓存分片，释放 {size}', {
+            size: formatBytes(res?.freedBytes || 0),
+          }),
+        );
+      })
+      .catch((e) => showToast(errorMessage(e)))
+      .finally(() => setUninstallingId(''));
+  };
+
+  const renderDownloadAction = (
+    meta: AsrPluginModelMeta,
+    brokenPartial: boolean,
+    partialBytes: number,
+    defaultLabel: string,
+    reinstallLabel: string,
+  ) => {
+    if (brokenPartial) {
+      return (
+        <>
+          <ScalePressable
+            pressedScale={0.96}
+            disabled={busyAny || !isLocalAsrAvailable}
+            onPress={() => handleDownloadModel(meta)}
+            style={[
+              styles.smallBtn,
+              {
+                backgroundColor: palette.tintSoft,
+                opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons name="refresh" size={14} color={palette.tint} />
+            <Text style={[styles.smallBtnText, { color: palette.tint }]}>
+              {reinstallLabel} ({formatBytes(meta.sizeBytes)})
+            </Text>
+          </ScalePressable>
+          {renderDeleteButton(meta.id, () => handleUninstallSingle(meta))}
+        </>
+      );
+    }
+    if (partialBytes > 0) {
+      const clearing = uninstallingId === `partial:${meta.id}`;
+      return (
+        <>
+          <ScalePressable
+            pressedScale={0.96}
+            disabled={busyAny || !isLocalAsrAvailable}
+            onPress={() => handleDownloadModel(meta)}
+            style={[
+              styles.smallBtn,
+              {
+                backgroundColor: palette.tintSoft,
+                opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons name="download-circle-outline" size={14} color={palette.tint} />
+            <Text style={[styles.smallBtnText, { color: palette.tint }]}>
+              {t('继续下载 ({size})', { size: formatBytes(partialBytes) })}
+            </Text>
+          </ScalePressable>
+          <ScalePressable
+            pressedScale={0.96}
+            disabled={busyAny}
+            onPress={() => handleClearPartial(meta)}
+            style={[
+              styles.smallBtn,
+              styles.deleteModelBtn,
+              { opacity: busyAny && !clearing ? 0.55 : 1 },
+            ]}
+          >
+            {clearing ? (
+              <ActivityIndicator size="small" color="#EF4444" />
+            ) : (
+              <MaterialCommunityIcons name="broom" size={14} color="#EF4444" />
+            )}
+            <Text style={[styles.smallBtnText, { color: '#EF4444' }]}>{t('清除缓存')}</Text>
+          </ScalePressable>
+        </>
+      );
+    }
+    return (
+      <ScalePressable
+        pressedScale={0.96}
+        disabled={busyAny || !isLocalAsrAvailable}
+        onPress={() => handleDownloadModel(meta)}
+        style={[
+          styles.smallBtn,
+          {
+            backgroundColor: palette.tintSoft,
+            opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
+          },
+        ]}
+      >
+        <MaterialCommunityIcons name="download-outline" size={14} color={palette.tint} />
+        <Text style={[styles.smallBtnText, { color: palette.tint }]}>
+          {defaultLabel} ({formatBytes(meta.sizeBytes)})
+        </Text>
+      </ScalePressable>
+    );
+  };
+
   const renderDeleteButton = (targetId: string, onPress: () => void) => {
     const isDeleting = uninstallingId === targetId;
     return (
@@ -534,6 +648,7 @@ export function VoiceAsrSettingsSection({
                   const brokenPartial = Boolean(
                     installedInfo && !installedInfo.ready && installedInfo.sizeBytes > 0,
                   );
+                  const partialBytes = !installed ? Number(partialDownloadsMap[m.id] || 0) : 0;
                   const isSelected = installed && settings.yaya_asr_local_model === m.id;
                   const isRecommended = profile?.recommendedTier === m.id;
                   const isDl = downloadingId === m.id;
@@ -555,6 +670,14 @@ export function VoiceAsrSettingsSection({
                             <View style={[styles.recommendBadge, styles.warnBadge]}>
                               <Text style={[styles.recommendText, styles.warnBadgeText]}>
                                 {t('文件不完整')}
+                              </Text>
+                            </View>
+                          ) : partialBytes > 0 ? (
+                            <View
+                              style={[styles.recommendBadge, { backgroundColor: palette.tintSoft }]}
+                            >
+                              <Text style={[styles.recommendText, { color: palette.tint }]}>
+                                {t('已缓存 {size}', { size: formatBytes(partialBytes) })}
                               </Text>
                             </View>
                           ) : null}
@@ -638,53 +761,14 @@ export function VoiceAsrSettingsSection({
                               </ScalePressable>
                               {renderDeleteButton(m.id, () => handleUninstallSingle(m))}
                             </>
-                          ) : brokenPartial ? (
-                            <>
-                              <ScalePressable
-                                pressedScale={0.96}
-                                disabled={busyAny || !isLocalAsrAvailable}
-                                onPress={() => handleDownloadModel(m)}
-                                style={[
-                                  styles.smallBtn,
-                                  {
-                                    backgroundColor: palette.tintSoft,
-                                    opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
-                                  },
-                                ]}
-                              >
-                                <MaterialCommunityIcons
-                                  name="refresh"
-                                  size={14}
-                                  color={palette.tint}
-                                />
-                                <Text style={[styles.smallBtnText, { color: palette.tint }]}>
-                                  {t('重新下载')} ({formatBytes(m.sizeBytes)})
-                                </Text>
-                              </ScalePressable>
-                              {renderDeleteButton(m.id, () => handleUninstallSingle(m))}
-                            </>
                           ) : (
-                            <ScalePressable
-                              pressedScale={0.96}
-                              disabled={busyAny || !isLocalAsrAvailable}
-                              onPress={() => handleDownloadModel(m)}
-                              style={[
-                                styles.smallBtn,
-                                {
-                                  backgroundColor: palette.tintSoft,
-                                  opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
-                                },
-                              ]}
-                            >
-                              <MaterialCommunityIcons
-                                name="download-outline"
-                                size={14}
-                                color={palette.tint}
-                              />
-                              <Text style={[styles.smallBtnText, { color: palette.tint }]}>
-                                {t('下载插件')} ({formatBytes(m.sizeBytes)})
-                              </Text>
-                            </ScalePressable>
+                            renderDownloadAction(
+                              m,
+                              brokenPartial,
+                              partialBytes,
+                              t('下载插件'),
+                              t('重新下载'),
+                            )
                           )}
                         </View>
                       )}
@@ -710,6 +794,7 @@ export function VoiceAsrSettingsSection({
                       const brokenPartial = Boolean(
                         installedInfo && !installedInfo.ready && installedInfo.sizeBytes > 0,
                       );
+                      const partialBytes = !installed ? Number(partialDownloadsMap[m.id] || 0) : 0;
                       const isDl = downloadingId === m.id;
                       return (
                         <View
@@ -748,6 +833,17 @@ export function VoiceAsrSettingsSection({
                                       {t('文件不完整')}
                                     </Text>
                                   </View>
+                                ) : partialBytes > 0 ? (
+                                  <View
+                                    style={[
+                                      styles.recommendBadge,
+                                      { backgroundColor: palette.tintSoft },
+                                    ]}
+                                  >
+                                    <Text style={[styles.recommendText, { color: palette.tint }]}>
+                                      {t('已缓存 {size}', { size: formatBytes(partialBytes) })}
+                                    </Text>
+                                  </View>
                                 ) : null}
                               </View>
                               <Text style={[styles.modelDesc, { color: palette.labelTertiary }]}>
@@ -780,53 +876,14 @@ export function VoiceAsrSettingsSection({
                                   </View>
                                   {renderDeleteButton(m.id, () => handleUninstallSingle(m))}
                                 </>
-                              ) : brokenPartial ? (
-                                <>
-                                  <ScalePressable
-                                    pressedScale={0.96}
-                                    disabled={busyAny || !isLocalAsrAvailable}
-                                    onPress={() => handleDownloadModel(m)}
-                                    style={[
-                                      styles.smallBtn,
-                                      {
-                                        backgroundColor: palette.tintSoft,
-                                        opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
-                                      },
-                                    ]}
-                                  >
-                                    <MaterialCommunityIcons
-                                      name="refresh"
-                                      size={14}
-                                      color={palette.tint}
-                                    />
-                                    <Text style={[styles.smallBtnText, { color: palette.tint }]}>
-                                      {t('重新安装')} ({formatBytes(m.sizeBytes)})
-                                    </Text>
-                                  </ScalePressable>
-                                  {renderDeleteButton(m.id, () => handleUninstallSingle(m))}
-                                </>
                               ) : (
-                                <ScalePressable
-                                  pressedScale={0.96}
-                                  disabled={busyAny || !isLocalAsrAvailable}
-                                  onPress={() => handleDownloadModel(m)}
-                                  style={[
-                                    styles.smallBtn,
-                                    {
-                                      backgroundColor: palette.tintSoft,
-                                      opacity: busyAny || !isLocalAsrAvailable ? 0.55 : 1,
-                                    },
-                                  ]}
-                                >
-                                  <MaterialCommunityIcons
-                                    name="download-outline"
-                                    size={14}
-                                    color={palette.tint}
-                                  />
-                                  <Text style={[styles.smallBtnText, { color: palette.tint }]}>
-                                    {t('安装标点插件')} ({formatBytes(m.sizeBytes)})
-                                  </Text>
-                                </ScalePressable>
+                                renderDownloadAction(
+                                  m,
+                                  brokenPartial,
+                                  partialBytes,
+                                  t('安装标点插件'),
+                                  t('重新安装'),
+                                )
                               )}
                             </View>
                           )}

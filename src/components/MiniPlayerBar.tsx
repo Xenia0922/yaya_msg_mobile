@@ -23,6 +23,7 @@ import CoverArt from './CoverArt';
 import { ScalePressable } from './Motion';
 import { useI18n } from '../i18n';
 import { formatTrackSubtitle } from '../utils/format';
+import { computeTightLyricFontSize } from '../utils/lyricFit';
 import { GlassSurface } from '../components/GlassSurface';
 
 const MiniProgressLine = React.memo(function MiniProgressLine({
@@ -91,14 +92,6 @@ function findLyricIndex(lyrics: ReadonlyArray<{ time: number }>, targetTime: num
   return hit;
 }
 
-function lyricVisualLength(text: string): number {
-  let width = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    width += text.charCodeAt(i) <= 0x7f ? 0.55 : 1;
-  }
-  return width;
-}
-
 const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
   fallback,
   color,
@@ -112,6 +105,7 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
     s.playbackState !== 'playing' && s.playbackState !== 'loading' ? s.position : 0,
   );
   const [lyricIdx, setLyricIdx] = useState(-1);
+  const [boxWidth, setBoxWidth] = useState(0);
   const lyricAnchor = useRef({ pos: 0, at: Date.now(), last: -1 });
 
   useEffect(() => {
@@ -169,37 +163,54 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
     };
   }, [lyrics, playbackState, pausedPos]);
 
+  const handleLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
+    const w = Math.floor(e.nativeEvent.layout.width);
+    if (w > 0) setBoxWidth((prev) => (prev === w ? prev : w));
+  }, []);
+
   const lyricText = lyricIdx >= 0 ? String(lyrics[lyricIdx]?.text || '').trim() : '';
-  if (lyricText) {
-    const len = lyricVisualLength(lyricText);
-    const fontSize = len > 22 ? 9 : len > 18 ? 9.5 : len > 14 ? 10 : 11;
-    const lineHeight = fontSize <= 9 ? 13 : fontSize <= 10 ? 14 : 15;
-    return (
-      <Text
-        numberOfLines={1}
-        ellipsizeMode="tail"
-        adjustsFontSizeToFit
-        minimumFontScale={0.8}
-        allowFontScaling={false}
-        style={[
-          typography.caption1,
-          {
-            color,
-            fontSize,
-            lineHeight,
-            marginTop: 1,
-            includeFontPadding: false,
-          },
-        ]}
-      >
-        {lyricText}
-      </Text>
-    );
-  }
+  const { fontSize, lineHeight } = lyricText
+    ? computeTightLyricFontSize(lyricText, boxWidth, { min: 8, max: 13, edgeReserve: 0.5 })
+    : { fontSize: 12, lineHeight: 16 };
+
   return (
-    <Text numberOfLines={1} style={[typography.caption1, { color, lineHeight: 15, marginTop: 1 }]}>
-      {fallback}
-    </Text>
+    <View style={styles.lyricBox} onLayout={handleLayout}>
+      {lyricText ? (
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+          allowFontScaling={false}
+          style={[
+            typography.caption1,
+            {
+              color,
+              fontSize,
+              lineHeight,
+              letterSpacing: 0,
+              includeFontPadding: false,
+            },
+          ]}
+        >
+          {lyricText}
+        </Text>
+      ) : (
+        <Text
+          numberOfLines={1}
+          style={[
+            typography.caption1,
+            {
+              color,
+              lineHeight: 16,
+              includeFontPadding: false,
+            },
+          ]}
+        >
+          {fallback}
+        </Text>
+      )}
+    </View>
   );
 });
 
@@ -284,18 +295,18 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
 
   return (
     <GlassSurface
-      radius={22}
-      role="bar"
-      frostedOnly
-      tintColor={palette.name === 'dark' ? 'rgba(26,26,34,0.95)' : 'rgba(255,255,255,0.95)'}
+      radius={24}
+      role="dock"
+      frostedOnly={Platform.OS === 'android'}
+      tintColor={palette.name === 'dark' ? 'rgba(26,26,36,0.90)' : 'rgba(255,255,255,0.90)'}
       style={[
         styles.bar,
-        shadows.md,
+        Platform.OS === 'ios' ? shadows.md : null,
         {
           backgroundColor: 'transparent',
-          borderColor: palette.name === 'dark' ? 'rgba(255,255,255,0.14)' : 'rgba(18,22,36,0.09)',
+          borderColor:
+            palette.name === 'dark' ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.88)',
           bottom: computedBottom,
-          elevation: 10,
         },
       ]}
       {...panResponder.panHandlers}
@@ -306,7 +317,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
             uri={coverUri || undefined}
             title={track.title || '♪'}
             size={42}
-            borderRadius={11}
+            borderRadius={12}
             thumbnail={120}
           />
         </View>
@@ -315,7 +326,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
             numberOfLines={1}
             style={[
               typography.subhead,
-              { color: palette.label, fontWeight: '700', lineHeight: 19 },
+              { color: palette.label, fontWeight: '700', lineHeight: 18 },
             ]}
           >
             {track.title || t('未知')}
@@ -392,12 +403,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 14,
     right: 14,
-    borderRadius: 22,
+    borderRadius: 24,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingTop: 8,
     paddingBottom: 10,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     overflow: 'hidden',
   },
   progressTrack: {
@@ -419,40 +430,41 @@ const styles = StyleSheet.create({
   progressFill: {
     ...StyleSheet.absoluteFillObject,
   },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 0 },
   cover: {
     width: 42,
     height: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderCurve: 'continuous',
     overflow: 'hidden',
   },
   info: { flex: 1, minWidth: 0 },
+  lyricBox: { width: '100%' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   playBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 17,
+    borderRadius: 18,
     borderCurve: 'continuous',
   },
   smallCtrlBtn: {
-    width: 28,
-    height: 34,
+    width: 30,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 14,
+    borderRadius: 15,
     borderCurve: 'continuous',
   },
   closeDivider: {
     width: StyleSheet.hairlineWidth,
     height: 16,
-    marginHorizontal: 2,
+    marginHorizontal: 1,
   },
   closeBtn: {
     width: 24,
-    height: 34,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 12,

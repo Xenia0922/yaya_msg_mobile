@@ -112,6 +112,38 @@ object NimProtocol {
     return properties
   }
 
+  fun decodePropertyMapAt(buf: ByteArray, startOffset: Int): Pair<Map<Int, String>, Int>? {
+    val count = readVarint(buf, startOffset, buf.size) ?: return null
+    if (count.value < 0 || count.value > 2048) return null
+    var offset = startOffset + count.size
+    val map = LinkedHashMap<Int, String>(count.value)
+    for (i in 0 until count.value) {
+      val key = readVarint(buf, offset, buf.size) ?: break
+      if (key.value < 0) break
+      offset += key.size
+      val len = readVarint(buf, offset, buf.size) ?: break
+      offset += len.size
+      if (len.value < 0 || len.value > buf.size || offset > buf.size - len.value) break
+      map[key.value] = String(buf, offset, len.value, Charsets.UTF_8)
+      offset += len.value
+    }
+    return map to offset
+  }
+
+  fun decodePropertyList(buf: ByteArray): List<Map<Int, String>> {
+    val count = readVarint(buf, 0, buf.size) ?: return emptyList()
+    if (count.value <= 0 || count.value > 2048) return emptyList()
+    var offset = count.size
+    val out = ArrayList<Map<Int, String>>(count.value)
+    for (i in 0 until count.value) {
+      if (offset >= buf.size) break
+      val entry = decodePropertyMapAt(buf, offset) ?: break
+      out.add(entry.first)
+      offset = entry.second
+    }
+    return out
+  }
+
   fun makePacket(serviceId: Int, commandId: Int, serial: Int, body: ByteArray = ByteArray(0), tag: Int = 0): ByteArray {
     val header = ByteArray(5)
     header[0] = serviceId.toByte()

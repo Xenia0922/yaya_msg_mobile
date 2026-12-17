@@ -116,6 +116,11 @@ def yayaAbiOverride = (findProperty('yaya.abis') ?: '').toString()
   .split(',').collect { it.trim() }.findAll { it }
 def yayaAbis = yayaAbiOverride ?: ['arm64-v8a', 'x86_64']
 
+def yayaFlavorProp = (findProperty('yaya.flavor') ?: System.getenv('YAYA_FLAVOR') ?: '').toString().trim().toLowerCase()
+def buildChannelFile = file("${projectRoot}/src/constants/buildChannel.ts")
+def buildChannelIsPlus = buildChannelFile.exists() && (buildChannelFile.text =~ /BUILD_CHANNEL[^=]*=\s*'plus'/).find()
+def yayaIsPlusBuild = (yayaFlavorProp == 'plus') || (yayaFlavorProp.isEmpty() && buildChannelIsPlus)
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -133,8 +138,8 @@ android {
         // minSdk 26（Android 8）：兜底兼容 HarmonyOS 2/3/4 全系（基座 Android 8-10）及更老 Android 机型
         minSdkVersion Math.max(rootProject.ext.minSdkVersion as int, 26)
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3000021
-        versionName "2.12"
+        versionCode 3000024
+        versionName "2.13"
 
         // ABI 统一由下方 splits.abi 控制（默认 64 位：arm64-v8a + x86_64；可用
         // -Pyaya.abis=... 显式覆盖，例如 armeabi-v7a）。
@@ -142,6 +147,19 @@ android {
         // "Conflicting configuration ... cannot be present when splits abi filters are set"。
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        buildConfigField "boolean", "IS_PLUS_BUILD", "${yayaIsPlusBuild}"
+    }
+    sourceSets {
+        main {
+            if (!yayaIsPlusBuild) {
+                java {
+                    exclude '**/PocketNimPresenceProbeModule.kt'
+                }
+                kotlin {
+                    exclude '**/PocketNimPresenceProbeModule.kt'
+                }
+            }
+        }
     }
     signingConfigs {
         debug {
@@ -230,6 +248,12 @@ android {
             yayaAbis.each { abiName -> include(abiName) }
             universalApk((findProperty('yaya.universal') ?: 'true').toString().toBoolean())
         }
+    }
+}
+
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    if (!yayaIsPlusBuild) {
+        exclude('**/PocketNimPresenceProbeModule.kt')
     }
 }
 

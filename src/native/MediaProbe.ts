@@ -6,7 +6,9 @@ type NativeMediaProbe = {
 };
 
 const native: NativeMediaProbe | undefined =
-  Platform.OS === 'android' ? (NativeModules as any).MediaProbe : undefined;
+  Platform.OS === 'android' || Platform.OS === 'ios'
+    ? (NativeModules as any).MediaProbe
+    : undefined;
 
 export const isMediaProbeAvailable = !!native;
 

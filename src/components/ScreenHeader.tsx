@@ -8,6 +8,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { ScalePressable } from './Motion';
 import { GlassSurface } from './GlassSurface';
 import { FLOATING_BAR_HEIGHT } from './FloatingTabHeader';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 
 interface Props {
   title: string;
@@ -20,6 +21,8 @@ interface Props {
   overlay?: boolean;
 
   hideBack?: boolean;
+
+  frostedOnly?: boolean;
 }
 
 export default function ScreenHeader({
@@ -30,10 +33,13 @@ export default function ScreenHeader({
   style,
   overlay,
   hideBack,
+  frostedOnly,
 }: Props) {
   const navigation = useNavigation();
   const { t } = useI18n();
   const palette = usePalette();
+  const isDark = palette.name === 'dark';
+  const { reduceTransparency } = useAccessibilityPrefs();
   const insets = useSafeAreaInsets();
   const goBack = useCallback(() => {
     Keyboard.dismiss();
@@ -41,16 +47,26 @@ export default function ScreenHeader({
     else navigation.goBack();
   }, [onBack, navigation]);
   const topPad = insets.top + 8;
+  const outerContourColor = reduceTransparency
+    ? palette.separator
+    : isDark
+      ? 'rgba(0,0,0,0.44)'
+      : 'rgba(20,24,42,0.10)';
+  const innerRimColor = reduceTransparency
+    ? palette.separator
+    : isDark
+      ? 'rgba(255,255,255,0.22)'
+      : 'rgba(255,255,255,0.92)';
 
   const leftContent = (
     <GlassSurface
-      role="bar"
+      role="dock"
       radius={FLOATING_BAR_HEIGHT / 2}
+      frostedOnly={frostedOnly}
       style={[
         styles.leftGlass,
         hideBack ? styles.leftGlassNoBack : null,
-        hideBack ? styles.islandShadow : null,
-        hideBack ? { maxWidth: right ? '68%' : '96%' } : null,
+        { borderColor: innerRimColor },
       ]}
     >
       {!hideBack ? (
@@ -61,6 +77,7 @@ export default function ScreenHeader({
       {leading ? <View style={styles.leading}>{leading}</View> : null}
       <Text
         numberOfLines={1}
+        accessibilityRole="header"
         style={[
           styles.title,
           { color: palette.label },
@@ -80,29 +97,33 @@ export default function ScreenHeader({
 
   return (
     <View style={[styles.header, { paddingTop: topPad }, style]}>
-      {!hideBack ? (
-        <ScalePressable
-          onPress={goBack}
-          accessibilityRole="button"
-          accessibilityLabel={t('返回')}
-          pressedScale={0.96}
-          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-          style={[styles.leftWrap, styles.islandShadow, { maxWidth: right ? '68%' : '96%' }]}
-        >
-          {leftContent}
-        </ScalePressable>
-      ) : (
-        leftContent
-      )}
+      <ScalePressable
+        onPress={hideBack ? undefined : goBack}
+        disabled={Boolean(hideBack)}
+        accessibilityRole={hideBack ? undefined : 'button'}
+        accessibilityLabel={hideBack ? undefined : t('返回')}
+        pressedScale={hideBack ? 1 : 0.96}
+        hitSlop={hideBack ? undefined : { top: 6, bottom: 6, left: 6, right: 6 }}
+        style={[
+          styles.leftWrap,
+          styles.islandShadow,
+          { borderColor: outerContourColor, maxWidth: right ? '68%' : '96%' },
+        ]}
+      >
+        {leftContent}
+      </ScalePressable>
 
       {right ? (
-        <GlassSurface
-          role="bar"
-          radius={FLOATING_BAR_HEIGHT / 2}
-          style={[styles.rightGlass, styles.islandShadow]}
-        >
-          {right}
-        </GlassSurface>
+        <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
+          <GlassSurface
+            role="dock"
+            radius={FLOATING_BAR_HEIGHT / 2}
+            frostedOnly={frostedOnly}
+            style={[styles.rightGlass, { borderColor: innerRimColor }]}
+          >
+            {right}
+          </GlassSurface>
+        </View>
       ) : null}
     </View>
   );
@@ -121,12 +142,13 @@ const styles = StyleSheet.create({
   islandShadow: {
     borderRadius: FLOATING_BAR_HEIGHT / 2,
     borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
     ...Platform.select({
       ios: {
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 6 },
-        shadowOpacity: 0.08,
-        shadowRadius: 12,
+        shadowOpacity: 0.09,
+        shadowRadius: 14,
       },
       android: null,
       default: null,

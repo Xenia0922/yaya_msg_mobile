@@ -18,6 +18,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
@@ -51,7 +52,6 @@ import {
   messageText,
   normalizeUrl,
   pickText,
-  splitEmojiParts,
   unwrapList,
 } from '../utils/data';
 import pocketApi from '../api/pocket48';
@@ -60,6 +60,8 @@ import { useResolvedTheme } from '../hooks/useAppTheme';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { translate, useI18n } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
+import { GlassSegmented } from '../components/GlassSegmented';
+import { RichEmojiText } from '../components/RichEmojiText';
 import { sumPrivateConversationUnread } from '../utils/privateUnread';
 import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 import { NetworkImage } from '../components/NetworkImage';
@@ -84,11 +86,23 @@ import {
   type SyncedFlipEntry,
 } from '../utils/flipPmSync';
 import { VoiceMessageBar } from '../components/VoiceMessageBar';
+import { useVoiceAsrStore } from '../services/voiceAsr';
+import {
+  useStarredMessagesStore,
+  buildChatExportMarkdown,
+  exportMarkdownFile,
+} from '../services/starredMessages';
 import { enqueueDownload } from '../services/downloads';
+import { buildMediaDownloadName } from '../utils/hlsParse';
 import { shareRemoteImage } from '../services/shareImage';
 import { UserProfileSheet, type UserProfileTarget } from '../components/UserProfileSheet';
 import { resolvePrivateAvatar } from '../utils/mediaUrl';
 import { tokenHash } from '../utils/tokenHash';
+import {
+  extractVideoThumbnail,
+  invalidateVideoThumbnail,
+  peekVideoThumbnail,
+} from '../native/VideoSnapshot';
 import {
   extractPrivateFlipCard,
   formatPrivateConversationPreview,
@@ -276,12 +290,144 @@ function imageBox(width?: number, height?: number) {
   const w = Number(width) || 0;
   const h = Number(height) || 0;
   if (w <= 0 || h <= 0) return { width: 200, height: 200 };
-  const scale = Math.min(200 / w, 260 / h);
+  const maxW = 200;
+  const maxH = 260;
+  const minSide = 72;
+  let scale = Math.min(maxW / w, maxH / h);
+  let outW = w * scale;
+  let outH = h * scale;
+  if (outW < minSide && outH < minSide) {
+    scale = Math.min(maxW / w, maxH / h, Math.max(minSide / w, minSide / h));
+    outW = w * scale;
+    outH = h * scale;
+  }
   return {
-    width: Math.max(96, Math.round(w * scale)),
-    height: Math.max(96, Math.round(h * scale)),
+    width: Math.max(48, Math.min(maxW, Math.round(outW))),
+    height: Math.max(48, Math.min(maxH, Math.round(outH))),
   };
 }
+
+const PrivateVideoCoverCard = React.memo(function PrivateVideoCoverCard({
+  url,
+  cover,
+  duration,
+  title,
+  mine,
+  palette,
+  onPress,
+  onLongPress,
+}: {
+  url: string;
+  cover?: string;
+  duration?: number;
+  title: string;
+  mine: boolean;
+  palette: ReturnType<typeof usePalette>;
+  onPress: (resolvedCover: string) => void;
+  onLongPress: () => void;
+}) {
+  const [coverError, setCoverError] = useState(false);
+  const [thumbRetry, setThumbRetry] = useState(0);
+  const [extractedUri, setExtractedUri] = useState<string>(
+    () => peekVideoThumbnail(url)?.uri || '',
+  );
+
+  useEffect(() => {
+    setCoverError(false);
+    setThumbRetry(0);
+  }, [cover, url]);
+
+  useEffect(() => {
+    if (cover && !coverError) {
+      setExtractedUri('');
+      return undefined;
+    }
+    const clean = String(url || '').trim();
+    if (!clean) {
+      setExtractedUri('');
+      return undefined;
+    }
+    const peeked = peekVideoThumbnail(clean);
+    if (peeked?.uri) {
+      setExtractedUri(peeked.uri);
+      return undefined;
+    }
+    setExtractedUri('');
+    let alive = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    void extractVideoThumbnail(clean, { force: thumbRetry > 0 }).then((res) => {
+      if (!alive) return;
+      if (res?.uri) {
+        setExtractedUri(res.uri);
+      } else if (thumbRetry < 1) {
+        retryTimer = setTimeout(() => {
+          if (alive) setThumbRetry((n) => n + 1);
+        }, 3500);
+      }
+    });
+    return () => {
+      alive = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [cover, coverError, thumbRetry, url]);
+
+  const remoteCover = cover && !coverError ? cover : '';
+  const localCover = !remoteCover ? extractedUri : '';
+  const activeCover = remoteCover || localCover;
+
+  return (
+    <ScalePressable
+      pressedScale={0.97}
+      onPress={() => onPress(activeCover)}
+      onLongPress={onLongPress}
+      style={[
+        styles.videoCoverCard,
+        {
+          backgroundColor: palette.fill2,
+          borderColor: mine ? 'rgba(255,255,255,0.28)' : palette.innerStroke,
+        },
+      ]}
+    >
+      {remoteCover ? (
+        <NetworkImage
+          source={{ uri: remoteCover }}
+          style={styles.videoCoverImg}
+          resizeMode="cover"
+          thumbnail={500}
+          fallback={false}
+          onError={() => setCoverError(true)}
+        />
+      ) : localCover ? (
+        <Image
+          source={{ uri: localCover }}
+          style={styles.videoCoverImg}
+          resizeMode="cover"
+          fadeDuration={0}
+          onError={() => {
+            invalidateVideoThumbnail(url);
+            setExtractedUri('');
+            if (thumbRetry < 2) setThumbRetry((n) => n + 1);
+          }}
+        />
+      ) : null}
+      <View style={styles.videoCoverShade} pointerEvents="none" />
+      <View style={styles.videoCoverPlay} pointerEvents="none">
+        <MaterialCommunityIcons name="play" size={22} color="#FFFFFF" />
+      </View>
+      <View style={styles.videoCoverFooter} pointerEvents="none">
+        <View style={styles.videoCoverTag}>
+          <MaterialCommunityIcons name="video-outline" size={11} color="#FFFFFF" />
+          <Text style={styles.videoCoverTagText}>{title}</Text>
+        </View>
+        {duration ? (
+          <View style={styles.videoCoverTag}>
+            <Text style={styles.videoCoverDur}>{formatDur(duration)}</Text>
+          </View>
+        ) : null}
+      </View>
+    </ScalePressable>
+  );
+});
 
 function oldestFirst<T>(list: T[], timeOf: (item: T) => number): T[] {
   return list.slice().sort((a, b) => timeOf(a) - timeOf(b));
@@ -328,24 +474,7 @@ function renderRichEmojiText(
   content: string,
   textStyle: React.ComponentProps<typeof Text>['style'],
 ) {
-  const parts = splitEmojiParts(content);
-  if (!parts.length) return <Text style={textStyle}>{content}</Text>;
-  return (
-    <Text style={textStyle}>
-      {parts.map((part, idx) =>
-        typeof part === 'string' ? (
-          part
-        ) : (
-          <Image
-            key={`e-${part.emoji}-${idx}`}
-            source={part.source}
-            style={styles.inlineEmoji}
-            resizeMode="contain"
-          />
-        ),
-      )}
-    </Text>
-  );
+  return <RichEmojiText text={content} style={textStyle} emojiSize={19} />;
 }
 
 const DM_LIST_PROPS = {
@@ -750,6 +879,18 @@ export default function PrivateMessagesScreen() {
       sub.remove();
     };
   }, []);
+  const [convFilter, setConvFilter] = useState<'all' | 'pinned' | 'unread'>('all');
+  const [convSearch, setConvSearch] = useState('');
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const starredItems = useStarredMessagesStore((s) => s.items);
+  const starredIdSet = useMemo(() => new Set(starredItems.map((it) => it.id)), [starredItems]);
+  const asrTranscripts = useVoiceAsrStore((s) => s.transcriptsByUrl);
+  useEffect(() => {
+    void useStarredMessagesStore.getState().hydrate();
+    void useVoiceAsrStore.getState().hydrate();
+  }, []);
+
   const convRows = useMemo(() => {
     const groups: { key: string; title: string; items: PrivateConversationWire[] }[] = [
       { key: 'today', title: t('今天'), items: [] },
@@ -766,9 +907,19 @@ export default function PrivateMessagesScreen() {
       return key === yesterdayStr ? 'yesterday' : 'more';
     };
     const pinnedSet = new Set(pinnedConvs);
+    const q = convSearch.trim().toLowerCase();
+    const visibleConvs = convs.filter((c) => {
+      const target = convTargetId(c);
+      if (convFilter === 'pinned' && (!target || !pinnedSet.has(target))) return false;
+      if (convFilter === 'unread' && !(Number(c.noreadNum) > 0)) return false;
+      if (!q) return true;
+      const m = target ? memberById.get(target) : undefined;
+      const hay = `${convName(c)} ${m?.team || ''} ${m?.groupName || ''} ${target}`.toLowerCase();
+      return hay.includes(q);
+    });
     const pinnedItems: PrivateConversationWire[] = [];
     const rest: PrivateConversationWire[] = [];
-    for (const c of convs) {
+    for (const c of visibleConvs) {
       const target = convTargetId(c);
       if (target && pinnedSet.has(target)) pinnedItems.push(c);
       else rest.push(c);
@@ -800,7 +951,11 @@ export default function PrivateMessagesScreen() {
       );
     });
     return flat;
-  }, [convs, todayStr, yesterdayStr, t, pinnedConvs]);
+  }, [convs, todayStr, yesterdayStr, t, pinnedConvs, convFilter, convSearch, memberById]);
+  const unreadConvCount = useMemo(
+    () => convs.reduce((sum, c) => sum + (Number(c.noreadNum) > 0 ? 1 : 0), 0),
+    [convs],
+  );
   const [sel, setSel] = useState<PrivateConversationWire | null>(null);
   const selRef = useRef<PrivateConversationWire | null>(null);
   selRef.current = sel;
@@ -933,6 +1088,8 @@ export default function PrivateMessagesScreen() {
   const [loading, setLoading] = useState(false);
 
   const [convLoading, setConvLoading] = useState(false);
+  const [convRefreshing, setConvRefreshing] = useState(false);
+  const [convLoadingMore, setConvLoadingMore] = useState(false);
   const [convError, setConvError] = useState('');
   const flatRef = useRef<FlatList>(null);
   const [zoomPreview, setZoomPreview] = useState<{
@@ -961,6 +1118,7 @@ export default function PrivateMessagesScreen() {
   const flipSyncEntriesRef = useRef<SyncedFlipEntry[]>(flipSyncEntries);
   flipSyncEntriesRef.current = flipSyncEntries;
   const flipProbeSeqRef = useRef(0);
+  const pendingMinCoverTimeRef = useRef(0);
   const fetchedFlipTargetKeyRef = useRef('');
   const [actionSheetFlipLoading, setActionSheetFlipLoading] = useState(false);
   const actionMsgProbeSeqRef = useRef(0);
@@ -1013,7 +1171,9 @@ export default function PrivateMessagesScreen() {
     [msgs],
   );
 
-  const loadConvsRef = useRef<(initial?: boolean) => Promise<void>>(() => Promise.resolve());
+  const loadConvsRef = useRef<(initial?: boolean, refreshing?: boolean) => Promise<void>>(() =>
+    Promise.resolve(),
+  );
   useEffect(() => {
     void loadConvsRef.current();
   }, []);
@@ -1045,6 +1205,7 @@ export default function PrivateMessagesScreen() {
     requestIdRef.current += 1;
     convRequestIdRef.current += 1;
     flipProbeSeqRef.current += 1;
+    pendingMinCoverTimeRef.current = 0;
     actionMsgProbeSeqRef.current += 1;
     fetchedFlipTargetKeyRef.current = '';
     flipNextBeginRef.current = 0;
@@ -1058,6 +1219,8 @@ export default function PrivateMessagesScreen() {
     msgLoadMoreRef.current = false;
     setLoading(false);
     setConvLoading(false);
+    setConvRefreshing(false);
+    setConvLoadingMore(false);
     setConvError('');
     setHasMoreConvs(false);
     setHasMoreMsgs(false);
@@ -1091,7 +1254,16 @@ export default function PrivateMessagesScreen() {
       const curCov = flipCoverageRef.current;
 
       if (!isInitial) {
-        if (flipFetchBusyRef.current || curCov.exhausted) return;
+        if (flipFetchBusyRef.current) {
+          if (
+            requestedCoverMs > 0 &&
+            (!pendingMinCoverTimeRef.current || requestedCoverMs < pendingMinCoverTimeRef.current)
+          ) {
+            pendingMinCoverTimeRef.current = requestedCoverMs;
+          }
+          return;
+        }
+        if (curCov.exhausted) return;
         const alreadyCovered =
           curCov.loaded &&
           requestedCoverMs > 0 &&
@@ -1101,6 +1273,7 @@ export default function PrivateMessagesScreen() {
       }
 
       if (isInitial) {
+        pendingMinCoverTimeRef.current = 0;
         fetchedFlipTargetKeyRef.current = cacheKey;
         flipNextBeginRef.current = 0;
         flipCoverageRef.current = EMPTY_FLIP_COVERAGE;
@@ -1194,17 +1367,40 @@ export default function PrivateMessagesScreen() {
       } finally {
         if (flipProbeSeqRef.current === seq) {
           flipFetchBusyRef.current = false;
+          const pendingCoverMs = pendingMinCoverTimeRef.current;
+          pendingMinCoverTimeRef.current = 0;
+          const latestCov = flipCoverageRef.current;
+          const stillUncovered =
+            pendingCoverMs > 0 &&
+            !latestCov.exhausted &&
+            (!latestCov.loaded ||
+              latestCov.oldestTimeMs <= 0 ||
+              latestCov.oldestTimeMs >= pendingCoverMs - PM_FLIP_MATCH_WINDOW_MS);
+          if (
+            stillUncovered &&
+            mountedRef.current &&
+            selTargetIdRef.current === cleanMemberId &&
+            String(tokenRef.current || '').trim() === startToken
+          ) {
+            void loadMemberFlipsRef.current?.(cleanMemberId, {
+              minCoverTimeMs: pendingCoverMs,
+              maxPages: 6,
+            });
+          }
         }
       }
     },
     [],
   );
+  const loadMemberFlipsRef = useRef(loadMemberFlips);
+  loadMemberFlipsRef.current = loadMemberFlips;
 
   useEffect(() => {
     if (!selTargetId) {
       fetchedFlipTargetKeyRef.current = '';
       flipNextBeginRef.current = 0;
       flipFetchBusyRef.current = false;
+      pendingMinCoverTimeRef.current = 0;
       setMemberFlips([]);
       setFlipCoverage(EMPTY_FLIP_COVERAGE);
       setActionSheetFlipLoading(false);
@@ -1273,11 +1469,17 @@ export default function PrivateMessagesScreen() {
     };
   }, [member]);
 
-  const loadConvs = async (initial = true) => {
-    if (convLoadingRef.current) return;
+  const loadConvs = async (initial = true, refreshing = false) => {
+    if (!initial && convLoadingRef.current) return;
     const requestId = ++requestIdRef.current;
     convLoadingRef.current = true;
-    if (initial) setConvLoading(true);
+    if (initial) {
+      setConvLoading(true);
+      setConvLoadingMore(false);
+      if (refreshing) setConvRefreshing(true);
+    } else {
+      setConvLoadingMore(true);
+    }
     setConvError('');
     try {
       let cursor = initial ? Date.now() : convCursorRef.current || Date.now();
@@ -1327,12 +1529,15 @@ export default function PrivateMessagesScreen() {
 
       setHasMoreConvs(loops >= maxLoops && cursor > 0);
     } catch (e) {
+      if (requestId !== requestIdRef.current) return;
       setConvError(errorMessage(e));
       showToast(t('加载失败：{msg}', { msg: errorMessage(e) }));
     } finally {
       if (requestId === requestIdRef.current) {
         convLoadingRef.current = false;
         setConvLoading(false);
+        setConvRefreshing(false);
+        setConvLoadingMore(false);
       }
     }
   };
@@ -1355,6 +1560,8 @@ export default function PrivateMessagesScreen() {
       setLoading(false);
       setSel(null);
       setMsgs([]);
+      setChatSearchOpen(false);
+      setChatSearchQuery('');
       setMemberFlips([]);
       flipCoverageRef.current = EMPTY_FLIP_COVERAGE;
       setFlipCoverage(EMPTY_FLIP_COVERAGE);
@@ -1362,6 +1569,7 @@ export default function PrivateMessagesScreen() {
       flipNextBeginRef.current = 0;
       flipFetchBusyRef.current = false;
       flipProbeSeqRef.current += 1;
+      pendingMinCoverTimeRef.current = 0;
       actionMsgProbeSeqRef.current += 1;
       setZoomPreview(null);
       setVideoModal(null);
@@ -1399,11 +1607,16 @@ export default function PrivateMessagesScreen() {
       setLoadingEarlierMsgs(false);
       setSel(c);
       setMsgs([]);
+      setChatSearchOpen(false);
+      setChatSearchQuery('');
       setMemberFlips([]);
       setFlipCoverage(EMPTY_FLIP_COVERAGE);
       fetchedFlipTargetKeyRef.current = '';
       flipNextBeginRef.current = 0;
       flipFetchBusyRef.current = false;
+      flipProbeSeqRef.current += 1;
+      flipCoverageRef.current = EMPTY_FLIP_COVERAGE;
+      pendingMinCoverTimeRef.current = 0;
       actionMsgProbeSeqRef.current += 1;
       setFlipType(0);
       setZoomPreview(null);
@@ -1419,6 +1632,7 @@ export default function PrivateMessagesScreen() {
       setSel(c);
     }
     try {
+      let resolvedUid = effectiveUid;
       if (!uid || !myAvatarFallback) {
         const info = await pocketApi.getNimLoginInfo().catch(() => null);
         const id = pickText(info, ['content.userInfo.userId', 'content.userId', 'id', 'userId']);
@@ -1430,7 +1644,10 @@ export default function PrivateMessagesScreen() {
             'avatar',
           ]),
         );
-        if (id && requestId === convRequestIdRef.current) setUid(String(id));
+        if (id && requestId === convRequestIdRef.current) {
+          resolvedUid = String(id);
+          setUid(String(id));
+        }
         if (av && requestId === convRequestIdRef.current) setMyAvatarFallback(av);
       }
       const targetId = convTargetId(c);
@@ -1459,7 +1676,7 @@ export default function PrivateMessagesScreen() {
       if (latestVisible) {
         const latestSummary = formatPrivateMessageSummary(
           latestVisible,
-          isMineMessage(latestVisible, targetId, effectiveUid),
+          isMineMessage(latestVisible, targetId, String(resolvedUid || effectiveUid)),
         );
         if (latestSummary) {
           saveRichPreview(targetId, msgTimeNumber(latestVisible), latestSummary);
@@ -1825,6 +2042,126 @@ export default function PrivateMessagesScreen() {
     setProfileTarget({ userId: dmTargetId, nick: dmPeerName, avatar: dmPeerAvatar });
   }, [dmTargetId, dmPeerName, dmPeerAvatar]);
 
+  const filteredDmIms = useMemo(() => {
+    const q = chatSearchQuery.trim().toLowerCase();
+    if (!chatSearchOpen || !q) return dmIms;
+    return dmIms.filter((im) => {
+      if (
+        String(im.text || '')
+          .toLowerCase()
+          .includes(q)
+      )
+        return true;
+      const flipQ = String(im.flipCard?.question || '').toLowerCase();
+      const flipA = String(im.flipCard?.answerText || '').toLowerCase();
+      if (flipQ.includes(q) || flipA.includes(q)) return true;
+      const mediaUrl =
+        im.media?.type === 'audio'
+          ? String(im.media.url || '')
+          : im.flipCard?.media?.type === 'audio'
+            ? String(im.flipCard.media.url || '')
+            : '';
+      const audioUrl = String(im.audio || mediaUrl || '').trim();
+      if (audioUrl) {
+        const transcript = asrTranscripts[audioUrl]?.text;
+        if (typeof transcript === 'string' && transcript.toLowerCase().includes(q)) return true;
+      }
+      return false;
+    });
+  }, [asrTranscripts, chatSearchOpen, chatSearchQuery, dmIms]);
+
+  const handleToggleStarPmMsg = useCallback(
+    (target: PrivateChatIM) => {
+      const mType = target.media?.type || target.flipCard?.media?.type;
+      const audioUrl =
+        mType === 'audio'
+          ? String(target.media?.url || target.flipCard?.media?.url || target.audio || '').trim()
+          : '';
+      const transcript = audioUrl ? asrTranscripts[audioUrl]?.text : undefined;
+      const rawText = target.flipCard
+        ? [
+            target.flipCard.question ? `${t('问')}：${target.flipCard.question}` : '',
+            target.flipCard.answerText ? `${t('答')}：${target.flipCard.answerText}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : isMediaPlaceholderText(target.text)
+          ? ''
+          : String(target.text || '').trim();
+      const starId = `pm:${dmTargetId}:${target._id}`;
+      void useStarredMessagesStore
+        .getState()
+        .toggleStar({
+          id: starId,
+          source: 'pm',
+          roomId: dmTargetId,
+          roomName: dmPeerName || t('私信'),
+          senderName: target.isMine ? t('我') : target.user?.name || dmPeerName || t('成员'),
+          senderAvatar: target.user?.avatar || dmPeerAvatar || undefined,
+          text: rawText,
+          voiceUrl: audioUrl || undefined,
+          voiceTranscript: transcript || undefined,
+          imageUrl:
+            mType === 'image' ? target.media?.url || target.flipCard?.media?.url : undefined,
+          createdAt: target.createdAt instanceof Date ? target.createdAt.getTime() : Date.now(),
+        })
+        .then((added) => {
+          showToast(added ? t('已加入收藏夹') : t('已取消收藏'));
+        });
+    },
+    [asrTranscripts, dmPeerAvatar, dmPeerName, dmTargetId, showToast, t],
+  );
+
+  const handleExportPmChat = useCallback(() => {
+    const sourceList = filteredDmIms.length ? filteredDmIms : dmIms;
+    if (!sourceList.length || !dmPeerName) {
+      showToast(t('暂无可导出的私信记录'));
+      return;
+    }
+    const ordered = [...sourceList].reverse();
+    const md = buildChatExportMarkdown({
+      title: `${dmPeerName} · ${t('私信记录')}`,
+      subtitle: t('导出 {count} 条已加载消息', { count: ordered.length }),
+      items: ordered.map((im) => {
+        const mType = im.media?.type || im.flipCard?.media?.type;
+        const audioUrl =
+          mType === 'audio'
+            ? String(im.media?.url || im.flipCard?.media?.url || im.audio || '').trim()
+            : '';
+        const transcript = audioUrl ? asrTranscripts[audioUrl]?.text : undefined;
+        const rawText = im.flipCard
+          ? [
+              im.flipCard.question ? `${t('问')}：${im.flipCard.question}` : '',
+              im.flipCard.answerText ? `${t('答')}：${im.flipCard.answerText}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : isMediaPlaceholderText(im.text)
+            ? ''
+            : String(im.text || '').trim();
+        return {
+          sender: im.isMine ? t('我') : im.user?.name || dmPeerName,
+          time: im.exactTimeLabel || formatTimestamp(im.createdAt.getTime()),
+          text: rawText,
+          transcript,
+          mediaLabel:
+            mType === 'image'
+              ? t('图片')
+              : mType === 'video'
+                ? t('视频')
+                : audioUrl
+                  ? t('语音')
+                  : undefined,
+        };
+      }),
+    });
+    void exportMarkdownFile(`pm-${dmPeerName}`, md)
+      .then((res) => {
+        if (res === 'copied') showToast(t('已复制私信记录 Markdown 到剪贴板'));
+      })
+      .catch(() => showToast(t('导出失败')));
+  }, [asrTranscripts, dmIms, dmPeerName, filteredDmIms, showToast, t]);
+
   const dmImageGallery = useMemo(() => {
     const urls: string[] = [];
     const seen = new Set<string>();
@@ -2102,16 +2439,45 @@ export default function PrivateMessagesScreen() {
       const media = msg.media;
       if (!media?.url) return;
       const dlType = media.type === 'audio' ? 'voice' : media.type === 'video' ? 'video' : 'image';
-      const ext = dlType === 'image' ? 'jpg' : dlType === 'voice' ? 'mp3' : 'mp4';
+      const isFlip = Boolean(msg.flipCard);
+      const msgTs =
+        msgTimeNumber(msg.original) ||
+        msg.createdAt?.getTime?.() ||
+        msg.flipMatch?.qtimeMs ||
+        Date.now();
+      const kindLabel =
+        dlType === 'voice'
+          ? isFlip
+            ? t('语音翻牌')
+            : t('语音')
+          : dlType === 'video'
+            ? isFlip
+              ? t('视频翻牌')
+              : t('视频')
+            : t('图片');
+      const snippet = msg.flipCard?.question || '';
+      const avatar = msg.user?.avatar || dmPeerAvatar || undefined;
       void enqueueDownload({
         url: media.url,
         type: dlType,
-        name: `dm-${dmPeerName || 'media'}-${Date.now()}.${ext}`,
+        name: buildMediaDownloadName({
+          date: msgTs,
+          nickname: dmPeerName || undefined,
+          kind: kindLabel,
+          snippet,
+          fallbackPrefix: isFlip ? 'flip' : 'dm',
+        }),
+        replayMeta: {
+          nickname: dmPeerName || undefined,
+          avatar,
+          startTime: msgTs,
+          durationSec: Number(media.duration) || undefined,
+        },
       })
         .then(() => showToast(t('已加入下载管理')))
         .catch((e) => showToast(t('下载失败：{msg}', { msg: errorMessage(e) })));
     },
-    [dmPeerName, showToast, t],
+    [dmPeerAvatar, dmPeerName, showToast, t],
   );
 
   const renderPrivateMessageRow = useCallback(
@@ -2131,106 +2497,23 @@ export default function PrivateMessagesScreen() {
       const videoTitle = flip ? t('视频回复') : t('视频消息');
       const videoCardNode =
         media && media.type === 'video' ? (
-          media.cover ? (
-            <ScalePressable
-              pressedScale={0.97}
-              onPress={() =>
-                setVideoModal({
-                  url: media.url,
-                  kind: 'vod',
-                  cover: media.cover,
-                  title: videoTitle,
-                })
-              }
-              onLongPress={() => openActionSheet(msg)}
-              style={[
-                styles.videoCoverCard,
-                {
-                  backgroundColor: palette.fill2,
-                  borderColor: mine ? 'rgba(255,255,255,0.28)' : palette.innerStroke,
-                },
-              ]}
-            >
-              <NetworkImage
-                source={{ uri: media.cover }}
-                style={styles.videoCoverImg}
-                resizeMode="cover"
-                thumbnail={500}
-                fallbackIcon="video-outline"
-              />
-              <View style={styles.videoCoverShade} pointerEvents="none" />
-              <View style={styles.videoCoverPlay} pointerEvents="none">
-                <MaterialCommunityIcons name="play" size={22} color="#FFFFFF" />
-              </View>
-              <View style={styles.videoCoverFooter} pointerEvents="none">
-                <View style={styles.videoCoverTag}>
-                  <MaterialCommunityIcons name="video-outline" size={11} color="#FFFFFF" />
-                  <Text style={styles.videoCoverTagText}>{videoTitle}</Text>
-                </View>
-                {media.duration ? (
-                  <View style={styles.videoCoverTag}>
-                    <Text style={styles.videoCoverDur}>{formatDur(media.duration)}</Text>
-                  </View>
-                ) : null}
-              </View>
-            </ScalePressable>
-          ) : (
-            <ScalePressable
-              pressedScale={0.97}
-              onPress={() =>
-                setVideoModal({
-                  url: media.url,
-                  kind: 'vod',
-                  cover: media.cover,
-                  title: videoTitle,
-                })
-              }
-              onLongPress={() => openActionSheet(msg)}
-              style={[
-                styles.videoReplyCard,
-                {
-                  backgroundColor: mine ? 'rgba(255,255,255,0.18)' : palette.fill2,
-                  borderColor: mine ? 'rgba(255,255,255,0.28)' : palette.innerStroke,
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.videoPlayBadge,
-                  { backgroundColor: mine ? '#FFFFFF' : palette.tint },
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="play"
-                  size={16}
-                  color={mine ? palette.tint : palette.onTint}
-                />
-              </View>
-              <View style={styles.videoCardMeta}>
-                <Text
-                  style={[styles.videoCardTitle, { color: mine ? palette.onTint : palette.label }]}
-                  numberOfLines={1}
-                >
-                  {videoTitle}
-                </Text>
-                {media.duration ? (
-                  <Text
-                    style={[
-                      styles.videoCardSub,
-                      { color: mine ? 'rgba(255,255,255,0.82)' : palette.labelSecondary },
-                    ]}
-                  >
-                    {formatDur(media.duration)}
-                  </Text>
-                ) : null}
-              </View>
-              <MaterialCommunityIcons
-                name="chevron-right"
-                size={18}
-                color={mine ? 'rgba(255,255,255,0.82)' : palette.labelTertiary}
-              />
-            </ScalePressable>
-          )
+          <PrivateVideoCoverCard
+            url={media.url}
+            cover={media.cover}
+            duration={media.duration}
+            title={videoTitle}
+            mine={mine}
+            palette={palette}
+            onPress={(resolvedCover) =>
+              setVideoModal({
+                url: media.url,
+                kind: 'vod',
+                cover: resolvedCover || media.cover,
+                title: videoTitle,
+              })
+            }
+            onLongPress={() => openActionSheet(msg)}
+          />
         ) : null;
 
       let bubbleContent: React.ReactNode;
@@ -2653,6 +2936,49 @@ export default function PrivateMessagesScreen() {
           title={t('私信列表')}
           right={<HeaderAction label={t('刷新')} onPress={() => loadConvs(true)} />}
         />
+        <View style={styles.convToolbar}>
+          <View
+            style={[
+              styles.convSearchBox,
+              { backgroundColor: listCardBg, borderColor: palette.innerStroke },
+            ]}
+          >
+            <MaterialCommunityIcons name="magnify" size={16} color={palette.labelTertiary} />
+            <TextInput
+              value={convSearch}
+              onChangeText={setConvSearch}
+              placeholder={t('搜索成员昵称 / 队伍…')}
+              placeholderTextColor={palette.labelTertiary}
+              style={[styles.convSearchInput, { color: palette.label }]}
+            />
+            {convSearch ? (
+              <TouchableOpacity onPress={() => setConvSearch('')}>
+                <MaterialCommunityIcons
+                  name="close-circle"
+                  size={15}
+                  color={palette.labelTertiary}
+                />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          <GlassSegmented
+            role="chip"
+            frostedOnly
+            height={34}
+            labelFontSize={12}
+            options={[
+              { key: 'all', label: t('全部') },
+              { key: 'pinned', label: t('置顶') },
+              {
+                key: 'unread',
+                label:
+                  unreadConvCount > 0 ? t('未读 ({count})', { count: unreadConvCount }) : t('未读'),
+              },
+            ]}
+            value={convFilter}
+            onChange={(k) => setConvFilter(k as 'all' | 'pinned' | 'unread')}
+          />
+        </View>
         <View style={{ flex: 1 }}>
           <PerfFlatList
             data={convRows}
@@ -2664,6 +2990,16 @@ export default function PrivateMessagesScreen() {
             maxToRenderPerBatch={12}
             windowSize={7}
             contentContainerStyle={[styles.convList, { paddingBottom: convListBottomPadding }]}
+            refreshControl={
+              <RefreshControl
+                refreshing={convRefreshing}
+                onRefresh={() => {
+                  void loadConvs(true, true);
+                }}
+                tintColor={palette.tint}
+                colors={[palette.tint]}
+              />
+            }
             renderItem={({ item }) => {
               if (item.type === 'header') {
                 return (
@@ -2761,7 +3097,9 @@ export default function PrivateMessagesScreen() {
                         </Text>
                         {unread > 0 ? (
                           <View style={[styles.badge, { backgroundColor: palette.tint }]}>
-                            <Text style={styles.badgeT}>{unread > 99 ? '99+' : unread}</Text>
+                            <Text style={[styles.badgeT, { color: palette.onTint }]}>
+                              {unread > 99 ? '99+' : unread}
+                            </Text>
                           </View>
                         ) : null}
                       </View>
@@ -2775,15 +3113,27 @@ export default function PrivateMessagesScreen() {
                 <CenterSpinner text={t('正在加载会话…')} />
               ) : convError ? (
                 <ErrorState title={t('加载失败')} hint={convError} onAction={() => loadConvs()} />
+              ) : convs.length > 0 && (convFilter !== 'all' || convSearch.trim()) ? (
+                <EmptyState
+                  icon="filter-off-outline"
+                  title={t('当前筛选暂无私信')}
+                  actionLabel={t('查看全部')}
+                  onAction={() => {
+                    setConvFilter('all');
+                    setConvSearch('');
+                  }}
+                />
               ) : (
                 <EmptyState icon="message-outline" title={t('暂无私信')} />
               )
             }
             onEndReached={() => {
-              if (hasMoreConvs) loadConvs(false);
+              if (hasMoreConvs && !convLoadingRef.current) void loadConvs(false);
             }}
             onEndReachedThreshold={0.4}
-            ListFooterComponent={hasMoreConvs ? <CenterSpinner text={t('加载更多会话…')} /> : null}
+            ListFooterComponent={
+              convLoadingMore ? <CenterSpinner text={t('加载更多会话…')} /> : null
+            }
           />
         </View>
       </Reanimated.View>
@@ -2837,55 +3187,131 @@ export default function PrivateMessagesScreen() {
                 </ScalePressable>
               }
               right={
-                member ? (
-                  <ScalePressable
-                    pressedScale={0.94}
-                    onPress={openPeerProfile}
-                    style={styles.headerRoleBtn}
-                  >
-                    <MaterialCommunityIcons name="crown" size={14} color={palette.tint} />
-                    <Text
-                      style={[styles.headerRoleText, { color: palette.tint }]}
-                      numberOfLines={1}
-                    >
-                      {member.team || t('成员')}
-                    </Text>
-                  </ScalePressable>
-                ) : (
+                <View style={styles.chatHeaderRight}>
                   <ScalePressable
                     pressedScale={0.92}
-                    onPress={openPeerProfile}
-                    style={styles.headerIconBtn}
-                    accessibilityLabel={t('查看资料')}
+                    onPress={() => {
+                      setChatSearchOpen((prev) => {
+                        if (prev) setChatSearchQuery('');
+                        return !prev;
+                      });
+                    }}
+                    style={[
+                      styles.headerIconBtn,
+                      chatSearchOpen ? { backgroundColor: palette.tintSoft } : null,
+                    ]}
+                    accessibilityLabel={t('搜索聊天记录')}
                   >
                     <MaterialCommunityIcons
-                      name="account-circle-outline"
-                      size={20}
+                      name="magnify"
+                      size={19}
+                      color={chatSearchOpen ? palette.tint : palette.label}
+                    />
+                  </ScalePressable>
+                  <ScalePressable
+                    pressedScale={0.92}
+                    onPress={handleExportPmChat}
+                    style={styles.headerIconBtn}
+                    accessibilityLabel={t('导出私信记录')}
+                  >
+                    <MaterialCommunityIcons
+                      name="file-export-outline"
+                      size={19}
                       color={palette.label}
                     />
                   </ScalePressable>
-                )
+                  {member ? (
+                    <ScalePressable
+                      pressedScale={0.94}
+                      onPress={openPeerProfile}
+                      style={styles.headerRoleBtn}
+                    >
+                      <MaterialCommunityIcons name="crown" size={14} color={palette.tint} />
+                      <Text
+                        style={[styles.headerRoleText, { color: palette.tint }]}
+                        numberOfLines={1}
+                      >
+                        {member.team || t('成员')}
+                      </Text>
+                    </ScalePressable>
+                  ) : (
+                    <ScalePressable
+                      pressedScale={0.92}
+                      onPress={openPeerProfile}
+                      style={styles.headerIconBtn}
+                      accessibilityLabel={t('查看资料')}
+                    >
+                      <MaterialCommunityIcons
+                        name="account-circle-outline"
+                        size={20}
+                        color={palette.label}
+                      />
+                    </ScalePressable>
+                  )}
+                </View>
               }
             />
 
+            {chatSearchOpen ? (
+              <View
+                style={[
+                  styles.chatSearchBar,
+                  { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                ]}
+              >
+                <MaterialCommunityIcons name="magnify" size={16} color={palette.labelTertiary} />
+                <TextInput
+                  value={chatSearchQuery}
+                  onChangeText={setChatSearchQuery}
+                  placeholder={t('搜私信内容或已转写语音…')}
+                  placeholderTextColor={palette.labelTertiary}
+                  autoFocus
+                  style={[styles.convSearchInput, { color: palette.label }]}
+                />
+                {chatSearchQuery.trim() ? (
+                  <Text style={[styles.chatSearchCount, { color: palette.tint }]}>
+                    {t('{count} 条', { count: filteredDmIms.length })}
+                  </Text>
+                ) : null}
+                {chatSearchQuery ? (
+                  <TouchableOpacity onPress={() => setChatSearchQuery('')}>
+                    <MaterialCommunityIcons
+                      name="close-circle"
+                      size={15}
+                      color={palette.labelTertiary}
+                    />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
+
             <View style={styles.screen}>
-              <Chat
-                messages={dmIms}
-                theme={DM_CHAT_THEME as any}
-                darkTheme={DM_CHAT_THEME as any}
-                locale="zh"
-                messagesContainerRef={flatRef as any}
-                renderMessage={renderPrivateMessageRow as any}
-                isScrollToBottomEnabled
-                scrollToBottomOffset={80}
-                renderDay={DM_NO_DAY}
-                isDayAnimationEnabled={false}
-                user={DM_CHAT_USER as any}
-                onSend={handleChatSend}
-                renderInputToolbar={DM_NO_INPUT_TOOLBAR}
-                loadEarlierMessagesProps={dmLoadEarlierProps}
-                listProps={DM_LIST_PROPS}
-              />
+              {chatSearchOpen && chatSearchQuery.trim() && filteredDmIms.length === 0 ? (
+                <EmptyState
+                  icon="magnify"
+                  title={t('未找到匹配私信')}
+                  actionLabel={t('清除搜索')}
+                  onAction={() => setChatSearchQuery('')}
+                />
+              ) : (
+                <Chat
+                  messages={filteredDmIms}
+                  theme={DM_CHAT_THEME as any}
+                  darkTheme={DM_CHAT_THEME as any}
+                  locale="zh"
+                  messagesContainerRef={flatRef as any}
+                  renderMessage={renderPrivateMessageRow as any}
+                  isScrollToBottomEnabled
+                  scrollToBottomOffset={80}
+                  renderDay={DM_NO_DAY}
+                  isDayAnimationEnabled={false}
+                  user={DM_CHAT_USER as any}
+                  onSend={handleChatSend}
+                  renderInputToolbar={DM_NO_INPUT_TOOLBAR}
+                  loadEarlierMessagesProps={dmLoadEarlierProps}
+                  listProps={DM_LIST_PROPS}
+                />
+              )}
             </View>
 
             <PrivateComposerBar
@@ -3050,6 +3476,35 @@ export default function PrivateMessagesScreen() {
                         </Text>
                       </ScalePressable>
                     ) : null}
+
+                    <ScalePressable
+                      pressedScale={0.98}
+                      style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
+                      onPress={() => {
+                        const target = activeActionMsg;
+                        closeActionSheet();
+                        handleToggleStarPmMsg(target);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={
+                          starredIdSet.has(`pm:${dmTargetId}:${activeActionMsg._id}`)
+                            ? 'star'
+                            : 'star-outline'
+                        }
+                        size={18}
+                        color={
+                          starredIdSet.has(`pm:${dmTargetId}:${activeActionMsg._id}`)
+                            ? '#F59E0B'
+                            : palette.tint
+                        }
+                      />
+                      <Text style={[styles.actionItemText, { color: palette.label }]}>
+                        {starredIdSet.has(`pm:${dmTargetId}:${activeActionMsg._id}`)
+                          ? t('取消收藏')
+                          : t('收藏')}
+                      </Text>
+                    </ScalePressable>
 
                     {!isMemberThread ? (
                       activeActionMsg.isMine && realServerMsgId(activeActionMsg.original) ? (
@@ -3325,21 +3780,21 @@ const styles = StyleSheet.create({
   headerRoleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    height: 32,
+    gap: 3,
+    paddingHorizontal: 7,
+    height: 30,
   },
   headerRoleText: {
-    fontSize: 12,
+    fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
-    maxWidth: 96,
+    maxWidth: 64,
     includeFontPadding: false,
   },
   headerIconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
@@ -3384,7 +3839,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 6,
   },
-  badgeT: { color: '#fff', fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
+  badgeT: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
 
   timelineWrap: {
     alignItems: 'center',
@@ -3433,10 +3888,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 21,
     fontFamily: fontFamily.system,
-  },
-  inlineEmoji: {
-    width: 19,
-    height: 19,
   },
   flipCardBubble: {
     padding: 12,
@@ -3558,36 +4009,6 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontFamily: fontFamily.system,
     fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  videoReplyCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    borderRadius: 14,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    minWidth: 168,
-  },
-  videoPlayBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  videoCardMeta: { flex: 1, minWidth: 0, gap: 1 },
-  videoCardTitle: {
-    fontSize: 13,
-    fontFamily: fontFamily.system,
-    fontWeight: '700',
-  },
-  videoCardSub: {
-    fontSize: 11,
-    fontFamily: fontFamily.system,
     fontVariant: ['tabular-nums'],
   },
 
@@ -3784,5 +4205,52 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 14,
     borderCurve: 'continuous',
+  },
+  convToolbar: {
+    paddingHorizontal: 14,
+    paddingTop: 4,
+    paddingBottom: 8,
+    gap: 8,
+  },
+  convSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  convSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    paddingVertical: 0,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
+  },
+  chatHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  chatSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 36,
+    marginHorizontal: 14,
+    marginBottom: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  chatSearchCount: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
 });

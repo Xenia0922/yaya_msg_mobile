@@ -11,14 +11,21 @@ import { useI18n } from '../../i18n';
 import type { BilibiliLiveRoom } from '../../types';
 import { styles } from './styles';
 
+export type PerformanceRoomItem = BilibiliLiveRoom & {
+  openLiveId?: string;
+  initialSource?: 'bilibili' | 'pocket';
+  openLiveTitle?: string;
+  openLiveCover?: string;
+};
+
 export interface PerformancesModuleProps {
   gongyanOk: boolean;
   gongyanError: string;
-  liveRooms: BilibiliLiveRoom[];
+  liveRooms: PerformanceRoomItem[];
   gongyanInfo: Record<string, { title: string; cover: string }>;
   onRetry: () => void;
   onPressAll: () => void;
-  onPressRoom: (room: BilibiliLiveRoom) => void;
+  onPressRoom: (room: PerformanceRoomItem) => void;
 }
 
 export default React.memo(function PerformancesModule({
@@ -107,6 +114,7 @@ export default React.memo(function PerformancesModule({
                       source={{ uri: gongyanInfo[room.roomId].cover }}
                       style={styles.liveRowThumb}
                       resizeMode="cover"
+                      thumbnail={180}
                     />
                   ) : (
                     <MaterialCommunityIcons
@@ -123,7 +131,7 @@ export default React.memo(function PerformancesModule({
                       t('房间号：{id}', { id: room.roomId })}
                   </Text>
                   <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-                    <View style={[styles.gongyanDotWrap, { backgroundColor: palette.success }]}>
+                    <View style={[styles.gongyanDotWrap, { backgroundColor: palette.successSoft }]}>
                       <View style={[styles.gongyanDot, { backgroundColor: palette.success }]} />
                     </View>
                     <Text
@@ -138,7 +146,12 @@ export default React.memo(function PerformancesModule({
                       <Text
                         style={[
                           styles.liveRowNick,
-                          { color: palette.labelTertiary, marginTop: 0, marginLeft: 8 },
+                          {
+                            color: palette.labelTertiary,
+                            marginTop: 0,
+                            marginLeft: 8,
+                            flexShrink: 1,
+                          },
                         ]}
                         numberOfLines={1}
                       >

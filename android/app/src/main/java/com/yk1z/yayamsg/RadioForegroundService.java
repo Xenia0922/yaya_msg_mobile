@@ -50,12 +50,17 @@ public class RadioForegroundService extends Service {
   private final ExecutorService coverLoader = Executors.newSingleThreadExecutor();
 
   private final Handler progressHandler = new Handler(Looper.getMainLooper());
+  private volatile boolean destroyed = false;
   private boolean tickerRunning = false;
   private long lastNotifyMs = 0;
   private long lastWakeRenewMs = 0;
   private final Runnable progressTicker = new Runnable() {
     @Override
     public void run() {
+      if (destroyed) {
+        tickerRunning = false;
+        return;
+      }
       if (isPlaying) {
         position += 500;
         pushSessionState();
@@ -394,17 +399,12 @@ public class RadioForegroundService extends Service {
   }
 
   private void applyCover(final String requestUrl, final Bitmap bmp) {
-    if (bmp == null) return;
+    if (bmp == null || destroyed) return;
     progressHandler.post(() -> {
-      if (!isCurrentCover(requestUrl)) {
-        bmp.recycle();
+      if (destroyed || !isCurrentCover(requestUrl)) {
         return;
       }
-      Bitmap old = coverBitmap;
       coverBitmap = bmp;
-      if (old != null && old != bmp && !old.isRecycled()) {
-        try { old.recycle(); } catch (Throwable ignored) {}
-      }
       Log.i("RadioFg", "cover OK " + bmp.getWidth() + "x" + bmp.getHeight());
       renotify();
     });
@@ -464,6 +464,7 @@ public class RadioForegroundService extends Service {
   }
 
   private void renotify() {
+    if (destroyed) return;
     try {
       NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
       Notification n = buildNotification();
@@ -575,10 +576,17 @@ public class RadioForegroundService extends Service {
 
   @Override
   public void onDestroy() {
+    destroyed = true;
     stopTicker();
+    progressHandler.removeCallbacksAndMessages(null);
+    coverBitmap = null;
     if (mediaSession != null) {
-      mediaSession.setActive(false);
-      mediaSession.release();
+      try {
+        mediaSession.setActive(false);
+        mediaSession.release();
+      } catch (Throwable ignored) {
+      }
+      mediaSession = null;
     }
     coverLoader.shutdownNow();
     if (wakeLock != null && wakeLock.isHeld()) {

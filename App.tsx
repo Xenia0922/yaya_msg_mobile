@@ -17,6 +17,7 @@ import {
   ToastAndroid,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import AppNavigator from './src/navigation';
 import { loadSettings } from './src/services/settings';
@@ -28,6 +29,7 @@ import {
   useMemberStore,
   useAnnouncementStore,
   useUpdateStore,
+  useUiStore,
   localTodayKey,
 } from './src/store';
 import { loadMembers } from './src/utils/members';
@@ -43,6 +45,7 @@ import {
   updateRadioLyric,
   onRadioStopRequested,
   syncRadioPosition,
+  setRadioPlaybackMeta,
 } from './src/native/LivePlayer';
 import {
   subscribeExo,
@@ -71,6 +74,8 @@ import {
   markQChatCacheDeleted,
   queueQChatSmallRoomMessage,
 } from './src/services/qchatRoomCache';
+import { flushRoomCacheIndexes } from './src/services/roomMessageCache';
+import { flushVoiceAsrCache } from './src/services/voiceAsr';
 import { extractDeletedMessageIds, isDeletedMessage } from './src/utils/data';
 import type { Member } from './src/types';
 import { peekNimCredentials } from './src/services/pocketNim/credentials';
@@ -82,21 +87,26 @@ import { fetchFollowedIdsShared, subscribeFollowedIds } from './src/services/poc
 import { ensureNotificationPermission } from './src/utils/notifications';
 import {
   useMusicPlayerStore,
-  flushMusicPlayerStorage,
   trackIdentityKey,
   PlayMode,
   Track,
 } from './src/store/musicPlayerStore';
+import { getActiveAudioOwner } from './src/services/audioFocus';
 import {
   MusicEngine,
+  MUSIC_HTTP_HEADERS,
   applyNativeSnapshot,
+  findNextCachedQueueIndex,
+  getTrackPlayableUrlSync,
   getTrackVolume,
+  hydratePersistedResolvedUrls,
   isExoRecentlyArmed,
   isPlayableHost,
   noteExoArmed,
   noteExoProgress,
   resetExoArm,
 } from './src/services/musicPlayer';
+import { useMusicCacheStore } from './src/store/musicCacheStore';
 import { FadeInView } from './src/components/Motion';
 import { runAutoCheckinIfNeeded } from './src/services/autoCheckin';
 import { startSignatureHealthCheck } from './src/services/signatureHealth';
@@ -113,11 +123,32 @@ import UpdateBanner from './src/components/UpdateBanner';
 import UpdateInstaller from './src/components/UpdateInstaller';
 import { isApkUpdaterAvailable } from './src/native/ApkUpdater';
 import { translate } from './src/i18n';
-import { setNativeWindowTheme, useSafeAreaInsets } from './src/hooks/useSafeAreaInsets';
+import {
+  setNativeWindowTheme,
+  syncIosSafeAreaInsets,
+  useSafeAreaInsets,
+} from './src/hooks/useSafeAreaInsets';
 import { dismissNativeSplash } from './src/utils/pip';
 
-import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
+import {
+  SafeAreaInsetsContext,
+  SafeAreaProvider,
+  initialWindowMetrics,
+  useSafeAreaInsets as useRNSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
+
+const IosSafeAreaSync = React.memo(function IosSafeAreaSync({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const nativeInsets = useRNSafeAreaInsets();
+  useEffect(() => {
+    syncIosSafeAreaInsets(nativeInsets);
+  }, [nativeInsets.top, nativeInsets.right, nativeInsets.bottom, nativeInsets.left]);
+  return <>{children}</>;
+});
 
 const SafeAreaBridge = React.memo(function SafeAreaBridge({
   children,
@@ -126,8 +157,23 @@ const SafeAreaBridge = React.memo(function SafeAreaBridge({
 }) {
   const { top, right, bottom, left } = useSafeAreaInsets();
   const value = useMemo(() => ({ top, right, bottom, left }), [top, right, bottom, left]);
+  if (Platform.OS === 'ios') {
+    return (
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <IosSafeAreaSync>{children}</IosSafeAreaSync>
+      </SafeAreaProvider>
+    );
+  }
   return <SafeAreaInsetsContext.Provider value={value}>{children}</SafeAreaInsetsContext.Provider>;
 });
+
+function showPlatformToast(message: string) {
+  if (Platform.OS === 'android') {
+    ToastAndroid.show(message, ToastAndroid.SHORT);
+  } else {
+    useUiStore.getState().showToast(message);
+  }
+}
 
 function installGlobalErrorHandler() {
   const g = global as unknown as {
@@ -161,11 +207,7 @@ function currentLyricIndex(lines: Array<{ time: number; text: string }>, pos: nu
   return lyricIndexAt(lines, pos + 0.4);
 }
 
-const NATIVE_HEADERS = {
-  'User-Agent': USER_AGENT,
-  Referer: 'https://h5.48.cn/',
-  Origin: 'https://h5.48.cn',
-};
+const NATIVE_HEADERS = MUSIC_HTTP_HEADERS;
 
 function buildNativeQueueWindow(
   queue: Track[],
@@ -276,6 +318,7 @@ function warmAndPushTrackArt(track: Track | null | undefined) {
 }
 
 async function pushExoAfterSwitch() {
+  if (Platform.OS !== 'android') return;
   try {
     const st = useMusicPlayerStore.getState();
     const url = st.url;
@@ -396,7 +439,13 @@ async function pushSkipHints() {
   } catch {}
 }
 
-function MusicForegroundBridge({ ready }: { ready: boolean }) {
+function MusicForegroundBridge({
+  ready,
+  settingsLoaded,
+}: {
+  ready: boolean;
+  settingsLoaded: boolean;
+}) {
   const cacheLimitMb = useSettingsStore((s) => s.settings.yaya_music_cache_limit_mb);
   const lastNativePlayingRef = useRef(false);
   const radioStoppedRef = useRef(false);
@@ -447,9 +496,18 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
   };
 
   useEffect(() => {
+    if (!ready || !settingsLoaded) return;
+    if (typeof cacheLimitMb === 'number' && Number.isFinite(cacheLimitMb) && cacheLimitMb >= 100) {
+      exoSetCacheLimitMb(cacheLimitMb);
+    }
+  }, [ready, settingsLoaded, cacheLimitMb]);
+
+  useEffect(() => {
     if (!ready) return;
-    exoSetCacheLimitMb(cacheLimitMb || 300);
-  }, [ready, cacheLimitMb]);
+    void hydratePersistedResolvedUrls().then(() =>
+      useMusicCacheStore.getState().refreshSnapshot(false),
+    );
+  }, [ready]);
 
   useEffect(() => {
     if (!ready) return;
@@ -577,7 +635,7 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
         if (st.playbackState === 'playing') {
           MusicEngine.togglePause();
         }
-        ToastAndroid.show(translate('定时关闭已触发，已暂停播放'), ToastAndroid.SHORT);
+        showPlatformToast(translate('定时关闭已触发，已暂停播放'));
       }
     };
     const id = setInterval(check, 1000);
@@ -601,9 +659,6 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
       resetExoArm();
       setNativeExoActive(false);
       setNativeExoDisabled(false);
-      try {
-        exoControl('stop');
-      } catch {}
     } else if (playbackStateG !== 'playing') {
       lastPushKeyRef.current = '';
     }
@@ -695,7 +750,7 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
               st.clearSleepTimer();
               exoControl('pause');
               st.setPlaybackState('paused');
-              ToastAndroid.show(translate('本首已播完，已暂停播放'), ToastAndroid.SHORT);
+              showPlatformToast(translate('本首已播完，已暂停播放'));
               return;
             }
             const urlN = String(p?.url || '');
@@ -745,7 +800,7 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
             if (st.sleepAfterTrack) {
               st.clearSleepTimer();
               st.setPlaybackState('paused');
-              ToastAndroid.show(translate('本首已播完，已暂停播放'), ToastAndroid.SHORT);
+              showPlatformToast(translate('本首已播完，已暂停播放'));
               return;
             }
             if (st.queue.length && st.playbackState === 'playing' && st.playMode !== 'single') {
@@ -816,8 +871,19 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
             if (rec.key === errKey && rec.count >= 1) {
               const nextConsec = rec.consecutiveErrors + 1;
               trackRetryRef.current = { key: '', count: 0, consecutiveErrors: nextConsec };
-              if (nextConsec < 3 && st.queue.length > 1 && st.playMode !== 'single') {
-                ToastAndroid.show(translate('当前歌曲加载失败，已自动跳过'), ToastAndroid.SHORT);
+              const cachedSet = useMusicCacheStore.getState().fullyCachedSet;
+              const curUrl = getTrackPlayableUrlSync(cur) || st.url;
+              const curCached = !!curUrl && cachedSet.has(curUrl);
+              const cachedFallbackIdx =
+                !curCached && st.queue.length > 1 && st.playMode !== 'single'
+                  ? findNextCachedQueueIndex(st.queue, st.currentIndex, st.playMode, cachedSet)
+                  : -1;
+              if (cachedFallbackIdx >= 0 && nextConsec >= 2) {
+                trackRetryRef.current.consecutiveErrors = 0;
+                showPlatformToast(translate('网络异常，已切换到已缓存歌曲'));
+                void MusicEngine.playAt(cachedFallbackIdx).catch(() => {});
+              } else if (nextConsec < 3 && st.queue.length > 1 && st.playMode !== 'single') {
+                showPlatformToast(translate('当前歌曲加载失败，已自动跳过'));
                 void MusicEngine.next().catch(() => {});
               } else {
                 trackRetryRef.current.consecutiveErrors = 0;
@@ -841,6 +907,8 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
                 }
               }, 800);
             }
+          } else if (type === 'cache_updated') {
+            useMusicCacheStore.getState().applyNativeCacheEvent(p || {});
           } else if (type === 'error') {
             clearSyncPause();
             clearSyncResume();
@@ -861,18 +929,14 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
     [],
   );
 
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (st) => {
-      if (st !== 'active') flushMusicPlayerStorage();
-    });
-    return () => sub.remove();
-  }, []);
   const playbackState = useMusicPlayerStore((s) => s.playbackState);
   const currentIndex = useMusicPlayerStore((s) => s.currentIndex);
+  const roundedDurationG = useMusicPlayerStore((s) => Math.round(s.duration || 0));
 
   const lastNotifySig = useRef('');
 
   useEffect(() => {
+    if (Platform.OS === 'ios') return;
     if (!nativeDisabled || playbackState !== 'playing') return;
     const id = setInterval(() => {
       if (!isNativeExoDisabled()) return;
@@ -882,12 +946,43 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
     }, 500);
     return () => clearInterval(id);
   }, [nativeDisabled, playbackState]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    if (playbackState === 'playing' || playbackState === 'paused') {
+      try {
+        syncRadioPosition(useMusicPlayerStore.getState().position);
+      } catch {}
+    }
+  }, [playbackState, seekNonceG, speedG, roundedDurationG]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        const st = useMusicPlayerStore.getState();
+        if (st.playbackState === 'playing' || st.playbackState === 'paused') {
+          try {
+            syncRadioPosition(st.position);
+          } catch {}
+        }
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    if (playbackState === 'idle') return;
+    setRadioPlaybackMeta(speedG, false);
+  }, [speedG, currentIndex, playUrlG, playbackState]);
+
   useEffect(() => {
     if (!nativeDisabled) return;
     if (playbackState === 'playing') {
       const st = useMusicPlayerStore.getState();
       const track = st.queue[st.currentIndex];
-      const sig = `${st.currentIndex}|${playbackState}|${st.url || ''}`;
+      const sig = `${st.currentIndex}|${playbackState}|${st.url || ''}|${roundedDurationG}|${speedG}|${seekNonceG}`;
       if (sig === lastNotifySig.current && track?.title) return;
       lastNotifySig.current = sig;
       const cover = normalizeCoverUrl(
@@ -902,6 +997,9 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
       ensureNotificationPermission()
         .then(async () => {
           const finalCover = await fetchCoverToFile(cover);
+          if (Platform.OS === 'ios') {
+            setRadioPlaybackMeta(speedG, false);
+          }
           startRadioForeground({
             title: track?.title || '音乐',
             cover: finalCover,
@@ -930,7 +1028,7 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
     } else if (playbackState === 'paused') {
       const st = useMusicPlayerStore.getState();
       const track = st.queue[st.currentIndex];
-      const sigP = `paused|${st.currentIndex}`;
+      const sigP = `paused|${st.currentIndex}|${st.url || ''}|${roundedDurationG}|${speedG}|${seekNonceG}`;
       if (sigP !== lastNotifySig.current && track?.title) {
         lastNotifySig.current = sigP;
         const st2 = useMusicPlayerStore.getState();
@@ -946,6 +1044,9 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
         ensureNotificationPermission()
           .then(async () => {
             const finalCover = await fetchCoverToFile(coverP);
+            if (Platform.OS === 'ios') {
+              setRadioPlaybackMeta(speedG, false);
+            }
             startRadioForeground({
               title: track?.title || '音乐',
               cover: finalCover,
@@ -962,14 +1063,15 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
           .catch(() => {});
       }
     } else if (playbackState === 'idle') {
+      lastNotifySig.current = '';
       stopRadioForeground();
     }
-  }, [nativeDisabled, playbackState, currentIndex]);
+  }, [nativeDisabled, playbackState, currentIndex, playUrlG, roundedDurationG, speedG, seekNonceG]);
 
   const playing = playbackState === 'playing';
 
   useEffect(() => {
-    if (!nativeDisabled || !playing) return;
+    if (Platform.OS !== 'android' || !nativeDisabled || !playing) return;
     let lastLyricIdx = -1;
     const syncLyric = () => {
       const st = useMusicPlayerStore.getState();
@@ -991,6 +1093,7 @@ function MusicForegroundBridge({ ready }: { ready: boolean }) {
   useEffect(
     () =>
       onRadioStopRequested(() => {
+        if (getActiveAudioOwner() === 'mini' || getActiveAudioOwner() === 'radio') return;
         stopRadioForeground();
         const st = useMusicPlayerStore.getState();
         if (st.playbackState === 'playing' || st.playbackState === 'paused') {
@@ -1280,6 +1383,8 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
         void connectAndSubscribe(fromBgPause);
       } else if (next === 'background') {
         void flushQChatSmallRoomCache();
+        void flushRoomCacheIndexes();
+        void flushVoiceAsrCache();
         if (bgPauseTimer.current) clearTimeout(bgPauseTimer.current);
         bgPauseTimer.current = setTimeout(() => {
           bgPauseTimer.current = null;
@@ -1307,6 +1412,7 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
 export default function App() {
   const [ready, setReady] = useState(false);
   const [settingsReady, setSettingsReady] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [splashDismissed, setSplashDismissed] = useState(false);
   const appTheme = useResolvedTheme();
   const palette = usePalette();
@@ -1320,6 +1426,11 @@ export default function App() {
   useEffect(() => {
     setNativeWindowTheme(effectiveSplashTheme === 'dark');
   }, [effectiveSplashTheme]);
+  useEffect(() => {
+    if (Platform.OS === 'ios') {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    }
+  }, []);
   const splashOpacity = React.useRef(new Animated.Value(1)).current;
   const splashDismissStartedRef = useRef(false);
 
@@ -1391,10 +1502,13 @@ export default function App() {
       ]);
 
       recoverInterruptedDownloads().catch(() => {});
-      initWasm().catch(() => {});
+      if (typeof WebAssembly !== 'undefined') {
+        initWasm().catch(() => {});
+      }
 
       if (settingsRes.status === 'fulfilled') {
         useSettingsStore.getState().setSettings(settingsRes.value);
+        if (mounted) setSettingsLoaded(true);
       }
       if (mounted) setSettingsReady(true);
 
@@ -1642,9 +1756,9 @@ export default function App() {
         />
       ) : null}
 
-      <WebViewSignerHost />
+      {ready ? <WebViewSignerHost /> : null}
 
-      <MusicForegroundBridge ready={ready} />
+      <MusicForegroundBridge ready={ready} settingsLoaded={settingsLoaded} />
 
       <VoiceAudioHost />
 

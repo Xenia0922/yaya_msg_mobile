@@ -1,11 +1,15 @@
 import { useUiStore } from '../store';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { useOnMicStore } from '../store/onMicStore';
+import { clearUserProfileCache } from '../components/UserProfileSheet';
 import { clearPocketAccountSummaryCache } from '../hooks/usePocketAccountSummary';
 import { stopAllAudio } from './audioFocus';
+import { clearLiveDecorationsCache } from './liveDecorations';
 import { MusicEngine } from './musicPlayer';
 import { resetNimSession } from './pocketNim/session';
 import { resetSharedPocketData } from './pocketSharedData';
+import { clearQChatDeletedMessageIds } from './qchatRoomCache';
+import { clearRoomBubblesCache } from './roomBubbles';
 
 export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean }): void {
   if (opts?.stopMusic) {
@@ -29,6 +33,18 @@ export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean
   } catch {}
   try {
     clearPocketAccountSummaryCache();
+  } catch {}
+  try {
+    clearRoomBubblesCache();
+  } catch {}
+  try {
+    clearLiveDecorationsCache();
+  } catch {}
+  try {
+    clearUserProfileCache();
+  } catch {}
+  try {
+    clearQChatDeletedMessageIds();
   } catch {}
   try {
     resetNimSession(reason);

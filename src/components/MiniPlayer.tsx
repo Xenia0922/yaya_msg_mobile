@@ -27,7 +27,11 @@ import {
   startRadioForeground,
   stopRadioForeground,
 } from '../native/LivePlayer';
-import { isNativeExoActive } from '../native/RadioExo';
+import {
+  isNativeExoActive,
+  isNativeExoDisabled,
+  subscribeNativeExoDisabled,
+} from '../native/RadioExo';
 import {
   getActiveAudioOwner,
   isRadioForegroundActive,
@@ -81,8 +85,17 @@ export function MiniPlayer() {
   const recMember = useOnMicRecordStore((s) => s.member);
   const recMode = useOnMicRecordStore((s) => s.mode);
   const [recBusy, setRecBusy] = useState(false);
+  const infoRef = useRef(info);
+  infoRef.current = info;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const [nativeExoDisabled, setNativeExoDisabled] = useState(() => isNativeExoDisabled());
+  useEffect(() => subscribeNativeExoDisabled(setNativeExoDisabled), []);
 
-  const isRadioCapsule = Boolean(visible && info?.audioOnly && info?.radioRefresh);
+  const isAudioCapsule = Boolean(visible && info?.audioOnly);
+  const isRadioCapsule = Boolean(isAudioCapsule && info?.radioRefresh);
   const capsuleW = isRadioCapsule && Platform.OS === 'android' ? RADIO_CAPSULE_W : CAPSULE_W;
   const radioMemberId = info?.radioRefresh?.member
     ? String(info.radioRefresh.member.id || info.radioRefresh.member.userId || '')
@@ -139,15 +152,16 @@ export function MiniPlayer() {
   const navNonceRef = useRef(Date.now());
 
   const backToFull = useCallback(() => {
-    if (!info) return;
-    const target = info.backTo;
+    const curInfo = infoRef.current;
+    if (!curInfo) return;
+    const target = curInfo.backTo;
     const playPosition = useMiniPlayerStore.getState().currentPos;
     close();
     if (target.screen === 'RoomRadioScreen' && target.radioMember) {
       (navigation as any).navigate('RoomRadioScreen', {
         member: target.radioMember,
         initialMode: target.radioMode || 'big',
-        streamUrl: info.url || target.playUrl,
+        streamUrl: curInfo.url || target.playUrl,
       });
       return;
     }
@@ -168,7 +182,7 @@ export function MiniPlayer() {
 
       ...(target.mode !== 'live' ? { playPosition } : {}),
     });
-  }, [info, close, navigation]);
+  }, [close, navigation]);
 
   const cycleScale = useCallback(
     () => setScale((sv) => (sv >= 1.1 ? SCALE_SMALL : sv < 0.9 ? 1 : SCALE_LARGE)),
@@ -181,7 +195,7 @@ export function MiniPlayer() {
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
         onPanResponderMove: (_e, g) => {
-          if (info?.audioOnly) {
+          if (infoRef.current?.audioOnly) {
             const cx = Math.max(6, Math.min(winW - capsuleW - 6, basePos.current.x + g.dx));
             const cy = Math.max(
               minTopRef.current,
@@ -194,7 +208,7 @@ export function MiniPlayer() {
         },
         onPanResponderRelease: (_e, g) => {
           if (Math.abs(g.dx) < TAP_SLOP && Math.abs(g.dy) < TAP_SLOP) {
-            if (info?.audioOnly) {
+            if (infoRef.current?.audioOnly) {
               lastTapAt.current = 0;
               backToFull();
               return;
@@ -217,7 +231,7 @@ export function MiniPlayer() {
             return;
           }
 
-          if (info?.audioOnly) {
+          if (infoRef.current?.audioOnly) {
             const cx = Math.max(6, Math.min(winW - capsuleW - 6, basePos.current.x + g.dx));
             const cy = Math.max(
               minTopRef.current,
@@ -252,8 +266,7 @@ export function MiniPlayer() {
           showControls();
         },
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [info, winW, winH, navigation, showControls, boxW, capsuleW, cycleScale, backToFull],
+    [winW, winH, showControls, boxW, capsuleW, cycleScale, backToFull, pos],
   );
 
   const [pipCover, setPipCover] = useState(false);
@@ -307,14 +320,14 @@ export function MiniPlayer() {
   }, [visible, info?.url, info?.audioOnly, info?.isLive, applyContentSize]);
 
   useEffect(() => {
-    const active = visible && !!info?.url;
     const sub = DeviceEventEmitter.addListener('PipEnteredChanged', (entered: boolean) => {
-      if (entered && active && playing) setPipPlaying(true, 'miniplayer');
+      const active = visibleRef.current && !!infoRef.current?.url;
+      if (entered && active && playingRef.current) setPipPlaying(true, 'miniplayer');
 
       setPipCover(entered && active);
     });
     return () => sub.remove();
-  }, [visible, playing, info]);
+  }, []);
 
   const sysToggleSeq = useMiniPlayerStore((s) => s.sysToggleSeq);
   useEffect(() => {
@@ -333,6 +346,7 @@ export function MiniPlayer() {
 
   const lowerUrl = String(info?.url || '').toLowerCase();
   const isNativeLive =
+    !nativeExoDisabled &&
     !!info?.isLive &&
     !!info?.url &&
     (isRtmpUrl(lowerUrl) || lowerUrl.includes('.flv')) &&
@@ -382,7 +396,7 @@ export function MiniPlayer() {
   }, [visible, info?.radioRefresh?.member?.id, info?.radioRefresh?.mode]);
 
   useEffect(() => {
-    if (!isRadioCapsule || !info?.radioRefresh) {
+    if (!isAudioCapsule) {
       if (capsuleRadioForegroundRef.current) {
         capsuleRadioForegroundRef.current = false;
         if (getActiveAudioOwner() !== 'radio') {
@@ -396,16 +410,29 @@ export function MiniPlayer() {
     }
     let cancelled = false;
     capsuleRadioForegroundRef.current = true;
-    setRadioForegroundActive(playing);
+    const resolveForegroundMeta = (curInfo: NonNullable<typeof info>) => {
+      const rr = curInfo.radioRefresh;
+      const fgTitle = rr ? curInfo.title || rr.member.ownerName || '' : curInfo.title || t('听播');
+      const fgArtist = rr
+        ? rr.mode === 'small'
+          ? t('小房间')
+          : t('大房间')
+        : curInfo.isLive
+          ? t('成员直播')
+          : t('录播');
+      return { fgTitle, fgArtist };
+    };
     if (playing) {
+      setRadioForegroundActive(true);
       ensureNotificationPermission()
         .then(() => {
           const cur = useMiniPlayerStore.getState();
-          if (cancelled || !cur.visible || !cur.playing || !cur.info?.radioRefresh) return;
+          if (cancelled || !cur.visible || !cur.playing || !cur.info?.audioOnly) return;
+          const { fgTitle, fgArtist } = resolveForegroundMeta(cur.info);
           startRadioForeground(
             {
-              title: cur.info.title || cur.info.radioRefresh.member.ownerName || '',
-              artist: cur.info.radioRefresh.mode === 'small' ? t('小房间') : t('大房间'),
+              title: fgTitle,
+              artist: fgArtist,
               isPlaying: true,
               position: 0,
               duration: 0,
@@ -414,13 +441,30 @@ export function MiniPlayer() {
           );
         })
         .catch(() => {});
-    } else if (getActiveAudioOwner() !== 'radio' && !isNativeExoActive()) {
-      stopRadioForeground();
+    } else if (
+      getActiveAudioOwner() !== 'radio' &&
+      getActiveAudioOwner() !== 'music' &&
+      !isNativeExoActive()
+    ) {
+      setRadioForegroundActive(true);
+      if (info?.audioOnly) {
+        const { fgTitle, fgArtist } = resolveForegroundMeta(info);
+        startRadioForeground(
+          {
+            title: fgTitle,
+            artist: fgArtist,
+            isPlaying: false,
+            position: 0,
+            duration: 0,
+          },
+          true,
+        );
+      }
     }
     return () => {
       cancelled = true;
     };
-  }, [isRadioCapsule, playing, info?.title, info?.radioRefresh, t]);
+  }, [isAudioCapsule, playing, info, t]);
 
   useEffect(() => {
     if (!isRadioCapsule || !playing || !info?.radioRefresh) return undefined;
@@ -439,16 +483,16 @@ export function MiniPlayer() {
   }, [isRadioCapsule, playing, info?.radioRefresh]);
 
   useEffect(() => {
-    if (!isRadioCapsule) return undefined;
+    if (!isAudioCapsule) return undefined;
     const offStop = onRadioStopRequested(() => {
       if (!isRadioForegroundActive()) return;
       const cur = useMiniPlayerStore.getState();
-      if (cur.visible && cur.info?.audioOnly && cur.info?.radioRefresh) cur.close();
+      if (cur.visible && cur.info?.audioOnly) cur.close();
     });
     const offCtrl = onRadioControlRequested((action) => {
       if (!isRadioForegroundActive()) return;
       const cur = useMiniPlayerStore.getState();
-      if (!cur.visible || !cur.info?.audioOnly || !cur.info?.radioRefresh) return;
+      if (!cur.visible || !cur.info?.audioOnly) return;
       if (action === 'stop') cur.close();
       else if (action === 'play_pause') cur.setPlaying(!cur.playing);
       else if (action === 'play' && !cur.playing) cur.setPlaying(true);
@@ -458,7 +502,7 @@ export function MiniPlayer() {
       offStop();
       offCtrl();
     };
-  }, [isRadioCapsule]);
+  }, [isAudioCapsule]);
 
   useEffect(
     () => () => {
@@ -784,7 +828,9 @@ export function MiniPlayer() {
             pointerEvents={pipCover ? 'none' : 'box-none'}
           >
             <MaterialCommunityIcons
-              name={isRecordingCapsule ? 'record-circle' : 'microphone'}
+              name={
+                isRecordingCapsule ? 'record-circle' : isRadioCapsule ? 'microphone' : 'headphones'
+              }
               size={12}
               color={isRecordingCapsule ? palette.danger : palette.tint}
             />

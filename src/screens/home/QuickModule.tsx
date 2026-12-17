@@ -4,7 +4,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { FadeInView, ScalePressable } from '../../components/Motion';
 import { SectionTitle } from '../../components/SectionTitle';
 import { GlassSurface } from '../../components/GlassSurface';
-import { usePalette, fontFamily, radii } from '../../theme';
+import { usePalette, fontFamily } from '../../theme';
 import { useI18n } from '../../i18n';
 import { styles } from './styles';
 import type { NavItem } from './types';
@@ -47,21 +47,26 @@ export default React.memo(function QuickModule({
               style={styles.quickCellInner}
             >
               <GlassSurface
-                radius={radii.lg}
+                radius={18}
                 role="card"
                 frostedOnly
                 style={[
-                  styles.chip,
+                  styles.quickTile,
                   {
                     backgroundColor: 'transparent',
                     borderColor: palette.innerStroke,
                   },
                 ]}
               >
-                <View style={[styles.chipIcon, { backgroundColor: palette.tintSoft }]}>
-                  <MaterialCommunityIcons name={item.icon} color={palette.tint} size={16} />
+                <View style={[styles.quickTileIcon, { backgroundColor: palette.tintSoft }]}>
+                  <MaterialCommunityIcons name={item.icon} color={palette.tint} size={19} />
                 </View>
-                <Text style={[styles.chipText, { color: palette.label }]} numberOfLines={1}>
+                <Text
+                  style={[styles.quickTileText, { color: palette.label }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
                   {item.title}
                 </Text>
               </GlassSurface>
@@ -72,20 +77,20 @@ export default React.memo(function QuickModule({
                     position: 'absolute',
                     top: -4,
                     right: -4,
-                    minWidth: 17,
-                    height: 17,
+                    minWidth: 18,
+                    height: 18,
                     borderRadius: 9,
                     borderCurve: 'continuous',
                     backgroundColor: palette.danger,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    paddingHorizontal: 4,
+                    paddingHorizontal: 5,
                   }}
                 >
                   <Text
                     style={{
-                      color: '#FFFFFF',
-                      fontSize: 10,
+                      color: palette.onTint,
+                      fontSize: 11,
                       fontFamily: fontFamily.system,
                       fontWeight: '800',
                     }}

@@ -24,6 +24,7 @@ function load(path, imports = {}) {
 
 const types = load('../src/services/pocketNim/types.ts');
 const htmlMod = load('../src/utils/html.ts');
+const membersMod = load('../src/utils/members.ts');
 const runtimeLogMod = { logInfo: () => {}, logWarn: () => {}, logError: () => {} };
 const {
   parseChatroomMessage,
@@ -34,6 +35,7 @@ const {
 } = load('../src/services/pocketNim/codec.ts', {
   './types': types,
   '../../utils/html': htmlMod,
+  '../../utils/members': membersMod,
   '../../utils/runtimeLog': runtimeLogMod,
 });
 for (const type of [

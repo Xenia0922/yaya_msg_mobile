@@ -7,11 +7,15 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.util.concurrent.Executors
 
 class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
 
   private val stateLock = Any()
+  private val rpcExecutor = Executors.newFixedThreadPool(2) { runnable ->
+    Thread(runnable, "nim-qchat-rpc").also { it.isDaemon = true }
+  }
   @Volatile private var client: NimQChatClient? = null
   @Volatile private var connectPromise: Promise? = null
   @Volatile private var lastQChatState: String = "idle"
@@ -62,6 +66,7 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
           normalizedState = "reconnecting"
         }
         lastQChatState = normalizedState
+        if (normalizedState == "connected") transientErrorCount = 0
         pendingPromise = when (normalizedState) {
           "connected", "error", "disconnected" -> connectPromise.also { connectPromise = null }
           else -> null
@@ -257,6 +262,38 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun getRTCChannelOnlineMembers(serverId: String, channelId: String, promise: Promise) {
+    val active = synchronized(stateLock) { client }
+    if (active == null) {
+      promise.reject("E_STATE", "成员房间尚未连接")
+      return
+    }
+    rpcExecutor.execute {
+      val result = runCatching { active.getRTCChannelOnlineMembers(serverId, channelId) }
+      result.onSuccess { members ->
+        val arr = Arguments.createArray()
+        for (m in members) {
+          arr.pushMap(
+            Arguments.createMap().apply {
+              putString("serverId", m.serverId)
+              putString("accid", m.accid)
+              putString("nick", m.nick)
+              putString("avatar", m.avatar)
+              putString("custom", m.custom)
+              putInt("type", m.type)
+              putDouble("joinTime", m.joinTime.toDouble())
+              putBoolean("valid", m.valid)
+            },
+          )
+        }
+        runCatching { promise.resolve(arr) }
+      }.onFailure { t ->
+        runCatching { promise.reject("E_RTC_MEMBERS", t) }
+      }
+    }
+  }
+
+  @ReactMethod
   fun status(promise: Promise) {
     val active: NimQChatClient?
     val qchatStateCopy: String
@@ -316,6 +353,7 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
 
   override fun invalidate() {
     disconnectInternal()
+    try { rpcExecutor.shutdownNow() } catch (_: Throwable) {}
     super.invalidate()
   }
 }

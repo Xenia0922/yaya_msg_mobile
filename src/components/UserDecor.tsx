@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, Text } from 'react-native';
 import { NetworkImage } from './NetworkImage';
+import { usePalette } from '../theme';
 import { AVATAR_THUMB_WIDTH, normalizeImageHost } from '../utils/imageThumb';
 
 export type UserDecor = {
@@ -33,6 +34,7 @@ export function levelBadgeNumber(level?: number | string): number {
 }
 
 function LevelChip({ level, size }: { level?: number | string; size: number }) {
+  const palette = usePalette();
   const n = levelBadgeNumber(level);
   if (!n) return null;
   return (
@@ -43,8 +45,8 @@ function LevelChip({ level, size }: { level?: number | string; size: number }) {
         borderRadius: size * 0.75,
         borderCurve: 'continuous',
         borderWidth: StyleSheet.hairlineWidth,
-        borderColor: 'rgba(255,111,145,0.55)',
-        backgroundColor: 'rgba(255,111,145,0.12)',
+        borderColor: palette.tintBorder,
+        backgroundColor: palette.tintSoft,
         alignItems: 'center',
         justifyContent: 'center',
       }}
@@ -53,7 +55,7 @@ function LevelChip({ level, size }: { level?: number | string; size: number }) {
         style={{
           fontSize: size * 0.85,
           fontWeight: '800',
-          color: '#ff6f91',
+          color: palette.tint,
           lineHeight: size * 1.1,
         }}
       >
@@ -86,6 +88,7 @@ export const TeamLogoImage = React.memo(function TeamLogoImage({
       source={{ uri: resolved }}
       style={{ width: size * widthRatio, height: size }}
       resizeMode="contain"
+      thumbnail={96}
       fallback={false}
       onError={() => setFailed(true)}
     />
@@ -199,6 +202,7 @@ export const AvatarWithFrame = React.memo(function AvatarWithFrame({
             top: (size - size * 1.42) / 2,
           }}
           resizeMode="contain"
+          thumbnail={180}
           fallback={false}
         />
       ) : null}

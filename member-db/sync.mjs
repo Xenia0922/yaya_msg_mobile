@@ -24,12 +24,14 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = __dirname;
 const DIST_PATH = path.join(ROOT, 'dist', 'members.json');
+const ASSETS_PATH = path.resolve(ROOT, '..', 'assets', 'members.json');
 const OVERRIDES_PATH = path.join(ROOT, 'overrides.json');
 const EXTRA_PATH = path.join(ROOT, 'extra.json');
 
@@ -44,6 +46,7 @@ const UPSTREAM_URLS = (process.env.UPSTREAM_URLS || process.env.UPSTREAM_URL || 
   .filter(Boolean);
 const UPSTREAM_URL = UPSTREAM_URLS[0];
 const FORCE = process.argv.includes('--force');
+const SYNC_ASSETS = process.argv.includes('--sync-assets');
 
 /**
  * 上游 WAF 兼容（2026-09-27）：
@@ -91,16 +94,85 @@ async function readJson(file, fallback) {
   }
 }
 
-async function fetchUpstream(url) {
-  const u = `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
-  const res = await fetch(u, { headers: UPSTREAM_HEADERS, redirect: 'follow' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const json = await res.json();
+function fetchTextViaCurl(url) {
+  const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+  const res = spawnSync(
+    curlBin,
+    [
+      '-sS',
+      '-L',
+      '--fail-with-body',
+      '--max-time',
+      '20',
+      '-A',
+      BROWSER_UA,
+      '-H',
+      'Referer: https://gnz.hk/database',
+      '-H',
+      'Accept: application/json, text/plain, */*',
+      '-H',
+      'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8',
+      '-H',
+      'Cache-Control: no-cache',
+      url,
+    ],
+    { encoding: 'utf8', maxBuffer: 25 * 1024 * 1024 },
+  );
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error((res.stderr || res.stdout || `curl exit ${res.status}`).trim().slice(0, 160));
+  }
+  return res.stdout;
+}
+
+function extractMembersArray(json) {
   const arr = Array.isArray(json)
     ? json
-    : (json.members || json.roomId || json.data || json.list || []);
+    : (json?.members || json?.roomId || json?.data || json?.list || []);
   if (!Array.isArray(arr) || !arr.length) throw new Error('上游返回为空或结构未知');
   return arr;
+}
+
+async function fetchUpstream(url) {
+  const inputFile = (process.env.UPSTREAM_JSON_FILE || '').trim();
+  if (inputFile) {
+    const json = JSON.parse(await readFile(inputFile, 'utf8'));
+    return extractMembersArray(json);
+  }
+  const u = `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+  try {
+    const res = await fetch(u, {
+      headers: UPSTREAM_HEADERS,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return extractMembersArray(await res.json());
+  } catch (fetchErr) {
+    try {
+      const text = fetchTextViaCurl(u);
+      return extractMembersArray(JSON.parse(text));
+    } catch (curlErr) {
+      throw new Error(`${fetchErr.message} / curl: ${curlErr.message}`);
+    }
+  }
+}
+
+async function syncAssetsFile(members) {
+  const nextRaw = JSON.stringify(members);
+  try {
+    if (existsSync(ASSETS_PATH)) {
+      const curRaw = await readFile(ASSETS_PATH, 'utf8');
+      if (curRaw === nextRaw) {
+        console.log(`[member-db] assets/members.json 已是最新（${members.length} 位）`);
+        return false;
+      }
+    }
+  } catch {}
+  await mkdir(path.dirname(ASSETS_PATH), { recursive: true });
+  await writeFile(ASSETS_PATH, nextRaw, 'utf8');
+  console.log(`[member-db] 已同步 assets/members.json：${members.length} 位`);
+  return true;
 }
 
 /** 多源依次尝试，返回首个成功结果；全部失败抛出聚合错误 */
@@ -203,7 +275,8 @@ async function main() {
   ]);
   const contentHash = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0, 16);
   if (prev?.contentHash === contentHash && !FORCE) {
-    console.log(`[member-db] 关键内容未变化（hash ${contentHash}），跳过写出`);
+    console.log(`[member-db] 关键内容未变化（hash ${contentHash}），跳过写出 dist/members.json`);
+    if (SYNC_ASSETS) await syncAssetsFile(members);
     process.exit(0);
   }
 
@@ -223,6 +296,7 @@ async function main() {
     `[member-db] 已写出 dist/members.json：${members.length} 位` +
     `（覆盖 ${overridden} / 新增 ${added}）｜大房间 ${cov.channel} 小房间 ${cov.yklz} serverId ${cov.server}`,
   );
+  if (SYNC_ASSETS) await syncAssetsFile(members);
 }
 
 main().catch((e) => {

@@ -67,6 +67,99 @@ export function resolveOfficialTeamLogo(source?: {
 
 let memberDatabase: Member[] = [];
 const memberMap: Map<string, Member> = new Map();
+const memberByUserIdMap: Map<string, Member> = new Map();
+const memberByAccIdMap: Map<string, Member> = new Map();
+
+export function normalizeHexColor(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const cleaned = s.startsWith('#') ? s : `#${s}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(cleaned)) return cleaned.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const [, r, g, b] = cleaned;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return '';
+}
+
+export function resolveTeamBadgeColors(
+  rawColor: string | undefined,
+  isDark: boolean,
+): { bg: string; text: string; border: string } | null {
+  const hex = normalizeHexColor(rawColor);
+  if (!hex) return null;
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+  if (isDark) {
+    const lift = luminance < 0.45 ? 0.42 : 0.22;
+    const tr = Math.round(r + (255 - r) * lift);
+    const tg = Math.round(g + (255 - g) * lift);
+    const tb = Math.round(b + (255 - b) * lift);
+    return {
+      bg: `rgba(${r}, ${g}, ${b}, 0.20)`,
+      border: `rgba(${r}, ${g}, ${b}, 0.36)`,
+      text: `rgb(${tr}, ${tg}, ${tb})`,
+    };
+  }
+
+  const darken = luminance > 0.62 ? 0.52 : luminance > 0.45 ? 0.34 : 0.16;
+  const tr = Math.round(r * (1 - darken));
+  const tg = Math.round(g * (1 - darken));
+  const tb = Math.round(b * (1 - darken));
+  return {
+    bg: `rgba(${r}, ${g}, ${b}, 0.14)`,
+    border: `rgba(${r}, ${g}, ${b}, 0.30)`,
+    text: `rgb(${tr}, ${tg}, ${tb})`,
+  };
+}
+
+export function indexMembers(members: Member[]): void {
+  memberDatabase = members;
+  memberMap.clear();
+  memberByUserIdMap.clear();
+  memberByAccIdMap.clear();
+  for (const m of members) {
+    const id = String(m.id || '').trim();
+    if (id) {
+      memberMap.set(id, m);
+      memberByUserIdMap.set(id, m);
+    }
+    const uid = String(m.userId || '').trim();
+    if (uid) memberByUserIdMap.set(uid, m);
+    const mid = String(m.memberId || '').trim();
+    if (mid) memberByUserIdMap.set(mid, m);
+    const acc = String(m.accId || m.account || '').trim();
+    if (acc) {
+      memberByAccIdMap.set(acc, m);
+      memberByAccIdMap.set(acc.toLowerCase(), m);
+    }
+    if (m.serverId) memberMap.set(String(m.serverId), m);
+    if (m.channelId) memberMap.set(String(m.channelId), m);
+    if (m.yklzId) memberMap.set(String(m.yklzId), m);
+  }
+}
+
+export function findMemberByAccId(accId: string | undefined | null): Member | undefined {
+  const key = String(accId || '').trim();
+  if (!key) return undefined;
+  return memberByAccIdMap.get(key) || memberByAccIdMap.get(key.toLowerCase());
+}
+
+export function findMemberByUserId(userId: string | number | undefined | null): Member | undefined {
+  const key = String(userId ?? '').trim();
+  if (!key) return undefined;
+  return memberByUserIdMap.get(key);
+}
+
+export function findMemberBySender(opts: {
+  userId?: string | number | null;
+  accId?: string | null;
+}): Member | undefined {
+  return findMemberByAccId(opts.accId) || findMemberByUserId(opts.userId);
+}
 
 function text(value: any): string {
   if (value === undefined || value === null) return '';
@@ -177,6 +270,10 @@ export function normalizeMember(raw: any): Member {
     groupName: text(raw?.groupName),
     teamId: text(raw?.teamId),
     teamLogo: text(raw?.teamLogo || raw?.teamLogoUrl) || resolveOfficialTeamLogo(raw),
+    teamColor: normalizeHexColor(raw?.teamColor) || undefined,
+    groupColor: normalizeHexColor(raw?.groupColor) || undefined,
+    seineTeamLogo: text(raw?.seineTeamLogo) || undefined,
+    accId: text(raw?.accId || raw?.accid) || undefined,
     isInGroup: raw?.isInGroup !== false,
     state: classifyMemberState(raw),
   };
@@ -202,19 +299,13 @@ export async function loadMembers(json?: any): Promise<Member[]> {
   else if (json) {
     arr = json.roomId || json.data || json.content || json.list || json.members || [];
   }
-  memberDatabase = arr
+  const list = arr
     .filter(
       (m: any) => m && (m.id || m.memberId || m.userId || m.ownerName || m.starName || m.name),
     )
     .map(normalizeMember)
     .filter((m) => m.id && m.ownerName);
-  memberMap.clear();
-  for (const m of memberDatabase) {
-    memberMap.set(String(m.id), m);
-    if (m.serverId) memberMap.set(String(m.serverId), m);
-    if (m.channelId) memberMap.set(String(m.channelId), m);
-    if (m.yklzId) memberMap.set(String(m.yklzId), m);
-  }
+  indexMembers(list);
   return memberDatabase;
 }
 

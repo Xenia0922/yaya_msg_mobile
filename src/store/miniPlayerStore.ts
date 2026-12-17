@@ -70,7 +70,7 @@ export const useMiniPlayerStore = create<MiniPlayerState>((set, get) => ({
   open: (info) => {
     try {
       claimAudioFocus('mini');
-      setRadioForegroundActive(Boolean(info.audioOnly && info.radioRefresh));
+      setRadioForegroundActive(Boolean(info.audioOnly));
     } catch {}
     const position = info.position;
     set({
@@ -93,9 +93,9 @@ export const useMiniPlayerStore = create<MiniPlayerState>((set, get) => ({
       };
     }),
   close: () => {
-    const hadRadio = Boolean(get?.()?.info?.audioOnly && get?.()?.info?.radioRefresh);
+    const hadAudioOnly = Boolean(get?.()?.info?.audioOnly);
     try {
-      if (hadRadio) setRadioForegroundActive(false);
+      if (hadAudioOnly) setRadioForegroundActive(false);
       releaseAudioFocus('mini');
     } catch {}
     set({ visible: false, info: null, currentPos: 0 });
@@ -105,11 +105,11 @@ export const useMiniPlayerStore = create<MiniPlayerState>((set, get) => ({
     if (playing && cur?.visible) {
       try {
         claimAudioFocus('mini');
-        if (cur.info?.audioOnly && cur.info?.radioRefresh) {
+        if (cur.info?.audioOnly) {
           setRadioForegroundActive(true);
         }
       } catch {}
-    } else if (!playing && cur?.info?.audioOnly && cur?.info?.radioRefresh) {
+    } else if (!playing && cur?.info?.audioOnly) {
       try {
         setRadioForegroundActive(false);
       } catch {}

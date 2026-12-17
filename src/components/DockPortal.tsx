@@ -55,10 +55,14 @@ export const BottomDockHost = React.memo(function BottomDockHost() {
 
 const topDockMap = new Map<string, TopDockEntry>();
 let topDockSnapshot: TopDockEntry[] = [];
+let lastActiveTopDock: TopDockEntry | null = null;
 const topListeners = new Set<() => void>();
 
 function emitTopDock() {
   topDockSnapshot = Array.from(topDockMap.values());
+  if (topDockSnapshot.length > 0) {
+    lastActiveTopDock = topDockSnapshot[topDockSnapshot.length - 1];
+  }
   for (const listener of topListeners) listener();
 }
 
@@ -85,5 +89,11 @@ function getTopDockSnapshot() {
 export const TopDockHost = React.memo(function TopDockHost() {
   const entries = useSyncExternalStore(subscribeTopDock, getTopDockSnapshot, getTopDockSnapshot);
   const active = entries[entries.length - 1] ?? null;
-  return active ? <FloatingTopDockBar entry={active} /> : null;
+  if (active) {
+    return <FloatingTopDockBar entry={active} />;
+  }
+  if (lastActiveTopDock) {
+    return <FloatingTopDockBar entry={{ ...lastActiveTopDock, hidden: true }} />;
+  }
+  return null;
 });

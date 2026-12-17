@@ -9,6 +9,18 @@ import {
   replayBarrageToDanmaku,
 } from '../utils/danmaku';
 import { fetchWithTimeout } from '../utils/network';
+import { USER_AGENT } from '../constants';
+
+const REPLAY_URL_LIVE_ID_RE =
+  /(?:[/?=&_-]|^)(1[0-9]{15,21})(?:-[a-z0-9]+)?(?:\.(?:m3u8|mp4|flv|ts)|[/?&#]|$)/i;
+
+/** 从录播流地址（如 idol-vod.48.cn/.../1339011387109478400-xxx.m3u8）反推 liveId，用于历史记录弹幕补拉。 */
+export function extractLiveIdFromReplayUrl(url?: string | null): string | undefined {
+  const s = String(url || '').trim();
+  if (!s) return undefined;
+  const m = REPLAY_URL_LIVE_ID_RE.exec(s);
+  return m?.[1] || undefined;
+}
 
 export function extractReplayDownloadMeta(raw: any): DownloadReplayMeta {
   if (!raw || typeof raw !== 'object') return {};
@@ -78,7 +90,16 @@ async function fetchLrcTextByUrl(lrcUrl: string): Promise<string | null> {
   const url = String(lrcUrl || '').trim();
   if (!/^https?:\/\//i.test(url)) return null;
   try {
-    const res = await fetchWithTimeout(url, {}, 10000);
+    const res = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Referer: 'https://h5.48.cn/',
+        },
+      },
+      15000,
+    );
     if (!res.ok) return null;
     const text = await res.text();
     return text && text.trim() ? text : null;
@@ -87,7 +108,8 @@ async function fetchLrcTextByUrl(lrcUrl: string): Promise<string | null> {
   }
 }
 
-const DANMAKU_REQUEST_TIMEOUT_MS = 9000;
+const DANMAKU_REQUEST_TIMEOUT_MS = 15000;
+const DANMAKU_BARRAGE_ENRICH_TIMEOUT_MS = 2500;
 
 /** 弹幕请求兜底超时：超时/失败都返回 fallback，避免页面或下载被网络请求卡住。 */
 function resolveWithTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -130,7 +152,7 @@ export async function fetchReplayDanmakuItems(params: {
 
   const parsed = parseDanmaku(text);
   params.onInitialItems?.(parsed);
-  const rows = await rowsPromise;
+  const rows = await resolveWithTimeout(rowsPromise, DANMAKU_BARRAGE_ENRICH_TIMEOUT_MS, []);
   if (!rows.length) return parsed;
   return enrichReplayDanmaku(parsed, rows);
 }

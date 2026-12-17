@@ -7,6 +7,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { shouldRenderToast, toastDurationMs, useUiStore } from '../store';
 import { usePalette } from '../theme';
@@ -38,6 +39,7 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
   const toastId = useUiStore((state) => state.toastId);
   const hideToast = useUiStore((state) => state.hideToast);
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
   const insets = useSafeAreaInsets();
   const ty = useSharedValue(-8);
   const op = useSharedValue(0);
@@ -56,28 +58,40 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
 
   useEffect(() => {
     if (!shouldShow) {
-      ty.value = -8;
+      ty.value = reduceMotion ? 0 : -8;
       op.value = 0;
       return;
     }
 
-    ty.value = -8;
-    op.value = 0;
-    const enterEase = Easing.out(Easing.cubic);
-    ty.value = withTiming(0, { duration: 150, easing: enterEase });
-    op.value = withTiming(1, { duration: 150, easing: enterEase });
+    if (reduceMotion) {
+      ty.value = 0;
+      op.value = 1;
+    } else {
+      ty.value = -8;
+      op.value = 0;
+      const enterEase = Easing.out(Easing.cubic);
+      ty.value = withTiming(0, { duration: 150, easing: enterEase });
+      op.value = withTiming(1, { duration: 150, easing: enterEase });
+    }
 
     const duration = toastDurationMs(message);
     let clearTimer: ReturnType<typeof setTimeout> | null = null;
     const exitTimer = setTimeout(() => {
-      const exitEase = Easing.in(Easing.cubic);
-      ty.value = withTiming(-6, { duration: EXIT_DURATION_MS, easing: exitEase });
-      op.value = withTiming(0, { duration: EXIT_DURATION_MS, easing: exitEase });
+      if (reduceMotion) {
+        op.value = 0;
+      } else {
+        const exitEase = Easing.in(Easing.cubic);
+        ty.value = withTiming(-6, { duration: EXIT_DURATION_MS, easing: exitEase });
+        op.value = withTiming(0, { duration: EXIT_DURATION_MS, easing: exitEase });
+      }
       if (!passive) {
-        clearTimer = setTimeout(() => {
-          clearTimer = null;
-          hideToast(toastId);
-        }, EXIT_DURATION_MS + 30);
+        clearTimer = setTimeout(
+          () => {
+            clearTimer = null;
+            hideToast(toastId);
+          },
+          reduceMotion ? 0 : EXIT_DURATION_MS + 30,
+        );
       }
     }, duration);
     return () => {
@@ -87,7 +101,7 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
         clearTimer = null;
       }
     };
-  }, [hideToast, message, op, passive, shouldShow, toastId, ty]);
+  }, [hideToast, message, op, passive, reduceMotion, shouldShow, toastId, ty]);
 
   if (!shouldShow) return null;
 
@@ -96,9 +110,9 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
     tone === 'error' ? palette.danger : tone === 'success' ? palette.success : palette.tint;
   const toneSoft =
     tone === 'error'
-      ? 'rgba(255,59,48,0.14)'
+      ? palette.dangerSoft
       : tone === 'success'
-        ? 'rgba(52,199,89,0.15)'
+        ? palette.successSoft
         : palette.tintSoft;
   const iconName =
     tone === 'error' ? 'alert-circle' : tone === 'success' ? 'check-circle' : 'information-outline';
@@ -120,8 +134,8 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
         style={[
           styles.banner,
           {
-            backgroundColor: palette.name === 'dark' ? '#24242A' : '#FFFFFF',
-            borderColor: palette.innerStroke,
+            backgroundColor: palette.surfaceElevated,
+            borderColor: palette.hairline,
             shadowColor: palette.name === 'dark' ? '#000000' : '#404556',
           },
         ]}

@@ -1,6 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { parseMaybeJson } from '../utils/data';
-import { loadMembers, normalizeMember, appendOfficialGroupMembers } from '../utils/members';
+import {
+  indexMembers,
+  loadMembers,
+  normalizeMember,
+  normalizeHexColor,
+  appendOfficialGroupMembers,
+} from '../utils/members';
 import { Member } from '../types';
 import { useMemberStore } from '../store';
 import { MEMBERS_URL, MEMBERS_URL_SELF_LIST } from '../constants';
@@ -10,6 +16,7 @@ import { logInfo, logWarn } from '../utils/runtimeLog';
 import { hydrateRoomMap, seedRoomMapFromMembers, getRoomMapEntry } from './roomMapCache';
 
 const CACHE_KEY = 'yaya_member_data_cache_v7';
+const MEMBER_META_KEY = 'yaya_member_data_meta_v7';
 
 const OLD_CACHE_KEYS = [
   'yaya_member_data_cache_v1',
@@ -23,6 +30,129 @@ const OLD_CACHE_KEYS = [
 const MEMBER_CACHE_TTL = 10 * 60 * 1000;
 
 const BACKUP_KEY = 'yaya_member_data_cache_bak';
+const STAR_ACCID_CACHE_KEY = 'yaya_star_accid_cache_v1';
+
+interface StarAccidCachePayload {
+  clientTime: number;
+  map: Record<string, string>;
+}
+
+export async function syncStarAccids(): Promise<Map<string, string>> {
+  let cached: StarAccidCachePayload = { clientTime: 0, map: {} };
+  try {
+    const raw = await AsyncStorage.getItem(STAR_ACCID_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.map === 'object' && parsed.map !== null) {
+        cached = {
+          clientTime: Number(parsed.clientTime) || 0,
+          map: { ...parsed.map },
+        };
+      }
+    }
+  } catch {}
+
+  try {
+    const res =
+      typeof pocketApi.getAllStarAccids === 'function'
+        ? await pocketApi.getAllStarAccids(cached.clientTime)
+        : null;
+    const list = Array.isArray(res?.content)
+      ? res.content
+      : Array.isArray(res?.data)
+        ? res.data
+        : Array.isArray(res?.content?.list)
+          ? res.content.list
+          : [];
+    let maxTime = cached.clientTime;
+    let deltaCount = 0;
+    for (const item of list) {
+      const uid = String(item?.userId ?? item?.starId ?? item?.id ?? '').trim();
+      const acc = String(item?.accId ?? item?.accid ?? '').trim();
+      if (uid && acc) {
+        cached.map[uid] = acc;
+        deltaCount += 1;
+      }
+      const ut = Number(item?.updateTime ?? item?.utime ?? 0);
+      if (Number.isFinite(ut) && ut > maxTime) maxTime = ut;
+    }
+    if (deltaCount > 0 || maxTime > cached.clientTime) {
+      cached.clientTime = maxTime || Date.now();
+      try {
+        await AsyncStorage.setItem(STAR_ACCID_CACHE_KEY, JSON.stringify(cached));
+      } catch {}
+      logInfo(
+        `[memberData] allstaraccid 增量同步成功：+${deltaCount} 条，总计 ${Object.keys(cached.map).length} 条`,
+        'memberData',
+      );
+    }
+  } catch (e: any) {
+    logWarn(
+      `[memberData] allstaraccid 同步失败（使用本地缓存 ${Object.keys(cached.map).length} 条）：${e?.message || String(e)}`,
+      'memberData',
+    );
+  }
+
+  const out = new Map<string, string>();
+  for (const [uid, acc] of Object.entries(cached.map)) {
+    if (uid && acc) out.set(uid, acc);
+  }
+  return out;
+}
+
+interface TeamVisualMeta {
+  teamColor?: string;
+  groupColor?: string;
+  teamLogo?: string;
+  seineTeamLogo?: string;
+}
+
+function extractStarMemberVisuals(res: any): {
+  byTeamId: Map<string, TeamVisualMeta>;
+  byTeamName: Map<string, TeamVisualMeta>;
+  byMemberId: Map<string, TeamVisualMeta>;
+} {
+  const byTeamId = new Map<string, TeamVisualMeta>();
+  const byTeamName = new Map<string, TeamVisualMeta>();
+  const byMemberId = new Map<string, TeamVisualMeta>();
+  const groups = Array.isArray(res?.content)
+    ? res.content
+    : Array.isArray(res?.data)
+      ? res.data
+      : Array.isArray(res?.content?.groupList)
+        ? res.content.groupList
+        : [];
+  for (const g of groups) {
+    const groupColor =
+      typeof normalizeHexColor === 'function' ? normalizeHexColor(g?.groupColor || g?.color) : '';
+    const teams = Array.isArray(g?.teamList) ? g.teamList : [];
+    for (const t of teams) {
+      const meta: TeamVisualMeta = {
+        teamColor:
+          (typeof normalizeHexColor === 'function'
+            ? normalizeHexColor(t?.teamColor || t?.color)
+            : '') ||
+          groupColor ||
+          undefined,
+        groupColor: groupColor || undefined,
+        teamLogo: String(t?.teamLogo || t?.logo || '').trim() || undefined,
+        seineTeamLogo: String(t?.seineTeamLogo || '').trim() || undefined,
+      };
+      const tid = String(t?.teamId ?? t?.id ?? '').trim();
+      const tname = String(t?.teamName || t?.name || '')
+        .trim()
+        .toUpperCase();
+      if (tid) byTeamId.set(tid, meta);
+      if (tname) byTeamName.set(tname, meta);
+      const mlist = Array.isArray(t?.memberList) ? t.memberList : [];
+      for (const item of mlist) {
+        const mid = String(item?.userId ?? item?.starId ?? item?.memberId ?? item?.id ?? '').trim();
+        if (mid) byMemberId.set(mid, meta);
+      }
+    }
+  }
+  return { byTeamId, byTeamName, byMemberId };
+}
 
 const UPSTREAM_DB_HEADERS = {
   'User-Agent':
@@ -52,6 +182,15 @@ export async function restoreMemberDataFromBackup(): Promise<{ restored: boolean
     const members = await loadMembers(parsed?.members);
     if (!members.length) return { restored: false, count: 0 };
     await AsyncStorage.setItem(CACHE_KEY, raw);
+    const meta: MemberDataMeta = {
+      savedAt: parsed?.savedAt || Date.now(),
+      signature: parsed?.signature || '',
+      count: parsed?.count || members.length,
+      source: parsed?.source || 'cache',
+      sourceUpdatedAt: typeof parsed?.sourceUpdatedAt === 'number' ? parsed.sourceUpdatedAt : 0,
+    };
+    await AsyncStorage.setItem(MEMBER_META_KEY, JSON.stringify(meta)).catch(() => {});
+    if (typeof indexMembers === 'function') indexMembers(members);
     useMemberStore.getState().setMembers(members);
     logInfo(`[memberData] 已从备份恢复成员库 ${members.length} 位`, 'memberData');
     return { restored: true, count: members.length };
@@ -83,16 +222,35 @@ export async function loadCachedMemberData(): Promise<Member[] | null> {
 
 export async function getMemberDataMeta(): Promise<MemberDataMeta | null> {
   try {
+    const metaRaw = await AsyncStorage.getItem(MEMBER_META_KEY);
+    if (metaRaw) {
+      try {
+        const parsedMeta = JSON.parse(metaRaw);
+        if (parsedMeta && typeof parsedMeta === 'object') {
+          return {
+            savedAt: parsedMeta.savedAt || 0,
+            signature: parsedMeta.signature || '',
+            count: parsedMeta.count || 0,
+            source: parsedMeta.source || 'cache',
+            sourceUpdatedAt:
+              typeof parsedMeta.sourceUpdatedAt === 'number' ? parsedMeta.sourceUpdatedAt : 0,
+          };
+        }
+      } catch {}
+    }
+
     const raw = await AsyncStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return {
+    const meta: MemberDataMeta = {
       savedAt: parsed.savedAt || 0,
       signature: parsed.signature || '',
       count: parsed.count || 0,
       source: parsed.source || 'cache',
       sourceUpdatedAt: typeof parsed.sourceUpdatedAt === 'number' ? parsed.sourceUpdatedAt : 0,
     };
+    AsyncStorage.setItem(MEMBER_META_KEY, JSON.stringify(meta)).catch(() => {});
+    return meta;
   } catch {
     return null;
   }
@@ -133,7 +291,18 @@ function sampleKeys(list: any[], label: string) {
 
 async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> {
   const sources = [MEMBERS_URL, ...MEMBERS_URL_SELF_LIST].filter(Boolean);
-  const previousUpdatedAt = (await getMemberDataMeta())?.sourceUpdatedAt || 0;
+  let previousUpdatedAt = (await getMemberDataMeta())?.sourceUpdatedAt || 0;
+  if (!previousUpdatedAt) {
+    try {
+      const raw = await AsyncStorage.getItem(CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.sourceUpdatedAt === 'number') {
+          previousUpdatedAt = parsed.sourceUpdatedAt;
+        }
+      }
+    } catch {}
+  }
   let lastErr: any = null;
   for (const url of sources) {
     const isMirror = MEMBERS_URL_SELF_LIST.includes(url);
@@ -144,7 +313,7 @@ async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> 
           method: 'GET',
           headers: isMirror ? { Accept: 'application/json' } : UPSTREAM_DB_HEADERS,
         },
-        isMirror ? 12000 : 7000,
+        isMirror ? 8000 : 3500,
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = parseMaybeJson(await res.text());
@@ -161,7 +330,12 @@ async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> 
       const members = await loadMembers(arr);
       if (!members.length) throw new Error('成员库返回为空');
       const rawById = new Map<string, any>();
-      for (const x of arr) rawById.set(String(x?.id ?? x?.memberId ?? x?.userId), x);
+      for (const x of arr) {
+        const rawId = x?.id ?? x?.memberId ?? x?.userId;
+        if (rawId !== undefined && rawId !== null && String(rawId) !== '') {
+          rawById.set(String(rawId), x);
+        }
+      }
       for (const m of members) {
         const raw = rawById.get(String(m.id));
         if (raw && !raw.channelId) m.channelId = '';
@@ -185,11 +359,16 @@ let lastDbSourceOk = true;
 let lastDbSourceUpdatedAt = 0;
 
 export async function fetchOfficialMembers(): Promise<Member[]> {
-  const [dbSettled, catalogSettled, mapSettled] = await Promise.allSettled([
-    fetchYk1zDb(),
-    pocketApi.getGroupTeamStar(),
-    pocketApi.getStarServerMap(),
-  ]);
+  const [dbSettled, catalogSettled, mapSettled, starListSettled, accidSettled] =
+    await Promise.allSettled([
+      fetchYk1zDb(),
+      pocketApi.getGroupTeamStar(),
+      pocketApi.getStarServerMap(),
+      typeof pocketApi.getStarMemberList === 'function'
+        ? pocketApi.getStarMemberList()
+        : Promise.resolve(null),
+      syncStarAccids(),
+    ]);
   lastDbSourceOk = dbSettled.status === 'fulfilled';
   lastDbSourceUpdatedAt = dbSettled.status === 'fulfilled' ? dbSettled.value.updatedAt : 0;
 
@@ -372,6 +551,43 @@ export async function fetchOfficialMembers(): Promise<Member[]> {
     logInfo(`[memberData] userServerMap 补齐 serverId：${patched} 位`, 'memberData');
   }
 
+  if (starListSettled.status === 'fulfilled') {
+    const visuals = extractStarMemberVisuals(starListSettled.value);
+    let colored = 0;
+    for (const m of members) {
+      const tid = String(m.teamId || '').trim();
+      const tname = String(m.team || '')
+        .trim()
+        .toUpperCase();
+      const meta =
+        visuals.byMemberId.get(String(m.id)) ||
+        (tid ? visuals.byTeamId.get(tid) : undefined) ||
+        (tname ? visuals.byTeamName.get(tname) : undefined);
+      if (!meta) continue;
+      if (meta.teamColor) {
+        m.teamColor = meta.teamColor;
+        colored += 1;
+      }
+      if (meta.groupColor) m.groupColor = meta.groupColor;
+      if (meta.seineTeamLogo) m.seineTeamLogo = meta.seineTeamLogo;
+      if (!m.teamLogo && meta.teamLogo) m.teamLogo = meta.teamLogo;
+    }
+    logInfo(`[memberData] star/member/list 注入官方应援色：${colored} 位`, 'memberData');
+  }
+
+  if (accidSettled.status === 'fulfilled' && accidSettled.value.size) {
+    const accMap = accidSettled.value;
+    let matchedAcc = 0;
+    for (const m of members) {
+      const acc = accMap.get(String(m.id)) || (m.userId ? accMap.get(String(m.userId)) : undefined);
+      if (acc) {
+        m.accId = acc;
+        matchedAcc += 1;
+      }
+    }
+    logInfo(`[memberData] allstaraccid 匹配云信 accId：${matchedAcc} 位`, 'memberData');
+  }
+
   try {
     const followedRes = await pocketApi.getFollowedIds();
     const followedContent = followedRes?.content || followedRes?.data || {};
@@ -487,17 +703,23 @@ async function persist(
   source: MemberDataMeta['source'],
   sourceUpdatedAt: number,
 ) {
-  await AsyncStorage.setItem(
-    CACHE_KEY,
-    JSON.stringify({
-      members,
-      signature: '',
-      savedAt: Date.now(),
-      count: members.length,
-      source,
-      sourceUpdatedAt,
-    }),
-  );
+  const meta: MemberDataMeta = {
+    savedAt: Date.now(),
+    signature: '',
+    count: members.length,
+    source,
+    sourceUpdatedAt,
+  };
+  await Promise.all([
+    AsyncStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({
+        members,
+        ...meta,
+      }),
+    ),
+    AsyncStorage.setItem(MEMBER_META_KEY, JSON.stringify(meta)),
+  ]);
 }
 
 async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
@@ -545,6 +767,10 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
       if (!m.avatar && p.avatar) m.avatar = p.avatar;
       if (!m.pinyin && p.pinyin) m.pinyin = p.pinyin;
       if (!m.team && p.team) m.team = p.team;
+      if (!m.teamColor && p.teamColor) m.teamColor = p.teamColor;
+      if (!m.groupColor && p.groupColor) m.groupColor = p.groupColor;
+      if (!m.seineTeamLogo && p.seineTeamLogo) m.seineTeamLogo = p.seineTeamLogo;
+      if (!m.accId && p.accId) m.accId = p.accId;
     }
     const nowC = countMapping(members);
     const prevC = countMapping(prev);
@@ -610,13 +836,19 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
     if (overlayPatched)
       logInfo(`[memberData] 本地 overlay 固化房间映射 ${overlayPatched} 处`, 'memberData');
     seedRoomMapFromMembers(members);
-  } catch {}
+  } catch (overlayErr: any) {
+    logWarn(
+      `[memberData] 本地 overlay 固化房间映射失败：${overlayErr?.message || String(overlayErr)}`,
+      'memberData',
+    );
+  }
 
   await persist(members, 'official', lastDbSourceUpdatedAt);
 
   try {
     await AsyncStorage.multiRemove(OLD_CACHE_KEYS);
   } catch {}
+  if (typeof indexMembers === 'function') indexMembers(members);
   useMemberStore.getState().setMembers(members);
   const detail = `成员 ${members.length} · serverId ${withServer} · channelId ${withChannel} · yklzId ${withYklz}（yk1z 库+官方双源）`;
   logInfo(`[memberData] 已载入成员库 ${members.length} 位（${detail}）`, 'memberData');

@@ -1,3 +1,5 @@
+import { useResolvedTheme } from '../hooks/useAppTheme';
+
 export const accent = {
   pink: '#ff6f91',
   pinkDark: '#ff8fa8',
@@ -48,24 +50,41 @@ export const semantic = {
   info: '#5AC8FA',
 } as const;
 
+const semanticLight = {
+  ...semantic,
+  successSoft: 'rgba(52,199,89,0.14)',
+  warningSoft: 'rgba(255,159,10,0.14)',
+  dangerSoft: 'rgba(255,59,48,0.12)',
+  infoSoft: 'rgba(90,200,250,0.16)',
+} as const;
+
+const semanticDark = {
+  ...semantic,
+  successSoft: 'rgba(52,199,89,0.18)',
+  warningSoft: 'rgba(255,159,10,0.18)',
+  dangerSoft: 'rgba(255,59,48,0.18)',
+  infoSoft: 'rgba(90,200,250,0.18)',
+} as const;
+
 const light = {
   ...neutralLight,
   ...accent,
-  ...semantic,
+  ...semanticLight,
   name: 'light' as const,
   tint: accent.pink,
   tintSoft: accent.pinkSoft,
-
+  tintBorder: 'rgba(255, 111, 145, 0.34)',
   onTint: '#FFFFFF',
 } as const;
 
 const dark = {
   ...neutralDark,
   ...accent,
-  ...semantic,
+  ...semanticDark,
   name: 'dark' as const,
   tint: accent.pinkOnDark,
-  tintSoft: 'rgba(255,143,168,0.20)',
+  tintSoft: 'rgba(255, 143, 168, 0.20)',
+  tintBorder: 'rgba(255, 143, 168, 0.38)',
   onTint: '#FFFFFF',
 } as const;
 
@@ -73,8 +92,6 @@ export type Palette = typeof light | typeof dark;
 export type PaletteName = 'light' | 'dark';
 
 export const Palettes = { light, dark } as const;
-
-import { useResolvedTheme } from '../hooks/useAppTheme';
 
 export function usePalette(): Palette {
   return useResolvedTheme() === 'dark' ? dark : light;

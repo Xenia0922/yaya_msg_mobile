@@ -103,6 +103,9 @@ public class YayaExoService extends Service {
   private String prevUrl = "", prevTrackId = "", prevTitle = "", prevArtist = "", prevAlbum = "", prevArt = "";
   private int nextIndexHint = -1, prevIndexHint = -1;
   private String lastFullPrecachedNextUrl = "";
+  private String lastCheckedCurrentCacheUrl = "";
+  private String lastCompletedNotifyUrl = "";
+  private String lastErroredUrl = "";
 
   private static class TrackMeta {
     final String url;
@@ -147,10 +150,29 @@ public class YayaExoService extends Service {
       }
       boolean playing = isPlaying();
       boolean buffering = exo.getPlaybackState() == Player.STATE_BUFFERING;
+      long durationMs = exo.getDuration();
+      long posMs = Math.max(0L, exo.getCurrentPosition());
+      long bufferedMs = Math.max(0L, exo.getBufferedPosition());
+      if (lastTrackUrl != null && !lastTrackUrl.isEmpty() && !lastTrackUrl.equals(lastErroredUrl)) {
+        if (durationMs > 0L && bufferedMs >= durationMs - 1500L && !lastTrackUrl.equals(lastCheckedCurrentCacheUrl)) {
+          lastCheckedCurrentCacheUrl = lastTrackUrl;
+          final String urlToCheck = lastTrackUrl;
+          final boolean shouldNotify = !urlToCheck.equals(lastCompletedNotifyUrl);
+          MusicCacheManager.checkAndCompleteTrackCacheAsync(
+              getApplicationContext(),
+              urlToCheck,
+              currentHeaders,
+              true,
+              shouldNotify,
+              () -> h.post(() -> {
+                if (urlToCheck.equals(lastTrackUrl)) {
+                  lastCompletedNotifyUrl = urlToCheck;
+                }
+              }));
+        }
+      }
       if (playing && currentRepeat != Player.REPEAT_MODE_ONE && exo.hasNextMediaItem()) {
-        long durationMs = exo.getDuration();
-        long posMs = Math.max(0L, exo.getCurrentPosition());
-        if (durationMs > 30_000L && durationMs - posMs <= 15_000L) {
+        if (durationMs > 25_000L && durationMs - posMs <= 20_000L) {
           precacheNextFullInPlayer();
         }
       }
@@ -163,11 +185,27 @@ public class YayaExoService extends Service {
     }
   };
 
+  private void completeTrackCacheIfListened(@Nullable String url, long listenedMs) {
+    if (url == null || url.isEmpty() || url.equals(lastErroredUrl)) return;
+    final String urlToCheck = url;
+    final boolean shouldNotify = !urlToCheck.equals(lastCompletedNotifyUrl);
+    MusicCacheManager.checkAndCompleteTrackCacheAsync(
+        getApplicationContext(),
+        urlToCheck,
+        currentHeaders,
+        listenedMs >= 3000L,
+        shouldNotify,
+        () -> h.post(() -> {
+          lastCompletedNotifyUrl = urlToCheck;
+        }));
+  }
+
   private final Player.Listener playerListener = new Player.Listener() {
     @Override
     public void onPlaybackStateChanged(int state) {
       if (state == Player.STATE_ENDED) {
         musicActuallyPlaying = false;
+        completeTrackCacheIfListened(lastTrackUrl, 3000L);
         RadioExoModule.emitJs(getApplicationContext(), "ended", null);
       } else {
         musicActuallyPlaying = isPlaying();
@@ -177,6 +215,9 @@ public class YayaExoService extends Service {
       if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
         updateNotification(false);
         if (state == Player.STATE_READY) {
+          if (lastTrackUrl != null && lastTrackUrl.equals(lastErroredUrl)) {
+            lastErroredUrl = "";
+          }
           precacheNextInPlayer();
         }
       }
@@ -184,6 +225,8 @@ public class YayaExoService extends Service {
 
     @Override
     public void onMediaItemTransition(@Nullable MediaItem m, int reason) {
+      String previousUrl = lastTrackUrl;
+      long prevListenedMs = exo != null ? Math.max(0L, exo.getCurrentPosition()) : 0L;
       TrackMeta meta = metaForMediaItem(m);
       if (meta != null) {
         applyTrackMeta(meta);
@@ -196,6 +239,10 @@ public class YayaExoService extends Service {
           lastTrackUrl = url;
           lastTrackId = "";
         }
+      }
+      lastCheckedCurrentCacheUrl = "";
+      if (previousUrl != null && !previousUrl.equals(lastTrackUrl)) {
+        completeTrackCacheIfListened(previousUrl, prevListenedMs);
       }
       precacheNextInPlayer();
       emitProgress();
@@ -218,6 +265,9 @@ public class YayaExoService extends Service {
     @Override
     public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
       musicActuallyPlaying = playWhenReady && exo != null && exo.getPlaybackState() != Player.STATE_ENDED;
+      if (!playWhenReady && exo != null) {
+        completeTrackCacheIfListened(lastTrackUrl, Math.max(0L, exo.getCurrentPosition()));
+      }
       emitProgress();
       pushState();
       updateNotification(true);
@@ -226,6 +276,7 @@ public class YayaExoService extends Service {
     @Override
     public void onPlayerError(PlaybackException error) {
       musicActuallyPlaying = false;
+      lastErroredUrl = lastTrackUrl == null ? "" : lastTrackUrl;
       Map<String, Object> extra = new HashMap<>();
       extra.put("message", String.valueOf(error.getMessage()));
       extra.put("errorCode", error.errorCode);
@@ -273,9 +324,12 @@ public class YayaExoService extends Service {
 
   private void stopServiceCleanly() {
     stopPolling();
-    MusicCacheManager.cancelPrecache();
+    MusicCacheManager.cancelAutoPrecache();
     musicActuallyPlaying = false;
     isForegroundStarted = false;
+    artRequestUrl = "";
+    artPath = "";
+    clearArt();
     destroySession();
     if (exo != null) {
       try { exo.stop(); exo.clearMediaItems(); } catch (Throwable ignored) {}
@@ -326,12 +380,26 @@ public class YayaExoService extends Service {
           Log.w("YayaExo", "downloadArt HTTP " + code + " url=" + current);
           return null;
         }
+        final int maxArtBytes = 4 * 1024 * 1024;
+        long declaredLen = conn.getContentLengthLong();
+        if (declaredLen > maxArtBytes) {
+          Log.w("YayaExo", "downloadArt too large (" + declaredLen + ") url=" + current);
+          return null;
+        }
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-        java.io.InputStream in = conn.getInputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-        in.close();
+        try (java.io.InputStream in = conn.getInputStream()) {
+          byte[] buf = new byte[8192];
+          int n;
+          int total = 0;
+          while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxArtBytes) {
+              Log.w("YayaExo", "downloadArt exceeded cap url=" + current);
+              return null;
+            }
+            bos.write(buf, 0, n);
+          }
+        }
         byte[] data = bos.toByteArray();
         return data.length > 0 ? data : null;
       } catch (Throwable t) {
@@ -491,6 +559,7 @@ public class YayaExoService extends Service {
     serviceAlive = true;
     runningInstance = this;
     ensureChannel();
+    MusicCacheManager.prewarmAsync(getApplicationContext());
   }
 
   public static void refreshSessionState() {
@@ -824,6 +893,9 @@ public class YayaExoService extends Service {
             && targetMeta.url.equals(lastTrackUrl)
             && targetMeta.trackId.equals(lastTrackId);
 
+        String prevUrlBeforeSwitch = lastTrackUrl;
+        long prevPosBeforeSwitch = Math.max(0L, exo.getCurrentPosition());
+
         applyTrackMeta(targetMeta);
         exo.setVolume(targetMeta.volume);
 
@@ -838,6 +910,14 @@ public class YayaExoService extends Service {
           lastEmitPosMs = Long.MIN_VALUE;
           emitProgress();
         } else {
+          lastCheckedCurrentCacheUrl = "";
+          lastFullPrecachedNextUrl = "";
+          lastErroredUrl = "";
+          if (prevUrlBeforeSwitch != null
+              && !prevUrlBeforeSwitch.isEmpty()
+              && !prevUrlBeforeSwitch.equals(targetMeta.url)) {
+            completeTrackCacheIfListened(prevUrlBeforeSwitch, prevPosBeforeSwitch);
+          }
           Log.i("YayaExo", "SET-QUEUE count=" + items.size() + " safeIndex=" + safeIndex + " posMs=" + posMs);
           exo.setMediaItems(items, safeIndex, Math.max(0L, posMs));
           exo.prepare();
@@ -919,6 +999,9 @@ public class YayaExoService extends Service {
       }
       if ("favorite".equals(cmd) || "playlist".equals(cmd)) {
         handleCustom(cmd);
+        if (exo == null) {
+          stopServiceCleanly();
+        }
         return START_NOT_STICKY;
       }
       if (exo == null) {
@@ -1344,7 +1427,7 @@ public class YayaExoService extends Service {
     musicActuallyPlaying = false;
     isForegroundStarted = false;
     stopPolling();
-    MusicCacheManager.cancelPrecache();
+    MusicCacheManager.cancelAutoPrecache();
     try { artLoader.shutdownNow(); } catch (Throwable ignored) {}
     try {
       ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);

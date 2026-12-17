@@ -8,12 +8,14 @@ export function SectionTitle({
   title,
   icon,
   actionLabel,
+  actionIcon = 'chevron-right',
   onAction,
   style,
 }: {
   title: string;
   icon?: string;
   actionLabel?: string;
+  actionIcon?: string;
   onAction?: () => void;
   style?: StyleProp<ViewStyle>;
 }) {
@@ -28,17 +30,21 @@ export function SectionTitle({
         ) : (
           <View style={[styles.dot, { backgroundColor: palette.tint }]} />
         )}
-        <Text style={[styles.title, { color: palette.label }]}>{title}</Text>
+        <Text accessibilityRole="header" style={[styles.title, { color: palette.label }]}>
+          {title}
+        </Text>
       </View>
       {actionLabel && onAction ? (
         <ScalePressable
           onPress={onAction}
           pressedScale={0.94}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          accessibilityLabel={actionLabel}
         >
           <View style={styles.left}>
             <Text style={[styles.action, { color: palette.tint }]}>{actionLabel}</Text>
-            <MaterialCommunityIcons name="chevron-right" color={palette.tint} size={15} />
+            <MaterialCommunityIcons name={actionIcon} color={palette.tint} size={16} />
           </View>
         </ScalePressable>
       ) : null}
@@ -65,14 +71,14 @@ const styles = StyleSheet.create({
   },
   dot: { width: 3, height: 16, borderRadius: 1.5, borderCurve: 'continuous', marginRight: 8 },
   title: {
-    fontSize: 13,
+    fontSize: 14,
     fontFamily: fontFamily.system,
-    fontWeight: '600',
-    letterSpacing: Platform.OS === 'android' ? 0 : 0.3,
+    fontWeight: '700',
+    letterSpacing: Platform.OS === 'android' ? 0 : 0.2,
     includeFontPadding: false,
   },
   action: {
-    fontSize: 11,
+    fontSize: 13,
     fontFamily: fontFamily.system,
     fontWeight: '600',
     marginRight: 2,

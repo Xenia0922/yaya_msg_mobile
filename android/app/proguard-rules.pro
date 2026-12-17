@@ -43,3 +43,8 @@
 # ---- sherpa-onnx（本地离线语音转文字插件） ----
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
+
+# ---- libpag / react-native-video ----
+-keep class org.libpag.** { *; }
+-dontwarn org.libpag.**
+-keep class com.brentvatne.** { *; }

@@ -29,10 +29,12 @@ function loadTs(relPath, imports) {
 }
 
 const imageThumb = loadTs('../src/utils/imageThumb.ts', {});
+const jsonUtils = loadTs('../src/utils/json.ts', {});
 const dataUtils = loadTs('../src/utils/data.ts', {
   '../i18n': { translate: (k) => k },
   './html': { sanitizeText: (s) => String(s || '') },
   './imageThumb': imageThumb,
+  './json': jsonUtils,
   './emojiMap': { __esModule: true, default: {} },
 });
 

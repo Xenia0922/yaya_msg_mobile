@@ -312,7 +312,9 @@ class OnMicRecorderService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP) {
-      stopRecording(this, "notification")
+      if (!stopRecording(this, "notification")) {
+        stopSelf()
+      }
       return START_NOT_STICKY
     }
     if (intent == null || intent.action != ACTION_START) {
@@ -406,11 +408,12 @@ class OnMicRecorderService : Service() {
     } else null
 
     val stopIntent = Intent(this, OnMicRecorderService::class.java).setAction(ACTION_STOP)
-    val stopPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      PendingIntent.getForegroundService(this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    } else {
-      PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    }
+    val stopPi = PendingIntent.getService(
+      this,
+      1,
+      stopIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, CHANNEL_ID)

@@ -33,8 +33,25 @@ interface ParsedMessageMeta {
   rawText: string;
 }
 
-function parseMessageMeta(msg: RoomMessageWire | null | undefined): ParsedMessageMeta | null {
-  if (!msg || typeof msg !== 'object') return null;
+interface IndexedRoomMessage {
+  kind: TimelineMessageKind;
+  isVoice: boolean;
+  isGift: boolean;
+  isImage: boolean;
+  timeMs: number;
+  localDateKey: string;
+}
+
+const roomMessageIndexCache = new WeakMap<object, IndexedRoomMessage>();
+
+const VOICE_URL_RE = /\.(amr|aac|m4a|mp3|wav)(\?|$)/i;
+const VOICE_EXT_RE = /^(mp3|m4a|aac|amr|wav|ogg|opus)$/;
+const VIDEO_URL_RE = /\.(mp4|mov|m4v)(\?|$)/i;
+const VIDEO_EXT_RE = /^(mp4|mov|m4v|3gp|mkv|webm)$/;
+const IMAGE_URL_RE = /\.(jpg|jpeg|png|gif|webp)(\?|$)/i;
+const IMAGE_EXT_RE = /^(jpe?g|png|gif|webp|bmp|heic|heif)$/;
+
+function parseMessageMeta(msg: RoomMessageWire): ParsedMessageMeta {
   const r = msg as Record<string, any>;
   const ext = parseJsonSafe(r.extInfo);
   const bodyObj = parseJsonSafe(r.body) || parseJsonSafe(r.bodys);
@@ -68,14 +85,14 @@ function parseMessageMeta(msg: RoomMessageWire | null | undefined): ParsedMessag
   return { r, ext, bodyObj, replyInfo, msgType, rawText };
 }
 
-export function classifyRoomMessageKind(
-  msg: RoomMessageWire | null | undefined,
-): TimelineMessageKind {
+function indexRoomMessage(msg: RoomMessageWire): IndexedRoomMessage {
+  const cached = roomMessageIndexCache.get(msg as object);
+  if (cached) return cached;
+
   const meta = parseMessageMeta(msg);
-  if (!meta) return 'text';
   const { r, ext, bodyObj, replyInfo, msgType, rawText } = meta;
   const bodyUrl = String(bodyObj?.url || '');
-  const bodyExt = String(bodyObj?.ext || '')
+  const bodyExtName = String(bodyObj?.ext || '')
     .trim()
     .replace(/^\./, '')
     .toLowerCase();
@@ -83,19 +100,18 @@ export function classifyRoomMessageKind(
   const bodyH = Number(bodyObj?.h ?? bodyObj?.imgHeight ?? bodyObj?.height ?? 0) || 0;
   const bodyDur = Number(bodyObj?.dur ?? bodyObj?.duration ?? 0) || 0;
 
+  let kind: TimelineMessageKind;
   if (msgType.includes('LIVE') || ext?.liveId || bodyObj?.liveId) {
-    return 'live';
-  }
-  if (
+    kind = 'live';
+  } else if (
     msgType.includes('FLIP') ||
     ext?.questionId ||
     ext?.flipId ||
     bodyObj?.flipCardInfo ||
     bodyObj?.questionId
   ) {
-    return 'flip';
-  }
-  if (
+    kind = 'flip';
+  } else if (
     msgType === 'AUDIO' ||
     msgType.includes('VOICE') ||
     msgType.includes('AUDIO') ||
@@ -103,45 +119,109 @@ export function classifyRoomMessageKind(
     bodyObj?.voiceInfo ||
     bodyObj?.audioInfo ||
     replyInfo?.voiceInfo ||
-    /\.(amr|aac|m4a|mp3|wav)(\?|$)/i.test(bodyUrl) ||
-    (Boolean(bodyUrl) && /^(mp3|m4a|aac|amr|wav|ogg|opus)$/.test(bodyExt))
+    VOICE_URL_RE.test(bodyUrl) ||
+    (Boolean(bodyUrl) && VOICE_EXT_RE.test(bodyExtName))
   ) {
-    return 'voice';
-  }
-  if (
+    kind = 'voice';
+  } else if (
     msgType === 'VIDEO' ||
     msgType.includes('VIDEO') ||
     ext?.videoUrl ||
-    /\.(mp4|mov|m4v)(\?|$)/i.test(bodyUrl) ||
-    (Boolean(bodyUrl) && /^(mp4|mov|m4v|3gp|mkv|webm)$/.test(bodyExt))
+    VIDEO_URL_RE.test(bodyUrl) ||
+    (Boolean(bodyUrl) && VIDEO_EXT_RE.test(bodyExtName))
   ) {
-    return 'video';
-  }
-  if (
+    kind = 'video';
+  } else if (
     msgType.includes('EXPRESS') ||
     msgType.includes('EMOTION') ||
     ext?.emotionName ||
     bodyObj?.expressImgInfo
   ) {
-    return 'sticker';
-  }
-  if (
+    kind = 'sticker';
+  } else if (
     msgType === 'IMAGE' ||
     msgType.includes('PIC') ||
     ext?.imgUrl ||
-    /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(bodyUrl) ||
+    IMAGE_URL_RE.test(bodyUrl) ||
     (Boolean(bodyUrl) &&
-      (/^(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(bodyExt) ||
-        (bodyW > 0 && bodyH > 0 && !(bodyDur > 0))))
+      (IMAGE_EXT_RE.test(bodyExtName) || (bodyW > 0 && bodyH > 0 && !(bodyDur > 0))))
   ) {
-    return 'image';
+    kind = 'image';
+  } else if (!replyInfo && (msgType.includes('GIFT') || r.giftInfo)) {
+    kind = 'gift';
+  } else if (rawText) {
+    kind = 'text';
+  } else if (bodyUrl) {
+    kind = 'media';
+  } else {
+    kind = 'text';
   }
-  if (!replyInfo && (msgType.includes('GIFT') || r.giftInfo)) {
-    return 'gift';
+
+  let bodyExtObj: Record<string, any> | null | undefined;
+  const getBodyExtObj = () => {
+    if (bodyExtObj === undefined) bodyExtObj = parseJsonSafe(bodyObj?.extInfo);
+    return bodyExtObj;
+  };
+
+  let isVoice = kind === 'voice';
+  if (!isVoice) {
+    const flipCard = parseJsonSafe(bodyObj?.flipCardInfo) || parseJsonSafe(ext?.flipCardInfo);
+    isVoice = Boolean(
+      ext?.voiceInfo ||
+      bodyObj?.voiceInfo ||
+      bodyObj?.audioInfo ||
+      getBodyExtObj()?.voiceInfo ||
+      replyInfo?.voiceInfo ||
+      replyInfo?.replyGiftInfo?.voiceInfo ||
+      flipCard?.answerAudio ||
+      flipCard?.voiceUrl ||
+      flipCard?.voiceInfo ||
+      VOICE_URL_RE.test(bodyUrl) ||
+      (Boolean(bodyUrl) && VOICE_EXT_RE.test(bodyExtName)),
+    );
   }
-  if (rawText) return 'text';
-  if (bodyUrl) return 'media';
-  return 'text';
+
+  const isGift =
+    kind === 'gift' ||
+    Boolean(
+      msgType.includes('GIFT') ||
+      r.giftInfo ||
+      bodyObj?.giftInfo ||
+      ext?.giftInfo ||
+      bodyObj?.giftReplyInfo ||
+      ext?.giftReplyInfo,
+    );
+
+  let isImage = kind === 'image';
+  if (!isImage && kind !== 'sticker') {
+    isImage = Boolean(
+      getBodyExtObj()?.imgUrl ||
+      IMAGE_URL_RE.test(bodyUrl) ||
+      (Boolean(bodyUrl) &&
+        (IMAGE_EXT_RE.test(bodyExtName) || (bodyW > 0 && bodyH > 0 && !(bodyDur > 0)))),
+    );
+  }
+
+  const timeMs = extractRoomMessageTimeMs(msg);
+  const localDateKey = timeMs > 0 ? formatLocalDateKey(timeMs) : '';
+
+  const entry: IndexedRoomMessage = {
+    kind,
+    isVoice,
+    isGift,
+    isImage,
+    timeMs,
+    localDateKey,
+  };
+  roomMessageIndexCache.set(msg as object, entry);
+  return entry;
+}
+
+export function classifyRoomMessageKind(
+  msg: RoomMessageWire | null | undefined,
+): TimelineMessageKind {
+  if (!msg || typeof msg !== 'object') return 'text';
+  return indexRoomMessage(msg).kind;
 }
 
 export function matchesRoomMessageTypeFilter(
@@ -150,67 +230,11 @@ export function matchesRoomMessageTypeFilter(
 ): boolean {
   if (filter === 'all') return true;
   if (!msg || typeof msg !== 'object') return false;
-  const kind = classifyRoomMessageKind(msg);
-  if (filter === 'voice') {
-    if (kind === 'voice') return true;
-    const meta = parseMessageMeta(msg);
-    const bodyUrl = String(meta?.bodyObj?.url || '');
-    const bodyExt = parseJsonSafe(meta?.bodyObj?.extInfo);
-    const bodyExtName = String(meta?.bodyObj?.ext || '')
-      .trim()
-      .replace(/^\./, '')
-      .toLowerCase();
-    const flipCard =
-      parseJsonSafe(meta?.bodyObj?.flipCardInfo) || parseJsonSafe(meta?.ext?.flipCardInfo);
-    return Boolean(
-      meta?.ext?.voiceInfo ||
-      meta?.bodyObj?.voiceInfo ||
-      meta?.bodyObj?.audioInfo ||
-      bodyExt?.voiceInfo ||
-      meta?.replyInfo?.voiceInfo ||
-      meta?.replyInfo?.replyGiftInfo?.voiceInfo ||
-      flipCard?.answerAudio ||
-      flipCard?.voiceUrl ||
-      flipCard?.voiceInfo ||
-      /\.(amr|aac|m4a|mp3|wav)(\?|$)/i.test(bodyUrl) ||
-      (Boolean(bodyUrl) && /^(mp3|m4a|aac|amr|wav|ogg|opus)$/.test(bodyExtName)),
-    );
-  }
-  if (filter === 'gift') {
-    if (kind === 'gift') return true;
-    const meta = parseMessageMeta(msg);
-    return Boolean(
-      meta?.msgType.includes('GIFT') ||
-      meta?.r?.giftInfo ||
-      meta?.bodyObj?.giftInfo ||
-      meta?.ext?.giftInfo ||
-      meta?.bodyObj?.giftReplyInfo ||
-      meta?.ext?.giftReplyInfo,
-    );
-  }
-  if (filter === 'image') {
-    if (kind === 'image') return true;
-    if (kind === 'sticker') return false;
-    const meta = parseMessageMeta(msg);
-    const bodyExt = parseJsonSafe(meta?.bodyObj?.extInfo);
-    const bodyUrl = String(meta?.bodyObj?.url || '');
-    const bodyExtName = String(meta?.bodyObj?.ext || '')
-      .trim()
-      .replace(/^\./, '')
-      .toLowerCase();
-    const w = Number(meta?.bodyObj?.w ?? meta?.bodyObj?.imgWidth ?? meta?.bodyObj?.width ?? 0) || 0;
-    const h =
-      Number(meta?.bodyObj?.h ?? meta?.bodyObj?.imgHeight ?? meta?.bodyObj?.height ?? 0) || 0;
-    const dur = Number(meta?.bodyObj?.dur ?? meta?.bodyObj?.duration ?? 0) || 0;
-    return Boolean(
-      bodyExt?.imgUrl ||
-      /\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(bodyUrl) ||
-      (Boolean(bodyUrl) &&
-        (/^(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(bodyExtName) ||
-          (w > 0 && h > 0 && !(dur > 0)))),
-    );
-  }
-  return kind === filter;
+  const idx = indexRoomMessage(msg);
+  if (filter === 'voice') return idx.isVoice;
+  if (filter === 'gift') return idx.isGift;
+  if (filter === 'image') return idx.isImage;
+  return idx.kind === filter;
 }
 
 export function matchesRoomMessageTypeFilters(
@@ -218,7 +242,54 @@ export function matchesRoomMessageTypeFilters(
   filters: ReadonlyArray<RoomMessageNonAllType>,
 ): boolean {
   if (!filters || filters.length === 0) return true;
-  return filters.some((f) => matchesRoomMessageTypeFilter(msg, f));
+  if (!msg || typeof msg !== 'object') return false;
+  const idx = indexRoomMessage(msg);
+  for (let i = 0; i < filters.length; i += 1) {
+    const f = filters[i];
+    if (f === 'voice') {
+      if (idx.isVoice) return true;
+    } else if (f === 'gift') {
+      if (idx.isGift) return true;
+    } else if (f === 'image') {
+      if (idx.isImage) return true;
+    } else if (idx.kind === f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeRoomMessageTypeCounts(
+  messages: ReadonlyArray<RoomMessageWire | null | undefined>,
+): Record<RoomMessageTypeFilter, number> {
+  const counts: Record<RoomMessageTypeFilter, number> = {
+    all: messages.length,
+    text: 0,
+    image: 0,
+    voice: 0,
+    video: 0,
+    flip: 0,
+    live: 0,
+    gift: 0,
+  };
+  for (let i = 0; i < messages.length; i += 1) {
+    const item = messages[i];
+    if (!item || typeof item !== 'object') continue;
+    const idx = indexRoomMessage(item);
+    if (idx.kind === 'text') counts.text += 1;
+    else if (idx.kind === 'video') counts.video += 1;
+    else if (idx.kind === 'live') counts.live += 1;
+    else if (idx.kind === 'flip') counts.flip += 1;
+    if (idx.isImage) counts.image += 1;
+    if (idx.isVoice) counts.voice += 1;
+    if (idx.isGift) counts.gift += 1;
+  }
+  return counts;
+}
+
+export function getIndexedRoomMessageDateKey(msg: RoomMessageWire | null | undefined): string {
+  if (!msg || typeof msg !== 'object') return '';
+  return indexRoomMessage(msg).localDateKey;
 }
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -233,9 +304,18 @@ export function formatLocalDateKey(ms: number): string {
   return `${y}-${m}-${day}`;
 }
 
+let cachedLocalDayRef = -1;
+let cachedLocalDayStart = 0;
+
 function localDayStartMs(ms: number): number {
+  // Fast path: most calls within the same minute share the exact same local day start
+  const minuteBucket = Math.floor(ms / 60000);
+  if (minuteBucket === cachedLocalDayRef) return cachedLocalDayStart;
   const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  cachedLocalDayRef = minuteBucket;
+  cachedLocalDayStart = start;
+  return start;
 }
 
 export function getRoomDateFilterFloorMs(
@@ -261,14 +341,15 @@ export function matchesRoomDateFilter(
   nowMs = Date.now(),
 ): boolean {
   if (!filter || filter === 'all') return true;
-  const ts = extractRoomMessageTimeMs(msg);
-  if (ts <= 0) return false;
+  if (!msg || typeof msg !== 'object') return false;
+  const idx = indexRoomMessage(msg);
+  if (idx.timeMs <= 0) return false;
   if (filter === 'today' || filter === '7d' || filter === '30d') {
-    return ts >= getRoomDateFilterFloorMs(filter, nowMs);
+    return idx.timeMs >= getRoomDateFilterFloorMs(filter, nowMs);
   }
   const clean = String(filter).trim();
   if (DATE_KEY_RE.test(clean)) {
-    return formatLocalDateKey(ts) === clean;
+    return idx.localDateKey === clean;
   }
   return true;
 }

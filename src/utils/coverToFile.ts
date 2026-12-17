@@ -4,7 +4,7 @@ import { isPocket48ImageHost, normalizeImageHost } from './imageThumb';
 const coverDataCache = new Map<string, string>();
 const inflightDownloads = new Map<string, Promise<string>>();
 
-const COVER_CACHE_MAX = 80;
+const COVER_CACHE_MAX = 300;
 let coverDirReady: Promise<boolean> | null = null;
 let coverPrunePending = false;
 

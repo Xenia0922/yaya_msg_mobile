@@ -53,10 +53,46 @@ export function setNetfacePipSuppressed(active: boolean) {
   } catch {}
 }
 
-export function enterPipMode() {
-  if (Platform.OS !== 'android' || !Pip?.enterPip) return;
+export interface IosPipController {
+  enter: () => void;
+  exit: () => void;
+}
+
+let iosPipController: IosPipController | null = null;
+
+export function registerIosPipController(ctrl: IosPipController | null): () => void {
+  iosPipController = ctrl;
+  if (!ctrl) return () => {};
+  return () => {
+    if (iosPipController === ctrl) {
+      iosPipController = null;
+    }
+  };
+}
+
+export function enterPipMode(): boolean {
+  if (Platform.OS === 'ios') {
+    if (!iosPipController) return false;
+    try {
+      iosPipController.enter();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (Platform.OS !== 'android' || !Pip?.enterPip) return false;
   try {
     Pip.enterPip();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function exitIosPipMode(): void {
+  if (Platform.OS !== 'ios' || !iosPipController) return;
+  try {
+    iosPipController.exit();
   } catch {}
 }
 

@@ -5,7 +5,6 @@ import { toMs } from '../utils/format';
 import {
   Linking,
   Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,7 +12,12 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { CompositeNavigationProp, useFocusEffect, useNavigation } from '@react-navigation/native';
+import {
+  CompositeNavigationProp,
+  useFocusEffect,
+  useNavigation,
+  useScrollToTop,
+} from '@react-navigation/native';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { StackNavigationProp } from '@react-navigation/stack';
 import * as ImagePicker from 'expo-image-picker';
@@ -27,11 +31,14 @@ import {
   FloatingTabHeader,
   getFloatingHeaderOffset,
 } from '../components/FloatingTabHeader';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import { ScalePressable } from '../components/Motion';
 import RuntimeLogViewer from '../components/RuntimeLogViewer';
 import UpdateInstaller from '../components/UpdateInstaller';
+import { StarredMessagesModal } from '../components/StarredMessagesModal';
+import { BackupRestoreModal } from '../components/BackupRestoreModal';
+import { RoomGroupsModal } from '../components/RoomGroupsModal';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
@@ -42,7 +49,10 @@ import { useI18n, LANGUAGE_OPTIONS } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
 import { SquircleView } from '../components/SquircleView';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
-import { sniffImageBase64Mime } from '../utils/dataUri';
+import {
+  deleteCustomBackgroundFiles,
+  saveCustomBackgroundFromUri,
+} from '../services/customBackground';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { MAX_CUSTOM_APP_NAME_LENGTH, sanitizeCustomAppName } from '../utils/appBrand';
@@ -86,6 +96,7 @@ function Section({
 function Row({
   icon,
   title,
+  subtitle,
   value,
   badge,
   onPress,
@@ -95,6 +106,7 @@ function Row({
 }: {
   icon: string;
   title: string;
+  subtitle?: string;
   value?: string;
   badge?: string;
   onPress?: () => void;
@@ -118,7 +130,7 @@ function Row({
       <View
         style={[
           styles.rowIcon,
-          { backgroundColor: danger ? 'rgba(255,59,48,0.12)' : palette.tintSoft },
+          { backgroundColor: danger ? palette.dangerSoft : palette.tintSoft },
         ]}
       >
         <MaterialCommunityIcons
@@ -127,26 +139,40 @@ function Row({
           size={16}
         />
       </View>
-      <Text
-        style={[styles.rowTitle, { color: danger ? palette.danger : palette.label }]}
-        numberOfLines={1}
-      >
-        {title}
-      </Text>
+      {subtitle ? (
+        <View style={styles.rowTextCol}>
+          <Text
+            style={[styles.rowTitleLine, { color: danger ? palette.danger : palette.label }]}
+            numberOfLines={1}
+          >
+            {title}
+          </Text>
+          <Text style={[styles.rowSubtitle, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+      ) : (
+        <Text
+          style={[styles.rowTitle, { color: danger ? palette.danger : palette.label }]}
+          numberOfLines={1}
+        >
+          {title}
+        </Text>
+      )}
       {badge ? (
-        <View style={styles.rowBadgePill}>
-          <View style={styles.rowBadgeDot} />
-          <Text style={styles.rowBadgeText} numberOfLines={1}>
+        <View style={[styles.rowBadgePill, { backgroundColor: palette.dangerSoft }]}>
+          <View style={[styles.rowBadgeDot, { backgroundColor: palette.danger }]} />
+          <Text style={[styles.rowBadgeText, { color: palette.danger }]} numberOfLines={1}>
             {badge}
           </Text>
         </View>
       ) : value ? (
         wrapValue ? (
-          <Text style={[styles.rowValue, styles.rowValueWrap, { color: palette.labelTertiary }]}>
+          <Text style={[styles.rowValue, styles.rowValueWrap, { color: palette.labelSecondary }]}>
             {value}
           </Text>
         ) : (
-          <Text style={[styles.rowValue, { color: palette.labelTertiary }]} numberOfLines={1}>
+          <Text style={[styles.rowValue, { color: palette.labelSecondary }]} numberOfLines={1}>
             {value}
           </Text>
         )
@@ -202,6 +228,8 @@ function formatTime(ts: number): string {
 
 export default function SettingsScreen() {
   const navigation = useNavigation<SettingsNavProp>();
+  const scrollRef = useRef<ScrollView>(null);
+  useScrollToTop(scrollRef);
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const headerOffset = getFloatingHeaderOffset(insets.top);
@@ -231,6 +259,9 @@ export default function SettingsScreen() {
   const [appNameVisible, setAppNameVisible] = useState(false);
   const [appNameDraft, setAppNameDraft] = useState('');
   const appNameKbHeight = useKeyboardHeight(appNameVisible);
+  const [starredVisible, setStarredVisible] = useState(false);
+  const [backupVisible, setBackupVisible] = useState(false);
+  const [groupsVisible, setGroupsVisible] = useState(false);
 
   const mountedRef = useRef(true);
   useEffect(
@@ -248,11 +279,14 @@ export default function SettingsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (IS_PLUS_BUILD) return;
-      const st = useUpdateStore.getState();
-      if (st.checkStatus === 'idle' || st.checkStatus === 'error') {
-        void st.checkUpdate().catch(() => {});
-      }
+      if (IS_PLUS_BUILD) return undefined;
+      const timer = setTimeout(() => {
+        const st = useUpdateStore.getState();
+        if (st.checkStatus === 'idle' || st.checkStatus === 'error') {
+          void st.checkUpdate().catch(() => {});
+        }
+      }, 260);
+      return () => clearTimeout(timer);
     }, []),
   );
 
@@ -279,6 +313,7 @@ export default function SettingsScreen() {
   const backgroundValue = settings.customBackgroundFile?.trim() || '';
   const backgroundInfo = (() => {
     if (!backgroundValue) return t('未设置');
+    if (backgroundValue.startsWith('file://')) return t('已设置');
     if (backgroundValue.startsWith('data:'))
       return t('本地图片已保存，约 {size}KB', { size: Math.round(backgroundValue.length / 1024) });
     return backgroundValue.length > 60 ? `${backgroundValue.slice(0, 60)}...` : backgroundValue;
@@ -341,18 +376,17 @@ export default function SettingsScreen() {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        quality: 0.8,
-        base64: true,
+        quality: 0.85,
       } as any);
       if (result.canceled) return;
-      const base64 = result.assets?.[0]?.base64;
-      if (!base64) {
+      const asset = result.assets?.[0];
+      if (!asset?.uri) {
         showDialog(t('未获取到图片数据'));
         return;
       }
 
-      const mime = sniffImageBase64Mime(base64) || result.assets?.[0]?.mimeType || 'image/jpeg';
-      await update('customBackgroundFile', `data:${mime};base64,${base64}`, {
+      const savedUri = await saveCustomBackgroundFromUri(asset.uri, asset.mimeType || undefined);
+      await update('customBackgroundFile', savedUri, {
         customBackgroundUpdatedAt: Date.now(),
       });
     } catch (error: any) {
@@ -398,6 +432,7 @@ export default function SettingsScreen() {
       <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
         <FloatingTabHeader left={headerLeft} right={headerRight} />
         <ScrollView
+          ref={scrollRef}
           style={{ flex: 1 }}
           contentContainerStyle={[styles.content, { paddingTop: headerOffset }]}
           showsVerticalScrollIndicator={false}
@@ -443,7 +478,10 @@ export default function SettingsScreen() {
                   <View
                     style={[
                       styles.updateBannerDot,
-                      { borderColor: palette.name === 'dark' ? '#1E1E24' : '#FFFFFF' },
+                      {
+                        backgroundColor: palette.danger,
+                        borderColor: palette.name === 'dark' ? '#1E1E24' : '#FFFFFF',
+                      },
                     ]}
                   />
                 </View>
@@ -528,6 +566,13 @@ export default function SettingsScreen() {
                 color={palette.labelTertiary}
               />
             </TouchableOpacity>
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="chart-donut"
+              title={t('成长与资产中心')}
+              subtitle={t('等级 · 流水 · 徽章 · 隐私')}
+              onPress={() => navigation.navigate('AccountCenterScreen' as never)}
+            />
           </Section>
 
           <Section title={t('外观与显示')} icon="palette-outline">
@@ -555,10 +600,12 @@ export default function SettingsScreen() {
                       {
                         text: t('恢复默认'),
                         style: 'destructive',
-                        onPress: () =>
-                          update('customBackgroundFile', '', {
+                        onPress: () => {
+                          void update('customBackgroundFile', '', {
                             customBackgroundUpdatedAt: Date.now(),
-                          }),
+                          });
+                          void deleteCustomBackgroundFiles().catch(() => {});
+                        },
                       },
                     ]);
                   }}
@@ -626,6 +673,20 @@ export default function SettingsScreen() {
             </TouchableOpacity>
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
             <Row
+              icon="folder-multiple-outline"
+              title={t('管理推单分组')}
+              onPress={() => setGroupsVisible(true)}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row icon="star-outline" title={t('收藏夹')} onPress={() => setStarredVisible(true)} />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="backup-restore"
+              title={t('配置备份与恢复')}
+              onPress={() => setBackupVisible(true)}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
               icon="text-box-search-outline"
               title={t('运行日志')}
               onPress={() => setLogVisible(true)}
@@ -665,7 +726,7 @@ export default function SettingsScreen() {
             <Row
               icon="information-outline"
               title={t('关于软件')}
-              badge={showUpdateBadge ? latestVersion || t('有新版本') : undefined}
+              badge={showUpdateBadge ? displayLatestVersion || t('有新版本') : undefined}
               onPress={() => navigation.navigate('AboutScreen' as never)}
             />
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
@@ -856,7 +917,7 @@ export default function SettingsScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={t('保存')}
               >
-                <Text style={[styles.nameActionText, { color: '#FFFFFF' }]}>{t('保存')}</Text>
+                <Text style={[styles.nameActionText, { color: palette.onTint }]}>{t('保存')}</Text>
               </TouchableOpacity>
             </View>
           </TouchableOpacity>
@@ -864,6 +925,12 @@ export default function SettingsScreen() {
       </Modal>
 
       <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
+
+      <StarredMessagesModal visible={starredVisible} onClose={() => setStarredVisible(false)} />
+
+      <RoomGroupsModal visible={groupsVisible} onClose={() => setGroupsVisible(false)} />
+
+      <BackupRestoreModal visible={backupVisible} onClose={() => setBackupVisible(false)} />
 
       <UpdateInstaller
         visible={updateVisible}
@@ -886,7 +953,6 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
     includeFontPadding: false,
     textAlignVertical: 'center',
-    ...Platform.select({ android: { paddingTop: 1 }, default: null }),
   },
   sectionTitleRow: {
     flexDirection: 'row',
@@ -905,10 +971,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sectionTitle: {
-    fontSize: 13,
+    fontSize: 14,
     fontFamily: fontFamily.system,
-    fontWeight: '600',
-    letterSpacing: 0.3,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
   footer: {
     fontSize: 11,
@@ -919,17 +985,18 @@ const styles = StyleSheet.create({
   },
 
   section: { overflow: 'hidden' },
-  innerPad: { padding: 14 },
+  innerPad: { paddingHorizontal: 16, paddingVertical: 14 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 14,
+    minHeight: 52,
   },
   rowIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 30,
+    height: 30,
+    borderRadius: 9,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
@@ -942,10 +1009,25 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '600',
   },
+  rowTextCol: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
+  },
+  rowTitleLine: {
+    fontSize: 15,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  rowSubtitle: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    marginTop: 2,
+  },
   rowValueWrap: { flex: 1, textAlign: 'right', flexWrap: 'wrap' },
   rowValue: {
     flexShrink: 1,
-    fontSize: 12,
+    fontSize: 13,
     fontFamily: fontFamily.system,
     marginRight: 6,
     maxWidth: '48%',
@@ -954,8 +1036,8 @@ const styles = StyleSheet.create({
   rowBadgePill: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 1,
     gap: 5,
-    backgroundColor: 'rgba(255,59,48,0.12)',
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
@@ -967,13 +1049,12 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: 3.5,
     borderCurve: 'continuous',
-    backgroundColor: '#FF3B30',
   },
   rowBadgeText: {
+    flexShrink: 1,
     fontSize: 12,
     fontFamily: fontFamily.system,
     fontWeight: '700',
-    color: '#FF3B30',
   },
   updateBannerCard: {
     marginTop: 12,
@@ -1002,7 +1083,6 @@ const styles = StyleSheet.create({
     height: 9,
     borderRadius: 4.5,
     borderCurve: 'continuous',
-    backgroundColor: '#FF3B30',
     borderWidth: 1.5,
   },
   updateBannerTitle: {
@@ -1027,7 +1107,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   rowLabel: { fontSize: 12, fontFamily: fontFamily.system, lineHeight: 18, marginBottom: 6 },
-  divider: { height: StyleSheet.hairlineWidth, marginLeft: 54 },
+  divider: { height: StyleSheet.hairlineWidth, marginLeft: 58 },
 
   accountCard: {
     flexDirection: 'row',
@@ -1061,15 +1141,15 @@ const styles = StyleSheet.create({
   memberCompact: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 14,
-    gap: 12,
   },
   memberSub: { fontSize: 11, fontFamily: fontFamily.system, marginTop: 3 },
   syncPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    marginLeft: 10,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
@@ -1077,7 +1157,7 @@ const styles = StyleSheet.create({
   },
   syncPillText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
   note: {
-    marginHorizontal: 14,
+    marginHorizontal: 16,
     marginTop: 8,
     marginBottom: 14,
     fontSize: 11,
@@ -1087,8 +1167,8 @@ const styles = StyleSheet.create({
 
   langShade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
   langSheet: {
-    paddingHorizontal: 18,
-    paddingTop: 16,
+    paddingHorizontal: 20,
+    paddingTop: 12,
     paddingBottom: 28,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,

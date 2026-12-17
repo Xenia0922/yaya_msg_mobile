@@ -135,8 +135,10 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
           backgroundColor: active
             ? palette.tint
             : palette.name === 'light'
-              ? 'rgba(255,255,255,0.72)'
+              ? 'rgba(255,255,255,0.88)'
               : 'rgba(255,255,255,0.12)',
+          borderColor: active ? palette.tintBorder : palette.hairline,
+          borderWidth: StyleSheet.hairlineWidth,
         },
       ]}
     >
@@ -151,13 +153,20 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
       ) : (
         <MaterialCommunityIcons
           name={icon}
-          size={19}
+          size={20}
           color={active ? palette.onTint : (iconColor ?? palette.label)}
         />
       )}
       {showNumber ? (
         <View style={[styles.badgePill, { backgroundColor: palette.danger }]}>
-          <Text style={styles.badgeText}>{badge > 99 ? '99+' : String(badge)}</Text>
+          <Text
+            style={[
+              styles.badgeText,
+              { color: palette.name === 'dark' ? palette.onTint : '#FFFFFF' },
+            ]}
+          >
+            {badge > 99 ? '99+' : String(badge)}
+          </Text>
         </View>
       ) : showDot ? (
         <View
@@ -173,17 +182,17 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
 
 const styles = StyleSheet.create({
   actionBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
   },
   actionAvatar: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     borderCurve: 'continuous',
     borderWidth: 1.5,
   },
@@ -199,21 +208,20 @@ const styles = StyleSheet.create({
   },
   badgePill: {
     position: 'absolute',
-    top: -1,
-    right: -2,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
+    top: -2,
+    right: -3,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
     borderCurve: 'continuous',
-    paddingHorizontal: 3.5,
+    paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
   badgeText: {
-    color: '#FFFFFF',
-    fontSize: 9,
+    fontSize: 11,
     fontFamily: fontFamily.system,
-    fontWeight: '800',
+    fontWeight: '700',
     includeFontPadding: false,
   },
 });

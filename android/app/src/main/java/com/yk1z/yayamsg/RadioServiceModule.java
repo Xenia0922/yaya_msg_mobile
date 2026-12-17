@@ -40,12 +40,15 @@ public class RadioServiceModule extends ReactContextBaseJavaModule {
   public static void emitControlWithValue(Context context, String action, double value) {
     ReactApplicationContext reactContext = contextRef == null ? null : contextRef.get();
     if (reactContext == null || !reactContext.hasActiveCatalystInstance()) return;
-    WritableMap payload = Arguments.createMap();
-    payload.putString("action", action);
-    payload.putDouble("value", value);
-    reactContext
-        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-        .emit("RadioControlRequested", payload);
+    try {
+      WritableMap payload = Arguments.createMap();
+      payload.putString("action", action);
+      payload.putDouble("value", value);
+      reactContext
+          .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+          .emit("RadioControlRequested", payload);
+    } catch (Throwable ignored) {
+    }
   }
 
   public static boolean favoriteState = false;

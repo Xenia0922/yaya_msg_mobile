@@ -82,10 +82,11 @@ export function subscribeActiveRouteName(listener: () => void): () => void {
 }
 
 const noopUnsub = () => {};
+const noopSubscribe = () => noopUnsub;
 
 export function useActiveRouteName(enabled = true): string {
   return useSyncExternalStore(
-    enabled ? subscribeActiveRouteName : () => noopUnsub,
+    enabled ? subscribeActiveRouteName : noopSubscribe,
     getActiveRouteName,
     getActiveRouteName,
   );

@@ -25,6 +25,7 @@ import {
   type ScrollSegmentLayout,
   type SegmentRect,
 } from '../utils/segmentedScrollLayout';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
 
 export interface GlassSegmentOption<T extends string> {
@@ -98,13 +99,14 @@ export function GlassSegmented<T extends string>({
   value,
   onChange,
   style,
-  height = 36,
+  height = 38,
   labelFontSize = 14,
   frostedOnly = false,
   role = 'chip',
   bare = false,
 }: Props<T>) {
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
   const explicitTrackW = useMemo(() => {
     const flat = style ? (StyleSheet.flatten(style) as ViewStyle | undefined) : undefined;
     return typeof flat?.width === 'number' && flat.width > 0 ? flat.width : 0;
@@ -129,6 +131,7 @@ export function GlassSegmented<T extends string>({
   const countSV = useSharedValue(options.length);
   const idxSV = useSharedValue(idx);
 
+  const lastPanEndAtRef = useRef(0);
   const rollbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -138,6 +141,10 @@ export function GlassSegmented<T extends string>({
   cellWRef.current = cellW;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  const markPanEnded = useCallback(() => {
+    lastPanEndAtRef.current = Date.now();
+  }, []);
 
   const commitIndex = useCallback(
     (nextIdx: number) => {
@@ -150,11 +157,24 @@ export function GlassSegmented<T extends string>({
       rollbackTimerRef.current = setTimeout(() => {
         rollbackTimerRef.current = null;
         if (!draggingSV.value && cellWRef.current > 0) {
-          posSV.value = withSpring(idxRef.current * cellWRef.current, SEGMENT_SPRING);
+          const rollbackTarget = idxRef.current * cellWRef.current;
+          posSV.value = reduceMotion ? rollbackTarget : withSpring(rollbackTarget, SEGMENT_SPRING);
         }
       }, 1000);
     },
-    [draggingSV, posSV],
+    [draggingSV, posSV, reduceMotion],
+  );
+
+  const handleCellPress = useCallback(
+    (nextIdx: number) => {
+      if (draggingSV.value || Date.now() - lastPanEndAtRef.current < 160) return;
+      if (cellWRef.current > 0) {
+        const nextPos = nextIdx * cellWRef.current;
+        posSV.value = reduceMotion ? nextPos : withSpring(nextPos, SEGMENT_SPRING);
+      }
+      commitIndex(nextIdx);
+    },
+    [commitIndex, draggingSV, posSV, reduceMotion],
   );
 
   const prevCellWRef = useRef(initialCellW);
@@ -174,7 +194,7 @@ export function GlassSegmented<T extends string>({
       prevCellWRef.current = cellW;
       prevIdxRef.current = idx;
       const target = idx * cellW;
-      if (layoutReady && idxChanged) {
+      if (layoutReady && idxChanged && !reduceMotion) {
         posSV.value = withSpring(target, SEGMENT_SPRING);
       } else {
         posSV.value = target;
@@ -190,7 +210,7 @@ export function GlassSegmented<T extends string>({
   );
 
   const composedGesture = useMemo(() => {
-    const pan = Gesture.Pan()
+    return Gesture.Pan()
       .activeOffsetX([-3, 3])
       .failOffsetY([-14, 14])
       .onStart((e) => {
@@ -233,6 +253,7 @@ export function GlassSegmented<T extends string>({
         const n = countSV.value;
         draggingSV.value = false;
         dragScaleSV.value = withSpring(1, SEGMENT_SPRING);
+        runOnJS(markPanEnded)();
         if (cw <= 0 || n <= 0) return;
         const curIdx = idxSV.value;
         if (!success) {
@@ -253,23 +274,6 @@ export function GlassSegmented<T extends string>({
           runOnJS(commitIndex)(h);
         }
       });
-
-    const tap = Gesture.Tap()
-      .maxDistance(12)
-      .onEnd((e, success) => {
-        'worklet';
-        if (!success) return;
-        const cw = cellWSV.value;
-        const n = countSV.value;
-        if (cw <= 0 || n <= 0) return;
-        const h = Math.min(n - 1, Math.max(0, Math.floor((e.x - pad) / cw)));
-        posSV.value = withSpring(h * cw, SEGMENT_SPRING);
-        if (h !== idxSV.value) {
-          runOnJS(commitIndex)(h);
-        }
-      });
-
-    return Gesture.Race(pan, tap);
   }, [
     cellWSV,
     commitIndex,
@@ -279,6 +283,7 @@ export function GlassSegmented<T extends string>({
     draggingSV,
     followFingerSV,
     idxSV,
+    markPanEnded,
     posSV,
   ]);
 
@@ -326,12 +331,14 @@ export function GlassSegmented<T extends string>({
             />
           </Reanimated.View>
         ) : null}
-        {options.map((o) => {
+        {options.map((o, i) => {
           const active = o.key === value;
           return (
-            <View
+            <Pressable
               key={o.key}
+              onPress={() => handleCellPress(i)}
               style={styles.cell}
+              hitSlop={{ top: 4, bottom: 4, left: 0, right: 0 }}
               accessible
               accessibilityRole="button"
               accessibilityLabel={o.label}
@@ -359,7 +366,7 @@ export function GlassSegmented<T extends string>({
                   {o.label}
                 </Text>
               </View>
-            </View>
+            </Pressable>
           );
         })}
       </View>
@@ -380,12 +387,7 @@ export function GlassSegmented<T extends string>({
         styles.track,
         {
           height,
-          borderColor:
-            role === 'bar'
-              ? undefined
-              : palette.name === 'dark'
-                ? 'rgba(255,255,255,0.12)'
-                : 'rgba(18,22,36,0.07)',
+          borderColor: role === 'bar' ? undefined : palette.hairline,
         },
         style,
       ]}
@@ -446,6 +448,7 @@ export function GlassSegmentedScroll<T extends string>({
   role = 'chip',
 }: Props<T>) {
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
   const scrollRef = useRef<ScrollView>(null);
   const widthsRef = useRef<Record<string, number>>({});
   const layoutRafRef = useRef<number | null>(null);
@@ -515,7 +518,7 @@ export function GlassSegmentedScroll<T extends string>({
     );
     if (mode === 'noop') return;
     lastAnimatedRectRef.current = activeRect;
-    if (mode === 'snap') {
+    if (mode === 'snap' || reduceMotion) {
       pillInitializedRef.current = true;
       pillXSV.value = activeRect.x;
       pillWSV.value = activeRect.w;
@@ -525,7 +528,7 @@ export function GlassSegmentedScroll<T extends string>({
     pillXSV.value = withSpring(activeRect.x, SEGMENT_SPRING);
     pillWSV.value = withSpring(activeRect.w, SEGMENT_SPRING);
     pillOpacitySV.value = 1;
-  }, [activeRect, options.length, pillOpacitySV, pillWSV, pillXSV]);
+  }, [activeRect, options.length, pillOpacitySV, pillWSV, pillXSV, reduceMotion]);
 
   const scrollTrackingRef = useRef<{ value: T; scrolled: boolean }>({ value, scrolled: false });
   useEffect(() => {
@@ -538,14 +541,14 @@ export function GlassSegmentedScroll<T extends string>({
     }
     if (scrollTrackingRef.current.value !== value) {
       scrollTrackingRef.current = { value, scrolled: true };
-      scrollRef.current?.scrollTo({ x: desired, animated: true });
+      scrollRef.current?.scrollTo({ x: desired, animated: !reduceMotion });
       return;
     }
     const maxScroll = Math.max(0, layoutState.contentW - viewportW);
     if (scrollX > maxScroll + 1) {
       scrollRef.current?.scrollTo({ x: maxScroll, animated: false });
     }
-  }, [activeRect, layoutState.contentW, scrollX, value, viewportW]);
+  }, [activeRect, layoutState.contentW, reduceMotion, scrollX, value, viewportW]);
 
   if (!options.length) return null;
 
@@ -564,12 +567,7 @@ export function GlassSegmentedScroll<T extends string>({
         styles.track,
         {
           height,
-          borderColor:
-            role === 'bar'
-              ? undefined
-              : palette.name === 'dark'
-                ? 'rgba(255,255,255,0.12)'
-                : 'rgba(18,22,36,0.07)',
+          borderColor: role === 'bar' ? undefined : palette.hairline,
         },
         style,
       ]}
@@ -621,6 +619,7 @@ export function GlassSegmentedScroll<T extends string>({
                     }
                   }}
                   style={[styles.scrollCell, { height, paddingHorizontal: cellPaddingHorizontal }]}
+                  hitSlop={{ top: 4, bottom: 4, left: 0, right: 0 }}
                   accessibilityRole="button"
                   accessibilityLabel={o.label}
                   accessibilityState={{ selected: active }}

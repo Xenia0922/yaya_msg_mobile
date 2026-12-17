@@ -19,7 +19,9 @@ interface MediaTrimNative {
 
 const nativeMod: MediaTrimNative | undefined = NativeModules.MediaTrim;
 
-export const isMediaTrimAvailable = Platform.OS === 'android' && Boolean(nativeMod?.trimMp4);
+const IS_SUPPORTED_OS = Platform.OS === 'android' || Platform.OS === 'ios';
+
+export const isMediaTrimAvailable = IS_SUPPORTED_OS && Boolean(nativeMod?.trimMp4);
 
 export async function trimMp4Clip(
   sourceUri: string,
@@ -27,7 +29,7 @@ export async function trimMp4Clip(
   endMs: number,
   displayName: string,
 ): Promise<MediaTrimResult> {
-  if (Platform.OS !== 'android' || !nativeMod?.trimMp4) {
+  if (!IS_SUPPORTED_OS || !nativeMod?.trimMp4) {
     throw new Error('当前平台暂不支持无损切片导出');
   }
   return nativeMod.trimMp4(sourceUri, startMs, endMs, displayName);

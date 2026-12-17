@@ -1,0 +1,880 @@
+import {
+  chatroomConnectChannelAuto,
+  chatroomDisconnectChannel,
+  chatroomFetchChannelHistory,
+  isPocketNimChatroomAvailable,
+  onChatroomChannelMessage,
+  onChatroomChannelStatus,
+  type ChatroomChannelNativeMessage,
+  type ChatroomNativeState,
+} from '../native/PocketNimChatroom';
+import { loadNimCredentials } from './pocketNim/credentials';
+import { getNimSessionEpoch, subscribeNimSession } from './pocketNim/session';
+import { useMemberStore } from '../store';
+import { logInfo, logWarn } from '../utils/runtimeLog';
+import type { Member } from '../types';
+
+export const GLOBAL_FEED_ROOM_ID = '59260116';
+export const GLOBAL_FEED_CHANNEL_KEY = 'global:59260116';
+const POCKET_NIM_APP_KEY = '632feff1f4c838541ab75195d1ceb3fa';
+const STORAGE_KEY = 'yaya_global_feed_cache_v1';
+const MAX_FEED_ITEMS = 300;
+const SEED_HISTORY_LIMIT = 35;
+const LOAD_MORE_HISTORY_LIMIT = 40;
+const PERSIST_DEBOUNCE_MS = 800;
+
+export interface GlobalFeedItem {
+  id: string;
+  serverId: string;
+  channelId: string;
+  starName: string;
+  memberName?: string;
+  memberId?: string;
+  avatar?: string;
+  team?: string;
+  groupName?: string;
+  teamColor?: string;
+  msg: string;
+  msgType: number;
+  time: number;
+}
+
+const FEED_GROUP_PREFIX_RE = /^(?:SNH48|GNZ48|BEJ48|CKG48|CGT48|SHY48|IDFT)[-_ ]+/i;
+
+export function formatFeedRealName(rawName: string | undefined | null): string {
+  const cleaned = String(rawName || '').trim();
+  if (!cleaned) return '';
+  const stripped = cleaned.replace(FEED_GROUP_PREFIX_RE, '').trim();
+  return stripped || cleaned;
+}
+
+export interface GlobalFeedSnapshot {
+  items: GlobalFeedItem[];
+  status: ChatroomNativeState;
+  error: string;
+  lastUpdatedAt: number;
+  loadingMore: boolean;
+  hasMoreHistory: boolean;
+}
+
+export interface ParseGlobalFeedOptions {
+  isRealtime?: boolean;
+}
+
+type SnapshotListener = (snapshot: GlobalFeedSnapshot) => void;
+type RealtimeItemListener = (item: GlobalFeedItem) => void;
+
+type AsyncStorageLike = {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+  removeItem: (key: string) => Promise<void>;
+};
+
+function getAsyncStorage(): AsyncStorageLike | null {
+  try {
+    const mod = require('@react-native-async-storage/async-storage');
+    const storage = mod?.default ?? mod;
+    if (
+      storage &&
+      typeof storage.getItem === 'function' &&
+      typeof storage.setItem === 'function' &&
+      typeof storage.removeItem === 'function'
+    ) {
+      return storage as AsyncStorageLike;
+    }
+  } catch {
+    // Graceful no-op in isolated unit-test sandboxes without AsyncStorage mock
+  }
+  return null;
+}
+
+type AppStateLike = {
+  currentState?: string;
+  addEventListener?: (
+    type: 'change',
+    listener: (nextState: string) => void,
+  ) => { remove?: () => void } | void;
+};
+
+function getAppState(): AppStateLike | null {
+  try {
+    const mod = require('react-native');
+    const appState = mod?.AppState;
+    if (appState && typeof appState.addEventListener === 'function') {
+      return appState as AppStateLike;
+    }
+  } catch {
+    // Graceful no-op in isolated unit-test sandboxes without react-native mock
+  }
+  return null;
+}
+
+export function formatGlobalFeedSnippet(msg: string, msgType: number): string {
+  const cleaned = String(msg || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned) return cleaned;
+  switch (msgType) {
+    case 1:
+      return '[图片]';
+    case 2:
+      return '[语音]';
+    case 3:
+      return '[视频]';
+    case 4:
+      return '[翻牌回复]';
+    case 5:
+      return '[表情]';
+    case 6:
+      return '[直播通知]';
+    case 7:
+      return '[回复消息]';
+    default:
+      return '[房间动态]';
+  }
+}
+
+function parseJsonObject(raw: string | undefined | null): Record<string, any> | null {
+  const text = String(raw || '').trim();
+  if (!text || text === '{}' || !text.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveFeedTimestamp(
+  payload: Record<string, any>,
+  rawTime: unknown,
+  isRealtime: boolean,
+): number {
+  const candidates: unknown[] = [
+    payload.msgTime,
+    payload.time,
+    payload.commentTime,
+    payload.ctime,
+    rawTime,
+  ];
+  const upperBound = Date.now() + 300_000;
+
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    if (typeof candidate === 'number') {
+      if (Number.isFinite(candidate)) {
+        if (candidate > 1e12 && candidate < upperBound) return Math.floor(candidate);
+        if (candidate > 1e9 && candidate < 1e11) return Math.floor(candidate * 1000);
+      }
+      continue;
+    }
+    if (typeof candidate === 'string') {
+      const s = candidate.trim();
+      if (!s) continue;
+      if (/^-?\d+(?:\.\d+)?$/.test(s)) {
+        const n = Number(s);
+        if (Number.isFinite(n)) {
+          if (n > 1e12 && n < upperBound) return Math.floor(n);
+          if (n > 1e9 && n < 1e11) return Math.floor(n * 1000);
+        }
+        continue;
+      }
+      if (s.includes('-') || s.includes('/') || s.includes('T')) {
+        let parsed = Date.parse(s.replace(' ', 'T'));
+        if (!Number.isFinite(parsed)) {
+          parsed = Date.parse(s);
+        }
+        if (Number.isFinite(parsed) && parsed > 1_500_000_000_000) {
+          return Math.floor(parsed);
+        }
+      }
+    }
+  }
+
+  return isRealtime ? Date.now() : 0;
+}
+
+export function inferFeedMsgType(msgType: number, msg: string): number {
+  const text = String(msg || '').trim();
+  // 成员回复粉丝消息 / 礼物回复（非翻牌）：区分于真正的付费翻牌（msgType=4）
+  if (/^\[(?:回复|礼物回复)(?:消息)?\]$/i.test(text)) return 7;
+  if (
+    (msgType === 0 || msgType === 4) &&
+    text &&
+    !/翻牌/.test(text) &&
+    /^(?:\[回复|\[礼物回复|回复[\s:：]|@)/i.test(text)
+  ) {
+    return 7;
+  }
+  if (typeof msgType === 'number' && Number.isFinite(msgType) && msgType > 0) {
+    return msgType;
+  }
+  if (!text) return 0;
+  if (/^\[(?:图片|照片|相片|图)(?:消息|分享)?\]$/i.test(text)) return 1;
+  if (/^\[(?:语音|音频)(?:消息|分享)?\]$/i.test(text)) return 2;
+  if (/^\[(?:视频|小视频|短视频)(?:消息|分享)?\]$/i.test(text)) return 3;
+  if (/^\[(?:翻牌|付费翻牌)[^\]]*\]$/i.test(text)) return 4;
+  if (/^\[(?:表情|动画表情|贴纸)(?:消息)?\]$/i.test(text)) return 5;
+  if (/^\[(?:直播|电台|开播)[^\]]*\]$/i.test(text)) return 6;
+  return 0;
+}
+
+function normalizeFeedMsgType(rawType: unknown): number {
+  if (typeof rawType === 'number' && Number.isFinite(rawType)) return rawType;
+  const str = String(rawType ?? '').trim();
+  if (!str) return 0;
+  const num = Number(str);
+  if (Number.isFinite(num)) return num;
+  const upper = str.toUpperCase();
+  if (upper.includes('IMAGE') || upper.includes('PIC') || upper.includes('PHOTO')) return 1;
+  if (upper.includes('VOICE') || upper.includes('AUDIO')) return 2;
+  if (upper.includes('VIDEO')) return 3;
+  if (upper.includes('FLIP')) return 4;
+  if (upper.includes('REPLY') || upper.includes('COMMENT')) return 7;
+  if (upper.includes('EXPRESS') || upper.includes('EMOJI') || upper.includes('STICKER')) return 5;
+  if (upper.includes('LIVE')) return 6;
+  return 0;
+}
+
+export function resolveMemberForFeed(
+  members: Member[],
+  serverId: string,
+  channelId: string,
+  starName: string,
+  ownerId?: string,
+): Member | undefined {
+  if (!members.length) return undefined;
+  const cleanOwnerId = String(ownerId || '').trim();
+  if (cleanOwnerId) {
+    const byOwner = members.find((m) => String(m.id) === cleanOwnerId);
+    if (byOwner) return byOwner;
+  }
+  if (channelId) {
+    const byChannel = members.find(
+      (m) => String(m.channelId) === channelId || String(m.yklzId) === channelId,
+    );
+    if (byChannel) return byChannel;
+  }
+  if (serverId) {
+    const byServer = members.find((m) => String(m.serverId) === serverId);
+    if (byServer) return byServer;
+  }
+  if (starName) {
+    const exact = members.find((m) => m.ownerName === starName);
+    if (exact) return exact;
+    const shortName = starName.includes('-') ? starName.split('-').pop() || '' : starName;
+    if (shortName) {
+      return members.find(
+        (m) => m.ownerName === shortName || m.ownerName.endsWith(`-${shortName}`),
+      );
+    }
+  }
+  return undefined;
+}
+
+export function parseGlobalFeedMessage(
+  raw: Pick<
+    ChatroomChannelNativeMessage,
+    'uuid' | 'text' | 'ext' | 'customRaw' | 'time' | 'fromNick' | 'msgType'
+  >,
+  members: Member[] = [],
+  options?: ParseGlobalFeedOptions,
+): GlobalFeedItem | null {
+  const payload = parseJsonObject(raw.ext) || parseJsonObject(raw.customRaw);
+  if (!payload) return null;
+
+  const ownerId = String(payload.ownerId || payload.owner_id || payload.memberId || '').trim();
+  const serverId = String(payload.serverId || payload.server_id || '').trim();
+  const channelId = String(
+    payload.targetId || payload.channelId || payload.channel_id || '',
+  ).trim();
+  const starName = String(payload.starName || payload.star_name || raw.fromNick || '').trim();
+  const rawMsg = String(payload.msg ?? payload.body ?? payload.content ?? raw.text ?? '').trim();
+  const msgType = inferFeedMsgType(
+    normalizeFeedMsgType(payload.msgType ?? payload.msg_type ?? raw.msgType ?? 0),
+    rawMsg,
+  );
+
+  if (!starName && !channelId && !serverId && !ownerId) return null;
+
+  const matched = resolveMemberForFeed(members, serverId, channelId, starName, ownerId);
+  const stableTimePart = resolveFeedTimestamp(payload, raw.time, false);
+  const time = stableTimePart > 0 ? stableTimePart : options?.isRealtime ? Date.now() : 0;
+  const id =
+    String(raw.uuid || '').trim() ||
+    `${serverId || 's'}-${channelId || 'c'}-${stableTimePart}-${starName}-${rawMsg.slice(0, 24)}`;
+
+  const realMemberName = formatFeedRealName(matched?.ownerName) || formatFeedRealName(starName);
+
+  return {
+    id,
+    serverId: serverId || String(matched?.serverId || ''),
+    channelId: channelId || String(matched?.channelId || ''),
+    starName: starName || matched?.ownerName || '',
+    memberName: realMemberName || undefined,
+    memberId: matched?.id ? String(matched.id) : ownerId || undefined,
+    avatar: matched?.avatar || undefined,
+    team: matched?.team || undefined,
+    groupName: matched?.groupName || undefined,
+    teamColor: matched?.teamColor || matched?.groupColor || undefined,
+    msg: formatGlobalFeedSnippet(rawMsg, msgType),
+    msgType,
+    time,
+  };
+}
+
+let items: GlobalFeedItem[] = [];
+let status: ChatroomNativeState = 'idle';
+let errorMessage = '';
+let lastUpdatedAt = 0;
+let loadingMore = false;
+let hasMoreHistory = true;
+
+let retainerCount = 0;
+let connectInFlight: Promise<void> | null = null;
+let connectSeq = 0;
+let hydrateInFlight: Promise<void> | null = null;
+let loadMoreInFlight: Promise<number> | null = null;
+let hasHydrated = false;
+let offMessage: (() => void) | null = null;
+let offStatus: (() => void) | null = null;
+let stopTimer: ReturnType<typeof setTimeout> | null = null;
+let bgStopTimer: ReturnType<typeof setTimeout> | null = null;
+let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let boundAccid = '';
+let sessionBound = false;
+let appStateBound = false;
+
+const snapshotListeners = new Set<SnapshotListener>();
+const realtimeListeners = new Set<RealtimeItemListener>();
+
+function buildSnapshot(): GlobalFeedSnapshot {
+  return {
+    items,
+    status,
+    error: errorMessage,
+    lastUpdatedAt,
+    loadingMore,
+    hasMoreHistory,
+  };
+}
+
+function notifySnapshotNow(): void {
+  if (notifyTimer) {
+    clearTimeout(notifyTimer);
+    notifyTimer = null;
+  }
+  const snap = buildSnapshot();
+  snapshotListeners.forEach((cb) => {
+    try {
+      cb(snap);
+    } catch {}
+  });
+}
+
+function notifySnapshot(immediate = false): void {
+  if (immediate) {
+    notifySnapshotNow();
+    return;
+  }
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    notifySnapshotNow();
+  }, 120);
+}
+
+async function persistFeedItemsNow(): Promise<void> {
+  const storage = getAsyncStorage();
+  if (!storage) return;
+  try {
+    await storage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_FEED_ITEMS)));
+  } catch {}
+}
+
+function schedulePersist(): void {
+  if (!getAsyncStorage()) return;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+  }
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void persistFeedItemsNow();
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+function isValidStoredItem(raw: unknown): raw is GlobalFeedItem {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const item = raw as Record<string, unknown>;
+  return (
+    typeof item.id === 'string' &&
+    item.id.trim().length > 0 &&
+    typeof item.starName === 'string' &&
+    typeof item.msg === 'string' &&
+    typeof item.msgType === 'number' &&
+    Number.isFinite(item.msgType) &&
+    typeof item.time === 'number' &&
+    Number.isFinite(item.time) &&
+    item.time >= 0
+  );
+}
+
+export async function hydrateGlobalRoomFeed(): Promise<void> {
+  if (hasHydrated) return;
+  if (hydrateInFlight) return hydrateInFlight;
+  const storage = getAsyncStorage();
+  if (!storage) {
+    hasHydrated = true;
+    return;
+  }
+  const epoch = getNimSessionEpoch();
+  hydrateInFlight = (async () => {
+    try {
+      const raw = await storage.getItem(STORAGE_KEY);
+      if (epoch !== getNimSessionEpoch() || !raw) {
+        hasHydrated = true;
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.items)
+          ? parsed.items
+          : [];
+      const valid = list.filter(isValidStoredItem);
+      if (valid.length) {
+        mergeItems(valid, false, false);
+      }
+      hasHydrated = true;
+    } catch {
+      hasHydrated = true;
+    } finally {
+      hydrateInFlight = null;
+    }
+  })();
+  return hydrateInFlight;
+}
+
+function ensureAppStateBinding(): void {
+  if (appStateBound) return;
+  const appState = getAppState();
+  if (!appState?.addEventListener) return;
+  appStateBound = true;
+  try {
+    appState.addEventListener('change', (nextState: string) => {
+      if (nextState === 'background') {
+        if (!bgStopTimer && retainerCount > 0) {
+          bgStopTimer = setTimeout(() => {
+            bgStopTimer = null;
+            stopGlobalRoomFeed();
+          }, 5_000);
+          (bgStopTimer as { unref?: () => void }).unref?.();
+        }
+      } else if (nextState === 'active') {
+        if (bgStopTimer) {
+          clearTimeout(bgStopTimer);
+          bgStopTimer = null;
+        }
+        if (retainerCount > 0) {
+          void startGlobalRoomFeed();
+        }
+      }
+    });
+  } catch {
+    appStateBound = false;
+  }
+}
+
+function ensureSessionBinding(): void {
+  ensureAppStateBinding();
+  if (sessionBound) return;
+  sessionBound = true;
+  subscribeNimSession(() => {
+    items = [];
+    status = 'idle';
+    errorMessage = '';
+    lastUpdatedAt = 0;
+    loadingMore = false;
+    hasMoreHistory = true;
+    boundAccid = '';
+    connectInFlight = null;
+    loadMoreInFlight = null;
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+    }
+    if (bgStopTimer) {
+      clearTimeout(bgStopTimer);
+      bgStopTimer = null;
+    }
+    detachNativeListeners();
+    chatroomDisconnectChannel(GLOBAL_FEED_CHANNEL_KEY);
+    notifySnapshot(true);
+    if (retainerCount > 0) {
+      void startGlobalRoomFeed();
+    }
+  });
+}
+
+function mergeItems(
+  incoming: GlobalFeedItem[],
+  emitRealtime: boolean,
+  shouldPersist = true,
+): number {
+  if (!incoming.length) return 0;
+  const byId = new Map<string, GlobalFeedItem>();
+  for (const existing of items) {
+    byId.set(existing.id, existing);
+  }
+  const newlyAdded: GlobalFeedItem[] = [];
+  let newCount = 0;
+  for (const next of incoming) {
+    const prev = byId.get(next.id);
+    if (!prev) {
+      newCount += 1;
+      byId.set(next.id, next);
+      if (emitRealtime) newlyAdded.push(next);
+    } else {
+      byId.set(next.id, {
+        ...prev,
+        ...next,
+        time: next.time > 0 ? next.time : prev.time,
+        memberId: next.memberId || prev.memberId,
+        avatar: next.avatar || prev.avatar,
+        team: next.team || prev.team,
+        groupName: next.groupName || prev.groupName,
+        teamColor: next.teamColor || prev.teamColor,
+      });
+    }
+  }
+  items = Array.from(byId.values())
+    .sort((a, b) => b.time - a.time)
+    .slice(0, MAX_FEED_ITEMS);
+  lastUpdatedAt = Date.now();
+  notifySnapshot();
+  if (shouldPersist) {
+    schedulePersist();
+  }
+
+  if (emitRealtime && newlyAdded.length) {
+    for (const item of newlyAdded) {
+      realtimeListeners.forEach((cb) => {
+        try {
+          cb(item);
+        } catch {}
+      });
+    }
+  }
+  return newCount;
+}
+
+function attachNativeListeners(): void {
+  if (!offMessage) {
+    offMessage = onChatroomChannelMessage(GLOBAL_FEED_CHANNEL_KEY, (raw) => {
+      const members = useMemberStore.getState().members;
+      const parsed = parseGlobalFeedMessage(raw, members, { isRealtime: true });
+      if (parsed) {
+        mergeItems([parsed], true);
+      }
+    });
+  }
+  if (!offStatus) {
+    offStatus = onChatroomChannelStatus(GLOBAL_FEED_CHANNEL_KEY, (st) => {
+      status = st.state;
+      errorMessage = st.state === 'error' ? st.detail || '连接中断' : '';
+      notifySnapshot(true);
+    });
+  }
+}
+
+function detachNativeListeners(): void {
+  offMessage?.();
+  offMessage = null;
+  offStatus?.();
+  offStatus = null;
+}
+
+async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
+  try {
+    const history = await chatroomFetchChannelHistory(
+      GLOBAL_FEED_CHANNEL_KEY,
+      SEED_HISTORY_LIMIT,
+      0,
+    );
+    if (!history.length) return { ok: true };
+    const members = useMemberStore.getState().members;
+    const parsed = history
+      .map((msg) => parseGlobalFeedMessage(msg, members, { isRealtime: false }))
+      .filter((x): x is GlobalFeedItem => Boolean(x));
+    if (parsed.length) {
+      mergeItems(parsed, false);
+      logInfo(`[globalRoomFeed] 13/9 历史预热成功：${parsed.length} 条`, 'nim');
+    }
+    return { ok: true };
+  } catch (e: any) {
+    logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${e?.message || String(e)}`, 'nim');
+    return { ok: false, error: e };
+  }
+}
+
+export async function loadMoreGlobalRoomFeedHistory(): Promise<number> {
+  if (loadMoreInFlight) return loadMoreInFlight;
+  if (!isPocketNimChatroomAvailable() || status !== 'connected' || !hasMoreHistory) {
+    return 0;
+  }
+
+  let anchorTime = 0;
+  for (const it of items) {
+    if (it.time > 0 && (anchorTime === 0 || it.time < anchorTime)) {
+      anchorTime = it.time;
+    }
+  }
+
+  loadingMore = true;
+  notifySnapshot(true);
+
+  const epoch = getNimSessionEpoch();
+  loadMoreInFlight = (async () => {
+    try {
+      const history = await chatroomFetchChannelHistory(
+        GLOBAL_FEED_CHANNEL_KEY,
+        LOAD_MORE_HISTORY_LIMIT,
+        anchorTime,
+      );
+      if (epoch !== getNimSessionEpoch()) return 0;
+      if (!history.length) {
+        hasMoreHistory = false;
+        return 0;
+      }
+      const members = useMemberStore.getState().members;
+      const parsed = history
+        .map((msg) => parseGlobalFeedMessage(msg, members, { isRealtime: false }))
+        .filter((x): x is GlobalFeedItem => Boolean(x));
+      if (!parsed.length) {
+        hasMoreHistory = false;
+        return 0;
+      }
+      const added = mergeItems(parsed, false);
+      if (added === 0) {
+        hasMoreHistory = false;
+      }
+      return added;
+    } catch (e: any) {
+      logWarn(`[globalRoomFeed] 加载更早历史失败：${e?.message || String(e)}`, 'nim');
+      return 0;
+    } finally {
+      loadingMore = false;
+      loadMoreInFlight = null;
+      notifySnapshot(true);
+    }
+  })();
+
+  return loadMoreInFlight;
+}
+
+export async function clearGlobalFeedHistory(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  items = [];
+  lastUpdatedAt = 0;
+  loadingMore = false;
+  hasMoreHistory = true;
+  hasHydrated = true;
+  notifySnapshot(true);
+  const storage = getAsyncStorage();
+  if (storage) {
+    try {
+      await storage.removeItem(STORAGE_KEY);
+    } catch {}
+  }
+}
+
+let lastConnectSeedError: unknown = null;
+
+export async function startGlobalRoomFeed(): Promise<void> {
+  ensureSessionBinding();
+  if (!isPocketNimChatroomAvailable()) {
+    status = 'error';
+    errorMessage = '当前设备暂不支持全团实时通道';
+    notifySnapshot(true);
+    return;
+  }
+  if (stopTimer) {
+    clearTimeout(stopTimer);
+    stopTimer = null;
+  }
+  if (bgStopTimer) {
+    clearTimeout(bgStopTimer);
+    bgStopTimer = null;
+  }
+  attachNativeListeners();
+
+  if (connectInFlight) return connectInFlight;
+
+  const epoch = getNimSessionEpoch();
+  const seq = connectSeq;
+  const retainedAtStart = retainerCount > 0;
+  const isStale = () =>
+    epoch !== getNimSessionEpoch() ||
+    seq !== connectSeq ||
+    (retainedAtStart && retainerCount === 0);
+  lastConnectSeedError = null;
+  const task = (async () => {
+    try {
+      const creds = await loadNimCredentials();
+      if (isStale()) return;
+      if (!creds?.accid || !creds?.token) {
+        status = 'error';
+        errorMessage = '请先登录口袋48账号以连接全团实时动态';
+        boundAccid = '';
+        notifySnapshot(true);
+        return;
+      }
+      if (status === 'connected' && !errorMessage && boundAccid === creds.accid) {
+        if (!items.length) {
+          const seedRes = await seedHistory();
+          if (!seedRes.ok) lastConnectSeedError = seedRes.error;
+        }
+        return;
+      }
+      if (boundAccid && boundAccid !== creds.accid) {
+        chatroomDisconnectChannel(GLOBAL_FEED_CHANNEL_KEY);
+        items = [];
+        hasMoreHistory = true;
+      }
+      status = 'connecting';
+      errorMessage = '';
+      notifySnapshot(true);
+      await chatroomConnectChannelAuto(
+        GLOBAL_FEED_CHANNEL_KEY,
+        POCKET_NIM_APP_KEY,
+        creds.accid,
+        creds.token,
+        GLOBAL_FEED_ROOM_ID,
+        true,
+      );
+      if (isStale()) {
+        if (seq !== connectSeq || (retainedAtStart && retainerCount === 0)) {
+          chatroomDisconnectChannel(GLOBAL_FEED_CHANNEL_KEY);
+        }
+        return;
+      }
+      boundAccid = creds.accid;
+      status = 'connected';
+      errorMessage = '';
+      notifySnapshot(true);
+      const seedRes = await seedHistory();
+      if (isStale()) return;
+      if (!seedRes.ok) lastConnectSeedError = seedRes.error;
+    } catch (e: any) {
+      if (isStale()) return;
+      status = 'error';
+      errorMessage = e?.message || '全团实时通道连接失败';
+      notifySnapshot(true);
+      logWarn(`[globalRoomFeed] 连接失败：${errorMessage}`, 'nim');
+    }
+  })();
+  connectInFlight = task;
+  void task.finally(() => {
+    if (connectInFlight === task) {
+      connectInFlight = null;
+    }
+  });
+  return task;
+}
+
+export async function refreshGlobalRoomFeed(): Promise<void> {
+  hasMoreHistory = true;
+  if (status === 'connected' && !errorMessage && boundAccid) {
+    const res = await seedHistory();
+    if (!res.ok) {
+      throw res.error instanceof Error ? res.error : new Error(String(res.error || '历史拉取失败'));
+    }
+    return;
+  }
+  chatroomDisconnectChannel(GLOBAL_FEED_CHANNEL_KEY);
+  status = 'idle';
+  errorMessage = '';
+  await startGlobalRoomFeed();
+  const snap = getGlobalFeedSnapshot();
+  if (snap.status === 'error' || snap.error) {
+    throw new Error(snap.error || '全团实时通道连接失败');
+  }
+  if (lastConnectSeedError) {
+    throw lastConnectSeedError instanceof Error
+      ? lastConnectSeedError
+      : new Error(String(lastConnectSeedError));
+  }
+}
+
+export function stopGlobalRoomFeed(): void {
+  connectSeq += 1;
+  connectInFlight = null;
+  if (stopTimer) {
+    clearTimeout(stopTimer);
+    stopTimer = null;
+  }
+  if (bgStopTimer) {
+    clearTimeout(bgStopTimer);
+    bgStopTimer = null;
+  }
+  detachNativeListeners();
+  chatroomDisconnectChannel(GLOBAL_FEED_CHANNEL_KEY);
+  boundAccid = '';
+  status = 'disconnected';
+  errorMessage = '';
+  loadingMore = false;
+  notifySnapshot(true);
+}
+
+export function retainGlobalRoomFeed(): () => void {
+  retainerCount += 1;
+  if (stopTimer) {
+    clearTimeout(stopTimer);
+    stopTimer = null;
+  }
+  void hydrateGlobalRoomFeed();
+  void startGlobalRoomFeed();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    retainerCount = Math.max(0, retainerCount - 1);
+    if (retainerCount === 0 && !stopTimer) {
+      stopTimer = setTimeout(() => {
+        stopTimer = null;
+        if (retainerCount === 0) {
+          stopGlobalRoomFeed();
+        }
+      }, 15_000);
+    }
+  };
+}
+
+export function subscribeGlobalRoomFeed(listener: SnapshotListener): () => void {
+  snapshotListeners.add(listener);
+  listener(buildSnapshot());
+  return () => {
+    snapshotListeners.delete(listener);
+  };
+}
+
+export function onGlobalFeedRealtimeItem(listener: RealtimeItemListener): () => void {
+  realtimeListeners.add(listener);
+  return () => {
+    realtimeListeners.delete(listener);
+  };
+}
+
+export const subscribeGlobalRoomFeedRealtime = onGlobalFeedRealtimeItem;
+
+export function getGlobalFeedSnapshot(): GlobalFeedSnapshot {
+  return buildSnapshot();
+}

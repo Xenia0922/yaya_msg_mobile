@@ -107,6 +107,7 @@ function LiveBanner({ item, onPress }: { item: LiveCardItem; onPress: () => void
           style={styles.liveBannerShade}
         />
         <View style={[styles.liveBadge, styles.liveBannerBadge]}>
+          <View style={[styles.liveBadgeDot, { backgroundColor: '#FF453A' }]} />
           <Text style={styles.liveBadgeText}>{t('直播中')}</Text>
         </View>
         <View style={styles.liveBannerInfo}>

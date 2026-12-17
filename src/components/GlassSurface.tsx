@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   Platform,
   Pressable,
@@ -11,12 +11,16 @@ import {
 } from 'react-native';
 import { BlurView, type BlurTint } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette } from '../theme';
 import { useBlurTarget, useIsInsideBlurTarget } from './BlurTarget';
-import { NativeContinuousCornerView } from '../native/ContinuousCornerView';
+import {
+  isOfficialIosLiquidGlassSupported,
+  NativeIosLiquidGlassView,
+} from '../native/IosLiquidGlassView';
 
 export type GlassRole =
-  'card' | 'chip' | 'bar' | 'header' | 'selector' | 'toast' | 'modal' | 'hero';
+  'card' | 'chip' | 'bar' | 'dock' | 'header' | 'selector' | 'toast' | 'modal' | 'hero';
 
 interface Material {
   intensity: number;
@@ -29,6 +33,8 @@ interface Material {
 
   frostedOverlay: string;
 
+  opaqueOverlay: string;
+
   stroke: string;
 
   highlight: number;
@@ -36,16 +42,40 @@ interface Material {
 
 const HIGHLIGHT_LOCATIONS = [0, 0.42, 1] as const;
 
-const BLUR_REDUCTION = Platform.OS === 'android' ? 10 : 4;
-const CHROME_BLUR_REDUCTION = Platform.OS === 'android' ? 8 : 4;
+const BLUR_REDUCTION = Platform.OS === 'android' ? 12 : 4;
+const CHROME_BLUR_REDUCTION = Platform.OS === 'android' ? 10 : 4;
 
-const MATERIAL: { light: Material; dark: Material } = {
+const CARD_MATERIAL: { light: Material; dark: Material } = {
+  light: {
+    intensity: 0,
+    reduction: BLUR_REDUCTION,
+    blurTint: 'light',
+    overlay: 'rgba(255,255,255,0.72)',
+    frostedOverlay: 'rgba(255,255,255,0.72)',
+    opaqueOverlay: 'rgba(244,245,249,0.95)',
+    stroke: 'rgba(255,255,255,0.68)',
+    highlight: 0.2,
+  },
+  dark: {
+    intensity: 0,
+    reduction: BLUR_REDUCTION,
+    blurTint: 'dark',
+    overlay: 'rgba(28,28,36,0.76)',
+    frostedOverlay: 'rgba(28,28,36,0.76)',
+    opaqueOverlay: 'rgba(28,28,36,0.95)',
+    stroke: 'rgba(255,255,255,0.12)',
+    highlight: 0.1,
+  },
+};
+
+const CHIP_MATERIAL: { light: Material; dark: Material } = {
   light: {
     intensity: 64,
     reduction: BLUR_REDUCTION,
     blurTint: 'light',
     overlay: 'rgba(255,255,255,0.30)',
     frostedOverlay: 'rgba(255,255,255,0.72)',
+    opaqueOverlay: 'rgba(244,245,249,0.95)',
     stroke: 'rgba(255,255,255,0.68)',
     highlight: 0.24,
   },
@@ -55,6 +85,7 @@ const MATERIAL: { light: Material; dark: Material } = {
     blurTint: 'dark',
     overlay: 'rgba(20,20,26,0.40)',
     frostedOverlay: 'rgba(28,28,36,0.76)',
+    opaqueOverlay: 'rgba(28,28,36,0.95)',
     stroke: 'rgba(255,255,255,0.12)',
     highlight: 0.1,
   },
@@ -67,6 +98,7 @@ const CHROME_MATERIAL: { light: Material; dark: Material } = {
     blurTint: 'default',
     overlay: 'rgba(255,255,255,0.32)',
     frostedOverlay: 'rgba(244,245,251,0.88)',
+    opaqueOverlay: 'rgba(244,245,251,0.96)',
     stroke: 'rgba(18,22,36,0.08)',
     highlight: 0.45,
   },
@@ -76,24 +108,51 @@ const CHROME_MATERIAL: { light: Material; dark: Material } = {
     blurTint: 'systemUltraThinMaterialDark',
     overlay: 'rgba(18,18,26,0.22)',
     frostedOverlay: 'rgba(28,28,36,0.84)',
+    opaqueOverlay: 'rgba(28,28,36,0.95)',
     stroke: 'rgba(255,255,255,0.16)',
     highlight: 0.14,
   },
 };
 
+const DOCK_MATERIAL: { light: Material; dark: Material } = {
+  light: {
+    intensity: 62,
+    reduction: CHROME_BLUR_REDUCTION,
+    blurTint: 'light',
+    overlay: 'rgba(255,255,255,0.46)',
+    frostedOverlay: 'rgba(250,251,255,0.82)',
+    opaqueOverlay: 'rgba(246,247,251,0.97)',
+    stroke: 'rgba(255,255,255,0.90)',
+    highlight: 0.58,
+  },
+  dark: {
+    intensity: 64,
+    reduction: CHROME_BLUR_REDUCTION,
+    blurTint: 'systemUltraThinMaterialDark',
+    overlay: 'rgba(26,26,36,0.36)',
+    frostedOverlay: 'rgba(34,34,46,0.78)',
+    opaqueOverlay: 'rgba(28,28,38,0.96)',
+    stroke: 'rgba(255,255,255,0.24)',
+    highlight: 0.22,
+  },
+};
+
 const SELECTOR: { light: Material; dark: Material } = {
   light: {
-    ...MATERIAL.light,
+    ...CHIP_MATERIAL.light,
     overlay: 'rgba(232,232,238,0.55)',
     frostedOverlay: 'rgba(232,232,238,0.78)',
+    opaqueOverlay: 'rgba(232,232,238,0.94)',
     intensity: 44,
     stroke: 'rgba(255,255,255,0.45)',
     highlight: 0.1,
   },
   dark: {
-    ...MATERIAL.dark,
+    ...CHIP_MATERIAL.dark,
     overlay: 'rgba(255,255,255,0.12)',
     frostedOverlay: 'rgba(42,42,50,0.72)',
+    opaqueOverlay: 'rgba(42,42,50,0.94)',
+    stroke: 'rgba(255,255,255,0.12)',
     intensity: 52,
   },
 };
@@ -145,114 +204,102 @@ export function GlassSurface({
 }: GlassSurfaceProps) {
   const palette = usePalette();
   const isDark = palette.name === 'dark';
+  const { reduceTransparency } = useAccessibilityPrefs();
   const blurTarget = useBlurTarget();
   const insideBlurTarget = useIsInsideBlurTarget();
   const isLiveGlassRole =
-    role === 'bar' || role === 'header' || role === 'toast' || role === 'modal';
+    role === 'bar' || role === 'dock' || role === 'header' || role === 'toast' || role === 'modal';
   const effectiveFrostedOnly =
-    frostedOnly || (Platform.OS === 'android' && (insideBlurTarget || !isLiveGlassRole));
-  const needsDeferredLiveBlur = Platform.OS === 'android' && !effectiveFrostedOnly;
-  const [liveBlurArmed, setLiveBlurArmed] = useState(!needsDeferredLiveBlur);
-  useEffect(() => {
-    if (!needsDeferredLiveBlur) {
-      setLiveBlurArmed(true);
-      return;
-    }
-    setLiveBlurArmed(false);
-    const frameId = requestAnimationFrame(() => {
-      setLiveBlurArmed(true);
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [needsDeferredLiveBlur]);
+    frostedOnly ||
+    reduceTransparency ||
+    !isLiveGlassRole ||
+    (Platform.OS === 'android' && insideBlurTarget);
   const m =
     role === 'selector'
       ? isDark
         ? SELECTOR.dark
         : SELECTOR.light
-      : role === 'bar' || role === 'header'
+      : role === 'dock'
         ? isDark
-          ? CHROME_MATERIAL.dark
-          : CHROME_MATERIAL.light
-        : isDark
-          ? MATERIAL.dark
-          : MATERIAL.light;
+          ? DOCK_MATERIAL.dark
+          : DOCK_MATERIAL.light
+        : isLiveGlassRole
+          ? isDark
+            ? CHROME_MATERIAL.dark
+            : CHROME_MATERIAL.light
+          : role === 'card' || role === 'hero'
+            ? isDark
+              ? CARD_MATERIAL.dark
+              : CARD_MATERIAL.light
+            : isDark
+              ? CHIP_MATERIAL.dark
+              : CHIP_MATERIAL.light;
 
   const r = radius;
 
   const incoming = style ? (StyleSheet.flatten(style) as ViewStyle | undefined) : undefined;
   const strokeWidth = incoming?.borderWidth ?? 1;
   const strokeColor = (incoming?.borderColor as string) ?? m.stroke;
-  const boxHeight =
-    typeof incoming?.height === 'number'
-      ? incoming.height
-      : typeof incoming?.minHeight === 'number'
-        ? incoming.minHeight
-        : undefined;
-  const isFullCapsule = boxHeight !== undefined && r >= boxHeight * 0.48;
-  const useNativeContinuous =
-    Platform.OS === 'android' && r > 0 && !isFullCapsule && NativeContinuousCornerView !== null;
 
   const hasExplicitBorder =
     incoming !== undefined &&
     (incoming.borderWidth !== undefined || incoming.borderColor !== undefined);
-  const hasCircularClip =
-    useNativeContinuous &&
+  const stripAndroidElevation =
+    Platform.OS === 'android' &&
+    !reduceTransparency &&
     incoming !== undefined &&
-    (incoming.borderRadius !== undefined || incoming.overflow !== undefined);
+    incoming.elevation !== undefined;
   const outerStyle: StyleProp<ViewStyle> =
-    hasExplicitBorder || hasCircularClip
+    hasExplicitBorder || stripAndroidElevation
       ? (() => {
-          const {
-            borderWidth: _bw,
-            borderColor: _bc,
-            borderRadius: _br,
-            overflow: _ov,
-            ...restStyles
-          } = incoming!;
-          if (useNativeContinuous) return restStyles as StyleProp<ViewStyle>;
-          return {
-            ...restStyles,
-            ...(incoming!.borderRadius !== undefined
-              ? { borderRadius: incoming!.borderRadius }
-              : null),
-            ...(incoming!.overflow !== undefined ? { overflow: incoming!.overflow } : null),
-          } as StyleProp<ViewStyle>;
+          const { borderWidth: _bw, borderColor: _bc, elevation: _el, ...restStyles } = incoming!;
+          return (
+            stripAndroidElevation
+              ? { ...restStyles, elevation: 0 }
+              : incoming!.elevation !== undefined
+                ? { ...restStyles, elevation: incoming!.elevation }
+                : restStyles
+          ) as StyleProp<ViewStyle>;
         })()
       : style;
-  const outerBoxStyle: StyleProp<ViewStyle> = useNativeContinuous
-    ? asBackground
-      ? [StyleSheet.absoluteFill, outerStyle]
-      : outerStyle
-    : asBackground
-      ? [
-          StyleSheet.absoluteFill,
-          { borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' },
-          outerStyle,
-        ]
-      : [{ borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' }, outerStyle];
+  const outerBoxStyle: StyleProp<ViewStyle> = asBackground
+    ? [
+        StyleSheet.absoluteFill,
+        { borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' },
+        outerStyle,
+      ]
+    : [{ borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' }, outerStyle];
 
+  const useOfficialIosGlass =
+    Platform.OS === 'ios' && !effectiveFrostedOnly && NativeIosLiquidGlassView !== null;
   const fillColor =
     tintColor ??
-    (effectiveFrostedOnly || (Platform.OS === 'android' && !liveBlurArmed)
-      ? m.frostedOverlay
-      : m.overlay);
-  const androidBlurMethod = liveBlurArmed ? 'dimezisBlurViewSdk31Plus' : 'none';
+    (reduceTransparency ? m.opaqueOverlay : effectiveFrostedOnly ? m.frostedOverlay : m.overlay);
+  const showSpecularHighlight =
+    !reduceTransparency &&
+    !(useOfficialIosGlass && isOfficialIosLiquidGlassSupported) &&
+    (isLiveGlassRole || !(Platform.OS === 'android' && effectiveFrostedOnly));
   const backdropLayers = (
     <>
-      {!effectiveFrostedOnly ? (
+      {useOfficialIosGlass && NativeIosLiquidGlassView ? (
+        <NativeIosLiquidGlassView
+          pointerEvents="none"
+          cornerRadius={r}
+          glassStyle={role === 'dock' || role === 'bar' || role === 'header' ? 'regular' : 'clear'}
+          interactive={Boolean(onPress || onLongPress || role === 'dock' || role === 'header')}
+          isDark={isDark}
+          tintColorHex={tintColor || ''}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : !effectiveFrostedOnly ? (
         <BlurView
           pointerEvents="none"
-
           blurTarget={blurTarget ?? undefined}
           intensity={intensity ?? m.intensity}
           tint={m.blurTint}
-          blurMethod={Platform.OS === 'android' ? androidBlurMethod : undefined}
+          blurMethod={Platform.OS === 'android' ? 'dimezisBlurViewSdk31Plus' : undefined}
           blurReductionFactor={m.reduction}
-          style={
-            useNativeContinuous
-              ? StyleSheet.absoluteFill
-              : [StyleSheet.absoluteFill, { borderRadius: r, borderCurve: 'continuous' }]
-          }
+          style={[StyleSheet.absoluteFill, { borderRadius: r, borderCurve: 'continuous' }]}
         />
       ) : null}
 
@@ -260,8 +307,13 @@ export function GlassSurface({
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
-          useNativeContinuous
-            ? { backgroundColor: fillColor }
+          useOfficialIosGlass && isOfficialIosLiquidGlassSupported
+            ? {
+                borderRadius: r,
+                borderCurve: 'continuous',
+                backgroundColor: 'transparent',
+                overflow: 'hidden',
+              }
             : {
                 borderRadius: r,
                 borderCurve: 'continuous',
@@ -272,7 +324,7 @@ export function GlassSurface({
               },
         ]}
       >
-        {!(Platform.OS === 'android' && effectiveFrostedOnly) ? (
+        {showSpecularHighlight ? (
           <LinearGradient
             colors={
               isDark
@@ -295,27 +347,7 @@ export function GlassSurface({
     </>
   );
 
-  const inner = useNativeContinuous ? (
-    (onPress || onLongPress) && !asBackground && NativeContinuousCornerView ? (
-      <>
-        <NativeContinuousCornerView
-          pointerEvents="none"
-          cornerRadiusDp={r}
-          strokeWidthDp={strokeWidth}
-          strokeColor={strokeColor}
-          style={StyleSheet.absoluteFill}
-        >
-          {backdropLayers}
-        </NativeContinuousCornerView>
-        {children}
-      </>
-    ) : (
-      <>
-        {backdropLayers}
-        {children}
-      </>
-    )
-  ) : (
+  const inner = (
     <>
       {backdropLayers}
       {children}
@@ -347,21 +379,6 @@ export function GlassSurface({
       >
         {inner}
       </Pressable>
-    );
-  }
-
-  if (useNativeContinuous && NativeContinuousCornerView) {
-    return (
-      <NativeContinuousCornerView
-        pointerEvents={asBackground ? 'none' : 'auto'}
-        cornerRadiusDp={r}
-        strokeWidthDp={strokeWidth}
-        strokeColor={strokeColor}
-        style={outerBoxStyle}
-        {...(rest as any)}
-      >
-        {inner}
-      </NativeContinuousCornerView>
     );
   }
 

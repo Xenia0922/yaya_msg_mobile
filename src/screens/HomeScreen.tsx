@@ -3,6 +3,7 @@ import {
   Platform,
   AppState,
   Linking,
+  RefreshControl,
   ScrollView,
   Text,
   TouchableOpacity,
@@ -10,8 +11,7 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useNavigation } from '@react-navigation/native';
-import { CompositeNavigationProp } from '@react-navigation/native';
+import { CompositeNavigationProp, useNavigation, useScrollToTop } from '@react-navigation/native';
 import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -21,6 +21,7 @@ import { RootStackParamList, TabParamList } from '../navigation/types';
 import { useSettingsStore, useMemberStore, useUiStore, useUpdateStore } from '../store';
 import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
+import { ALLOW_PRESENCE_PROBE } from '../constants/identityFeatures';
 import { isApkUpdaterAvailable } from '../native/ApkUpdater';
 import UpdateInstaller from '../components/UpdateInstaller';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
@@ -51,8 +52,15 @@ import { privateUnreadCount, sumPrivateConversationUnread } from '../utils/priva
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { resolveHomeModules } from './home/modules';
 import { resolveCustomAppName } from '../utils/appBrand';
+import {
+  getRecentWatches,
+  removeRecentWatch,
+  subscribeRecentWatches,
+  type RecentWatchEntry,
+} from '../utils/resumePosition';
 import LiveModule from './home/LiveModule';
-import PerformancesModule from './home/PerformancesModule';
+import PerformancesModule, { type PerformanceRoomItem } from './home/PerformancesModule';
+import { fetchActiveOpenLives, type ActiveOpenLiveItem } from '../services/openLiveBridge';
 import QuickModule from './home/QuickModule';
 import ResumeModule from './home/ResumeModule';
 import ToolsModule from './home/ToolsModule';
@@ -95,24 +103,25 @@ const ICONS: Record<string, string> = {
   Community: 'forum',
   OnMic: 'microphone',
   Netface: 'handshake-outline',
+  GlobalFeed: 'broadcast',
+  AccountCenter: 'chart-donut',
+  PresenceProbe: 'radar',
 };
 
 const QUICK: NavItem[] = [
-  { title: '直播', desc: '', route: 'Media', params: { mode: 'live' }, icon: ICONS.LiveRoom },
-  { title: '回放', desc: '', route: 'Media', params: { mode: 'vod' }, icon: ICONS.Vod },
-  { title: '音乐', desc: '', route: 'MusicLibraryScreen', icon: ICONS.MusicLibrary },
+  { title: '上麦', desc: '', route: 'OnMicScreen', icon: ICONS.OnMic },
   { title: '翻牌', desc: '', route: 'FlipScreen', icon: ICONS.FlipSend },
+  { title: '音乐', desc: '', route: 'MusicLibraryScreen', icon: ICONS.MusicLibrary },
+  { title: '全团动态', desc: '', route: 'GlobalFeedScreen', icon: ICONS.GlobalFeed },
 ];
 
 const TOOL_CHIPS: NavItem[] = [
-  { title: '云握手', desc: '', route: 'NetfaceScreen', icon: ICONS.Netface },
-  { title: '上麦', desc: '', route: 'OnMicScreen', icon: ICONS.OnMic },
   { title: '下载', desc: '', route: 'DownloadScreen', icon: ICONS.Download },
-  { title: '公演', desc: '', route: 'OpenLiveScreen', icon: ICONS.OpenLive },
   { title: '行程', desc: '', route: 'TripScheduleScreen', icon: ICONS.Trip },
-  { title: 'B站', desc: '', route: 'BilibiliLiveScreen', icon: ICONS.Bilibili },
-  { title: '鸡腿榜', desc: '', route: 'MeleeRankScreen', icon: ICONS.MeleeRank },
   { title: '相册', desc: '', route: 'RoomAlbumScreen', icon: ICONS.RoomAlbum },
+  { title: '云握手', desc: '', route: 'NetfaceScreen', icon: ICONS.Netface },
+  { title: '公演记录', desc: '', route: 'OpenLiveScreen', icon: ICONS.OpenLive },
+  { title: '鸡腿榜', desc: '', route: 'MeleeRankScreen', icon: ICONS.MeleeRank },
   { title: '数据库', desc: '', route: 'DatabaseScreen', icon: ICONS.Database },
   { title: '发票', desc: '', route: 'InvoiceScreen', icon: ICONS.Invoice },
 ];
@@ -259,6 +268,8 @@ function normalizeLiveList(res: any): LiveCardItem[] {
 
 export default function HomeScreen() {
   const navigation = useNavigation<HomeNavProp>();
+  const scrollRef = useRef<ScrollView>(null);
+  useScrollToTop(scrollRef);
   const focusedRef = useRef(navigation.isFocused());
   const lastGongyanAtRef = useRef(0);
   const lastFollowedIdsAtRef = useRef(0);
@@ -319,6 +330,8 @@ export default function HomeScreen() {
   const [gongyanInfo, setGongyanInfo] = useState<Record<string, { title: string; cover: string }>>(
     {},
   );
+  const [openLiveTheaters, setOpenLiveTheaters] = useState<ActiveOpenLiveItem[]>([]);
+  const openLiveTheatersRef = useRef<ActiveOpenLiveItem[]>([]);
   const [gongyanOk, setGongyanOk] = useState(false);
   const [gongyanError, setGongyanError] = useState('');
   const gongyanTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -334,55 +347,84 @@ export default function HomeScreen() {
   useEffect(() => {
     gongyanInfoRef.current = gongyanInfo;
   }, [gongyanInfo]);
+  useEffect(() => {
+    openLiveTheatersRef.current = openLiveTheaters;
+  }, [openLiveTheaters]);
 
   const fetchGongyanStatus = useCallback(async () => {
     if (!focusedRef.current || !isAppForeground()) return;
     lastGongyanAtRef.current = Date.now();
     try {
-      const rooms = await externalApi.fetchBilibiliConfig();
+      const [biliSettled, pocketSettled] = await Promise.allSettled([
+        externalApi.fetchBilibiliConfig(),
+        fetchActiveOpenLives(),
+      ]);
 
-      const filtered = GONGYAN_ROOMS.map((name) =>
-        rooms.find((room) => String(room.name || '').trim() === name),
-      ).filter((room): room is BilibiliLiveRoom => !!room);
+      const nextOpenLives =
+        pocketSettled.status === 'fulfilled' && Array.isArray(pocketSettled.value)
+          ? pocketSettled.value
+          : openLiveTheatersRef.current;
 
-      const results = await Promise.allSettled(
-        filtered.map((room) =>
-          withTimeout(bilibiliApi.getRoomInit(room.roomId), BILI_FAST_TIMEOUT),
-        ),
-      );
-      const prevLive = gongyanLiveRef.current;
-      const next: Record<string, boolean> = {};
-      filtered.forEach((room, index) => {
-        const r = results[index];
-        if (r.status === 'fulfilled' && r.value) {
-          next[room.roomId] = Number(r.value?.data?.live_status) === 1;
-        } else {
-          next[room.roomId] = !!prevLive[room.roomId];
-        }
-      });
+      if (biliSettled.status === 'rejected' && pocketSettled.status === 'rejected') {
+        throw biliSettled.reason;
+      }
 
-      const liveIds = filtered.filter((room) => next[room.roomId]).map((room) => room.roomId);
-      const infoResults = await Promise.allSettled(
-        liveIds.map((id) => withTimeout(bilibiliApi.getRoomInfo(id), BILI_FAST_TIMEOUT)),
-      );
-      const prevInfo = gongyanInfoRef.current;
-      const infoMap: Record<string, { title: string; cover: string }> = {};
-      infoResults.forEach((r, index) => {
-        const rid = liveIds[index];
-        if (r.status === 'fulfilled' && r.value) {
-          const d = r.value;
-          infoMap[rid] = {
-            title: String(d.title || ''),
-            cover: normalizeUrl(String(d.cover || d.user_cover || '')),
-          };
-        } else {
-          infoMap[rid] = prevInfo[rid] || { title: '', cover: '' };
-        }
-      });
+      let filtered: BilibiliLiveRoom[] = [];
+      let next: Record<string, boolean> = {};
+      let infoMap: Record<string, { title: string; cover: string }> = {};
+
+      if (biliSettled.status === 'fulfilled') {
+        const rooms = biliSettled.value || [];
+        filtered = GONGYAN_ROOMS.map((name) =>
+          rooms.find((room) => String(room.name || '').trim() === name),
+        ).filter((room): room is BilibiliLiveRoom => !!room);
+
+        const results = await Promise.allSettled(
+          filtered.map((room) =>
+            withTimeout(bilibiliApi.getRoomInit(room.roomId), BILI_FAST_TIMEOUT),
+          ),
+        );
+        const prevLive = gongyanLiveRef.current;
+        filtered.forEach((room, index) => {
+          const r = results[index];
+          if (r.status === 'fulfilled' && r.value) {
+            next[room.roomId] = Number(r.value?.data?.live_status) === 1;
+          } else {
+            next[room.roomId] = !!prevLive[room.roomId];
+          }
+        });
+
+        const liveIds = filtered.filter((room) => next[room.roomId]).map((room) => room.roomId);
+        const infoResults = await Promise.allSettled(
+          liveIds.map((id) => withTimeout(bilibiliApi.getRoomInfo(id), BILI_FAST_TIMEOUT)),
+        );
+        const prevInfo = gongyanInfoRef.current;
+        infoResults.forEach((r, index) => {
+          const rid = liveIds[index];
+          if (r.status === 'fulfilled' && r.value) {
+            const d = r.value;
+            infoMap[rid] = {
+              title: String(d.title || ''),
+              cover: normalizeUrl(String(d.cover || d.user_cover || '')),
+            };
+          } else {
+            infoMap[rid] = prevInfo[rid] || { title: '', cover: '' };
+          }
+        });
+      } else {
+        next = gongyanLiveRef.current;
+        infoMap = gongyanInfoRef.current;
+      }
+
       if (!focusedRef.current || !isAppForeground()) return;
-      setGongyanLive(next);
-      setGongyanInfo(infoMap);
-      setGongyanRooms(filtered);
+      if (biliSettled.status === 'fulfilled') {
+        setGongyanLive(next);
+        setGongyanInfo(infoMap);
+        setGongyanRooms(filtered);
+      }
+      if (pocketSettled.status === 'fulfilled') {
+        setOpenLiveTheaters(nextOpenLives);
+      }
       setGongyanOk(true);
       setGongyanError('');
       gongyanRetryRef.current = 0;
@@ -390,7 +432,12 @@ export default function HomeScreen() {
 
       AsyncStorage.setItem(
         GONGYAN_CACHE_KEY,
-        JSON.stringify({ rooms: filtered, live: next, info: infoMap }),
+        JSON.stringify({
+          rooms: biliSettled.status === 'fulfilled' ? filtered : undefined,
+          live: next,
+          info: infoMap,
+          openLives: nextOpenLives,
+        }),
       ).catch(() => {});
     } catch (e: any) {
       if (!focusedRef.current) return;
@@ -413,10 +460,20 @@ export default function HomeScreen() {
         if (!raw) return;
         try {
           const cached = JSON.parse(raw);
-          if (Array.isArray(cached?.rooms) && cached.rooms.length) {
+          const hasRooms = Array.isArray(cached?.rooms) && cached.rooms.length > 0;
+          const validOpenLives = Array.isArray(cached?.openLives)
+            ? cached.openLives.filter((x: any) => x && Number(x.status) === 2 && x.liveId)
+            : [];
+          const hasOpenLives = validOpenLives.length > 0;
+          if (hasRooms) {
             setGongyanRooms(cached.rooms);
             setGongyanLive(cached.live || {});
             setGongyanInfo(cached.info || {});
+          }
+          if (hasOpenLives) {
+            setOpenLiveTheaters(validOpenLives);
+          }
+          if (hasRooms || hasOpenLives) {
             setGongyanOk(true);
             gongyanHasDataRef.current = true;
           }
@@ -491,10 +548,74 @@ export default function HomeScreen() {
     };
   }, [fetchGongyanStatus, navigation, showPerformances]);
 
-  const liveGongyanRooms = useMemo(
-    () => gongyanRooms.filter((room) => !!gongyanLive[room.roomId]),
-    [gongyanRooms, gongyanLive],
-  );
+  const { liveGongyanRooms, mergedGongyanInfo } = useMemo(() => {
+    const liveOpenTheaters = openLiveTheaters.filter((ol) => Number(ol?.status) === 2);
+    const usedOpenIds = new Set<string>();
+    const usedRoomKeys = new Set<string>();
+    const infoOut: Record<string, { title: string; cover: string }> = { ...gongyanInfo };
+    const list: PerformanceRoomItem[] = [];
+
+    for (const room of gongyanRooms) {
+      if (!gongyanLive[room.roomId]) continue;
+      const roomName = String(room.name || '')
+        .trim()
+        .toUpperCase();
+      const matched = liveOpenTheaters.find(
+        (ol) =>
+          !usedOpenIds.has(ol.liveId) &&
+          (ol.groupTag.toUpperCase() === roomName ||
+            ol.teamNames.some((n) => n.toUpperCase().includes(roomName)) ||
+            ol.title.toUpperCase().includes(roomName)),
+      );
+      if (matched) usedOpenIds.add(matched.liveId);
+      usedRoomKeys.add(room.roomId);
+      list.push({
+        ...room,
+        ...(matched
+          ? {
+              openLiveId: matched.liveId,
+              openLiveTitle: matched.title,
+              openLiveCover: matched.cover,
+            }
+          : {}),
+        initialSource: 'bilibili',
+      });
+    }
+
+    for (const ol of liveOpenTheaters) {
+      if (usedOpenIds.has(ol.liveId)) continue;
+      const groupUpper = ol.groupTag.toUpperCase();
+      const matchedBiliRoom = groupUpper
+        ? gongyanRooms.find(
+            (r) =>
+              String(r.name || '')
+                .trim()
+                .toUpperCase() === groupUpper && !usedRoomKeys.has(r.roomId),
+          )
+        : undefined;
+      const roomKey = matchedBiliRoom ? matchedBiliRoom.roomId : `pocket:${ol.liveId}`;
+      if (usedRoomKeys.has(roomKey)) continue;
+      usedRoomKeys.add(roomKey);
+      const displayName = matchedBiliRoom?.name || ol.groupTag || ol.teamNames[0] || t('口袋公演');
+      if (!infoOut[roomKey]?.title) {
+        infoOut[roomKey] = {
+          title: ol.title || ol.subTitle || displayName,
+          cover: ol.cover,
+        };
+      }
+      list.push({
+        roomId: roomKey,
+        name: displayName,
+        isLive: true,
+        openLiveId: ol.liveId,
+        openLiveTitle: ol.title,
+        openLiveCover: ol.cover,
+        initialSource: 'pocket',
+      });
+    }
+
+    return { liveGongyanRooms: list, mergedGongyanInfo: infoOut };
+  }, [gongyanInfo, gongyanLive, gongyanRooms, openLiveTheaters, t]);
 
   const [followedIds, setFollowedIds] = useState<Set<string>>(new Set());
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
@@ -510,6 +631,36 @@ export default function HomeScreen() {
     });
     return names;
   }, [members, followedIds]);
+  const followedIdsRef = useRef(followedIds);
+  followedIdsRef.current = followedIds;
+  const pinnedIdsRef = useRef(pinnedIds);
+  pinnedIdsRef.current = pinnedIds;
+  const followedNamesRef = useRef(followedNames);
+  followedNamesRef.current = followedNames;
+  const activeTokenRef = useRef('');
+  activeTokenRef.current = String(token || '').trim();
+
+  const refreshFollowedIds = useCallback(
+    async (force = false) => {
+      const trimmedToken = String(token || '').trim();
+      if (!trimmedToken) {
+        if (mountedRef.current) setFollowedIds(new Set());
+        return;
+      }
+      lastFollowedIdsAtRef.current = Date.now();
+      try {
+        const ids = await withTimeout(
+          fetchFollowedIdsShared(trimmedToken, force ? { force: true } : undefined),
+          10000,
+        );
+        if (ids && mountedRef.current && activeTokenRef.current === trimmedToken) {
+          setFollowedIds(new Set(ids));
+        }
+      } catch {}
+    },
+    [token],
+  );
+
   useEffect(() => {
     AsyncStorage.getItem('yaya_pinned_rooms')
       .then((v) => {
@@ -540,24 +691,15 @@ export default function HomeScreen() {
         deferTimer = null;
       }
     };
-    const loadFollowedIds = () => {
-      lastFollowedIdsAtRef.current = Date.now();
-      fetchFollowedIdsShared(trimmedToken)
-        .then((ids) => {
-          if (!alive) return;
-          setFollowedIds(new Set(ids));
-        })
-        .catch(() => {});
-    };
     const scheduleFollowedIds = () => {
       if (Date.now() - lastFollowedIdsAtRef.current < HOME_FOCUS_COOLDOWN_MS) return;
       cancelDefer();
       deferTimer = setTimeout(() => {
         deferTimer = null;
-        if (alive && focusedRef.current && isAppForeground()) loadFollowedIds();
+        if (alive && focusedRef.current && isAppForeground()) void refreshFollowedIds();
       }, HOME_FOCUS_DEFER_MS);
     };
-    loadFollowedIds();
+    void refreshFollowedIds();
     const offFocus = navigation.addListener('focus', scheduleFollowedIds);
     const offBlur = navigation.addListener('blur', cancelDefer);
     const appSub = AppState.addEventListener('change', (next) => {
@@ -572,82 +714,86 @@ export default function HomeScreen() {
       offBlur();
       appSub.remove();
     };
-  }, [navigation, token]);
+  }, [navigation, refreshFollowedIds, token]);
 
-  const fetchLives = useCallback(
-    (options?: { authoritative?: boolean }) => {
-      if (!focusedRef.current || !isAppForeground()) return;
-      lastLivesAtRef.current = Date.now();
-      const authoritative = !!options?.authoritative;
+  const fetchLives = useCallback((options?: { authoritative?: boolean }) => {
+    if (!focusedRef.current || !isAppForeground()) return;
+    lastLivesAtRef.current = Date.now();
+    const authoritative = !!options?.authoritative;
 
-      if (!fetchedRef.current) {
-        AsyncStorage.getItem(LIVES_CACHE_KEY)
-          .then((raw) => {
-            if (!raw || !focusedRef.current) return;
-            try {
-              const cached = JSON.parse(raw);
-              if (Array.isArray(cached) && cached.length && !fetchedRef.current) {
-                allLivesRef.current = cached;
-                setLives(
-                  sortLivesByPreference(cached, followedIds, pinnedIds, followedNames).slice(0, 8),
-                );
-                setLivesOk(true);
-              }
-            } catch {}
-          })
-          .catch(() => {});
-      }
-      withTimeout(fetchLiveListShared({ force: authoritative }), 10000)
-        .then((res: any) => {
-          if (!focusedRef.current || !isAppForeground()) return;
-          if (!res) throw new Error('timeout');
-
-          const rawList = (res?.content ?? res?.data ?? res)?.liveList;
-          if (!Array.isArray(rawList)) throw new Error('live list empty shell');
-          const allLives = normalizeLiveList(res);
-          allLivesRef.current = allLives;
-          const list = sortLivesByPreference(allLives, followedIds, pinnedIds, followedNames).slice(
-            0,
-            8,
-          );
-
-          const decision = decideLivesUpdate({
-            prevCount: livesRef.current.length,
-            rawLen: rawList.length,
-            nextLen: list.length,
-            emptyStreak: emptyStreakRef.current,
-            authoritative,
-          });
-          emptyStreakRef.current = decision.emptyStreak;
-          fetchedRef.current = true;
-          setLivesOk(true);
-          setLivesError('');
-          livesRetryRef.current = 0;
-          if (decision.action === 'replace') {
-            setLives(list);
-            AsyncStorage.setItem(LIVES_CACHE_KEY, JSON.stringify(list)).catch(() => {});
-          } else if (decision.action === 'clear') {
-            setLives([]);
-            AsyncStorage.removeItem(LIVES_CACHE_KEY).catch(() => {});
-          }
-        })
-        .catch((e: any) => {
-          if (!focusedRef.current) return;
-
-          if (livesRef.current.length === 0) {
-            setLivesError(e?.message || String(e));
-            if (livesRetryRef.current < 3) {
-              livesRetryRef.current += 1;
-              setTimeout(() => {
-                if (!mountedRef.current || !focusedRef.current) return;
-                if (isAppForeground()) fetchLives();
-              }, 5000);
+    if (!fetchedRef.current) {
+      AsyncStorage.getItem(LIVES_CACHE_KEY)
+        .then((raw) => {
+          if (!raw || !focusedRef.current) return;
+          try {
+            const cached = JSON.parse(raw);
+            if (Array.isArray(cached) && cached.length && !fetchedRef.current) {
+              allLivesRef.current = cached;
+              setLives(
+                sortLivesByPreference(
+                  cached,
+                  followedIdsRef.current,
+                  pinnedIdsRef.current,
+                  followedNamesRef.current,
+                ).slice(0, 8),
+              );
+              setLivesOk(true);
             }
-          }
+          } catch {}
+        })
+        .catch(() => {});
+    }
+    return withTimeout(fetchLiveListShared({ force: authoritative }), 10000)
+      .then((res: any) => {
+        if (!focusedRef.current || !isAppForeground()) return;
+        if (!res) throw new Error('timeout');
+
+        const rawList = (res?.content ?? res?.data ?? res)?.liveList;
+        if (!Array.isArray(rawList)) throw new Error('live list empty shell');
+        const allLives = normalizeLiveList(res);
+        allLivesRef.current = allLives;
+        const list = sortLivesByPreference(
+          allLives,
+          followedIdsRef.current,
+          pinnedIdsRef.current,
+          followedNamesRef.current,
+        ).slice(0, 8);
+
+        const decision = decideLivesUpdate({
+          prevCount: livesRef.current.length,
+          rawLen: rawList.length,
+          nextLen: list.length,
+          emptyStreak: emptyStreakRef.current,
+          authoritative,
         });
-    },
-    [followedIds, pinnedIds, followedNames],
-  );
+        emptyStreakRef.current = decision.emptyStreak;
+        fetchedRef.current = true;
+        setLivesOk(true);
+        setLivesError('');
+        livesRetryRef.current = 0;
+        if (decision.action === 'replace') {
+          setLives(list);
+          AsyncStorage.setItem(LIVES_CACHE_KEY, JSON.stringify(list)).catch(() => {});
+        } else if (decision.action === 'clear') {
+          setLives([]);
+          AsyncStorage.removeItem(LIVES_CACHE_KEY).catch(() => {});
+        }
+      })
+      .catch((e: any) => {
+        if (!focusedRef.current) return;
+
+        if (livesRef.current.length === 0) {
+          setLivesError(e?.message || String(e));
+          if (livesRetryRef.current < 3) {
+            livesRetryRef.current += 1;
+            setTimeout(() => {
+              if (!mountedRef.current || !focusedRef.current) return;
+              if (isAppForeground()) fetchLives();
+            }, 5000);
+          }
+        }
+      });
+  }, []);
 
   useEffect(() => {
     const base = allLivesRef.current.length ? allLivesRef.current : livesRef.current;
@@ -725,6 +871,68 @@ export default function HomeScreen() {
 
   const currentTrack = useMusicPlayerStore((s) => s.queue[s.currentIndex] ?? null);
   const musicPlaybackState = useMusicPlayerStore((s) => s.playbackState);
+  const [recentWatch, setRecentWatch] = useState<RecentWatchEntry | null>(null);
+
+  const refreshRecentWatch = useCallback(() => {
+    void getRecentWatches()
+      .then((list) => {
+        if (mountedRef.current) setRecentWatch(list[0] ?? null);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshRecentWatch();
+    let deferTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelDefer = () => {
+      if (deferTimer) {
+        clearTimeout(deferTimer);
+        deferTimer = null;
+      }
+    };
+    const unsubWatch = subscribeRecentWatches(refreshRecentWatch);
+    const offFocus = navigation.addListener('focus', () => {
+      cancelDefer();
+      deferTimer = setTimeout(() => {
+        deferTimer = null;
+        if (mountedRef.current && focusedRef.current) refreshRecentWatch();
+      }, HOME_FOCUS_DEFER_MS);
+    });
+    const offBlur = navigation.addListener('blur', cancelDefer);
+    return () => {
+      cancelDefer();
+      unsubWatch();
+      offFocus();
+      offBlur();
+    };
+  }, [navigation, refreshRecentWatch]);
+
+  const handleOpenRecentWatch = useCallback(
+    (entry: RecentWatchEntry) => {
+      if (entry.sourceType === 'download' && entry.downloadId) {
+        (navigation as any).navigate('DownloadScreen', {
+          playDownloadId: entry.downloadId,
+          playNonce: Date.now(),
+        });
+        return;
+      }
+      (navigation as any).navigate('Media', {
+        mode: 'vod',
+        playLiveId: entry.liveId,
+        playUrl: entry.streamUrl,
+        playTitle: entry.title,
+        playCover: entry.cover,
+        playPosition: entry.positionSec,
+        playNonce: Date.now(),
+      });
+    },
+    [navigation],
+  );
+
+  const handleDismissRecentWatch = useCallback((id: string) => {
+    setRecentWatch((prev) => (prev?.id === id ? null : prev));
+    void removeRecentWatch(id);
+  }, []);
 
   const handleNav = useCallback(
     (item: NavItem) => {
@@ -779,6 +987,52 @@ export default function HomeScreen() {
 
   const quick = useMemo(() => QUICK.map((i) => ({ ...i, title: t(i.title) })), [t]);
 
+  const pmUnreadFetchingRef = useRef(false);
+  const refreshPmUnread = useCallback(async () => {
+    if (!token || settings.yaya_pm_unread_badge === false) {
+      pmUnreadTokenRef.current = '';
+      setPmUnread(0);
+      return;
+    }
+    if (pmUnreadFetchingRef.current || !focusedRef.current || !isAppForeground()) return;
+    pmUnreadFetchingRef.current = true;
+    lastUnreadAtRef.current = Date.now();
+    const requestToken = token;
+    try {
+      const settled = await withTimeout(
+        Promise.allSettled([
+          pocketApi.getPrivateMessageList(Date.now()),
+          pocketApi.getUnreadMessageCount(),
+        ]),
+        10000,
+      );
+      if (!settled || !mountedRef.current || pmUnreadTokenRef.current !== requestToken) return;
+      const [listSettled, numSettled] = settled;
+      if (listSettled.status === 'fulfilled') {
+        const list = unwrapList(listSettled.value, [
+          'content.userMessageList',
+          'content.list',
+          'content.data',
+          'data.userMessageList',
+          'userMessageList',
+          'list',
+        ]);
+        const listUnread = sumPrivateConversationUnread(list);
+        if (listUnread !== null) {
+          setPmUnread(listUnread);
+          return;
+        }
+      }
+      if (numSettled.status === 'fulfilled') {
+        const count = privateUnreadCount(numSettled.value);
+        if (count !== null) setPmUnread(count);
+      }
+    } catch {
+    } finally {
+      pmUnreadFetchingRef.current = false;
+    }
+  }, [setPmUnread, settings.yaya_pm_unread_badge, token]);
+
   useEffect(() => {
     if (!token || settings.yaya_pm_unread_badge === false) {
       pmUnreadTokenRef.current = '';
@@ -790,7 +1044,6 @@ export default function HomeScreen() {
       setPmUnread(0);
     }
     let alive = true;
-    let fetching = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     let deferTimer: ReturnType<typeof setTimeout> | null = null;
     const cancelDefer = () => {
@@ -799,52 +1052,19 @@ export default function HomeScreen() {
         deferTimer = null;
       }
     };
-    const refreshUnread = () => {
-      if (!alive || fetching || !focusedRef.current || !isAppForeground()) return;
-      fetching = true;
-      lastUnreadAtRef.current = Date.now();
-      Promise.allSettled([
-        pocketApi.getPrivateMessageList(Date.now()),
-        pocketApi.getUnreadMessageCount(),
-      ])
-        .then(([listSettled, numSettled]) => {
-          if (!alive) return;
-          if (listSettled.status === 'fulfilled') {
-            const list = unwrapList(listSettled.value, [
-              'content.userMessageList',
-              'content.list',
-              'content.data',
-              'data.userMessageList',
-              'userMessageList',
-              'list',
-            ]);
-            const listUnread = sumPrivateConversationUnread(list);
-            if (listUnread !== null) {
-              setPmUnread(listUnread);
-              return;
-            }
-          }
-          if (numSettled.status === 'fulfilled') {
-            const count = privateUnreadCount(numSettled.value);
-            if (count !== null) setPmUnread(count);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          fetching = false;
-        });
-    };
     const scheduleUnread = () => {
       if (Date.now() - lastUnreadAtRef.current < HOME_FOCUS_COOLDOWN_MS) return;
       cancelDefer();
       deferTimer = setTimeout(() => {
         deferTimer = null;
-        refreshUnread();
+        if (alive) void refreshPmUnread();
       }, 320);
     };
     const startPolling = () => {
       if (!alive || timer) return;
-      timer = setInterval(refreshUnread, 60000);
+      timer = setInterval(() => {
+        if (alive) void refreshPmUnread();
+      }, 60000);
     };
     const stopPolling = () => {
       cancelDefer();
@@ -853,7 +1073,7 @@ export default function HomeScreen() {
       timer = null;
     };
     if (navigation.isFocused() && isAppForeground()) {
-      refreshUnread();
+      void refreshPmUnread();
       startPolling();
     }
     const offFocus = navigation.addListener('focus', () => {
@@ -876,8 +1096,19 @@ export default function HomeScreen() {
       offBlur();
       sub.remove();
     };
-  }, [navigation, token, settings.yaya_pm_unread_badge, setPmUnread]);
-  const toolChips = useMemo(() => TOOL_CHIPS.map((i) => ({ ...i, title: t(i.title) })), [t]);
+  }, [navigation, refreshPmUnread, token, settings.yaya_pm_unread_badge, setPmUnread]);
+  const toolChips = useMemo(() => {
+    const base = TOOL_CHIPS.map((i) => ({ ...i, title: t(i.title) }));
+    if (ALLOW_PRESENCE_PROBE) {
+      base.push({
+        title: '上下线探针',
+        desc: '',
+        route: 'PresenceProbeScreen',
+        icon: ICONS.PresenceProbe,
+      });
+    }
+    return base;
+  }, [t]);
 
   const trackTitle = currentTrack?.title || '';
   const trackArtist = currentTrack?.artist || currentTrack?.joinMemberNames || '';
@@ -915,13 +1146,21 @@ export default function HomeScreen() {
     handleNav({ title: '', desc: '', route: 'BilibiliLiveScreen', icon: '' });
   }, [handleNav]);
   const openGongyanRoom = useCallback(
-    (room: BilibiliLiveRoom) => {
+    (room: PerformanceRoomItem) => {
+      const rawRoomId = String(room.roomId || '');
+      const isPocketOnly = rawRoomId.startsWith('pocket:');
+      const info = mergedGongyanInfo[rawRoomId];
       (navigation as any).navigate('BilibiliLiveScreen', {
-        roomId: room.roomId,
+        ...(isPocketOnly ? {} : { roomId: rawRoomId }),
         roomName: room.name,
+        name: room.name,
+        title: room.openLiveTitle || info?.title || room.name,
+        cover: room.openLiveCover || info?.cover || '',
+        ...(room.openLiveId ? { openLiveId: room.openLiveId } : {}),
+        initialSource: room.initialSource || 'bilibili',
       });
     },
-    [navigation],
+    [mergedGongyanInfo, navigation],
   );
 
   const headerOffset = getFloatingHeaderOffset(insets.top);
@@ -977,16 +1216,38 @@ export default function HomeScreen() {
     ],
   );
 
+  const [homeRefreshing, setHomeRefreshing] = useState(false);
+  const handleHomeRefresh = useCallback(async () => {
+    if (homeRefreshing) return;
+    setHomeRefreshing(true);
+    void Promise.allSettled([refreshPmUnread(), refreshFollowedIds(true)]).catch(() => {});
+    try {
+      await Promise.allSettled([fetchLives({ authoritative: true }), fetchGongyanStatus()]);
+    } finally {
+      if (mountedRef.current) setHomeRefreshing(false);
+    }
+  }, [fetchGongyanStatus, fetchLives, homeRefreshing, refreshFollowedIds, refreshPmUnread]);
+
   return (
     <View style={[styles.outer, { backgroundColor: getPageBackground() }]}>
       <FloatingTabHeader left={headerLeft} right={headerRight} />
       <ScrollView
+        ref={scrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: headerOffset,
           paddingBottom: Platform.OS === 'web' ? 116 : bottomInset,
         }}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={homeRefreshing}
+            onRefresh={() => void handleHomeRefresh()}
+            tintColor={palette.tint}
+            colors={[palette.tint]}
+            progressViewOffset={headerOffset}
+          />
+        }
       >
         {hasUpdate && !IS_PLUS_BUILD && !updateCardDismissed ? (
           <View style={{ paddingHorizontal: spacing.md }}>
@@ -1108,7 +1369,7 @@ export default function HomeScreen() {
                   gongyanOk={gongyanOk}
                   gongyanError={gongyanError}
                   liveRooms={liveGongyanRooms}
-                  gongyanInfo={gongyanInfo}
+                  gongyanInfo={mergedGongyanInfo}
                   onRetry={retryGongyan}
                   onPressAll={openGongyanAll}
                   onPressRoom={openGongyanRoom}
@@ -1134,6 +1395,9 @@ export default function HomeScreen() {
                   trackArtist={trackArtist}
                   resumeLabel={resumeLabel}
                   playbackState={musicPlaybackState}
+                  recentWatch={recentWatch}
+                  onOpenRecentWatch={handleOpenRecentWatch}
+                  onDismissRecentWatch={handleDismissRecentWatch}
                   onOpenPlayer={openMusicPlayer}
                   onOpenLibrary={openMusicLibrary}
                   onPrev={handleMusicPrev}

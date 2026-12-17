@@ -1,5 +1,6 @@
 import {
   DeviceEventEmitter,
+  NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
   Platform,
@@ -33,12 +34,22 @@ interface NetfaceRtcNative {
   startSoundLevelMonitor(intervalMs: number): void;
   stopSoundLevelMonitor(): void;
   setKeepScreenOn(enable: boolean): void;
+  requestPermissions?(): Promise<NetfacePermissionResult>;
 }
 
 const native: NetfaceRtcNative | undefined = (NativeModules as any)?.NetfaceRtc;
 
+let netfaceEmitter: NativeEventEmitter | null = null;
+function getNetfaceEmitter() {
+  if (Platform.OS === 'ios' && native && typeof NativeEventEmitter === 'function') {
+    if (!netfaceEmitter) netfaceEmitter = new NativeEventEmitter(native as any);
+    return netfaceEmitter;
+  }
+  return DeviceEventEmitter;
+}
+
 export function isNetfaceRtcAvailable(): boolean {
-  return Platform.OS === 'android' && !!native;
+  return (Platform.OS === 'android' || Platform.OS === 'ios') && !!native;
 }
 
 export interface NetfaceVideoViewProps extends ViewProps {
@@ -49,7 +60,7 @@ export interface NetfaceVideoViewProps extends ViewProps {
 }
 
 export const NetfaceVideoView =
-  Platform.OS === 'android'
+  Platform.OS === 'android' || Platform.OS === 'ios'
     ? (() => {
         try {
           return requireNativeComponent<NetfaceVideoViewProps>('NetfaceVideoView');
@@ -168,6 +179,18 @@ export interface NetfacePermissionResult {
 }
 
 export async function requestNetfacePermissions(): Promise<NetfacePermissionResult> {
+  if (Platform.OS === 'ios') {
+    if (!native?.requestPermissions) {
+      return {
+        granted: false,
+        cameraGranted: false,
+        micGranted: false,
+        bluetoothGranted: true,
+        message: '当前构建未包含云握手音视频权限模块',
+      };
+    }
+    return native.requestPermissions();
+  }
   if (Platform.OS !== 'android') {
     return { granted: false, cameraGranted: false, micGranted: false, bluetoothGranted: false };
   }
@@ -218,7 +241,7 @@ export interface NetfaceRtcStreamInfo {
 export function onNetfaceRoomState(
   listener: (e: { roomId: string; state: number; errorCode: number }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:roomStateUpdate', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:roomStateUpdate', (raw: any) => {
     listener({
       roomId: String(raw?.roomId || ''),
       state: Number(raw?.state ?? 0),
@@ -231,7 +254,7 @@ export function onNetfaceRoomState(
 export function onNetfaceRoomStreams(
   listener: (e: { roomId: string; updateType: number; streamList: NetfaceRtcStreamInfo[] }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:roomStreamUpdate', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:roomStreamUpdate', (raw: any) => {
     const list: NetfaceRtcStreamInfo[] = Array.isArray(raw?.streamList)
       ? raw.streamList.map((s: any) => ({
           streamId: String(s?.streamId || ''),
@@ -252,7 +275,7 @@ export function onNetfaceRoomStreams(
 export function onNetfacePublisherState(
   listener: (e: { streamId: string; state: number; errorCode: number }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:publisherStateUpdate', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:publisherStateUpdate', (raw: any) => {
     listener({
       streamId: String(raw?.streamId || ''),
       state: Number(raw?.state ?? 0),
@@ -265,7 +288,7 @@ export function onNetfacePublisherState(
 export function onNetfacePlayerState(
   listener: (e: { streamId: string; state: number; errorCode: number }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:playerStateUpdate', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:playerStateUpdate', (raw: any) => {
     listener({
       streamId: String(raw?.streamId || ''),
       state: Number(raw?.state ?? 0),
@@ -276,7 +299,7 @@ export function onNetfacePlayerState(
 }
 
 export function onNetfaceCapturedSoundLevel(listener: (soundLevel: number) => void): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:capturedSoundLevel', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:capturedSoundLevel', (raw: any) => {
     listener(Math.max(0, Math.min(100, Number(raw?.soundLevel) || 0)));
   });
   return () => sub.remove();
@@ -285,7 +308,7 @@ export function onNetfaceCapturedSoundLevel(listener: (soundLevel: number) => vo
 export function onNetfaceAudioRouteChange(
   listener: (route: NetfaceAudioRoute) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:audioRouteChange', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:audioRouteChange', (raw: any) => {
     listener(String(raw?.route || 'unknown') as NetfaceAudioRoute);
   });
   return () => sub.remove();
@@ -294,10 +317,10 @@ export function onNetfaceAudioRouteChange(
 export function onNetfaceFirstFrame(
   listener: (e: { role: 'local' | 'remote'; streamId: string }) => void,
 ): () => void {
-  const subPub = DeviceEventEmitter.addListener('NetfaceRtc:publisherFirstFrame', () => {
+  const subPub = getNetfaceEmitter().addListener('NetfaceRtc:publisherFirstFrame', () => {
     listener({ role: 'local', streamId: '' });
   });
-  const subPlay = DeviceEventEmitter.addListener('NetfaceRtc:playerFirstFrame', (raw: any) => {
+  const subPlay = getNetfaceEmitter().addListener('NetfaceRtc:playerFirstFrame', (raw: any) => {
     listener({ role: 'remote', streamId: String(raw?.streamId || '') });
   });
   return () => {
@@ -309,7 +332,7 @@ export function onNetfaceFirstFrame(
 export function onNetfaceDeviceException(
   listener: (e: { exceptionType: number; deviceType: number; deviceId: string }) => void,
 ): () => void {
-  const sub = DeviceEventEmitter.addListener('NetfaceRtc:localDeviceException', (raw: any) => {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:localDeviceException', (raw: any) => {
     listener({
       exceptionType: Number(raw?.exceptionType ?? -1),
       deviceType: Number(raw?.deviceType ?? -1),

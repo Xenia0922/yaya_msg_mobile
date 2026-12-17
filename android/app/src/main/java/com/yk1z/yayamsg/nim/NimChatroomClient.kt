@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
@@ -37,6 +38,7 @@ class NimChatroomClient(
 
   private val lbsUrl: String = "https://lbs.netease.im/lbs/chat.jsp",
   private val autoReconnect: Boolean = true,
+  private val pollOnlineCount: Boolean = true,
 ) {
 
   interface Listener {
@@ -66,11 +68,16 @@ class NimChatroomClient(
 
   // pending 的所有读写都必须持有 lock；sendText / 心跳超时清理 / 回包匹配 / stop 都遵守这一约定。
   private val pending = mutableMapOf<Int, PendingSend>()
+  private val pendingHistory = mutableMapOf<Int, PendingHistory>()
   private var worker: Thread? = null
 
   @Volatile private var workerGeneration = 0
 
   private class PendingSend(val idClient: String, val deadline: Long)
+  private class PendingHistory(
+    val deadline: Long,
+    val callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit,
+  )
 
   private fun post(block: () -> Unit) {
     main.post(block)
@@ -101,6 +108,7 @@ class NimChatroomClient(
     connected = false
     var oldWorker: Thread? = null
     var abandoned: List<PendingSend> = emptyList()
+    var abandonedHistory: List<PendingHistory> = emptyList()
     synchronized(lock) {
       workerGeneration += 1
       try { socket?.close() } catch (_: Throwable) {}
@@ -110,14 +118,20 @@ class NimChatroomClient(
       worker = null
       abandoned = pending.values.toList()
       pending.clear()
+      abandonedHistory = pendingHistory.values.toList()
+      pendingHistory.clear()
     }
 
     if (oldWorker != null && oldWorker !== Thread.currentThread()) {
+      try { oldWorker.interrupt() } catch (_: Throwable) {}
       try { oldWorker.join(2_000) } catch (_: InterruptedException) {}
     }
 
     for (p in abandoned) {
       post { listener.onSendResult(p.idClient, false, "聊天室已断开") }
+    }
+    for (h in abandonedHistory) {
+      post { h.callback(false, emptyList(), "聊天室已断开") }
     }
     post { listener.onStatus("disconnected", null) }
   }
@@ -177,6 +191,45 @@ class NimChatroomClient(
     return idClient
   }
 
+  fun fetchHistory(
+    limit: Int = 30,
+    anchorTime: Long = System.currentTimeMillis(),
+    callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit,
+  ) {
+    if (!connected) {
+      post { callback(false, emptyList(), "聊天室尚未连接") }
+      return
+    }
+    val (out, enc) = synchronized(lock) {
+      val o = output
+      val e = encryptor
+      if (o == null || e == null) null to null else o to e
+    }
+    if (out == null || enc == null) {
+      post { callback(false, emptyList(), "聊天室尚未连接") }
+      return
+    }
+    val safeLimit = limit.coerceIn(1, 100)
+    val safeTime = if (anchorTime > 0L) anchorTime else System.currentTimeMillis()
+    val body = NimProtocol.concat(
+      NimProtocol.littleEndianInt64(safeTime),
+      NimProtocol.littleEndianInt32(safeLimit),
+      byteArrayOf(0),
+    )
+    val reqSerial = nextSerial()
+    val packet = NimProtocol.makePacket(13, 9, reqSerial, body)
+    synchronized(lock) {
+      pendingHistory[reqSerial] = PendingHistory(System.currentTimeMillis() + 10_000L, callback)
+      try {
+        out.write(enc.apply(packet))
+        out.flush()
+      } catch (t: Throwable) {
+        pendingHistory.remove(reqSerial)
+        post { callback(false, emptyList(), t.message ?: "拉取聊天室历史消息失败") }
+      }
+    }
+  }
+
   private fun serialOf(packet: ByteArray): Int {
     val len = NimProtocol.readVarint(packet, 0, packet.size) ?: return 0
     val offset = len.size
@@ -204,13 +257,23 @@ class NimChatroomClient(
   }
 
   private fun openConnection(generation: Int) {
-    val (host, port) = requestAddress()
+    val (rawHost, port) = requestAddress()
+    val host = try {
+      val resolved = InetAddress.getByName(rawHost).hostAddress ?: rawHost
+      if (NimProtocol.isSyntheticOrBogonIpv4(resolved)) {
+        NimProtocol.resolveRealIpv4(rawHost) ?: rawHost
+      } else {
+        resolved
+      }
+    } catch (_: Throwable) {
+      NimProtocol.resolveRealIpv4(rawHost) ?: rawHost
+    }
     val deviceId = UUID.randomUUID().toString()
     val rc4Key = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
     val enterPacket = makeEnterPacket(deviceId)
     val handshake = makeHandshake(rc4Key, enterPacket)
-    encryptor = NimProtocol.Rc4Stream(rc4Key)
-    decryptor = NimProtocol.Rc4Stream(rc4Key)
+    val localEncryptor = NimProtocol.Rc4Stream(rc4Key)
+    val localDecryptor = NimProtocol.Rc4Stream(rc4Key)
 
     val sock = Socket()
     try {
@@ -224,6 +287,8 @@ class NimChatroomClient(
       synchronized(lock) {
         socket = sock
         output = sock.getOutputStream()
+        encryptor = localEncryptor
+        decryptor = localDecryptor
       }
       val out = output!!
       out.write(handshake)
@@ -249,7 +314,7 @@ class NimChatroomClient(
           }
         }
 
-        if (connected && now - lastOnlineRequest >= ONLINE_REFRESH_MS) {
+        if (pollOnlineCount && connected && now - lastOnlineRequest >= ONLINE_REFRESH_MS) {
           lastOnlineRequest = now
           synchronized(lock) {
             out.write(encryptor!!.apply(NimProtocol.makePacket(13, 13, nextSerial())))
@@ -265,6 +330,15 @@ class NimChatroomClient(
               val idClient = entry.value.idClient
               iterator.remove()
               post { listener.onSendResult(idClient, false, "发送弹幕超时") }
+            }
+          }
+          val historyIter = pendingHistory.entries.iterator()
+          while (historyIter.hasNext()) {
+            val entry = historyIter.next()
+            if (entry.value.deadline < now) {
+              val cb = entry.value.callback
+              historyIter.remove()
+              post { cb(false, emptyList(), "拉取聊天室历史超时") }
             }
           }
         }
@@ -313,17 +387,32 @@ class NimChatroomClient(
             }
             packet.serviceId == 13 && packet.commandId == 7 -> handleMessage(packet.body, out)
             packet.serviceId == 13 && packet.commandId == 6 -> handleSendResult(packet)
+            packet.serviceId == 13 && packet.commandId == 9 -> handleHistoryResult(packet)
             packet.serviceId == 13 && packet.commandId == 13 -> handleOnlineCount(packet)
           }
         }
       }
     } finally {
       try { sock.close() } catch (_: Throwable) {}
+      val droppedSends: List<PendingSend>
+      val droppedHistory: List<PendingHistory>
       synchronized(lock) {
         if (socket === sock) {
           socket = null
           output = null
+          encryptor = null
+          decryptor = null
         }
+        droppedSends = pending.values.toList()
+        pending.clear()
+        droppedHistory = pendingHistory.values.toList()
+        pendingHistory.clear()
+      }
+      for (p in droppedSends) {
+        post { listener.onSendResult(p.idClient, false, "聊天室连接已断开") }
+      }
+      for (h in droppedHistory) {
+        post { h.callback(false, emptyList(), "聊天室连接已断开") }
       }
     }
   }
@@ -365,8 +454,7 @@ class NimChatroomClient(
     return NimProtocol.makePacket(1, 1, 0, body)
   }
 
-  private fun handleMessage(body: ByteArray, out: OutputStream) {
-    val properties = NimProtocol.decodeProperties(body)
+  private fun decodeChatroomMessage(properties: Map<Int, String>): NimChatroomMessage {
     val msgType = (properties[2] ?: "-1").toIntOrNull() ?: -1
     val attachment = properties[3] ?: ""
     val custom = properties[4] ?: ""
@@ -375,18 +463,23 @@ class NimChatroomClient(
     } catch (_: Throwable) {
       JSONObject()
     }
-    val message = NimChatroomMessage(
+    return NimChatroomMessage(
       uuid = properties[1] ?: "",
       msgType = msgType,
       text = if (msgType == 0) attachment else (properties[13] ?: ""),
       fromNick = properties[7] ?: "",
       fromAvatar = properties[8] ?: "",
       fromAccount = properties[21] ?: "",
-      time = (properties[20] ?: "").toLongOrNull() ?: System.currentTimeMillis(),
+      time = (properties[20] ?: "").toLongOrNull() ?: 0L,
       remoteExtension = ext,
       raw = properties,
       customRaw = custom,
     )
+  }
+
+  private fun handleMessage(body: ByteArray, out: OutputStream) {
+    val properties = NimProtocol.decodeProperties(body)
+    val message = decodeChatroomMessage(properties)
     post { listener.onMessage(message) }
 
     if (properties[38] == "1" && message.uuid.isNotEmpty()) {
@@ -401,6 +494,20 @@ class NimChatroomClient(
         out.flush()
       }
     }
+  }
+
+  private fun handleHistoryResult(packet: NimProtocol.Packet) {
+    val entry = synchronized(lock) { pendingHistory.remove(packet.serial) } ?: return
+    if (packet.resultCode != 200) {
+      post { entry.callback(false, emptyList(), "code=${packet.resultCode}") }
+      return
+    }
+    val list = try {
+      NimProtocol.decodePropertyList(packet.body).map { decodeChatroomMessage(it) }
+    } catch (_: Throwable) {
+      emptyList()
+    }
+    post { entry.callback(true, list, null) }
   }
 
   private fun handleSendResult(packet: NimProtocol.Packet) {

@@ -1002,7 +1002,7 @@ export default function LoginScreen() {
       keyboardShouldPersistTaps="handled"
       bottomOffset={24}
     >
-      <ScreenHeader title={t('账号设置')} style={styles.headerBleed} />
+      <ScreenHeader title={t('账号设置')} style={styles.headerBleed} frostedOnly />
 
       <GlassSurface radius={22} role="card" style={styles.card}>
         <View style={styles.cardHead}>

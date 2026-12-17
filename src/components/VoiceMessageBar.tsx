@@ -47,7 +47,7 @@ export interface VoiceMessageBarProps {
   style?: StyleProp<ViewStyle>;
 }
 
-export function VoiceMessageBar({
+export const VoiceMessageBar = React.memo(function VoiceMessageBar({
   url,
   duration = 0,
   onTint = false,
@@ -637,7 +637,7 @@ export function VoiceMessageBar({
       {transcriptNode}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   outerWrap: {

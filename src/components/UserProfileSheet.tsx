@@ -118,6 +118,7 @@ interface CardState {
 }
 
 const PROFILE_CACHE_TTL = 5 * 60 * 1000;
+const MAX_ENTRIES = 100;
 const profileCache = new Map<string, { detail: any; at: number }>();
 
 function readProfileCache(id: string) {
@@ -127,12 +128,32 @@ function readProfileCache(id: string) {
     profileCache.delete(id);
     return null;
   }
+  profileCache.delete(id);
+  profileCache.set(id, hit);
   return hit.detail;
 }
 
 function writeProfileCache(id: string, detail: any) {
   if (!id) return;
-  profileCache.set(id, { detail, at: Date.now() });
+  const now = Date.now();
+  if (profileCache.has(id)) {
+    profileCache.delete(id);
+  }
+  for (const [k, entry] of profileCache.entries()) {
+    if (now - entry.at > PROFILE_CACHE_TTL) {
+      profileCache.delete(k);
+    }
+  }
+  profileCache.set(id, { detail, at: now });
+  while (profileCache.size > MAX_ENTRIES) {
+    const oldest = profileCache.keys().next().value;
+    if (oldest === undefined) break;
+    profileCache.delete(oldest);
+  }
+}
+
+export function clearUserProfileCache(): void {
+  profileCache.clear();
 }
 
 export function UserProfileSheet({
@@ -421,6 +442,8 @@ export function UserProfileSheet({
                 <Text
                   style={[styles.btnText, { color: card?.following ? p.labelSecondary : p.onTint }]}
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
                 >
                   {card?.mutual ? t('互相关注') : card?.following ? t('已关注') : t('关注')}
                 </Text>
@@ -433,7 +456,12 @@ export function UserProfileSheet({
                 onPress={() => card && canFollow && onOpenChat?.({ id: card.id, name: cardName })}
               >
                 <MaterialCommunityIcons name="message-text-outline" size={15} color={p.tint} />
-                <Text style={[styles.btnText, { color: p.tint }]} numberOfLines={1}>
+                <Text
+                  style={[styles.btnText, { color: p.tint }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
                   {t('私信')}
                 </Text>
               </ScalePressable>
@@ -456,7 +484,12 @@ export function UserProfileSheet({
                     size={15}
                     color={p.label}
                   />
-                  <Text style={[styles.btnText, { color: p.label }]} numberOfLines={1}>
+                  <Text
+                    style={[styles.btnText, { color: p.label }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
                     {t('成员档案')}
                   </Text>
                 </ScalePressable>
@@ -503,7 +536,7 @@ const styles = StyleSheet.create({
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     marginTop: 18,
   },
   btn: {
@@ -512,8 +545,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
+    gap: 4,
+    paddingHorizontal: 8,
     borderRadius: 999,
     borderCurve: 'continuous',
   },

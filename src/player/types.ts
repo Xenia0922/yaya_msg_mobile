@@ -81,6 +81,8 @@ export interface PlayerFeatures {
   resume?: boolean;
 
   kernelSwitch?: boolean;
+
+  autoLandscape?: boolean;
 }
 
 export interface PlayerScreenProps {
@@ -101,4 +103,5 @@ export interface PlayerScreenProps {
 
   chromeHidden?: boolean;
   liveTransitionKey?: number;
+  onTrimAbLoop?: (startSec: number, endSec: number) => void;
 }

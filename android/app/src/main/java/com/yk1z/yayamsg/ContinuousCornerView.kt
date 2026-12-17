@@ -5,8 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
-import android.os.Build
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -15,6 +13,12 @@ import com.facebook.react.views.view.ReactViewGroup
 import java.util.WeakHashMap
 import kotlin.math.min
 
+/**
+ * Hardware-accelerated rounded container (zero Skia SW Path Mask).
+ * Uses GPU analytic RRect clipping (`outline.setRoundRect` + `clipToOutline`) and
+ * hardware `canvas.drawRoundRect` for strokes so scrolling lists and BlurTarget passes
+ * never trigger `ClipStack_RenderSwMask` CPU alpha-mask rasterization or bitmap uploads.
+ */
 class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
   private var cornerRadiusDp: Float = 0f
   private var strokeWidthDp: Float = 0f
@@ -22,24 +26,12 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
   private var clipOutline: Boolean = false
   private val clippedSurfaces = WeakHashMap<SurfaceView, ViewOutlineProvider>()
 
-  private val clipPath = Path()
-  private val strokePath = Path()
-  private var hasClipPath = false
-  private var hasStrokePath = false
-
-  private var dirty = true
-  private var builtW = -1
-  private var builtH = -1
-  private var builtRadiusPx = -1f
-  private var builtStrokePx = -1f
-  private var clippedInDraw = false
-
   private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
   }
 
   init {
-    setWillNotDraw(false)
+    setWillNotDraw(true)
     clipToOutline = false
     outlineProvider = object : ViewOutlineProvider() {
       override fun getOutline(view: View, outline: Outline) {
@@ -49,30 +41,29 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
           outline.setEmpty()
           return
         }
-        rebuildPathsIfNeeded(w, h)
         val rPx = currentRadiusPx(w, h)
-        val canUsePath = if (clipOutline) {
-          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        if (rPx > 0f) {
+          outline.setRoundRect(0, 0, w, h, rPx)
         } else {
-          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+          outline.setRect(0, 0, w, h)
         }
-        if (canUsePath && hasClipPath) {
-          try {
-            outline.setPath(clipPath)
-            return
-          } catch (_: Throwable) {
-
-          }
-        }
-        outline.setRoundRect(0, 0, w, h, rPx)
       }
     }
+  }
+
+  private fun updateHardwareClipState() {
+    val shouldClip = cornerRadiusDp > 0f
+    if (clipToOutline != shouldClip) {
+      clipToOutline = shouldClip
+    }
+    val needsStrokeDraw = strokeWidthDp > 0f && Color.alpha(strokeColor) > 0
+    setWillNotDraw(!needsStrokeDraw)
   }
 
   fun setClipOutline(enabled: Boolean) {
     if (enabled != clipOutline) {
       clipOutline = enabled
-      clipToOutline = enabled
+      updateHardwareClipState()
       invalidateOutline()
       syncDescendantSurfaceOutlines()
       invalidate()
@@ -83,7 +74,7 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
     val safe = if (dp.isFinite() && dp > 0f) dp else 0f
     if (safe != cornerRadiusDp) {
       cornerRadiusDp = safe
-      dirty = true
+      updateHardwareClipState()
       invalidateOutline()
       syncDescendantSurfaceOutlines()
       invalidate()
@@ -94,7 +85,7 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
     val safe = if (dp.isFinite() && dp > 0f) dp else 0f
     if (safe != strokeWidthDp) {
       strokeWidthDp = safe
-      dirty = true
+      updateHardwareClipState()
       invalidate()
     }
   }
@@ -103,15 +94,17 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
     if (color != strokeColor) {
       strokeColor = color
       strokePaint.color = color
+      updateHardwareClipState()
       invalidate()
     }
   }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
-    dirty = true
     invalidateOutline()
-    syncDescendantSurfaceOutlines()
+    if (clipOutline) {
+      syncDescendantSurfaceOutlines()
+    }
   }
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -159,18 +152,6 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
             outline.setRect(0, 0, vW, vH)
             return
           }
-          rebuildPathsIfNeeded(pW, pH)
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            hasClipPath &&
-            vW == pW &&
-            vH == pH
-          ) {
-            try {
-              outline.setPath(clipPath)
-              return
-            } catch (_: Throwable) {
-            }
-          }
           outline.setRoundRect(0, 0, vW, vH, rPx)
         }
       }
@@ -191,83 +172,30 @@ class ContinuousCornerView(context: Context) : ReactViewGroup(context) {
     return min(rPx, min(w, h) * 0.5f)
   }
 
-  private fun rebuildPathsIfNeeded(w: Int, h: Int) {
-    if (w <= 0 || h <= 0) {
-      hasClipPath = false
-      hasStrokePath = false
+  override fun dispatchDraw(canvas: Canvas) {
+    super.dispatchDraw(canvas)
+    val w = width
+    val h = height
+    if (w <= 0 || h <= 0 || strokeWidthDp <= 0f || Color.alpha(strokeColor) == 0) {
       return
     }
     val density = resources.displayMetrics.density
-    val rPx = currentRadiusPx(w, h)
     val sPx = strokeWidthDp * density
-    if (!dirty && builtW == w && builtH == h && builtRadiusPx == rPx && builtStrokePx == sPx) {
+    if (sPx <= 0f || w.toFloat() - sPx <= 1f || h.toFloat() - sPx <= 1f) {
       return
     }
-    dirty = false
-    builtW = w
-    builtH = h
-    builtRadiusPx = rPx
-    builtStrokePx = sPx
-
-    hasClipPath = if (rPx > 0f) {
-      ContinuousRoundRect.buildContinuousRoundRect(clipPath, w.toFloat(), h.toFloat(), rPx)
-    } else {
-      false
-    }
-
-    if (sPx > 0f && w.toFloat() - sPx > 1f && h.toFloat() - sPx > 1f) {
-      val half = sPx * 0.5f
-      val ok = ContinuousRoundRect.buildContinuousRoundRect(
-        strokePath,
-        w.toFloat() - sPx,
-        h.toFloat() - sPx,
-        maxOf(0f, rPx - half),
-      )
-      if (ok) {
-        strokePath.offset(half, half)
-        strokePaint.strokeWidth = sPx
-        hasStrokePath = true
-      } else {
-        hasStrokePath = false
-      }
-    } else {
-      hasStrokePath = false
-    }
-  }
-
-  override fun draw(canvas: Canvas) {
-    rebuildPathsIfNeeded(width, height)
-    if (hasClipPath) {
-      val saveCount = canvas.save()
-      clippedInDraw = true
-      try {
-        canvas.clipPath(clipPath)
-        super.draw(canvas)
-      } finally {
-        clippedInDraw = false
-        canvas.restoreToCount(saveCount)
-      }
-    } else {
-      super.draw(canvas)
-    }
-  }
-
-  override fun dispatchDraw(canvas: Canvas) {
-    rebuildPathsIfNeeded(width, height)
-    if (!clippedInDraw && hasClipPath) {
-      val saveCount = canvas.save()
-      try {
-        canvas.clipPath(clipPath)
-        super.dispatchDraw(canvas)
-      } finally {
-        canvas.restoreToCount(saveCount)
-      }
-    } else {
-      super.dispatchDraw(canvas)
-    }
-    if (hasStrokePath && strokeWidthDp > 0f && Color.alpha(strokeColor) > 0) {
-      strokePaint.color = strokeColor
-      canvas.drawPath(strokePath, strokePaint)
-    }
+    val half = sPx * 0.5f
+    val strokeRadius = maxOf(0f, currentRadiusPx(w, h) - half)
+    strokePaint.strokeWidth = sPx
+    strokePaint.color = strokeColor
+    canvas.drawRoundRect(
+      half,
+      half,
+      w.toFloat() - half,
+      h.toFloat() - half,
+      strokeRadius,
+      strokeRadius,
+      strokePaint,
+    )
   }
 }
