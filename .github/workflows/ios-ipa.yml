@@ -1,0 +1,288 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ios-build-test
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Inspect Xcode & CocoaPods
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos || true
+          pod --version
+          node -v
+
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
+
+      - name: Verify version, public boundary & iOS native contracts
+        run: |
+          node scripts/verify-version.js
+          node scripts/check-public-boundary.js
+          node scripts/ios-parity.test.mjs
+
+      - name: Prebuild iOS Xcode project
+        run: CI=1 npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods (including YayaIosNative)
+        run: |
+          cd ios
+          LANG=en_US.UTF-8 pod install
+
+      - name: Compile Release iphoneos app (unsigned)
+        run: |
+          set -euo pipefail
+          WORKSPACE="$(find ios -maxdepth 1 -name '*.xcworkspace' | head -n 1)"
+          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
+          echo "Using workspace=$WORKSPACE scheme=$SCHEME"
+          mkdir -p dist-ios
+          set -o pipefail
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build-ipa \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee dist-ios/xcodebuild.log | tail -n 200
+
+      - name: Show Xcode error summary on failure
+        if: failure()
+        run: |
+          if [ -f dist-ios/xcodebuild.log ]; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -E "error:|fatal error:|Undefined symbols|ld: |FAILED" dist-ios/xcodebuild.log | head -n 120 || true
+            echo "=== LAST 80 LINES ==="
+            tail -n 80 dist-ios/xcodebuild.log || true
+          fi
+
+      - name: Package unsigned .ipa
+        run: |
+          set -euo pipefail
+          VERSION="$(node -e "console.log(require('./app.json').expo.version)")"
+          APP_PATH="$(find ios/build-ipa/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Release-iphoneos .app not found" >&2
+            exit 1
+          fi
+          rm -rf ios/build-ipa/ipa-stage
+          mkdir -p ios/build-ipa/ipa-stage/Payload
+          cp -R "$APP_PATH" ios/build-ipa/ipa-stage/Payload/
+          STAGED_APP="$(find ios/build-ipa/ipa-stage/Payload -maxdepth 1 -name '*.app' | head -n 1)"
+          # Strip stale prebuilt _CodeSignature directories AND embedded LC_CODE_SIGNATURE load commands (e.g. libpag)
+          find "$STAGED_APP" -name '_CodeSignature' -type d -exec rm -rf {} +
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$STAGED_APP/Info.plist")"
+          codesign --remove-signature "$STAGED_APP/$EXEC_NAME" 2>/dev/null || true
+          chmod 0755 "$STAGED_APP/$EXEC_NAME"
+          # Thin any FAT framework binary down to arm64, remove any prebuilt LC_CODE_SIGNATURE, and ensure 0755 mode
+          if [ -d "$STAGED_APP/Frameworks" ]; then
+            for fw in "$STAGED_APP/Frameworks"/*.framework; do
+              [ -d "$fw" ] || continue
+              fw_name="$(basename "$fw" .framework)"
+              bin="$fw/$fw_name"
+              if [ -f "$bin" ]; then
+                if file "$bin" | grep -q "universal binary"; then
+                  echo "Thinning universal framework binary: $bin"
+                  lipo -thin arm64 "$bin" -output "${bin}.arm64"
+                  mv "${bin}.arm64" "$bin"
+                fi
+                codesign --remove-signature "$bin" 2>/dev/null || true
+                chmod 0755 "$bin"
+                if otool -l "$bin" | grep -q "LC_CODE_SIGNATURE"; then
+                  echo "ERROR: $bin still contains LC_CODE_SIGNATURE!" >&2
+                  exit 1
+                fi
+              fi
+            done
+          fi
+          if otool -l "$STAGED_APP/$EXEC_NAME" | grep -q "LC_CODE_SIGNATURE"; then
+            echo "ERROR: Main binary still contains LC_CODE_SIGNATURE!" >&2
+            exit 1
+          fi
+          # Verify RNSafeAreaContext is linked, UIAppFonts registered, and zero _CodeSignature remain
+          strings "$STAGED_APP/$EXEC_NAME" > /tmp/app_strings.txt
+          if ! grep -q "RNCSafeAreaContext" /tmp/app_strings.txt; then
+            echo "ERROR: RNCSafeAreaContext missing from linked iOS executable!" >&2
+            exit 1
+          fi
+          rm -f /tmp/app_strings.txt
+          if [ ! -f "$STAGED_APP/MaterialCommunityIcons.ttf" ]; then
+            echo "ERROR: MaterialCommunityIcons.ttf missing from staged app bundle!" >&2
+            exit 1
+          fi
+          UI_FONTS="$(/usr/libexec/PlistBuddy -c 'Print :UIAppFonts' "$STAGED_APP/Info.plist" || true)"
+          if ! printf '%s\n' "$UI_FONTS" | grep -q "MaterialCommunityIcons.ttf"; then
+            echo "ERROR: MaterialCommunityIcons.ttf missing from Info.plist UIAppFonts!" >&2
+            exit 1
+          fi
+          if find "$STAGED_APP" -name '_CodeSignature' -type d | grep -q .; then
+            echo "ERROR: Stale _CodeSignature directory still present in staged app!" >&2
+            exit 1
+          fi
+          IPA_NAME="yaya-msg-mobile-v${VERSION}-unsigned.ipa"
+          IPA_PATH="$PWD/dist-ios/${IPA_NAME}"
+          (cd ios/build-ipa/ipa-stage && zip -qry "$IPA_PATH" Payload)
+          ls -lh "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaya-msg-mobile-ios-unsigned-ipa
+          path: dist-ios/*.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+  simulator-smoke-test:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install JS dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Prebuild iOS Xcode project
+        run: CI=1 npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods (including YayaIosNative)
+        run: |
+          cd ios
+          LANG=en_US.UTF-8 pod install
+
+      - name: Compile Release iphonesimulator app
+        run: |
+          set -euo pipefail
+          WORKSPACE="$(find ios -maxdepth 1 -name '*.xcworkspace' | head -n 1)"
+          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
+          mkdir -p dist-sim
+          set -o pipefail
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -arch arm64 \
+            -derivedDataPath ios/build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee dist-sim/xcodebuild-sim.log | tail -n 200
+
+      - name: Show Simulator Xcode error summary on failure
+        if: failure()
+        run: |
+          if [ -f dist-sim/xcodebuild-sim.log ]; then
+            echo "=== SIM XCODEBUILD ERRORS ==="
+            grep -E "error:|fatal error:|Undefined symbols|ld: |FAILED" dist-sim/xcodebuild-sim.log | head -n 120 || true
+            tail -n 80 dist-sim/xcodebuild-sim.log || true
+          fi
+
+      - name: Boot iPhone Simulator and run launch smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p dist-sim/crashes
+          UDID="$(xcrun simctl list devices available -j | node -e "
+            const d = JSON.parse(require('fs').readFileSync(0,'utf8'));
+            const runtimes = Object.keys(d.devices).filter(k => k.includes('iOS')).sort().reverse();
+            for (const rt of runtimes) {
+              const list = d.devices[rt] || [];
+              const iphone = list.find(x => x.isAvailable && /iPhone/.test(x.name));
+              if (iphone) { console.log(iphone.udid); process.exit(0); }
+            }
+            process.exit(1);
+          ")"
+          echo "Selected Simulator UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          APP_PATH="$(find ios/build-sim/Build/Products/Release-iphonesimulator -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Release-iphonesimulator .app not found" >&2
+            exit 1
+          fi
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+          echo "Installing $APP_PATH (bundleId=$BUNDLE_ID exec=$EXEC_NAME)"
+          xcrun simctl install "$UDID" "$APP_PATH"
+          START_TS="$(date '+%Y-%m-%d %H:%M:%S')"
+          LAUNCH_OUT="$(xcrun simctl launch "$UDID" "$BUNDLE_ID")"
+          echo "Launch output: $LAUNCH_OUT"
+          PID="$(echo "$LAUNCH_OUT" | awk '{print $NF}')"
+          echo "Monitoring PID=$PID for 12s..."
+          ALIVE=1
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 1
+            if ! kill -0 "$PID" 2>/dev/null; then
+              echo "CRASH DETECTED at t=${i}s (PID=$PID exited)!"
+              ALIVE=0
+              break
+            fi
+          done
+          xcrun simctl io "$UDID" screenshot dist-sim/boot-screen.png || true
+          xcrun simctl spawn "$UDID" log show --start "$START_TS" --style compact \
+            --predicate "process == \"$EXEC_NAME\" OR eventMessage CONTAINS \"yaya-crash\" OR eventMessage CONTAINS \"ReactNativeJS\" OR eventMessage CONTAINS \"Unhandled JS Exception\" OR eventMessage CONTAINS \"Invariant Violation\"" \
+            > dist-sim/sim-console.log 2>&1 || true
+          echo "=== SIM CONSOLE LOG (tail 150) ==="
+          tail -n 150 dist-sim/sim-console.log || true
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 \( -name "*${EXEC_NAME}*.ips" -o -name "*${EXEC_NAME}*.crash" -o -name "*yayamsg*.ips" \) -mmin -10 -exec cp {} dist-sim/crashes/ \; 2>/dev/null || true
+          if ls dist-sim/crashes/* >/dev/null 2>&1; then
+            echo "=== CRASH REPORTS FOUND ==="
+            for f in dist-sim/crashes/*; do
+              echo "--- $f ---"
+              head -n 180 "$f"
+            done
+          fi
+          if [ "$ALIVE" -ne 1 ]; then
+            echo "FAIL: iOS app crashed within 12s of launch!" >&2
+            exit 1
+          fi
+          if grep -v 'Df log\[' dist-sim/sim-console.log | grep -E "yaya-crash|Unhandled JS Exception|Invariant Violation"; then
+            echo "FAIL: Fatal JS exception detected during iOS simulator boot!" >&2
+            exit 1
+          fi
+          echo "PASS: iOS app PID=$PID stayed alive for 12s with 0 fatal JS exceptions!"
+
+      - name: Upload Simulator smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-smoke-diagnostics
+          path: |
+            dist-sim/boot-screen.png
+            dist-sim/sim-console.log
+            dist-sim/crashes
+            dist-sim/xcodebuild-sim.log
+          retention-days: 7
+          if-no-files-found: ignore

@@ -1,0 +1,93 @@
+{
+  "expo": {
+    "name": "牙牙消息",
+    "slug": "yaya-msg-mobile",
+    "version": "2.13",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ECEDF1"
+    },
+    "ios": {
+      "bundleIdentifier": "com.yk1z.yayamsg",
+      "buildNumber": "3000024",
+      "supportsTablet": true,
+      "infoPlist": {
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "CFBundleLocalizations": ["zh_CN", "zh_TW", "en", "ja", "ko"],
+        "UIAppFonts": [
+          "MaterialCommunityIcons.ttf",
+          "MaterialIcons.ttf",
+          "Ionicons.ttf",
+          "Feather.ttf"
+        ],
+        "UIBackgroundModes": ["audio"],
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true,
+        "NSSpeechRecognitionUsageDescription": "用于使用系统语音引擎将房间与翻牌语音转为文字",
+        "NSPhotoLibraryUsageDescription": "用于选择图片、保存成员美图与翻牌海报到相册",
+        "NSPhotoLibraryAddUsageDescription": "用于将图片、录播截图与翻牌海报保存到系统相册",
+        "NSCalendarsUsageDescription": "用于将公演与行程一键导出到系统日历",
+        "NSCalendarsWriteOnlyAccessUsageDescription": "用于将公演与行程一键添加到系统日历",
+        "NSMicrophoneUsageDescription": "用于房间语音与连麦互动",
+        "NSCameraUsageDescription": "用于扫码与视频连线功能",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsArbitraryLoadsInMedia": true,
+          "NSExceptionDomains": {
+            "48.cn": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "netease.im": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "yunxinsvr.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "126.net": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "bilibili.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            },
+            "hdslb.com": {
+              "NSIncludesSubdomains": true,
+              "NSExceptionAllowsInsecureHTTPLoads": true
+            }
+          }
+        }
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FFF6F9"
+      },
+      "edgeToEdgeEnabled": true,
+      "package": "com.yk1z.yayamsg",
+      "versionCode": 3000024,
+      "usesCleartextTraffic": false,
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "VIBRATE",
+        "WAKE_LOCK",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "POST_NOTIFICATIONS",
+        "REQUEST_INSTALL_PACKAGES",
+        "SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "plugins": ["expo-asset", "expo-sharing", "./plugins/withYayaIosNative", "expo-image"]
+  }
+}

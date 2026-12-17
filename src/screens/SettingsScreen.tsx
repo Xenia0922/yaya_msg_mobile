@@ -1,0 +1,1226 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { showDialog } from '../components/AppDialog';
+import { LinearGradient } from 'expo-linear-gradient';
+import { toMs } from '../utils/format';
+import {
+  Linking,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import {
+  CompositeNavigationProp,
+  useFocusEffect,
+  useNavigation,
+  useScrollToTop,
+} from '@react-navigation/native';
+import { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { StackNavigationProp } from '@react-navigation/stack';
+import * as ImagePicker from 'expo-image-picker';
+import { NetworkImage } from '../components/NetworkImage';
+import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
+import { RootStackParamList, TabParamList } from '../navigation/types';
+import { useSettingsStore, useUiStore, useMemberStore, useUpdateStore } from '../store';
+import { saveSettings } from '../services/settings';
+import {
+  FloatingHeaderAction,
+  FloatingTabHeader,
+  getFloatingHeaderOffset,
+} from '../components/FloatingTabHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
+import { ScalePressable } from '../components/Motion';
+import RuntimeLogViewer from '../components/RuntimeLogViewer';
+import UpdateInstaller from '../components/UpdateInstaller';
+import { StarredMessagesModal } from '../components/StarredMessagesModal';
+import { BackupRestoreModal } from '../components/BackupRestoreModal';
+import { RoomGroupsModal } from '../components/RoomGroupsModal';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { APP_VERSION } from '../constants';
+import { IS_PLUS_BUILD } from '../constants/channel';
+import { isApkUpdaterAvailable } from '../native/ApkUpdater';
+import { getMemberDataMeta, MemberDataMeta, updateMemberData } from '../services/memberData';
+import { fontFamily, usePalette, getPageBackground } from '../theme';
+import { useI18n, LANGUAGE_OPTIONS } from '../i18n';
+import { GlassSurface } from '../components/GlassSurface';
+import { SquircleView } from '../components/SquircleView';
+import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
+import {
+  deleteCustomBackgroundFiles,
+  saveCustomBackgroundFromUri,
+} from '../services/customBackground';
+import { ListBottomSpacer } from '../components/ListBottomSpacer';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { MAX_CUSTOM_APP_NAME_LENGTH, sanitizeCustomAppName } from '../utils/appBrand';
+import { runManualUpdateCheck } from '../utils/appUpdateAction';
+
+type SettingsNavProp = CompositeNavigationProp<
+  BottomTabNavigationProp<TabParamList, 'Settings'>,
+  StackNavigationProp<RootStackParamList>
+>;
+
+function Section({
+  title,
+  icon,
+  children,
+}: {
+  title: string;
+  icon?: string;
+  children: React.ReactNode;
+}) {
+  const palette = usePalette();
+  return (
+    <View>
+      {title ? (
+        <View style={styles.sectionTitleRow}>
+          {icon ? (
+            <View style={[styles.sectionIcon, { backgroundColor: palette.tintSoft }]}>
+              <MaterialCommunityIcons name={icon} size={11} color={palette.tint} />
+            </View>
+          ) : null}
+          <Text style={[styles.sectionTitle, { color: palette.label }]}>{title}</Text>
+        </View>
+      ) : null}
+
+      <GlassSurface radius={22} role="card" frostedOnly style={styles.section}>
+        {children}
+      </GlassSurface>
+    </View>
+  );
+}
+
+function Row({
+  icon,
+  title,
+  subtitle,
+  value,
+  badge,
+  onPress,
+  danger,
+  withChevron = true,
+  wrapValue = false,
+}: {
+  icon: string;
+  title: string;
+  subtitle?: string;
+  value?: string;
+  badge?: string;
+  onPress?: () => void;
+  danger?: boolean;
+  withChevron?: boolean;
+
+  wrapValue?: boolean;
+}) {
+  const palette = usePalette();
+  return (
+    <ScalePressable
+      style={styles.row}
+      onPress={onPress}
+      pressedScale={0.98}
+      activeOpacity={0.9}
+      disabled={!onPress}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: !onPress }}
+    >
+      <View
+        style={[
+          styles.rowIcon,
+          { backgroundColor: danger ? palette.dangerSoft : palette.tintSoft },
+        ]}
+      >
+        <MaterialCommunityIcons
+          name={icon}
+          color={danger ? palette.danger : palette.tint}
+          size={16}
+        />
+      </View>
+      {subtitle ? (
+        <View style={styles.rowTextCol}>
+          <Text
+            style={[styles.rowTitleLine, { color: danger ? palette.danger : palette.label }]}
+            numberOfLines={1}
+          >
+            {title}
+          </Text>
+          <Text style={[styles.rowSubtitle, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+      ) : (
+        <Text
+          style={[styles.rowTitle, { color: danger ? palette.danger : palette.label }]}
+          numberOfLines={1}
+        >
+          {title}
+        </Text>
+      )}
+      {badge ? (
+        <View style={[styles.rowBadgePill, { backgroundColor: palette.dangerSoft }]}>
+          <View style={[styles.rowBadgeDot, { backgroundColor: palette.danger }]} />
+          <Text style={[styles.rowBadgeText, { color: palette.danger }]} numberOfLines={1}>
+            {badge}
+          </Text>
+        </View>
+      ) : value ? (
+        wrapValue ? (
+          <Text style={[styles.rowValue, styles.rowValueWrap, { color: palette.labelSecondary }]}>
+            {value}
+          </Text>
+        ) : (
+          <Text style={[styles.rowValue, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {value}
+          </Text>
+        )
+      ) : null}
+      {withChevron ? (
+        <MaterialCommunityIcons name="chevron-right" color={palette.labelTertiary} size={20} />
+      ) : null}
+    </ScalePressable>
+  );
+}
+
+function ChipRow<T>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { label: string; value: T }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  const segs = options.map((o, i) => ({ key: String(i), label: o.label }));
+  const idx = String(options.findIndex((o) => o.value === value));
+
+  const needScroll = options.length > 4 || options.some((o) => o.label.length > 4);
+  if (needScroll) {
+    return (
+      <GlassSegmentedScroll
+        options={segs}
+        value={idx}
+        onChange={(k) => onChange(options[Number(k)].value)}
+        height={34}
+        frostedOnly
+      />
+    );
+  }
+  return (
+    <GlassSegmented
+      options={segs}
+      value={idx}
+      onChange={(k) => onChange(options[Number(k)].value)}
+      height={34}
+      frostedOnly
+    />
+  );
+}
+
+function formatTime(ts: number): string {
+  if (!ts) return '';
+  const d = new Date(toMs(ts));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export default function SettingsScreen() {
+  const navigation = useNavigation<SettingsNavProp>();
+  const scrollRef = useRef<ScrollView>(null);
+  useScrollToTop(scrollRef);
+  const palette = usePalette();
+  const insets = useSafeAreaInsets();
+  const headerOffset = getFloatingHeaderOffset(insets.top);
+  const settings = useSettingsStore((state) => state.settings);
+  const setSettings = useSettingsStore((state) => state.setSettings);
+  const showToast = useUiStore((state) => state.showToast);
+  const memberCount = useMemberStore((state) => state.members.length);
+  const { t } = useI18n();
+  const hasUpdate = useUpdateStore((s) => s.hasUpdate);
+  const latestVersion = useUpdateStore((s) => s.latestVersion);
+  const latestUrl = useUpdateStore((s) => s.latestUrl);
+  const releaseNotes = useUpdateStore((s) => s.releaseNotes);
+  const updateCheckStatus = useUpdateStore((s) => s.checkStatus);
+  const showUpdateBadge = hasUpdate && !IS_PLUS_BUILD;
+  const displayLatestVersion = latestVersion
+    ? latestVersion.startsWith('v') || latestVersion.startsWith('V')
+      ? `v${latestVersion.slice(1)}`
+      : `v${latestVersion}`
+    : '';
+  const [updateVisible, setUpdateVisible] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [meta, setMeta] = useState<MemberDataMeta | null>(null);
+  const [logVisible, setLogVisible] = useState(false);
+  const [memberSyncing, setMemberSyncing] = useState(false);
+  const account = usePocketAccountSummary(settings.p48Token);
+  const [langVisible, setLangVisible] = useState(false);
+  const [appNameVisible, setAppNameVisible] = useState(false);
+  const [appNameDraft, setAppNameDraft] = useState('');
+  const appNameKbHeight = useKeyboardHeight(appNameVisible);
+  const [starredVisible, setStarredVisible] = useState(false);
+  const [backupVisible, setBackupVisible] = useState(false);
+  const [groupsVisible, setGroupsVisible] = useState(false);
+
+  const mountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    getMemberDataMeta()
+      .then(setMeta)
+      .catch(() => {});
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (IS_PLUS_BUILD) return undefined;
+      const timer = setTimeout(() => {
+        const st = useUpdateStore.getState();
+        if (st.checkStatus === 'idle' || st.checkStatus === 'error') {
+          void st.checkUpdate().catch(() => {});
+        }
+      }, 260);
+      return () => clearTimeout(timer);
+    }, []),
+  );
+
+  const manualSyncMembers = useCallback(async () => {
+    if (memberSyncing || !mountedRef.current) return;
+    setMemberSyncing(true);
+    try {
+      const res = await updateMemberData();
+      if (!mountedRef.current) return;
+      const fresh = await getMemberDataMeta();
+      if (!mountedRef.current) return;
+      setMeta(fresh);
+      showToast(
+        res?.detail ? t('更新成功：{detail}', { detail: res.detail }) : t('成员数据已更新'),
+      );
+    } catch (e: any) {
+      if (!mountedRef.current) return;
+      showToast(t('更新失败：{msg}（已保留本地数据）', { msg: e?.message || String(e) }));
+    } finally {
+      if (mountedRef.current) setMemberSyncing(false);
+    }
+  }, [memberSyncing, t, showToast]);
+
+  const backgroundValue = settings.customBackgroundFile?.trim() || '';
+  const backgroundInfo = (() => {
+    if (!backgroundValue) return t('未设置');
+    if (backgroundValue.startsWith('file://')) return t('已设置');
+    if (backgroundValue.startsWith('data:'))
+      return t('本地图片已保存，约 {size}KB', { size: Math.round(backgroundValue.length / 1024) });
+    return backgroundValue.length > 60 ? `${backgroundValue.slice(0, 60)}...` : backgroundValue;
+  })();
+
+  const THEME_OPTIONS = [
+    { label: t('跟随系统'), value: 'system' },
+    { label: t('浅色'), value: 'light' },
+    { label: t('深色'), value: 'dark' },
+  ];
+
+  const update = useCallback(
+    async (key: string, value: any, extra: any = {}) => {
+      const patch: Record<string, any> = { [key]: value, ...extra };
+
+      const previous: Record<string, any> = {};
+      for (const k of Object.keys(patch)) previous[k] = (settings as any)[k];
+      setSettings(patch);
+      try {
+        await saveSettings(patch);
+        showToast(t('设置已保存'));
+      } catch (error: any) {
+        setSettings(previous as any);
+        showToast(t('保存失败：{msg}', { msg: error?.message || String(error) }));
+      }
+    },
+    [setSettings, settings, showToast, t],
+  );
+
+  const customAppName = sanitizeCustomAppName(settings.customAppName);
+  const submitAppName = (raw: string) => {
+    const next = sanitizeCustomAppName(raw);
+    setAppNameVisible(false);
+    void update('customAppName', next);
+  };
+
+  const handleCheckUpdate = useCallback(() => {
+    if (checkingUpdate || !mountedRef.current) return;
+    setCheckingUpdate(true);
+    void runManualUpdateCheck({
+      onOpenInstaller: () => {
+        if (mountedRef.current) setUpdateVisible(true);
+      },
+      onAlreadyLatest: () => {
+        if (mountedRef.current) showToast(t('已是最新版本'));
+      },
+      onError: () => {
+        if (mountedRef.current) showToast(t('检查更新失败，请稍后重试'));
+      },
+    }).finally(() => {
+      if (mountedRef.current) setCheckingUpdate(false);
+    });
+  }, [checkingUpdate, showToast, t]);
+
+  const pickBg = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showDialog(t('需要相册权限'));
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.85,
+      } as any);
+      if (result.canceled) return;
+      const asset = result.assets?.[0];
+      if (!asset?.uri) {
+        showDialog(t('未获取到图片数据'));
+        return;
+      }
+
+      const savedUri = await saveCustomBackgroundFromUri(asset.uri, asset.mimeType || undefined);
+      await update('customBackgroundFile', savedUri, {
+        customBackgroundUpdatedAt: Date.now(),
+      });
+    } catch (error: any) {
+      showDialog(t('背景图失败'), error?.message || String(error));
+    }
+  };
+
+  const languageLabel = (() => {
+    const cur = settings.language || 'system';
+    const item = LANGUAGE_OPTIONS.find((o) => o.value === cur);
+    return item ? (cur === 'system' ? t(item.label) : item.label) : t('跟随系统');
+  })();
+
+  const headerLeft = useMemo(
+    () => (
+      <Text style={[styles.headerTitle, { color: palette.label }]} numberOfLines={1}>
+        {t('设置')}
+      </Text>
+    ),
+    [palette.label, t],
+  );
+
+  const headerRight = useMemo(
+    () => (
+      <>
+        <FloatingHeaderAction
+          icon={palette.name === 'dark' ? 'white-balance-sunny' : 'weather-night'}
+          accessibilityLabel={t('切换主题')}
+          onPress={() => update('theme', palette.name === 'dark' ? 'light' : 'dark')}
+        />
+        <FloatingHeaderAction
+          icon="tune-variant"
+          accessibilityLabel={t('使用偏好')}
+          onPress={() => navigation.navigate('UsagePreferences' as never)}
+        />
+      </>
+    ),
+    [navigation, palette.name, t, update],
+  );
+
+  return (
+    <>
+      <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
+        <FloatingTabHeader left={headerLeft} right={headerRight} />
+        <ScrollView
+          ref={scrollRef}
+          style={{ flex: 1 }}
+          contentContainerStyle={[styles.content, { paddingTop: headerOffset }]}
+          showsVerticalScrollIndicator={false}
+        >
+          {showUpdateBadge ? (
+            <GlassSurface
+              radius={22}
+              role="card"
+              frostedOnly
+              style={[styles.updateBannerCard, { borderColor: palette.tintSoft }]}
+            >
+              <ScalePressable
+                style={styles.updateBannerTap}
+                pressedScale={0.98}
+                activeOpacity={0.9}
+                onPress={() => {
+                  if (isApkUpdaterAvailable) {
+                    setUpdateVisible(true);
+                  } else if (latestUrl) {
+                    Linking.openURL(latestUrl).catch(() => {});
+                  } else {
+                    navigation.navigate('AboutScreen' as never);
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  latestVersion ? t('发现新版本 {v}', { v: latestVersion }) : t('有新版本')
+                }
+              >
+                <LinearGradient
+                  colors={[palette.tintSoft, 'transparent']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={StyleSheet.absoluteFillObject}
+                  pointerEvents="none"
+                />
+                <View style={[styles.updateBannerIcon, { backgroundColor: palette.tintSoft }]}>
+                  <MaterialCommunityIcons
+                    name="cellphone-arrow-down"
+                    size={20}
+                    color={palette.tint}
+                  />
+                  <View
+                    style={[
+                      styles.updateBannerDot,
+                      {
+                        backgroundColor: palette.danger,
+                        borderColor: palette.name === 'dark' ? '#1E1E24' : '#FFFFFF',
+                      },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text
+                    style={[styles.updateBannerTitle, { color: palette.label }]}
+                    numberOfLines={1}
+                  >
+                    {latestVersion ? t('发现新版本 {v}', { v: latestVersion }) : t('有新版本')}
+                  </Text>
+                  <Text
+                    style={[styles.updateBannerSub, { color: palette.labelSecondary }]}
+                    numberOfLines={1}
+                  >
+                    {t('当前为 v{v}，点击即可自动下载并安装', { v: APP_VERSION })}
+                  </Text>
+                </View>
+                <View style={[styles.updateBannerPill, { backgroundColor: palette.tint }]}>
+                  <Text
+                    style={[styles.updateBannerPillText, { color: palette.onTint }]}
+                    numberOfLines={1}
+                  >
+                    {t('立即更新')}
+                  </Text>
+                </View>
+              </ScalePressable>
+            </GlassSurface>
+          ) : null}
+
+          <Section title={t('账号与资料')} icon="account-circle-outline">
+            <TouchableOpacity
+              style={styles.accountCard}
+              activeOpacity={0.9}
+              onPress={() => navigation.navigate('LoginScreen')}
+              accessibilityRole="button"
+              accessibilityLabel={t('账号与资料')}
+            >
+              <LinearGradient
+                colors={[palette.tintSoft, 'transparent']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFillObject}
+                pointerEvents="none"
+              />
+              <SquircleView
+                radius={16}
+                style={[
+                  styles.accountAvatar,
+                  { backgroundColor: palette.tintSoft, borderColor: palette.tint },
+                ]}
+              >
+                {account?.avatar ? (
+                  <NetworkImage
+                    source={{ uri: account.avatar }}
+                    style={styles.accountAvatarImg}
+                    thumbnail={AVATAR_THUMB_WIDTH}
+                    fallback={false}
+                  />
+                ) : (
+                  <MaterialCommunityIcons name="account" size={24} color={palette.tint} />
+                )}
+              </SquircleView>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.accountName, { color: palette.label }]} numberOfLines={1}>
+                  {account?.name || (settings.p48Token ? t('口袋48 账号') : t('点击登录'))}
+                </Text>
+                <Text
+                  style={[styles.accountSub, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
+                  {settings.p48Token ? t('点击管理账号') : t('点击登录 / 注册')}
+                </Text>
+              </View>
+              <View style={[styles.accountStatus, { backgroundColor: palette.tintSoft }]}>
+                <Text style={[styles.accountStatusText, { color: palette.tint }]}>
+                  {settings.p48Token ? t('已登录') : t('未登录')}
+                </Text>
+              </View>
+              <MaterialCommunityIcons
+                name="chevron-right"
+                size={20}
+                color={palette.labelTertiary}
+              />
+            </TouchableOpacity>
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="chart-donut"
+              title={t('成长与资产中心')}
+              subtitle={t('等级 · 流水 · 徽章 · 隐私')}
+              onPress={() => navigation.navigate('AccountCenterScreen' as never)}
+            />
+          </Section>
+
+          <Section title={t('外观与显示')} icon="palette-outline">
+            <View style={styles.innerPad}>
+              <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>{t('主题')}</Text>
+              <ChipRow
+                options={THEME_OPTIONS}
+                value={settings.theme}
+                onChange={(v) => update('theme', v)}
+              />
+            </View>
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row icon="image" title={t('背景图')} value={backgroundInfo} onPress={pickBg} />
+            {backgroundValue ? (
+              <>
+                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+                <Row
+                  icon="restore"
+                  title={t('恢复默认背景')}
+                  danger
+                  withChevron={false}
+                  onPress={() => {
+                    showDialog(t('恢复默认背景'), t('将移除当前背景图，确定？'), [
+                      { text: t('取消'), style: 'cancel' },
+                      {
+                        text: t('恢复默认'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void update('customBackgroundFile', '', {
+                            customBackgroundUpdatedAt: Date.now(),
+                          });
+                          void deleteCustomBackgroundFiles().catch(() => {});
+                        },
+                      },
+                    ]);
+                  }}
+                />
+              </>
+            ) : null}
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="pencil-outline"
+              title={t('软件名称')}
+              value={customAppName || t('牙牙消息')}
+              onPress={() => {
+                setAppNameDraft(customAppName);
+                setAppNameVisible(true);
+              }}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="translate"
+              title={t('语言')}
+              value={languageLabel}
+              onPress={() => setLangVisible(true)}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="tune-variant"
+              title={t('使用偏好')}
+              value={t('小窗 / 首页模块 / 签到')}
+              onPress={() => navigation.navigate('UsagePreferences' as never)}
+            />
+          </Section>
+
+          <Section title={t('数据与工具')} icon="database-outline">
+            <TouchableOpacity
+              style={styles.memberCompact}
+              activeOpacity={0.9}
+              onPress={manualSyncMembers}
+              accessibilityRole="button"
+              accessibilityLabel={t('成员数据')}
+              accessibilityState={{ busy: memberSyncing }}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
+                <MaterialCommunityIcons name="database-sync" size={16} color={palette.tint} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.rowTitle, { color: palette.label }]} numberOfLines={1}>
+                  {t('成员数据')}
+                </Text>
+                <Text
+                  style={[styles.memberSub, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
+                  {t('{count} 位 · {time} 更新', {
+                    count: memberCount,
+                    time: meta ? formatTime(meta.savedAt).slice(5, 16) : t('尚未同步'),
+                  })}
+                </Text>
+              </View>
+              <View style={[styles.syncPill, { backgroundColor: palette.tintSoft }]}>
+                <MaterialCommunityIcons name="cloud-download" size={14} color={palette.tint} />
+                <Text style={[styles.syncPillText, { color: palette.tint }]}>
+                  {memberSyncing ? t('更新中…') : t('立即同步')}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="folder-multiple-outline"
+              title={t('管理推单分组')}
+              onPress={() => setGroupsVisible(true)}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row icon="star-outline" title={t('收藏夹')} onPress={() => setStarredVisible(true)} />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="backup-restore"
+              title={t('配置备份与恢复')}
+              onPress={() => setBackupVisible(true)}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="text-box-search-outline"
+              title={t('运行日志')}
+              onPress={() => setLogVisible(true)}
+            />
+            <Text style={[styles.note, { color: palette.labelTertiary }]}>
+              {t('进入软件时自动同步成员数据 · 数据来源于 yk1z 数据库')}
+            </Text>
+          </Section>
+
+          <Section title={t('其他')} icon="dots-horizontal">
+            {!IS_PLUS_BUILD ? (
+              <>
+                <Row
+                  icon="cellphone-arrow-down"
+                  title={t('版本更新')}
+                  badge={
+                    showUpdateBadge
+                      ? displayLatestVersion
+                        ? t('有新版本 {version}', { version: displayLatestVersion })
+                        : t('发现新版本')
+                      : undefined
+                  }
+                  value={
+                    checkingUpdate || updateCheckStatus === 'checking'
+                      ? t('正在自动检测更新…')
+                      : showUpdateBadge
+                        ? undefined
+                        : updateCheckStatus === 'done'
+                          ? t('当前已经是最新版本')
+                          : t('当前 v{v} · 点击检查更新', { v: APP_VERSION })
+                  }
+                  onPress={handleCheckUpdate}
+                />
+                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              </>
+            ) : null}
+            <Row
+              icon="information-outline"
+              title={t('关于软件')}
+              badge={showUpdateBadge ? displayLatestVersion || t('有新版本') : undefined}
+              onPress={() => navigation.navigate('AboutScreen' as never)}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="file-document-outline"
+              title={t('免责声明')}
+              value={t('查看完整声明')}
+              onPress={() => navigation.navigate('DisclaimerScreen' as never)}
+            />
+          </Section>
+
+          <Text style={[styles.footer, { color: palette.labelTertiary }]}>
+            Version {APP_VERSION}
+          </Text>
+          <ListBottomSpacer base={16} routeName="Settings" />
+        </ScrollView>
+      </View>
+
+      <Modal
+        visible={langVisible}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setLangVisible(false)}
+      >
+        <TouchableOpacity
+          style={styles.langShade}
+          activeOpacity={1}
+          onPress={() => setLangVisible(false)}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={[
+              styles.langSheet,
+              {
+                backgroundColor: palette.surface,
+                paddingBottom: Math.max(20, insets.bottom + 12),
+              },
+            ]}
+            onPress={() => {}}
+          >
+            <View
+              style={{
+                width: 38,
+                height: 4,
+                borderRadius: 2,
+                borderCurve: 'continuous',
+                backgroundColor: palette.fill3,
+                alignSelf: 'center',
+                marginBottom: 10,
+              }}
+            />
+            <Text style={[styles.langTitle, { color: palette.label }]}>{t('语言')}</Text>
+            {LANGUAGE_OPTIONS.map((o) => {
+              const selected = (settings.language || 'system') === o.value;
+              const label = o.value === 'system' ? t(o.label) : o.label;
+              return (
+                <TouchableOpacity
+                  key={o.value}
+                  style={styles.langItem}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    setLangVisible(false);
+                    void update('language', o.value);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                  accessibilityState={{ selected }}
+                >
+                  <Text
+                    style={[styles.langLabel, { color: selected ? palette.tint : palette.label }]}
+                  >
+                    {label}
+                  </Text>
+                  {selected ? (
+                    <MaterialCommunityIcons name="check" size={20} color={palette.tint} />
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      <Modal
+        visible={appNameVisible}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setAppNameVisible(false)}
+      >
+        <TouchableOpacity
+          style={styles.langShade}
+          activeOpacity={1}
+          onPress={() => setAppNameVisible(false)}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={[
+              styles.langSheet,
+              {
+                backgroundColor: palette.surface,
+                paddingBottom:
+                  appNameKbHeight > 0 ? appNameKbHeight + 12 : Math.max(20, insets.bottom + 12),
+              },
+            ]}
+            onPress={() => {}}
+          >
+            <View
+              style={{
+                width: 38,
+                height: 4,
+                borderRadius: 2,
+                borderCurve: 'continuous',
+                backgroundColor: palette.fill3,
+                alignSelf: 'center',
+                marginBottom: 10,
+              }}
+            />
+            <Text style={[styles.langTitle, { color: palette.label }]}>{t('自定义软件名称')}</Text>
+            <Text style={[styles.nameHint, { color: palette.labelTertiary }]}>
+              {t('仅修改首页等软件内显示名，设置与关于页及桌面图标保留原名')}
+            </Text>
+            <View
+              style={[
+                styles.nameInputWrap,
+                {
+                  backgroundColor: palette.fill3,
+                  borderColor: palette.innerStroke,
+                },
+              ]}
+            >
+              <TextInput
+                style={[styles.nameInput, { color: palette.label }]}
+                value={appNameDraft}
+                onChangeText={setAppNameDraft}
+                placeholder={t('输入自定义名称（留空使用默认）')}
+                placeholderTextColor={palette.labelTertiary}
+                maxLength={MAX_CUSTOM_APP_NAME_LENGTH}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={() => submitAppName(appNameDraft)}
+              />
+              {appNameDraft ? (
+                <TouchableOpacity
+                  onPress={() => setAppNameDraft('')}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('恢复默认')}
+                >
+                  <MaterialCommunityIcons
+                    name="close-circle"
+                    size={18}
+                    color={palette.labelTertiary}
+                  />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <View style={styles.nameActionRow}>
+              <TouchableOpacity
+                style={[styles.nameActionBtn, { backgroundColor: palette.fill3 }]}
+                activeOpacity={0.8}
+                onPress={() => submitAppName('')}
+                accessibilityRole="button"
+                accessibilityLabel={t('恢复默认')}
+              >
+                <Text style={[styles.nameActionText, { color: palette.label }]}>
+                  {t('恢复默认')}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.nameActionBtn, { backgroundColor: palette.fill3 }]}
+                activeOpacity={0.8}
+                onPress={() => setAppNameVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel={t('取消')}
+              >
+                <Text style={[styles.nameActionText, { color: palette.labelTertiary }]}>
+                  {t('取消')}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.nameActionBtn, { backgroundColor: palette.tint }]}
+                activeOpacity={0.8}
+                onPress={() => submitAppName(appNameDraft)}
+                accessibilityRole="button"
+                accessibilityLabel={t('保存')}
+              >
+                <Text style={[styles.nameActionText, { color: palette.onTint }]}>{t('保存')}</Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
+
+      <StarredMessagesModal visible={starredVisible} onClose={() => setStarredVisible(false)} />
+
+      <RoomGroupsModal visible={groupsVisible} onClose={() => setGroupsVisible(false)} />
+
+      <BackupRestoreModal visible={backupVisible} onClose={() => setBackupVisible(false)} />
+
+      <UpdateInstaller
+        visible={updateVisible}
+        version={latestVersion}
+        notes={releaseNotes}
+        onClose={() => setUpdateVisible(false)}
+      />
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  content: { paddingBottom: 0, paddingHorizontal: 16 },
+  headerTitle: {
+    fontSize: 16,
+    lineHeight: 20,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginTop: 20,
+    marginBottom: 8,
+    paddingHorizontal: 4,
+  },
+  sectionIcon: {
+    width: 20,
+    height: 20,
+    borderRadius: 7,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionTitle: {
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  footer: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    textAlign: 'center',
+    marginTop: 18,
+    marginBottom: 4,
+  },
+
+  section: { overflow: 'hidden' },
+  innerPad: { paddingHorizontal: 16, paddingVertical: 14 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 52,
+  },
+  rowIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  rowTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 15,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  rowTextCol: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
+  },
+  rowTitleLine: {
+    fontSize: 15,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  rowSubtitle: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    marginTop: 2,
+  },
+  rowValueWrap: { flex: 1, textAlign: 'right', flexWrap: 'wrap' },
+  rowValue: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    marginRight: 6,
+    maxWidth: '48%',
+    textAlign: 'right',
+  },
+  rowBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    marginRight: 6,
+  },
+  rowBadgeDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    borderCurve: 'continuous',
+  },
+  rowBadgeText: {
+    flexShrink: 1,
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  updateBannerCard: {
+    marginTop: 12,
+    overflow: 'hidden',
+  },
+  updateBannerTap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    gap: 12,
+    overflow: 'hidden',
+  },
+  updateBannerIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  updateBannerDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    borderCurve: 'continuous',
+    borderWidth: 1.5,
+  },
+  updateBannerTitle: {
+    fontSize: 15,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  updateBannerSub: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    marginTop: 2,
+  },
+  updateBannerPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
+  updateBannerPillText: {
+    fontSize: 12.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  rowLabel: { fontSize: 12, fontFamily: fontFamily.system, lineHeight: 18, marginBottom: 6 },
+  divider: { height: StyleSheet.hairlineWidth, marginLeft: 58 },
+
+  accountCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    gap: 12,
+    overflow: 'hidden',
+  },
+  accountAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    borderWidth: 1.5,
+  },
+  accountAvatarImg: { width: 48, height: 48 },
+  accountName: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '600' },
+  accountSub: { fontSize: 12, fontFamily: fontFamily.system, marginTop: 3 },
+  accountStatus: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    marginRight: 2,
+  },
+  accountStatusText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
+
+  memberCompact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  memberSub: { fontSize: 11, fontFamily: fontFamily.system, marginTop: 3 },
+  syncPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginLeft: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+  syncPillText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
+  note: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    marginBottom: 14,
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    lineHeight: 16,
+  },
+
+  langShade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
+  langSheet: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 28,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderCurve: 'continuous',
+  },
+  langTitle: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '700', marginBottom: 6 },
+  langItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+  },
+  langLabel: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '600' },
+  nameHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: fontFamily.system,
+    marginBottom: 12,
+  },
+  nameInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    minHeight: 46,
+    gap: 8,
+  },
+  nameInput: {
+    flex: 1,
+    fontSize: 15,
+    fontFamily: fontFamily.system,
+    paddingVertical: 10,
+  },
+  nameActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 14,
+  },
+  nameActionBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nameActionText: {
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+});

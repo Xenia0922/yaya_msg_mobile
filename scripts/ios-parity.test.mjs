@@ -1,0 +1,558 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+
+/**
+ * @param {string} relPath
+ * @returns {string}
+ */
+function readRel(relPath) {
+  return readFileSync(new URL(relPath, import.meta.url), 'utf8');
+}
+
+/**
+ * @param {string} relPath
+ * @param {Record<string, any>} imports
+ */
+function loadTs(relPath, imports = {}) {
+  const source = readRel(relPath);
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const mod = { exports: {} };
+  vm.runInNewContext(compiled, {
+    module: mod,
+    exports: mod.exports,
+    require: (/** @type {string} */ name) => {
+      if (!(name in imports)) throw new Error(`Unexpected import "${name}" in ${relPath}`);
+      return imports[name];
+    },
+    console,
+    Date,
+  });
+  return /** @type {any} */ (mod.exports);
+}
+
+// 1. app.json iOS 配置与版本同步校验
+const appJson = JSON.parse(readRel('../app.json'));
+assert.equal(appJson.expo.ios.bundleIdentifier, appJson.expo.android.package);
+assert.equal(Number(appJson.expo.ios.buildNumber), Number(appJson.expo.android.versionCode));
+assert.ok(appJson.expo.ios.infoPlist.UIBackgroundModes.includes('audio'));
+assert.equal(appJson.expo.ios.infoPlist.UIFileSharingEnabled, true);
+assert.equal(appJson.expo.ios.infoPlist.LSSupportsOpeningDocumentsInPlace, true);
+assert.ok(appJson.expo.ios.infoPlist.NSSpeechRecognitionUsageDescription);
+assert.ok(appJson.expo.ios.infoPlist.NSPhotoLibraryAddUsageDescription);
+assert.ok(appJson.expo.ios.infoPlist.NSCalendarsWriteOnlyAccessUsageDescription);
+assert.ok(appJson.expo.plugins.includes('./plugins/withYayaIosNative'));
+
+// 2. Config Plugin 幂等注入 Podfile 校验
+const withYayaIosNative = require('../plugins/withYayaIosNative.js');
+const samplePodfile = `platform :ios, '15.1'\ntarget 'YayaMsg' do\n  use_expo_modules!\nend\n`;
+const injectedOnce = withYayaIosNative.injectPodIntoPodfile(samplePodfile);
+assert.ok(injectedOnce.includes("pod 'YayaIosNative', :path => '../ios-native'"));
+const injectedTwice = withYayaIosNative.injectPodIntoPodfile(injectedOnce);
+assert.equal(injectedTwice, injectedOnce, 'Config Plugin 注入 Podfile 必须幂等');
+
+// 3. Podspec 与 Swift/ObjC 源文件完整性校验
+const podspec = readRel('../ios-native/YayaIosNative.podspec');
+assert.ok(podspec.includes('s.dependency "React-Core"'));
+assert.ok(podspec.includes('s.dependency "libpag"'));
+assert.ok(podspec.includes('s.dependency "ZegoExpressEngine"'));
+assert.ok(podspec.includes('s.libraries    = ["z"]'));
+assert.ok(podspec.includes('YayaNative/**/*.{h,m,mm,swift}'));
+
+const requiredNativeFiles = [
+  '../ios-native/YayaNative/YayaNativeBridge.m',
+  '../ios-native/YayaNative/OnMicRecorderModule.swift',
+  '../ios-native/YayaNative/PocketGiftEffectModule.swift',
+  '../ios-native/YayaNative/NetfaceRtcModule.m',
+  '../ios-native/YayaNative/YayaLiquidGlassViewManager.swift',
+  '../ios-native/YayaNative/BiliLoginModule.swift',
+  '../ios-native/YayaNative/LocalAsrModule.swift',
+  '../ios-native/YayaNative/PublicDownloadsModule.swift',
+  '../ios-native/YayaNative/HlsDownloaderModule.swift',
+  '../ios-native/YayaNative/SecureVaultModule.swift',
+  '../ios-native/YayaNative/CalendarExportModule.swift',
+  '../ios-native/YayaNative/LocalReminderModule.swift',
+  '../ios-native/YayaNative/MediaProbeModule.swift',
+  '../ios-native/YayaNative/MediaTrimModule.swift',
+  '../ios-native/YayaNative/VideoSnapshotModule.swift',
+  '../ios-native/YayaNative/RadioServiceModule.swift',
+  '../ios-native/YayaNative/NimProtocol.swift',
+  '../ios-native/YayaNative/NimCommonlinkSession.swift',
+  '../ios-native/YayaNative/NimQChatClient.swift',
+  '../ios-native/YayaNative/NimChatroomClient.swift',
+  '../ios-native/YayaNative/PocketNimQChatModule.swift',
+  '../ios-native/YayaNative/PocketNimChatroomModule.swift',
+];
+for (const f of requiredNativeFiles) {
+  assert.ok(existsSync(new URL(f, import.meta.url)), `缺少 iOS 原生文件: ${f}`);
+}
+
+// 4. Objective-C 桥接声明与 Swift @objc 类名/方法一一对齐
+const bridgeSrc = readRel('../ios-native/YayaNative/YayaNativeBridge.m');
+const expectedModules = [
+  [
+    'OnMicRecorder',
+    '../ios-native/YayaNative/OnMicRecorderModule.swift',
+    ['startRecording', 'stopRecording', 'updateStreamUrl', 'getState', 'recoverOrphanedRecordings'],
+  ],
+  [
+    'PocketGiftEffect',
+    '../ios-native/YayaNative/PocketGiftEffectModule.swift',
+    ['playEffect', 'clearQueue'],
+  ],
+  ['BiliLoginModule', '../ios-native/YayaNative/BiliLoginModule.swift', ['fetchTicket']],
+  [
+    'LocalAsr',
+    '../ios-native/YayaNative/LocalAsrModule.swift',
+    [
+      'getDeviceAsrProfile',
+      'getPluginStatus',
+      'downloadPlugin',
+      'cancelPluginDownload',
+      'uninstallPlugin',
+      'clearPartialDownload',
+      'transcribeLocal',
+      'prepareAudioForCloud',
+      'cleanupTempFile',
+    ],
+  ],
+  [
+    'PublicDownloads',
+    '../ios-native/YayaNative/PublicDownloadsModule.swift',
+    ['saveToDownloads', 'openPublicDownload', 'deletePublicDownload'],
+  ],
+  [
+    'HlsDownloader',
+    '../ios-native/YayaNative/HlsDownloaderModule.swift',
+    ['downloadToMp4', 'cancelDownload', 'pauseDownload', 'cleanupTask'],
+  ],
+  ['SecureVault', '../ios-native/YayaNative/SecureVaultModule.swift', ['encrypt', 'decrypt']],
+  ['CalendarExport', '../ios-native/YayaNative/CalendarExportModule.swift', ['insertEvent']],
+  [
+    'LocalReminder',
+    '../ios-native/YayaNative/LocalReminderModule.swift',
+    ['scheduleReminder', 'cancelReminder', 'cancelAllReminders'],
+  ],
+  ['MediaProbe', '../ios-native/YayaNative/MediaProbeModule.swift', ['getDurationSeconds']],
+  ['MediaTrim', '../ios-native/YayaNative/MediaTrimModule.swift', ['trimMp4']],
+  [
+    'VideoSnapshot',
+    '../ios-native/YayaNative/VideoSnapshotModule.swift',
+    ['captureVideoFrame', 'captureViewBitmap', 'extractVideoThumbnail'],
+  ],
+  [
+    'RadioServiceModule',
+    '../ios-native/YayaNative/RadioServiceModule.swift',
+    ['updateMedia', 'updateMediaEx', 'syncPosition', 'updateLyric', 'end'],
+  ],
+  [
+    'PocketNimQChat',
+    '../ios-native/YayaNative/PocketNimQChatModule.swift',
+    [
+      'connect',
+      'subscribe',
+      'subscribeBatch',
+      'send',
+      'sendCustom',
+      'getRTCChannelOnlineMembers',
+      'status',
+      'disconnect',
+    ],
+  ],
+  [
+    'PocketNimChatroom',
+    '../ios-native/YayaNative/PocketNimChatroomModule.swift',
+    [
+      'connect',
+      'connectChannel',
+      'connectChannelAuto',
+      'fetchChannelHistory',
+      'switchChannelRoom',
+      'send',
+      'disconnect',
+      'disconnectChannel',
+      'status',
+      'channelStatus',
+    ],
+  ],
+];
+
+for (const [modName, swiftPath, methods] of expectedModules) {
+  assert.ok(
+    new RegExp(`RCT_EXTERN_MODULE\\(${modName}\\s*,`).test(bridgeSrc),
+    `YayaNativeBridge.m 缺少模块声明: ${modName}`,
+  );
+  const swiftSrc = readRel(/** @type {string} */ (swiftPath));
+  assert.ok(swiftSrc.includes(`@objc(${modName})`), `${swiftPath} 缺少 @objc(${modName})`);
+  for (const method of /** @type {string[]} */ (methods)) {
+    assert.ok(
+      new RegExp(`RCT_EXTERN_METHOD\\(${method}(?:[:)])`).test(bridgeSrc),
+      `YayaNativeBridge.m 缺少 ${modName}.${method}`,
+    );
+    assert.ok(
+      new RegExp(`@objc\\(${method}(?:[:)])`).test(swiftSrc),
+      `${swiftPath} 缺少 @objc(${method}...)`,
+    );
+  }
+}
+
+// 5. NimProtocol.swift 与 Android NimProtocol.kt 协议常量 1:1 一致
+const ktNim = readRel('../android/app/src/main/java/com/yk1z/yayamsg/nim/NimProtocol.kt');
+const swNim = readRel('../ios-native/YayaNative/NimProtocol.swift');
+const ktRsa = ktNim.match(/RSA_PUBLIC_KEY_B64\s*=\s*"([^"]+)"/)?.[1];
+const swRsa = swNim.match(/rsaPublicKeyB64\s*=\s*"([^"]+)"/)?.[1];
+assert.ok(ktRsa && swRsa && ktRsa === swRsa, 'iOS/Android RSA 公钥必须逐字节一致');
+assert.ok(swNim.includes('androidSdkVersion = 92110'));
+assert.ok(swNim.includes('androidSdkHumanVersion = "9.21.10"'));
+assert.ok(swNim.includes('androidUserAgent = "Native/9.21.10.14184"'));
+assert.ok(swNim.includes('androidPackageName = "com.seine48.app"'));
+
+// 6. Swift RCTEventEmitter.supportedEvents 覆盖所有 JS 侧监听事件名
+const swQChat = readRel('../ios-native/YayaNative/PocketNimQChatModule.swift');
+for (const ev of [
+  'PocketNimQChat:status',
+  'PocketNimQChat:nimStatus',
+  'PocketNimQChat:customNotification',
+  'PocketNimQChat:message',
+]) {
+  assert.ok(swQChat.includes(`"${ev}"`), `PocketNimQChatModule.swift 缺少事件 ${ev}`);
+}
+const swChatroom = readRel('../ios-native/YayaNative/PocketNimChatroomModule.swift');
+for (const ev of [
+  'PocketNimChatroom:status',
+  'PocketNimChatroom:channelStatus',
+  'PocketNimChatroom:message',
+  'PocketNimChatroom:channelMessage',
+  'PocketNimChatroom:online',
+  'PocketNimChatroom:sendResult',
+]) {
+  assert.ok(swChatroom.includes(`"${ev}"`), `PocketNimChatroomModule.swift 缺少事件 ${ev}`);
+}
+const swRadio = readRel('../ios-native/YayaNative/RadioServiceModule.swift');
+assert.ok(swRadio.includes('"RadioControlRequested"'));
+assert.ok(swRadio.includes('"RadioStopRequested"'));
+assert.ok(
+  swRadio.includes('posEvent.positionTime * 1000.0'),
+  'RadioServiceModule seek 事件必须以毫秒上报以对齐 musicPlayer.ts',
+);
+assert.ok(
+  swRadio.includes('interruptionNotification'),
+  'RadioServiceModule 必须监听 AVAudioSession 中断',
+);
+assert.ok(
+  swRadio.includes('routeChangeNotification'),
+  'RadioServiceModule 必须监听耳机/AirPods 拔出',
+);
+assert.ok(swRadio.includes('likeCommand'), 'RadioServiceModule 必须注册锁屏收藏按钮');
+assert.ok(swRadio.includes('setPlaybackMeta'), 'RadioServiceModule 必须支持倍速与直播态同步');
+assert.ok(swRadio.includes('setFavoriteState'), 'RadioServiceModule 必须支持收藏态同步');
+assert.ok(swRadio.includes('NSCache'), 'RadioServiceModule 必须缓存锁屏封面');
+
+const swAirPlay = readRel('../ios-native/YayaNative/YayaAirPlayPickerViewManager.swift');
+assert.ok(
+  swAirPlay.includes('AVRoutePickerView'),
+  'YayaAirPlayPickerViewManager 必须封装原生 AVRoutePickerView',
+);
+assert.ok(
+  bridgeSrc.includes(
+    'RCT_EXTERN_REMAP_MODULE(YayaAirPlayPickerView, YayaAirPlayPickerViewManager, RCTViewManager)',
+  ),
+);
+const swPlayerCtrl = readRel('../ios-native/YayaNative/YayaPlayerControlModule.swift');
+assert.ok(
+  swPlayerCtrl.includes('UIScreen.main.brightness'),
+  'YayaPlayerControl 必须支持系统亮度调节',
+);
+assert.ok(swPlayerCtrl.includes('MPVolumeView'), 'YayaPlayerControl 必须支持系统音量调节');
+assert.ok(swPlayerCtrl.includes('isIdleTimerDisabled'), 'YayaPlayerControl 必须支持防息屏');
+assert.ok(bridgeSrc.includes('RCT_EXTERN_MODULE(YayaPlayerControl, NSObject)'));
+
+const swSnap = readRel('../ios-native/YayaNative/VideoSnapshotModule.swift');
+assert.ok(
+  swSnap.includes('AVPlayerItemVideoOutput'),
+  'VideoSnapshotModule 必须使用 AVPlayerItemVideoOutput 截帧',
+);
+assert.ok(
+  swSnap.includes('AVAssetImageGenerator'),
+  'VideoSnapshotModule 必须提供 VOD AVAssetImageGenerator 兜底',
+);
+
+const swAsr = readRel('../ios-native/YayaNative/LocalAsrModule.swift');
+assert.ok(
+  swAsr.includes('AVAssetExportPresetAppleM4A'),
+  'LocalAsrModule 必须支持 .amr 转 .m4a 兜底',
+);
+assert.ok(swAsr.includes('allowOnlineFallback'), 'LocalAsrModule 必须支持离线失败自动回退在线识别');
+
+const swHaptics = readRel('../ios-native/YayaNative/YayaHapticsModule.swift');
+assert.ok(
+  swHaptics.includes('UIImpactFeedbackGenerator'),
+  'YayaHaptics 必须使用 Apple Taptic Engine',
+);
+assert.ok(bridgeSrc.includes('RCT_EXTERN_MODULE(YayaHaptics, NSObject)'));
+
+const swSafari = readRel('../ios-native/YayaNative/YayaSafariModule.swift');
+assert.ok(
+  swSafari.includes('SFSafariViewController'),
+  'YayaSafari 必须使用原生 SFSafariViewController',
+);
+assert.ok(bridgeSrc.includes('RCT_EXTERN_MODULE(YayaSafari, NSObject)'));
+
+const swDownloads = readRel('../ios-native/YayaNative/PublicDownloadsModule.swift');
+assert.ok(
+  swDownloads.includes('QLPreviewController'),
+  'PublicDownloadsModule 必须支持 QuickLook 原生预览',
+);
+
+const swBili = readRel('../ios-native/YayaNative/BiliLoginModule.swift');
+assert.ok(
+  swBili.includes('willPerformHTTPRedirection'),
+  'BiliLoginModule 必须禁用自动重定向以保留 Cookie',
+);
+
+const netImgSrc = readRel('../src/components/NetworkImage.tsx');
+assert.ok(netImgSrc.includes("from 'expo-image'"), 'NetworkImage 必须使用 expo-image 底层缓存');
+
+const podspecSrc = readRel('../ios-native/YayaIosNative.podspec');
+for (const fw of ['AVKit', 'CoreImage', 'CoreVideo', 'SafariServices', 'QuickLook']) {
+  assert.ok(podspecSrc.includes(`"${fw}"`), `YayaIosNative.podspec 缺少系统框架 ${fw}`);
+}
+assert.equal(
+  appJson?.expo?.orientation,
+  'default',
+  'app.json orientation 必须为 default 以允许 iPhone 全屏横屏',
+);
+const swGlass = readRel('../ios-native/YayaNative/YayaLiquidGlassViewManager.swift');
+assert.ok(
+  swGlass.includes('UIGlassEffect'),
+  'YayaLiquidGlassViewManager 必须接入 iOS 26 官方 UIGlassEffect',
+);
+assert.ok(
+  bridgeSrc.includes(
+    'RCT_EXTERN_REMAP_MODULE(YayaLiquidGlassView, YayaLiquidGlassViewManager, RCTViewManager)',
+  ),
+);
+const uiAppFonts = appJson?.expo?.ios?.infoPlist?.UIAppFonts || [];
+assert.ok(
+  uiAppFonts.includes('MaterialCommunityIcons.ttf'),
+  'app.json expo.ios.infoPlist.UIAppFonts 必须注册 MaterialCommunityIcons.ttf',
+);
+const objCNetface = readRel('../ios-native/YayaNative/NetfaceRtcModule.m');
+assert.ok(objCNetface.includes('RCT_EXPORT_MODULE(NetfaceRtc)'));
+assert.ok(objCNetface.includes('RCT_EXPORT_MODULE(NetfaceVideoView)'));
+assert.ok(objCNetface.includes('ZegoExpressEngine'));
+
+// 7. iOS 运行时沙箱测试：9 个桥接全部可用 + 事件走 NativeEventEmitter（不走 DeviceEventEmitter）
+/** @type {string[]} */
+const nativeEmittedEvents = [];
+/** @type {string[]} */
+const deviceEmittedEvents = [];
+
+class FakeNativeEventEmitter {
+  /** @param {any} mod */
+  constructor(mod) {
+    this.mod = mod;
+  }
+  /** @param {string} name @param {any} cb */
+  addListener(name, cb) {
+    nativeEmittedEvents.push(name);
+    return { remove: () => {}, cb };
+  }
+}
+
+const iosReactNativeMock = {
+  Platform: { OS: 'ios', Version: '18.0' },
+  NativeEventEmitter: FakeNativeEventEmitter,
+  DeviceEventEmitter: {
+    addListener: (/** @type {string} */ name) => {
+      deviceEmittedEvents.push(name);
+      return { remove: () => {} };
+    },
+  },
+  requireNativeComponent: () => null,
+  NativeModules: {
+    SecureVault: {
+      encrypt: async (/** @type {string} */ s) => `enc:${s}`,
+      decrypt: async () => 'ok',
+    },
+    CalendarExport: { insertEvent: async () => true },
+    LocalReminder: {
+      scheduleReminder: async () => true,
+      cancelReminder: async () => true,
+      cancelAllReminders: async () => true,
+    },
+    MediaProbe: { getDurationSeconds: async () => 123.5 },
+    MediaTrim: {
+      trimMp4: async () => ({
+        cacheUri: 'file:///clip.mp4',
+        publicUri: 'file:///clip.mp4',
+        fileName: 'clip.mp4',
+        durationMs: 5000,
+        sizeBytes: 1024,
+      }),
+    },
+    VideoSnapshot: {
+      captureVideoFrame: async () => ({
+        fileUri: 'file:///shot.png',
+        contentUri: 'file:///shot.png',
+        filename: 'shot.png',
+        width: 100,
+        height: 100,
+      }),
+      captureViewBitmap: async () => ({
+        fileUri: 'file:///card.png',
+        contentUri: 'file:///card.png',
+        filename: 'card.png',
+        width: 100,
+        height: 100,
+      }),
+      extractVideoThumbnail: async () => ({
+        uri: 'file:///thumb.jpg',
+        width: 360,
+        height: 480,
+      }),
+    },
+    RadioServiceModule: {
+      updateMedia: () => {},
+      updateMediaEx: () => {},
+      syncPosition: () => {},
+      updateLyric: () => {},
+      end: () => {},
+    },
+    PocketNimQChat: {
+      connect: async () => true,
+      subscribe: async () => true,
+      subscribeBatch: async () => true,
+      send: async () => 'cid',
+      sendCustom: async () => 'cid',
+      getRTCChannelOnlineMembers: async () => [],
+      status: async () => ({
+        state: 'connected',
+        nimState: 'connected',
+        connected: true,
+        nimConnected: true,
+      }),
+      disconnect: () => {},
+    },
+    PocketNimChatroom: {
+      connect: async () => true,
+      send: async () => 'cid',
+      disconnect: () => {},
+      status: async () => ({ state: 'connected', detail: '', connected: true }),
+      connectChannel: async () => true,
+      connectChannelAuto: async () => true,
+      fetchChannelHistory: async () => [],
+      switchChannelRoom: async () => true,
+      disconnectChannel: () => {},
+      channelStatus: async () => ({ state: 'connected', detail: '', connected: true }),
+    },
+  },
+};
+
+const vaultIos = loadTs('../src/native/SecureVault.ts', { 'react-native': iosReactNativeMock });
+assert.equal(vaultIos.isSecureVaultAvailable, true);
+assert.equal(await vaultIos.encryptSecret('hello'), 'enc:hello');
+
+const calIos = loadTs('../src/native/CalendarExport.ts', { 'react-native': iosReactNativeMock });
+assert.equal(calIos.isCalendarExportAvailable, true);
+assert.equal(await calIos.insertCalendarEvent({ title: '公演', startMs: 1000, endMs: 2000 }), true);
+
+const remIos = loadTs('../src/native/LocalReminder.ts', { 'react-native': iosReactNativeMock });
+assert.equal(remIos.isLocalReminderAvailable, true);
+assert.equal(await remIos.scheduleLocalReminder('r1', Date.now() + 60_000, 't', 'b'), true);
+
+const probeIos = loadTs('../src/native/MediaProbe.ts', {
+  'react-native': iosReactNativeMock,
+  '../constants': { USER_AGENT: 'UA' },
+});
+assert.equal(probeIos.isMediaProbeAvailable, true);
+assert.equal(await probeIos.probeMediaDurationSeconds('https://example.com/a.mp4'), 123.5);
+
+const trimIos = loadTs('../src/native/MediaTrim.ts', { 'react-native': iosReactNativeMock });
+assert.equal(trimIos.isMediaTrimAvailable, true);
+
+const snapIos = loadTs('../src/native/VideoSnapshot.ts', { 'react-native': iosReactNativeMock });
+assert.equal(snapIos.isVideoSnapshotAvailable, true);
+
+const qchatIos = loadTs('../src/native/PocketNimQChat.ts', { 'react-native': iosReactNativeMock });
+assert.equal(qchatIos.isPocketNimQChatAvailable(), true);
+const offQ = qchatIos.onQChatMessage(() => {});
+offQ();
+
+const chatroomIos = loadTs('../src/native/PocketNimChatroom.ts', {
+  'react-native': iosReactNativeMock,
+});
+assert.equal(chatroomIos.isPocketNimChatroomAvailable(), true);
+const offC = chatroomIos.onChatroomChannelMessage('global', () => {});
+offC();
+
+const liveIos = loadTs('../src/native/LivePlayer.ts', {
+  'react-native': iosReactNativeMock,
+  './RadioExo': { isNativeExoDisabled: () => false },
+});
+const offR = liveIos.onRadioControlRequested(() => {});
+offR();
+
+assert.ok(nativeEmittedEvents.includes('PocketNimQChat:message'));
+assert.ok(nativeEmittedEvents.includes('PocketNimChatroom:channelMessage'));
+assert.ok(nativeEmittedEvents.includes('RadioControlRequested'));
+assert.equal(
+  deviceEmittedEvents.length,
+  0,
+  'iOS 原生事件必须绑定到 NativeEventEmitter 而非 DeviceEventEmitter',
+);
+
+// 8. 播放器 90°/270° 旋转容器尺寸回归：必须交换宽高并居中以防横置画面左右裁切
+const rotMod = loadTs('../src/player/utils/rotationLayout.ts', {});
+const r0 = rotMod.computeRotatedMediaBox(393, 852, 0);
+assert.equal(r0.swapped, false);
+assert.equal(r0.width, 393);
+assert.equal(r0.height, 852);
+const r90 = rotMod.computeRotatedMediaBox(393, 852, 90);
+assert.equal(r90.swapped, true);
+assert.equal(r90.width, 852);
+assert.equal(r90.height, 393);
+assert.equal(r90.left, (393 - 852) / 2);
+assert.equal(r90.top, (852 - 393) / 2);
+const r270 = rotMod.computeRotatedMediaBox(393, 852, 270);
+assert.equal(r270.swapped, true);
+assert.equal(r270.width, 852);
+assert.equal(r270.height, 393);
+const r180 = rotMod.computeRotatedMediaBox(393, 852, 180);
+assert.equal(r180.swapped, false);
+
+// 9. iOS 音乐默认禁用 Android Exo + 直播流优先 HLS + 程序化 PiP 控制器回归
+const radioExoIos = loadTs('../src/native/RadioExo.ts', {
+  'react-native': iosReactNativeMock,
+  '../utils/runtimeLog': { logInfo: () => {}, logWarn: () => {}, logError: () => {} },
+});
+assert.equal(
+  radioExoIos.isNativeExoDisabled(),
+  true,
+  'iOS 必须默认禁用 Android Exo 以挂载 AVPlayer 音乐引擎',
+);
+radioExoIos.setNativeExoDisabled(false);
+assert.equal(radioExoIos.isNativeExoDisabled(), true, 'iOS 不允许重置 nativeExoDisabled 为 false');
+
+const pipIos = loadTs('../src/utils/pip.ts', {
+  'react-native': iosReactNativeMock,
+});
+let pipEnteredCount = 0;
+const unregPip = pipIos.registerIosPipController({
+  enter: () => {
+    pipEnteredCount += 1;
+  },
+  exit: () => {},
+});
+assert.equal(pipIos.enterPipMode(), true, 'iOS 注册 PiP 控制器后 enterPipMode 必须返回 true');
+assert.equal(pipEnteredCount, 1);
+unregPip();
+assert.equal(pipIos.enterPipMode(), false);
+
+console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');

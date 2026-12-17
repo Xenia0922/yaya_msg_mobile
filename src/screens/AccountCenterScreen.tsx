@@ -1,0 +1,1282 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import ScreenHeader from '../components/ScreenHeader';
+import { HeaderAction } from '../components/HeaderAction';
+import { GlassSurface } from '../components/GlassSurface';
+import { GlassSegmented } from '../components/GlassSegmented';
+import { GlassToggle } from '../components/GlassToggle';
+import { SectionTitle } from '../components/SectionTitle';
+import { NetworkImage } from '../components/NetworkImage';
+import { EmptyState } from '../components/StateViews';
+import { Button } from '../components/Button';
+import { ListBottomSpacer } from '../components/ListBottomSpacer';
+import { useSettingsStore, useUiStore } from '../store';
+import { usePalette, fontFamily, radii, spacing } from '../theme';
+import { translate, useI18n } from '../i18n';
+import pocketApi from '../api/pocket48';
+import {
+  parseBadgesPayload,
+  parseExpLogPayload,
+  parseExpPayload,
+  parseMoneyBalancePayload,
+  parseMoneyLogPayload,
+  parsePrivacyPayload,
+  parseSupportLogPayload,
+  type BadgeEntry,
+  type BadgeWallState,
+  type ExpLogEntry,
+  type ExpState,
+  type LedgerEntry,
+  type MoneyBalanceState,
+  type PrivacyEntry,
+} from '../utils/accountCenter';
+
+type CenterTab = 'exp' | 'ledger' | 'badges' | 'privacy';
+type LedgerKind = 'money' | 'support';
+type BadgeFilter = 'unlocked' | 'level' | 'achievement';
+
+const PAGE_SIZE = 20;
+const ACH_PAGE_STEP = 36;
+
+export default function AccountCenterScreen() {
+  const navigation = useNavigation<any>();
+  const palette = usePalette();
+  const { t } = useI18n();
+  const p48Token = useSettingsStore((s) => s.settings.p48Token);
+  const showToast = useUiStore((s) => s.showToast);
+
+  const [tab, setTab] = useState<CenterTab>('exp');
+  const [ledgerKind, setLedgerKind] = useState<LedgerKind>('support');
+  const [badgeFilter, setBadgeFilter] = useState<BadgeFilter>('level');
+  const [achVisibleCount, setAchVisibleCount] = useState<number>(ACH_PAGE_STEP);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [tabError, setTabError] = useState<string>('');
+
+  const [expState, setExpState] = useState<ExpState | null>(null);
+  const [expLogs, setExpLogs] = useState<ExpLogEntry[]>([]);
+  const [expNext, setExpNext] = useState<string | null>(null);
+  const [expLoadingMore, setExpLoadingMore] = useState(false);
+
+  const [moneyBalance, setMoneyBalance] = useState<MoneyBalanceState | null>(null);
+  const [moneyLogs, setMoneyLogs] = useState<LedgerEntry[]>([]);
+  const [moneyNext, setMoneyNext] = useState<string | null>(null);
+  const [moneyLoadingMore, setMoneyLoadingMore] = useState(false);
+
+  const [supportBalance, setSupportBalance] = useState<number | null>(null);
+  const [supportLogs, setSupportLogs] = useState<LedgerEntry[]>([]);
+  const [supportNext, setSupportNext] = useState<string | null>(null);
+  const [supportLoadingMore, setSupportLoadingMore] = useState(false);
+
+  const [badgeWall, setBadgeWall] = useState<BadgeWallState | null>(null);
+  const [selectedBadge, setSelectedBadge] = useState<BadgeEntry | null>(null);
+  const [savingBadgeId, setSavingBadgeId] = useState<string | null>(null);
+
+  const [privacyList, setPrivacyList] = useState<PrivacyEntry[]>([]);
+  const [savingPrivacyType, setSavingPrivacyType] = useState<string | null>(null);
+
+  const reqSeqRef = useRef(0);
+  const summaryLoadedTokenRef = useRef('');
+  const loadedTabsRef = useRef<Set<CenterTab>>(new Set());
+  const scrollRef = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    summaryLoadedTokenRef.current = '';
+    loadedTabsRef.current.clear();
+    setExpState(null);
+    setExpLogs([]);
+    setExpNext(null);
+    setMoneyBalance(null);
+    setMoneyLogs([]);
+    setMoneyNext(null);
+    setSupportBalance(null);
+    setSupportLogs([]);
+    setSupportNext(null);
+    setBadgeWall(null);
+    setSelectedBadge(null);
+    setSavingBadgeId(null);
+    setPrivacyList([]);
+    setSavingPrivacyType(null);
+    setTabError('');
+    setLoading(false);
+    setRefreshing(false);
+    setAchVisibleCount(ACH_PAGE_STEP);
+  }, [p48Token]);
+
+  const loadSummaryStrip = useCallback(async (seq: number, token: string) => {
+    const [expRes, moneyRes, supportRes] = await Promise.allSettled([
+      pocketApi.getUserExp(),
+      pocketApi.getUserMoney(),
+      pocketApi.getUserSupportLog('0', 1),
+    ]);
+    if (seq !== reqSeqRef.current) return;
+    let anyFulfilled = false;
+    if (expRes.status === 'fulfilled') {
+      anyFulfilled = true;
+      setExpState(parseExpPayload(expRes.value));
+    }
+    if (moneyRes.status === 'fulfilled') {
+      anyFulfilled = true;
+      setMoneyBalance(parseMoneyBalancePayload(moneyRes.value));
+    }
+    if (supportRes.status === 'fulfilled') {
+      anyFulfilled = true;
+      const parsed = parseSupportLogPayload(supportRes.value, '0', true, 1);
+      if (parsed.balance !== null) setSupportBalance(parsed.balance);
+    }
+    if (anyFulfilled) {
+      summaryLoadedTokenRef.current = token;
+    }
+  }, []);
+
+  const loadExpSection = useCallback(async (seq: number) => {
+    const [expRes, logRes] = await Promise.allSettled([
+      pocketApi.getUserExp(),
+      pocketApi.getUserExpLog('0', PAGE_SIZE),
+    ]);
+    if (seq !== reqSeqRef.current) return;
+    if (expRes.status === 'fulfilled') {
+      setExpState(parseExpPayload(expRes.value));
+    }
+    if (logRes.status === 'fulfilled') {
+      const parsed = parseExpLogPayload(logRes.value, '0', PAGE_SIZE);
+      setExpLogs(parsed.entries);
+      setExpNext(parsed.nextCursor);
+    }
+    if (expRes.status === 'rejected' && logRes.status === 'rejected') {
+      throw expRes.reason || logRes.reason;
+    }
+  }, []);
+
+  const loadMoneyLogs = useCallback(async (cursor = '0', append = false, seq?: number) => {
+    const res = await pocketApi.getUserMoneyLog(cursor, PAGE_SIZE);
+    if (seq !== undefined && seq !== reqSeqRef.current) return;
+    const parsed = parseMoneyLogPayload(res, cursor, PAGE_SIZE, translate('鸡腿变动'));
+    setMoneyNext(parsed.nextCursor);
+    setMoneyLogs((prev) => {
+      if (!append) return parsed.entries;
+      const seen = new Set(prev.map((e) => e.id));
+      return [...prev, ...parsed.entries.filter((e) => !seen.has(e.id))];
+    });
+  }, []);
+
+  const loadSupportLogs = useCallback(async (cursor = '0', append = false, seq?: number) => {
+    const res = await pocketApi.getUserSupportLog(cursor, PAGE_SIZE);
+    if (seq !== undefined && seq !== reqSeqRef.current) return;
+    const parsed = parseSupportLogPayload(
+      res,
+      cursor,
+      !append && cursor === '0',
+      PAGE_SIZE,
+      translate('应援值变动'),
+    );
+    if (parsed.balance !== null) setSupportBalance(parsed.balance);
+    setSupportNext(parsed.nextCursor);
+    setSupportLogs((prev) => {
+      if (!append) return parsed.entries;
+      const seen = new Set(prev.map((e) => e.id));
+      return [...prev, ...parsed.entries.filter((e) => !seen.has(e.id))];
+    });
+  }, []);
+
+  const loadLedgerSection = useCallback(
+    async (seq: number) => {
+      const [balRes, moneyRes, supportRes] = await Promise.allSettled([
+        pocketApi.getUserMoney(),
+        loadMoneyLogs('0', false, seq),
+        loadSupportLogs('0', false, seq),
+      ]);
+      if (seq !== reqSeqRef.current) return;
+      if (balRes.status === 'fulfilled') {
+        setMoneyBalance(parseMoneyBalancePayload(balRes.value));
+      }
+      if (moneyRes.status === 'rejected' && supportRes.status === 'rejected') {
+        throw supportRes.reason || moneyRes.reason;
+      }
+    },
+    [loadMoneyLogs, loadSupportLogs],
+  );
+
+  const loadBadgesSection = useCallback(async (seq: number) => {
+    const res = await pocketApi.getUserBadges();
+    if (seq !== reqSeqRef.current) return;
+    const wall = parseBadgesPayload(res);
+    setBadgeWall(wall);
+    setSelectedBadge((prev) => {
+      if (prev) {
+        const rebound = wall.allBadges.find((b) => b.id === prev.id);
+        if (rebound) return rebound;
+      }
+      return (
+        wall.allBadges.find((b) => b.unlocked) || wall.levelBadges[0] || wall.allBadges[0] || null
+      );
+    });
+  }, []);
+
+  const loadPrivacySection = useCallback(async (seq: number) => {
+    const res = await pocketApi.getPrivacyList();
+    if (seq !== reqSeqRef.current) return;
+    setPrivacyList(parsePrivacyPayload(res));
+  }, []);
+
+  const loadTabData = useCallback(
+    async (targetTab: CenterTab, isPullRefresh = false) => {
+      if (!p48Token) return;
+      const needSummary = summaryLoadedTokenRef.current !== p48Token || isPullRefresh;
+      const needTab = !loadedTabsRef.current.has(targetTab) || isPullRefresh;
+      if (!needSummary && !needTab) {
+        setTabError('');
+        return;
+      }
+      const seq = ++reqSeqRef.current;
+      setTabError('');
+      if (isPullRefresh) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const tasks: Array<Promise<unknown>> = [];
+        if (needSummary) {
+          tasks.push(loadSummaryStrip(seq, p48Token));
+        }
+        if (needTab) {
+          if (targetTab === 'exp') {
+            tasks.push(loadExpSection(seq));
+          } else if (targetTab === 'ledger') {
+            tasks.push(loadLedgerSection(seq));
+          } else if (targetTab === 'badges') {
+            tasks.push(loadBadgesSection(seq));
+          } else if (targetTab === 'privacy') {
+            tasks.push(loadPrivacySection(seq));
+          }
+        }
+        await Promise.all(tasks);
+        if (seq === reqSeqRef.current && needTab) {
+          loadedTabsRef.current.add(targetTab);
+        }
+      } catch (e: any) {
+        if (seq === reqSeqRef.current) {
+          const msg = String(e?.message || translate('加载失败，请稍后重试'));
+          setTabError(msg);
+          showToast(msg, 'error');
+        }
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [
+      loadBadgesSection,
+      loadExpSection,
+      loadLedgerSection,
+      loadPrivacySection,
+      loadSummaryStrip,
+      p48Token,
+      showToast,
+    ],
+  );
+
+  useEffect(() => {
+    if (!p48Token) return;
+    void loadTabData(tab, false);
+  }, [loadTabData, p48Token, tab]);
+
+  const handleLoadMoreExp = useCallback(async () => {
+    if (!expNext || expLoadingMore) return;
+    const seq = reqSeqRef.current;
+    setExpLoadingMore(true);
+    try {
+      const res = await pocketApi.getUserExpLog(expNext, PAGE_SIZE);
+      if (seq !== reqSeqRef.current) return;
+      const parsed = parseExpLogPayload(res, expNext, PAGE_SIZE);
+      setExpNext(parsed.nextCursor);
+      setExpLogs((prev) => {
+        const seen = new Set(prev.map((e) => e.id));
+        return [...prev, ...parsed.entries.filter((e) => !seen.has(e.id))];
+      });
+    } catch (e: any) {
+      if (seq === reqSeqRef.current) {
+        showToast(e?.message || translate('加载更多失败'), 'error');
+      }
+    } finally {
+      setExpLoadingMore(false);
+    }
+  }, [expLoadingMore, expNext, showToast]);
+
+  const handleLoadMoreMoney = useCallback(async () => {
+    if (!moneyNext || moneyLoadingMore) return;
+    const seq = reqSeqRef.current;
+    setMoneyLoadingMore(true);
+    try {
+      await loadMoneyLogs(moneyNext, true, seq);
+    } catch (e: any) {
+      if (seq === reqSeqRef.current) {
+        showToast(e?.message || translate('加载更多失败'), 'error');
+      }
+    } finally {
+      setMoneyLoadingMore(false);
+    }
+  }, [loadMoneyLogs, moneyLoadingMore, moneyNext, showToast]);
+
+  const handleLoadMoreSupport = useCallback(async () => {
+    if (!supportNext || supportLoadingMore) return;
+    const seq = reqSeqRef.current;
+    setSupportLoadingMore(true);
+    try {
+      await loadSupportLogs(supportNext, true, seq);
+    } catch (e: any) {
+      if (seq === reqSeqRef.current) {
+        showToast(e?.message || translate('加载更多失败'), 'error');
+      }
+    } finally {
+      setSupportLoadingMore(false);
+    }
+  }, [loadSupportLogs, showToast, supportLoadingMore, supportNext]);
+
+  const handleToggleBadgeShow = useCallback(
+    async (badge: BadgeEntry) => {
+      if (!badge.unlocked || savingBadgeId) return;
+      setSavingBadgeId(badge.id);
+      try {
+        if (badge.isShown) {
+          await pocketApi.hideUserBadge(badge.id);
+          showToast(translate('已取消徽章展示'), 'success');
+        } else {
+          await pocketApi.showUserBadge(badge.id);
+          showToast(translate('已设为展示徽章'), 'success');
+        }
+        await loadBadgesSection(reqSeqRef.current);
+      } catch (e: any) {
+        showToast(e?.message || translate('更新徽章展示失败'), 'error');
+      } finally {
+        setSavingBadgeId(null);
+      }
+    },
+    [loadBadgesSection, savingBadgeId, showToast],
+  );
+
+  const handleTogglePrivacy = useCallback(
+    async (entry: PrivacyEntry, nextValue: boolean) => {
+      if (savingPrivacyType) return;
+      setSavingPrivacyType(entry.type);
+      setPrivacyList((prev) =>
+        prev.map((item) => (item.type === entry.type ? { ...item, value: nextValue } : item)),
+      );
+      try {
+        await pocketApi.setPrivacy(entry.type, nextValue);
+        showToast(translate('隐私设置已更新'), 'success');
+      } catch (e: any) {
+        setPrivacyList((prev) =>
+          prev.map((item) => (item.type === entry.type ? { ...item, value: entry.value } : item)),
+        );
+        showToast(e?.message || translate('更新隐私设置失败'), 'error');
+      } finally {
+        setSavingPrivacyType(null);
+      }
+    },
+    [savingPrivacyType, showToast],
+  );
+
+  const tabOptions = useMemo(
+    () => [
+      { key: 'exp' as const, label: t('成长') },
+      { key: 'ledger' as const, label: t('流水') },
+      { key: 'badges' as const, label: t('徽章') },
+      { key: 'privacy' as const, label: t('隐私') },
+    ],
+    [t],
+  );
+
+  const ledgerOptions = useMemo(
+    () => [
+      { key: 'support' as const, label: t('应援流水') },
+      { key: 'money' as const, label: t('鸡腿明细') },
+    ],
+    [t],
+  );
+
+  const badgeFilterOptions = useMemo(
+    () => [
+      {
+        key: 'level' as const,
+        label: `${t('等级徽章')} (${badgeWall?.levelBadges.length ?? 0})`,
+      },
+      {
+        key: 'unlocked' as const,
+        label: `${t('已解锁')} (${badgeWall?.unlockedCount ?? 0})`,
+      },
+      {
+        key: 'achievement' as const,
+        label: `${t('成就徽章')} (${badgeWall?.achievementBadges.length ?? 0})`,
+      },
+    ],
+    [
+      badgeWall?.achievementBadges.length,
+      badgeWall?.levelBadges.length,
+      badgeWall?.unlockedCount,
+      t,
+    ],
+  );
+
+  const visibleBadges = useMemo(() => {
+    if (!badgeWall) return [];
+    if (badgeFilter === 'unlocked') return badgeWall.allBadges.filter((b) => b.unlocked);
+    if (badgeFilter === 'level') return badgeWall.levelBadges;
+    return badgeWall.achievementBadges.slice(0, achVisibleCount);
+  }, [achVisibleCount, badgeFilter, badgeWall]);
+
+  const hasMoreAchBadges =
+    badgeFilter === 'achievement' &&
+    Boolean(badgeWall && badgeWall.achievementBadges.length > achVisibleCount);
+
+  const activeLogs = ledgerKind === 'money' ? moneyLogs : supportLogs;
+  const activeHasMore = ledgerKind === 'money' ? Boolean(moneyNext) : Boolean(supportNext);
+  const activeLoadingMore = ledgerKind === 'money' ? moneyLoadingMore : supportLoadingMore;
+
+  return (
+    <View style={styles.container}>
+      <ScreenHeader
+        title={t('成长与资产中心')}
+        right={
+          p48Token ? (
+            <HeaderAction
+              icon="refresh"
+              label={t('刷新')}
+              onPress={() => void loadTabData(tab, true)}
+              loading={refreshing}
+            />
+          ) : undefined
+        }
+      />
+
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void loadTabData(tab, true)}
+            tintColor={palette.tint}
+            colors={[palette.tint]}
+          />
+        }
+      >
+        {!p48Token ? (
+          <GlassSurface radius={22} role="card" frostedOnly style={styles.loginCard}>
+            <MaterialCommunityIcons name="account-lock-outline" size={38} color={palette.tint} />
+            <Text style={[styles.loginTitle, { color: palette.label }]}>
+              {t('登录后查看成长与资产')}
+            </Text>
+            <Text style={[styles.loginHint, { color: palette.labelSecondary }]}>
+              {t('可查看成长等级任务、鸡腿与应援值流水、徽章墙及官方隐私开关')}
+            </Text>
+            <Button
+              title={t('前往登录')}
+              onPress={() => navigation.navigate('LoginScreen')}
+              style={styles.loginBtn}
+            />
+          </GlassSurface>
+        ) : (
+          <>
+            <View style={styles.summaryRow}>
+              <GlassSurface radius={18} role="card" frostedOnly style={styles.summaryTile}>
+                <Text
+                  style={[styles.summaryLabel, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
+                  {t('口袋等级')}
+                </Text>
+                <Text style={[styles.summaryVal, { color: palette.tint }]} numberOfLines={1}>
+                  {expState ? `Lv.${expState.level}` : '--'}
+                </Text>
+              </GlassSurface>
+              <GlassSurface radius={18} role="card" frostedOnly style={styles.summaryTile}>
+                <Text
+                  style={[styles.summaryLabel, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
+                  {t('鸡腿余额')}
+                </Text>
+                <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
+                  {moneyBalance ? moneyBalance.total : '--'}
+                </Text>
+              </GlassSurface>
+              <GlassSurface radius={18} role="card" frostedOnly style={styles.summaryTile}>
+                <Text
+                  style={[styles.summaryLabel, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
+                  {t('应援值')}
+                </Text>
+                <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
+                  {supportBalance !== null ? supportBalance : '--'}
+                </Text>
+              </GlassSurface>
+            </View>
+
+            <GlassSegmented
+              options={tabOptions}
+              value={tab}
+              onChange={(nextTab) => {
+                setTab(nextTab);
+                scrollRef.current?.scrollTo({ y: 0, animated: false });
+              }}
+              height={38}
+              frostedOnly
+              style={styles.segmented}
+            />
+
+            {tabError ? (
+              <GlassSurface radius={18} role="card" frostedOnly style={styles.errorBanner}>
+                <MaterialCommunityIcons
+                  name="alert-circle-outline"
+                  size={18}
+                  color={palette.danger}
+                />
+                <Text numberOfLines={2} style={[styles.errorText, { color: palette.danger }]}>
+                  {tabError}
+                </Text>
+                <Pressable
+                  onPress={() => void loadTabData(tab, true)}
+                  style={[styles.retryChip, { backgroundColor: palette.tintSoft }]}
+                >
+                  <Text style={[styles.retryChipText, { color: palette.tint }]}>{t('重试')}</Text>
+                </Pressable>
+              </GlassSurface>
+            ) : null}
+
+            {loading && !refreshing ? (
+              <View style={styles.loadingBox}>
+                <ActivityIndicator color={palette.tint} />
+              </View>
+            ) : null}
+
+            {tab === 'exp' ? (
+              <View style={styles.sectionStack}>
+                <GlassSurface radius={22} role="card" frostedOnly style={styles.heroCard}>
+                  <View style={styles.heroTopRow}>
+                    <View style={[styles.levelBadge, { backgroundColor: palette.tintSoft }]}>
+                      <Text style={[styles.levelBadgeText, { color: palette.tint }]}>
+                        Lv.{expState?.level ?? 0}
+                      </Text>
+                    </View>
+                    <View style={styles.heroStatWrap}>
+                      <Text style={[styles.heroLabel, { color: palette.labelSecondary }]}>
+                        {t('当前经验值')}
+                      </Text>
+                      <Text style={[styles.heroValue, { color: palette.label }]}>
+                        {expState?.exp ?? 0}
+                      </Text>
+                    </View>
+                    <Text style={[styles.heroPct, { color: palette.tint }]}>
+                      {expState?.progressPercent ?? 0}%
+                    </Text>
+                  </View>
+
+                  <View style={[styles.progressTrack, { backgroundColor: palette.fill2 }]}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        {
+                          backgroundColor: palette.tint,
+                          width: `${expState?.progressPercent ?? 0}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.progressMetaRow}>
+                    <Text style={[styles.metaSmall, { color: palette.labelSecondary }]}>
+                      {expState?.isMaxLevel
+                        ? t('已达当前最高等级')
+                        : t('还差 {n} 升级 Lv.{lv}', {
+                            n: expState?.remainingExp ?? 0,
+                            lv: (expState?.level ?? 0) + 1,
+                          })}
+                    </Text>
+                    <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                      {t('下一等级目标')} {expState?.nextLevelTarget ?? 0}
+                    </Text>
+                  </View>
+                </GlassSurface>
+
+                <SectionTitle title={t('经验获取记录')} />
+                {expLogs.length ? (
+                  <>
+                    <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
+                      {expLogs.map((entry, idx) => (
+                        <View
+                          key={entry.id}
+                          style={[
+                            styles.ledgerRow,
+                            idx > 0 && {
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: palette.separator,
+                            },
+                          ]}
+                        >
+                          <View style={styles.ledgerMain}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.ledgerTitle, { color: palette.label }]}
+                            >
+                              {entry.sourceName}
+                            </Text>
+                            {entry.timeText ? (
+                              <Text style={[styles.ledgerTime, { color: palette.labelTertiary }]}>
+                                {entry.timeText}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <Text style={[styles.ledgerDelta, { color: palette.success }]}>
+                            +{entry.addExp} EXP
+                          </Text>
+                        </View>
+                      ))}
+                    </GlassSurface>
+                    {expNext ? (
+                      <Button
+                        title={expLoadingMore ? t('加载中…') : t('加载更多')}
+                        variant="tinted"
+                        loading={expLoadingMore}
+                        onPress={() => void handleLoadMoreExp()}
+                      />
+                    ) : null}
+                  </>
+                ) : !loading ? (
+                  <EmptyState
+                    icon="chart-timeline-variant"
+                    title={t('暂无经验记录')}
+                    style={styles.emptyBox}
+                  />
+                ) : null}
+
+                {expState?.rules.length ? (
+                  <>
+                    <SectionTitle title={t('成长获取方式')} />
+                    <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
+                      {expState.rules.map((rule, idx) => (
+                        <View
+                          key={rule.id}
+                          style={[
+                            styles.taskRow,
+                            idx > 0 && {
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: palette.separator,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.taskTitle, { color: palette.label }]}>
+                            {rule.title}
+                          </Text>
+                          {rule.reward ? (
+                            <View style={[styles.taskPill, { backgroundColor: palette.tintSoft }]}>
+                              <Text style={[styles.taskPillText, { color: palette.tint }]}>
+                                {rule.reward}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      ))}
+                    </GlassSurface>
+                  </>
+                ) : null}
+              </View>
+            ) : null}
+
+            {tab === 'ledger' ? (
+              <View style={styles.sectionStack}>
+                <GlassSegmented
+                  options={ledgerOptions}
+                  value={ledgerKind}
+                  onChange={setLedgerKind}
+                  height={34}
+                  frostedOnly
+                />
+
+                {ledgerKind === 'support' && supportBalance !== null ? (
+                  <GlassSurface radius={18} role="card" frostedOnly style={styles.balanceBanner}>
+                    <Text style={[styles.balanceLabel, { color: palette.labelSecondary }]}>
+                      {t('当前应援值余额')}
+                    </Text>
+                    <Text style={[styles.balanceValue, { color: palette.tint }]}>
+                      {supportBalance}
+                    </Text>
+                  </GlassSurface>
+                ) : null}
+
+                {ledgerKind === 'money' && moneyBalance ? (
+                  <GlassSurface radius={18} role="card" frostedOnly style={styles.moneyBalanceCard}>
+                    <View style={styles.moneyBalanceTop}>
+                      <Text style={[styles.balanceLabel, { color: palette.labelSecondary }]}>
+                        {t('鸡腿总余额')}
+                      </Text>
+                      <Text style={[styles.balanceValue, { color: palette.tint }]}>
+                        {moneyBalance.total}
+                      </Text>
+                    </View>
+                    <View style={styles.moneyBalanceSubRow}>
+                      <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                        {t('充值鸡腿')} {moneyBalance.pay}
+                      </Text>
+                      <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                        {t('赠送鸡腿')} {moneyBalance.free}
+                      </Text>
+                    </View>
+                  </GlassSurface>
+                ) : null}
+
+                {activeLogs.length ? (
+                  <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
+                    {activeLogs.map((entry, idx) => (
+                      <View
+                        key={entry.id}
+                        style={[
+                          styles.ledgerRow,
+                          idx > 0 && {
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: palette.separator,
+                          },
+                        ]}
+                      >
+                        <View style={styles.ledgerMain}>
+                          <View style={styles.ledgerTitleRow}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.ledgerTitle, { color: palette.label }]}
+                            >
+                              {entry.title}
+                            </Text>
+                            {entry.tag ? (
+                              <View style={[styles.ledgerTag, { backgroundColor: palette.fill2 }]}>
+                                <Text
+                                  style={[styles.ledgerTagText, { color: palette.labelSecondary }]}
+                                >
+                                  {entry.tag}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          {entry.timeText ? (
+                            <Text style={[styles.ledgerTime, { color: palette.labelTertiary }]}>
+                              {entry.timeText}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text
+                          style={[
+                            styles.ledgerDelta,
+                            {
+                              color: entry.delta >= 0 ? palette.success : palette.tint,
+                            },
+                          ]}
+                        >
+                          {entry.deltaText}
+                        </Text>
+                      </View>
+                    ))}
+                  </GlassSurface>
+                ) : !loading ? (
+                  <EmptyState
+                    icon="receipt-text-outline"
+                    title={t('暂无账单记录')}
+                    style={styles.emptyBox}
+                  />
+                ) : null}
+
+                {activeHasMore ? (
+                  <Button
+                    title={activeLoadingMore ? t('加载中…') : t('加载更多')}
+                    variant="tinted"
+                    loading={activeLoadingMore}
+                    onPress={() =>
+                      void (ledgerKind === 'money'
+                        ? handleLoadMoreMoney()
+                        : handleLoadMoreSupport())
+                    }
+                  />
+                ) : null}
+              </View>
+            ) : null}
+
+            {tab === 'badges' ? (
+              <View style={styles.sectionStack}>
+                <GlassSurface radius={18} role="card" frostedOnly style={styles.balanceBanner}>
+                  <Text style={[styles.balanceLabel, { color: palette.labelSecondary }]}>
+                    {t('已解锁徽章')}
+                  </Text>
+                  <Text style={[styles.balanceValue, { color: palette.tint }]}>
+                    {badgeWall?.unlockedCount ?? 0} / {badgeWall?.totalCount ?? 0}
+                  </Text>
+                </GlassSurface>
+
+                <GlassSegmented
+                  options={badgeFilterOptions}
+                  value={badgeFilter}
+                  onChange={(next) => {
+                    setBadgeFilter(next);
+                    if (next === 'achievement') setAchVisibleCount(ACH_PAGE_STEP);
+                  }}
+                  height={34}
+                  labelFontSize={12}
+                  frostedOnly
+                />
+
+                {selectedBadge ? (
+                  <GlassSurface radius={20} role="card" frostedOnly style={styles.badgeDetail}>
+                    <View style={styles.badgeDetailRow}>
+                      {selectedBadge.imageUrl ? (
+                        <NetworkImage
+                          source={{ uri: selectedBadge.imageUrl }}
+                          style={styles.badgeDetailImg}
+                          resizeMode="contain"
+                        />
+                      ) : (
+                        <MaterialCommunityIcons
+                          name="medal-outline"
+                          size={44}
+                          color={palette.tint}
+                        />
+                      )}
+                      <View style={styles.badgeDetailText}>
+                        <View style={styles.badgeTitleRow}>
+                          <Text style={[styles.badgeDetailName, { color: palette.label }]}>
+                            {selectedBadge.name}
+                          </Text>
+                          <View
+                            style={[
+                              styles.badgeStatusPill,
+                              {
+                                backgroundColor: selectedBadge.isShown
+                                  ? palette.tintSoft
+                                  : selectedBadge.unlocked
+                                    ? palette.successSoft
+                                    : palette.fill2,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.badgeStatusText,
+                                {
+                                  color: selectedBadge.isShown
+                                    ? palette.tint
+                                    : selectedBadge.unlocked
+                                      ? palette.success
+                                      : palette.labelTertiary,
+                                },
+                              ]}
+                            >
+                              {selectedBadge.isShown
+                                ? t('展示中')
+                                : selectedBadge.unlocked
+                                  ? t('已解锁')
+                                  : t('未解锁')}
+                            </Text>
+                          </View>
+                        </View>
+                        {selectedBadge.description ? (
+                          <Text style={[styles.badgeDetailSub, { color: palette.labelSecondary }]}>
+                            {selectedBadge.description}
+                          </Text>
+                        ) : null}
+                        {selectedBadge.condition ? (
+                          <Text style={[styles.badgeDetailCond, { color: palette.labelTertiary }]}>
+                            {t('获取条件')}：{selectedBadge.condition}
+                          </Text>
+                        ) : null}
+                        {selectedBadge.unlockedAtText ? (
+                          <Text style={[styles.badgeDetailCond, { color: palette.labelTertiary }]}>
+                            {t('解锁时间')}：{selectedBadge.unlockedAtText}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                    {selectedBadge.unlocked ? (
+                      <Button
+                        title={selectedBadge.isShown ? t('取消展示') : t('设为展示')}
+                        variant={selectedBadge.isShown ? 'tinted' : 'filled'}
+                        size="sm"
+                        loading={savingBadgeId === selectedBadge.id}
+                        disabled={savingBadgeId !== null}
+                        onPress={() => void handleToggleBadgeShow(selectedBadge)}
+                        style={styles.badgeActionBtn}
+                      />
+                    ) : null}
+                  </GlassSurface>
+                ) : null}
+
+                {visibleBadges.length ? (
+                  <>
+                    <View style={styles.badgeGrid}>
+                      {visibleBadges.map((badge) => {
+                        const active = selectedBadge?.id === badge.id;
+                        return (
+                          <Pressable
+                            key={badge.id}
+                            onPress={() => setSelectedBadge(badge)}
+                            style={styles.badgeCellWrap}
+                          >
+                            <GlassSurface
+                              radius={18}
+                              role="card"
+                              frostedOnly
+                              style={[
+                                styles.badgeCell,
+                                active && {
+                                  borderColor: palette.tint,
+                                  borderWidth: 1.5,
+                                },
+                              ]}
+                            >
+                              {badge.isShown ? (
+                                <View
+                                  style={[styles.shownDot, { backgroundColor: palette.tint }]}
+                                />
+                              ) : null}
+                              <View style={!badge.unlocked ? styles.badgeLocked : undefined}>
+                                {badge.imageUrl ? (
+                                  <NetworkImage
+                                    source={{ uri: badge.imageUrl }}
+                                    style={styles.badgeImg}
+                                    resizeMode="contain"
+                                  />
+                                ) : (
+                                  <MaterialCommunityIcons
+                                    name="medal-outline"
+                                    size={34}
+                                    color={palette.labelTertiary}
+                                  />
+                                )}
+                              </View>
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.badgeName, { color: palette.label }]}
+                              >
+                                {badge.name}
+                              </Text>
+                            </GlassSurface>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    {hasMoreAchBadges ? (
+                      <Button
+                        title={t('展开更多徽章')}
+                        variant="tinted"
+                        onPress={() => setAchVisibleCount((c) => c + ACH_PAGE_STEP)}
+                      />
+                    ) : null}
+                  </>
+                ) : !loading ? (
+                  <EmptyState
+                    icon="medal-outline"
+                    title={t('暂无徽章数据')}
+                    style={styles.emptyBox}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+
+            {tab === 'privacy' ? (
+              <View style={styles.sectionStack}>
+                <SectionTitle title={t('官方账号隐私开关')} />
+                {privacyList.length ? (
+                  <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
+                    {privacyList.map((item, idx) => (
+                      <View
+                        key={item.type || String(idx)}
+                        style={[
+                          styles.privacyRow,
+                          idx > 0 && {
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: palette.separator,
+                          },
+                        ]}
+                      >
+                        <View style={styles.privacyBody}>
+                          <Text style={[styles.privacyName, { color: palette.label }]}>
+                            {item.name}
+                          </Text>
+                          <Text style={[styles.privacySub, { color: palette.labelTertiary }]}>
+                            {item.value ? t('已开启') : t('已关闭')}
+                          </Text>
+                        </View>
+                        <GlassToggle
+                          value={item.value}
+                          disabled={savingPrivacyType !== null}
+                          onValueChange={(next) => void handleTogglePrivacy(item, next)}
+                          accessibilityLabel={item.name}
+                        />
+                      </View>
+                    ))}
+                  </GlassSurface>
+                ) : !loading ? (
+                  <EmptyState
+                    icon="shield-account-outline"
+                    title={t('暂无可配置的隐私项')}
+                    style={styles.emptyBox}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </>
+        )}
+
+        <ListBottomSpacer base={28} hasDock={false} />
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  scrollContent: { paddingHorizontal: spacing.md, paddingTop: 8 },
+  summaryRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  summaryTile: {
+    flex: 1,
+    minHeight: 64,
+    paddingHorizontal: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+  },
+  summaryLabel: { fontSize: 11, fontWeight: '600', fontFamily: fontFamily.system },
+  summaryVal: {
+    fontSize: 17,
+    fontWeight: '800',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  segmented: { marginBottom: 14 },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  errorText: { flex: 1, fontSize: 12, lineHeight: 17, fontFamily: fontFamily.system },
+  retryChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
+  retryChipText: { fontSize: 12, fontWeight: '700', fontFamily: fontFamily.system },
+  loadingBox: { paddingVertical: 18, alignItems: 'center' },
+  sectionStack: { gap: 12 },
+  loginCard: {
+    padding: 24,
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+  },
+  loginTitle: { fontSize: 17, fontWeight: '700', fontFamily: fontFamily.system },
+  loginHint: {
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
+    fontFamily: fontFamily.system,
+  },
+  loginBtn: { marginTop: 6, minWidth: 160 },
+  heroCard: { padding: 18, gap: 12 },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  levelBadge: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
+  levelBadgeText: {
+    fontSize: 18,
+    fontWeight: '800',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  heroStatWrap: { flex: 1 },
+  heroLabel: { fontSize: 12, fontFamily: fontFamily.system },
+  heroValue: {
+    fontSize: 22,
+    fontWeight: '800',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  heroPct: {
+    fontSize: 15,
+    fontWeight: '800',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 4,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  progressFill: { height: 8, borderRadius: 4, borderCurve: 'continuous' },
+  progressMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  metaSmall: {
+    flexShrink: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  groupCard: { overflow: 'hidden' },
+  taskRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  taskTitle: { fontSize: 14, fontWeight: '600', fontFamily: fontFamily.system, flex: 1 },
+  taskPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
+  taskPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  balanceBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  moneyBalanceCard: {
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 6,
+  },
+  moneyBalanceTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  moneyBalanceSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  balanceLabel: { fontSize: 13, fontWeight: '600', fontFamily: fontFamily.system },
+  balanceValue: {
+    fontSize: 18,
+    fontWeight: '800',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  ledgerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  ledgerMain: { flex: 1, gap: 3 },
+  ledgerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  ledgerTitle: { fontSize: 14, fontWeight: '600', fontFamily: fontFamily.system, flexShrink: 1 },
+  ledgerTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
+  ledgerTagText: { fontSize: 10, fontWeight: '600', fontFamily: fontFamily.system },
+  ledgerTime: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  ledgerDelta: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+  },
+  badgeDetail: { padding: 14, gap: 10 },
+  badgeDetailRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  badgeDetailImg: { width: 52, height: 52 },
+  badgeDetailText: { flex: 1, gap: 3 },
+  badgeTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  badgeDetailName: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontFamily: fontFamily.system,
+    flexShrink: 1,
+  },
+  badgeStatusPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
+  badgeStatusText: { fontSize: 10.5, fontWeight: '700', fontFamily: fontFamily.system },
+  badgeDetailSub: { fontSize: 12, lineHeight: 17, fontFamily: fontFamily.system },
+  badgeDetailCond: { fontSize: 11, lineHeight: 16, fontFamily: fontFamily.system },
+  badgeActionBtn: { alignSelf: 'flex-start' },
+  badgeGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -5 },
+  badgeCellWrap: { width: '33.3333%', padding: 5 },
+  badgeCell: {
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    gap: 6,
+  },
+  shownDot: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  badgeLocked: { opacity: 0.42 },
+  badgeImg: { width: 44, height: 44 },
+  badgeName: {
+    fontSize: 11,
+    fontWeight: '600',
+    textAlign: 'center',
+    fontFamily: fontFamily.system,
+  },
+  privacyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
+  },
+  privacyBody: { flex: 1, gap: 2 },
+  privacyName: { fontSize: 15, fontWeight: '600', fontFamily: fontFamily.system },
+  privacySub: { fontSize: 12, fontFamily: fontFamily.system },
+  emptyBox: { paddingVertical: 32 },
+});
