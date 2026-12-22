@@ -4,6 +4,7 @@ import {
   Text,
   Modal,
   Image,
+  ScrollView,
   TouchableOpacity,
   Linking,
   StyleSheet,
@@ -17,10 +18,18 @@ import {
   ToastAndroid,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { APP_VERSION, NOTICE_FALLBACK_URL, NOTICE_URL, USER_AGENT } from './src/constants';
+import {
+  AnnouncementModalData,
+  evaluateAnnouncement,
+  normalizeAnnouncementModal,
+} from './src/utils/announcement';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import AppNavigator from './src/navigation';
 import { loadSettings } from './src/services/settings';
+import { setExcludeFromRecents } from './src/native/PushNotify';
 import { recoverInterruptedDownloads } from './src/services/downloads';
 import { loadPlayerPrefs } from './src/player/store/playerStore';
 import { useResolvedTheme } from './src/hooks/useAppTheme';
@@ -112,11 +121,12 @@ import { runAutoCheckinIfNeeded } from './src/services/autoCheckin';
 import { runAutoArea48ExperienceIfNeeded } from './src/services/area48Auto';
 import { startSignatureHealthCheck } from './src/services/signatureHealth';
 import { startNativeModuleCheck } from './src/services/nativeHealth';
-import { NOTICE_URL, USER_AGENT } from './src/constants';
 import { initRuntimeLog, logCrash, logInfo, logWarn } from './src/utils/runtimeLog';
 import { fetchCoverToFile, normalizeCoverUrl, peekCoverFile } from './src/utils/coverToFile';
 import { lyricIndexAt } from './src/utils/lyrics';
 import { Palettes, usePalette } from './src/theme/colors';
+import { radiiAlias } from './src/theme/radii';
+import { SquircleView } from './src/components/SquircleView';
 import ErrorBoundary from './src/components/ErrorBoundary';
 import { VoiceAudioHost } from './src/components/VoiceAudioHost';
 import { OnMicRecorderHost } from './src/components/OnMicRecorderHost';
@@ -980,10 +990,13 @@ function MusicForegroundBridge({
 
   useEffect(() => {
     if (!nativeDisabled) return;
+    let cancelled = false;
     if (playbackState === 'playing') {
       const st = useMusicPlayerStore.getState();
       const track = st.queue[st.currentIndex];
-      const sig = `${st.currentIndex}|${playbackState}|${st.url || ''}|${roundedDurationG}|${speedG}|${seekNonceG}`;
+      const expectedTrackKey = trackIdentityKey(track);
+      const expectedUrl = String(st.url || '');
+      const sig = `${st.currentIndex}|${playbackState}|${expectedUrl}|${roundedDurationG}|${speedG}|${seekNonceG}`;
       if (sig === lastNotifySig.current && track?.title) return;
       lastNotifySig.current = sig;
       const cover = normalizeCoverUrl(
@@ -993,27 +1006,38 @@ function MusicForegroundBridge({
       );
       const artistText = String((track as any)?.artist || (track as any)?.groupLabel || '');
       const albumText = String((track as any)?.album || '');
-      const lyrIdx = currentLyricIndex(st.lyrics, st.position);
-      const lyricText = lyrIdx >= 0 && st.lyrics[lyrIdx] ? st.lyrics[lyrIdx].text : '';
       ensureNotificationPermission()
         .then(async () => {
+          if (cancelled) return;
           const finalCover = await fetchCoverToFile(cover);
+          if (cancelled) return;
+          const latest = useMusicPlayerStore.getState();
+          const latestTrack = latest.queue[latest.currentIndex];
+          if (
+            latest.playbackState !== 'playing' ||
+            trackIdentityKey(latestTrack) !== expectedTrackKey ||
+            String(latest.url || '') !== expectedUrl
+          ) {
+            return;
+          }
+          const lyrIdx = currentLyricIndex(latest.lyrics, latest.position);
+          const lyricText = lyrIdx >= 0 && latest.lyrics[lyrIdx] ? latest.lyrics[lyrIdx].text : '';
           if (Platform.OS === 'ios') {
             setRadioPlaybackMeta(speedG, false);
           }
           startRadioForeground({
-            title: track?.title || '音乐',
+            title: latestTrack?.title || track?.title || '音乐',
             cover: finalCover,
             artist: artistText,
             album: albumText,
             lyric: lyricText,
             isPlaying: true,
-            position: st.position,
-            duration: st.duration,
+            position: latest.position,
+            duration: latest.duration,
           });
           try {
             logInfo(
-              `[media] notify start title=${String(track?.title || '').slice(0, 20)} dur=${st.duration} pos=${st.position} cover=${finalCover ? (finalCover.startsWith('data:') ? 'DATA' : finalCover.slice(0, 60)) : 'EMPTY'}`,
+              `[media] notify start title=${String(latestTrack?.title || track?.title || '').slice(0, 20)} dur=${latest.duration} pos=${latest.position} cover=${finalCover ? (finalCover.startsWith('data:') ? 'DATA' : finalCover.slice(0, 60)) : 'EMPTY'}`,
               'media',
             );
           } catch {}
@@ -1029,13 +1053,14 @@ function MusicForegroundBridge({
     } else if (playbackState === 'paused') {
       const st = useMusicPlayerStore.getState();
       const track = st.queue[st.currentIndex];
-      const sigP = `paused|${st.currentIndex}|${st.url || ''}|${roundedDurationG}|${speedG}|${seekNonceG}`;
+      const expectedTrackKey = trackIdentityKey(track);
+      const expectedUrl = String(st.url || '');
+      const sigP = `paused|${st.currentIndex}|${expectedUrl}|${roundedDurationG}|${speedG}|${seekNonceG}`;
       if (sigP !== lastNotifySig.current && track?.title) {
         lastNotifySig.current = sigP;
-        const st2 = useMusicPlayerStore.getState();
         const coverP = normalizeCoverUrl(
           String(
-            (st2 as any).currentTrack?.coverUrl ||
+            (st as any).currentTrack?.coverUrl ||
               (track as any)?.coverUrl ||
               (track as any)?.cover ||
               (track as any)?.thumbPath ||
@@ -1044,21 +1069,32 @@ function MusicForegroundBridge({
         );
         ensureNotificationPermission()
           .then(async () => {
+            if (cancelled) return;
             const finalCover = await fetchCoverToFile(coverP);
+            if (cancelled) return;
+            const latest = useMusicPlayerStore.getState();
+            const latestTrack = latest.queue[latest.currentIndex];
+            if (
+              latest.playbackState !== 'paused' ||
+              trackIdentityKey(latestTrack) !== expectedTrackKey ||
+              String(latest.url || '') !== expectedUrl
+            ) {
+              return;
+            }
             if (Platform.OS === 'ios') {
               setRadioPlaybackMeta(speedG, false);
             }
             startRadioForeground({
-              title: track?.title || '音乐',
+              title: latestTrack?.title || track?.title || '音乐',
               cover: finalCover,
-              artist: String((track as any)?.artist || (track as any)?.groupLabel || ''),
-              album: String((track as any)?.album || ''),
+              artist: String((latestTrack as any)?.artist || (track as any)?.artist || (track as any)?.groupLabel || ''),
+              album: String((latestTrack as any)?.album || (track as any)?.album || ''),
               lyric: String(
-                (st2.lyrics && st2.lyrics[currentLyricIndex(st2.lyrics, st2.position)]?.text) || '',
+                (latest.lyrics && latest.lyrics[currentLyricIndex(latest.lyrics, latest.position)]?.text) || '',
               ),
               isPlaying: false,
-              position: st2.position,
-              duration: st2.duration,
+              position: latest.position,
+              duration: latest.duration,
             });
           })
           .catch(() => {});
@@ -1067,6 +1103,9 @@ function MusicForegroundBridge({
       lastNotifySig.current = '';
       stopRadioForeground();
     }
+    return () => {
+      cancelled = true;
+    };
   }, [nativeDisabled, playbackState, currentIndex, playUrlG, roundedDurationG, speedG, seekNonceG]);
 
   const playing = playbackState === 'playing';
@@ -1435,8 +1474,6 @@ export default function App() {
   const splashOpacity = React.useRef(new Animated.Value(1)).current;
   const splashDismissStartedRef = useRef(false);
 
-  const seenIds = useAnnouncementStore((s) => s.seenIds);
-  const markSeen = useAnnouncementStore((s) => s.markSeen);
   const hydrated = useAnnouncementStore((s) => s.hydrated);
   const pendingDailyPrompt = useUpdateStore((s) => s.pendingDailyPrompt);
   const latestVersion = useUpdateStore((s) => s.latestVersion);
@@ -1444,13 +1481,7 @@ export default function App() {
   const releaseNotes = useUpdateStore((s) => s.releaseNotes);
   const [dailyUpdateVisible, setDailyUpdateVisible] = useState(false);
   const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
-  const [announceModal, setAnnounceModal] = useState<{
-    title: string;
-    header: string;
-    content: string;
-    imageUrl: string;
-    link: string;
-  } | null>(null);
+  const [announceModal, setAnnounceModal] = useState<AnnouncementModalData | null>(null);
 
   const announceAnim = React.useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -1471,20 +1502,32 @@ export default function App() {
     if (!hydrated) return;
     let mounted = true;
     (async () => {
+      const ts = Date.now();
+      let notice: any = null;
       try {
-        const notice = await fetchJson<any>(`${NOTICE_URL}?t=${Date.now()}`);
-        if (!mounted || !notice?.show) return;
-        const id = String(notice.id || notice.noticeId || notice.version || '');
-        if (!id || seenIds.includes(id)) return;
-        markSeen(id);
-        setAnnounceModal({
-          title: notice.title || '',
-          header: notice.header || '公告',
-          content: (notice.fullContent || '').replace(/\\n/g, '\n'),
-          imageUrl: notice.imageUrl || '',
-          link: notice.link || '',
-        });
-      } catch {}
+        notice = await fetchJson<any>(`${NOTICE_URL}?t=${ts}`);
+      } catch {
+        notice = null;
+      }
+      if (!notice || typeof notice !== 'object') {
+        try {
+          notice = await fetchJson<any>(`${NOTICE_FALLBACK_URL}?t=${ts}`);
+        } catch {
+          notice = null;
+        }
+      }
+      if (!mounted || !notice || typeof notice !== 'object') return;
+      const store = useAnnouncementStore.getState();
+      const decision = evaluateAnnouncement(notice, {
+        appVersion: APP_VERSION,
+        seenCounts: store.seenCounts,
+        seenIds: store.seenIds,
+      });
+      if (!decision.shouldShow) return;
+      if (decision.maxShows > 0) {
+        store.recordShow(decision.seenKey);
+      }
+      setAnnounceModal(normalizeAnnouncementModal(notice));
     })();
     return () => {
       mounted = false;
@@ -1509,6 +1552,7 @@ export default function App() {
 
       if (settingsRes.status === 'fulfilled') {
         useSettingsStore.getState().setSettings(settingsRes.value);
+        void setExcludeFromRecents(Boolean(settingsRes.value.yaya_exclude_from_recents));
         if (mounted) setSettingsLoaded(true);
       }
       if (mounted) setSettingsReady(true);
@@ -1651,14 +1695,19 @@ export default function App() {
           visible={!!announceModal}
           transparent
           animationType="fade"
+          statusBarTranslucent
+          navigationBarTranslucent
           onRequestClose={() => setAnnounceModal(null)}
         >
           <View style={anStyles.overlay}>
             <Animated.View
               style={[
-                anStyles.card,
-                { backgroundColor: palette.surface },
+                anStyles.cardShadowWrap,
                 {
+                  shadowColor: '#000000',
+                  shadowOpacity: palette.name === 'dark' ? 0.42 : 0.16,
+                  shadowRadius: 24,
+                  shadowOffset: { width: 0, height: 12 },
                   opacity: announceAnim,
                   transform: [
                     {
@@ -1677,46 +1726,103 @@ export default function App() {
                 },
               ]}
             >
-              {announceModal?.header ? (
-                <Text style={[anStyles.header, { color: palette.tint }]}>
-                  {announceModal.header}
-                </Text>
-              ) : null}
-              {announceModal?.title ? (
-                <Text style={[anStyles.title, { color: palette.label }]}>
-                  {announceModal.title}
-                </Text>
-              ) : null}
-              {announceModal?.imageUrl ? (
-                <Image
-                  source={{ uri: announceModal.imageUrl }}
-                  style={anStyles.image}
-                  resizeMode="contain"
-                />
-              ) : null}
-              {announceModal?.content ? (
-                <Text style={[anStyles.content, { color: palette.labelSecondary }]}>
-                  {announceModal.content}
-                </Text>
-              ) : null}
-              <View style={anStyles.btnRow}>
-                {announceModal?.link ? (
-                  <TouchableOpacity
-                    style={[anStyles.btn, { backgroundColor: palette.tint }]}
-                    onPress={() => {
-                      if (announceModal?.link) Linking.openURL(announceModal.link);
-                    }}
-                  >
-                    <Text style={anStyles.btnText}>查看详情</Text>
-                  </TouchableOpacity>
+              <SquircleView
+                radius={26}
+                smoothCurve
+                style={[
+                  anStyles.card,
+                  {
+                    backgroundColor: palette.surfaceElevated,
+                    borderColor: palette.hairline,
+                    elevation: 14,
+                  },
+                ]}
+              >
+                {announceModal?.header ? (
+                  <View style={anStyles.headerRow}>
+                    <MaterialCommunityIcons
+                      name={announceModal.tone === 'warning' ? 'alert-circle' : 'information'}
+                      size={18}
+                      color={announceModal.tone === 'warning' ? palette.danger : palette.tint}
+                    />
+                    <Text
+                      style={[
+                        anStyles.header,
+                        { color: announceModal.tone === 'warning' ? palette.danger : palette.tint },
+                      ]}
+                    >
+                      {announceModal.header}
+                    </Text>
+                    {announceModal.force ? (
+                      <View style={[anStyles.forcePill, { backgroundColor: palette.danger }]}>
+                        <Text style={anStyles.forcePillText}>重要</Text>
+                      </View>
+                    ) : null}
+                  </View>
                 ) : null}
-                <TouchableOpacity
-                  style={[anStyles.btn, { backgroundColor: 'rgba(128,128,128,0.2)' }]}
-                  onPress={() => setAnnounceModal(null)}
-                >
-                  <Text style={[anStyles.btnText, { color: palette.label }]}>关闭</Text>
-                </TouchableOpacity>
-              </View>
+                {announceModal?.title ? (
+                  <Text style={[anStyles.title, { color: palette.label }]}>
+                    {announceModal.title}
+                  </Text>
+                ) : null}
+                {announceModal?.imageUrl ? (
+                  <Image
+                    source={{ uri: announceModal.imageUrl }}
+                    style={anStyles.image}
+                    resizeMode="contain"
+                  />
+                ) : null}
+                {announceModal?.content ? (
+                  <ScrollView
+                    style={anStyles.contentScroll}
+                    contentContainerStyle={anStyles.contentInner}
+                    showsVerticalScrollIndicator={false}
+                  >
+                    <Text style={[anStyles.content, { color: palette.labelSecondary }]}>
+                      {announceModal.content}
+                    </Text>
+                  </ScrollView>
+                ) : null}
+                <View style={[anStyles.btnRow, { borderTopColor: palette.hairline }]}>
+                  {announceModal?.link ? (
+                    <TouchableOpacity
+                      activeOpacity={0.82}
+                      style={[anStyles.btn, anStyles.btnPrimary, { backgroundColor: palette.tint }]}
+                      onPress={() => {
+                        if (announceModal?.link) Linking.openURL(announceModal.link).catch(() => {});
+                      }}
+                    >
+                      <Text style={anStyles.btnText} numberOfLines={1}>
+                        {announceModal.linkLabel}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    style={[
+                      anStyles.btn,
+                      {
+                        backgroundColor: announceModal?.force
+                          ? palette.tint
+                          : palette.name === 'dark'
+                            ? 'rgba(255,255,255,0.12)'
+                            : 'rgba(128,128,128,0.16)',
+                      },
+                    ]}
+                    onPress={() => setAnnounceModal(null)}
+                  >
+                    <Text
+                      style={[
+                        anStyles.btnText,
+                        { color: announceModal?.force ? palette.onTint : palette.label },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {announceModal?.force ? '我知道了' : '关闭'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </SquircleView>
             </Animated.View>
           </View>
         </Modal>
@@ -1787,12 +1893,63 @@ const anStyles = StyleSheet.create({
     alignItems: 'center',
     padding: 24,
   },
-  card: { borderRadius: 16, padding: 20, maxWidth: 400, width: '100%', maxHeight: '80%' },
-  header: { fontSize: 18, fontWeight: '700', marginBottom: 4 },
-  title: { fontSize: 15, fontWeight: '600', marginBottom: 10 },
-  image: { width: '100%', height: 160, borderRadius: 10, marginBottom: 10 },
-  content: { fontSize: 14, lineHeight: 22, marginBottom: 16 },
-  btnRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
-  btn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 8 },
+  cardShadowWrap: {
+    maxWidth: 400,
+    width: '100%',
+    maxHeight: '84%',
+    borderRadius: 26,
+    borderCurve: 'continuous',
+  },
+  card: {
+    borderRadius: 26,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 18,
+    width: '100%',
+    maxHeight: '100%',
+  },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
+  header: { fontSize: 18, fontWeight: '700' },
+  forcePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 7,
+    borderCurve: 'continuous',
+    marginLeft: 2,
+  },
+  forcePillText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  title: { fontSize: 15.5, fontWeight: '700', lineHeight: 22, marginBottom: 10 },
+  image: {
+    width: '100%',
+    height: 160,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    marginBottom: 10,
+  },
+  contentScroll: { maxHeight: 310, flexShrink: 1 },
+  contentInner: { paddingBottom: 14 },
+  content: { fontSize: 14, lineHeight: 22 },
+  btnRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  btn: {
+    minHeight: 42,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: radiiAlias.button,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnPrimary: {
+    flex: 1,
+  },
   btnText: { color: '#fff', fontSize: 14, fontWeight: '600' },
 });

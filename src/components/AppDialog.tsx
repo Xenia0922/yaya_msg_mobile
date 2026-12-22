@@ -2,6 +2,7 @@ import React from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { fontFamily, usePalette } from '../theme';
 import { useI18n } from '../i18n';
+import { SquircleView } from './SquircleView';
 
 export type DialogButtonStyle = 'default' | 'cancel' | 'destructive';
 
@@ -85,14 +86,23 @@ export function AppDialogHost() {
                   <View
                     accessibilityViewIsModal
                     style={[
-                      styles.panel,
+                      styles.panelShadow,
                       {
-                        backgroundColor: palette.surfaceElevated,
-                        borderColor: palette.hairline,
                         shadowColor: '#000000',
                         shadowOpacity: palette.name === 'dark' ? 0.36 : 0.14,
                         shadowRadius: 20,
                         shadowOffset: { width: 0, height: 10 },
+                      },
+                    ]}
+                  >
+                  <SquircleView
+                    radius={24}
+                    smoothCurve
+                    style={[
+                      styles.panel,
+                      {
+                        backgroundColor: palette.surfaceElevated,
+                        borderColor: palette.hairline,
                         elevation: 12,
                       },
                     ]}
@@ -159,6 +169,7 @@ export function AppDialogHost() {
                         );
                       })}
                     </View>
+                  </SquircleView>
                   </View>
                 </View>
               );
@@ -177,10 +188,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   center: { width: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
-  panel: {
+  panelShadow: {
     width: '100%',
     maxWidth: 360,
-    borderRadius: 22,
+    borderRadius: 24,
+    borderCurve: 'continuous',
+  },
+  panel: {
+    width: '100%',
+    borderRadius: 24,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',

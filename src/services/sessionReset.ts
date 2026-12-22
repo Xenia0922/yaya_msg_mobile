@@ -1,14 +1,20 @@
-import { useUiStore } from '../store';
+import { useSettingsStore, useUiStore } from '../store';
+import { stopPushServiceAndClear } from '../native/PushNotify';
+import { normalizePocketToken } from '../utils/pocketToken';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { useOnMicStore } from '../store/onMicStore';
 import { clearUserProfileCache } from '../components/UserProfileSheet';
 import { clearPocketAccountSummaryCache } from '../hooks/usePocketAccountSummary';
+import { clearAccountCenterCache } from '../screens/AccountCenterScreen';
+import { clearSocialRelationsCache } from '../screens/SocialRelationsScreen';
 import { stopAllAudio } from './audioFocus';
+import { clearGlobalFeedRoomCacheQueue } from './globalFeedRoomCacher';
 import { clearLiveDecorationsCache } from './liveDecorations';
 import { MusicEngine } from './musicPlayer';
 import { resetNimSession } from './pocketNim/session';
 import { resetSharedPocketData } from './pocketSharedData';
-import { clearQChatDeletedMessageIds } from './qchatRoomCache';
+import { clearQChatDeletedMessageIds, flushQChatSmallRoomCache } from './qchatRoomCache';
+import { resetRealtimePushFlipSnapshot, syncRealtimePushService } from './realtimePush';
 import { clearRoomBubblesCache } from './roomBubbles';
 
 export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean }): void {
@@ -44,7 +50,30 @@ export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean
     clearUserProfileCache();
   } catch {}
   try {
+    clearAccountCenterCache();
+  } catch {}
+  try {
+    clearSocialRelationsCache();
+  } catch {}
+  try {
+    clearGlobalFeedRoomCacheQueue();
+  } catch {}
+  try {
+    void flushQChatSmallRoomCache();
+  } catch {}
+  try {
     clearQChatDeletedMessageIds();
+  } catch {}
+  try {
+    resetRealtimePushFlipSnapshot();
+  } catch {}
+  try {
+    if (!normalizePocketToken(useSettingsStore.getState().settings.p48Token)) {
+      void stopPushServiceAndClear();
+    }
+  } catch {}
+  try {
+    void syncRealtimePushService({ forceLoadCreds: true });
   } catch {}
   try {
     resetNimSession(reason);

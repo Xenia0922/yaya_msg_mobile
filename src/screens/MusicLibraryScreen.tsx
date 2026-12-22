@@ -774,6 +774,7 @@ export default function MusicLibraryScreen() {
   const handleBatchCache = useCallback(
     async (list: any[]) => {
       if (!list.length) return;
+      const truncated = list.length > 60;
       const capped = list.slice(0, 60);
       const urls: string[] = [];
       for (const tr of capped) {
@@ -786,12 +787,20 @@ export default function MusicLibraryScreen() {
         }
       }
       if (!urls.length) {
-        showToast(t('所选歌曲已全部离线缓存'));
+        showToast(
+          truncated
+            ? t('批量缓存单次上限 60 首，前 60 首已全部离线缓存')
+            : t('所选歌曲已全部离线缓存'),
+        );
         return;
       }
       const res = await useMusicCacheStore.getState().cacheUrls(urls, MUSIC_HTTP_HEADERS);
       if (res.queued > 0) {
-        showToast(t('已加入离线缓存（{count} 首）', { count: res.queued }));
+        showToast(
+          truncated
+            ? t('批量缓存单次上限 60 首，已将前 60 首加入队列')
+            : t('已加入离线缓存（{count} 首）', { count: res.queued }),
+        );
       } else {
         showToast(t('所选歌曲已全部离线缓存'));
       }
@@ -1251,7 +1260,7 @@ export default function MusicLibraryScreen() {
               group === 'CACHED'
                 ? t('听过的歌会自动完整缓存，也可点歌曲右侧 ··· 手动离线缓存')
                 : group === 'FAV'
-                  ? t('点歌曲封面右下角的 ♥ 即可收藏')
+                  ? t('点歌曲右侧 ♥ 即可收藏')
                   : group === 'RECENT'
                     ? t('播放歌曲后会显示在这里')
                     : t('换个关键词或分团试试')

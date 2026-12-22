@@ -22,6 +22,7 @@ import android.os.PowerManager;
 import android.widget.RemoteViews;
 
 import androidx.annotation.Nullable;
+import androidx.core.app.ServiceCompat;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -31,18 +32,25 @@ import java.util.concurrent.Executors;
 
 public class RadioForegroundService extends Service {
 
+  public static volatile boolean serviceAlive = false;
+
   private static final String CHANNEL_ID = "yaya_radio_v2";
 
   private static final int NOTIFICATION_ID = 2025;
+  private static final int COVER_MAX_DIM = 512;
+  private static final long PAUSE_IDLE_TIMEOUT_MS = 10 * 60 * 1000L;
 
   private PowerManager.WakeLock wakeLock;
   private MediaSession mediaSession;
+  private boolean isForegroundStarted = false;
   private String title = "";
   private String artist = "";
   private String album = "";
   private String lyric = "";
   private String coverUrl = "";
   private Bitmap coverBitmap = null;
+  private int coverGeneration = 0;
+  private String lastMetaSig = "";
   private Bitmap appIconBitmap = null;
   private boolean isPlaying = false;
   private long position = 0;
@@ -89,6 +97,13 @@ public class RadioForegroundService extends Service {
     }
   };
 
+  private final Runnable pauseIdleRunnable = () -> {
+    if (destroyed || isPlaying) return;
+    Log.i("RadioFg", "Pause idle timeout reached (10m); releasing MediaSession and stopping service");
+    RadioServiceModule.emitControl(getApplicationContext(), "stop");
+    stopSelf();
+  };
+
   private void startTicker() {
     if (tickerRunning) return;
     tickerRunning = true;
@@ -105,6 +120,7 @@ public class RadioForegroundService extends Service {
     if (mediaSession == null) return;
     try {
       long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+          | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
           | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
           | (duration > 0 ? PlaybackState.ACTION_SEEK_TO : 0);
       PlaybackState state = new PlaybackState.Builder()
@@ -127,6 +143,7 @@ public class RadioForegroundService extends Service {
   @Override
   public void onCreate() {
     super.onCreate();
+    serviceAlive = true;
 
     ensureChannel();
     PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -156,6 +173,11 @@ public class RadioForegroundService extends Service {
         RadioServiceModule.emitControl(getApplicationContext(), "pause");
       }
       @Override
+      public void onStop() {
+        RadioServiceModule.emitControl(getApplicationContext(), "stop");
+        stopSelf();
+      }
+      @Override
       public void onSkipToNext() {
         RadioServiceModule.emitControl(getApplicationContext(), "next");
       }
@@ -183,21 +205,8 @@ public class RadioForegroundService extends Service {
       if (isPlaying) pushSessionState();
       return START_NOT_STICKY;
     }
+    boolean startedViaFgs = intent != null && intent.getBooleanExtra("_fg", false);
     if (intent != null) {
-
-      Notification placeholder = buildMinimalNotification();
-      if (placeholder == null) {
-        try { placeholder = buildNotification(); } catch (Throwable ignored) {}
-      }
-      if (placeholder != null) {
-        try {
-          if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-          } else {
-            startForeground(NOTIFICATION_ID, placeholder);
-          }
-        } catch (Throwable ignored) {}
-      }
       if (intent.hasExtra("title")) title = intent.getStringExtra("title") == null ? "" : intent.getStringExtra("title");
       if (intent.hasExtra("artist")) artist = intent.getStringExtra("artist") == null ? "" : intent.getStringExtra("artist");
       if (intent.hasExtra("album")) album = intent.getStringExtra("album") == null ? "" : intent.getStringExtra("album");
@@ -210,6 +219,8 @@ public class RadioForegroundService extends Service {
         if (!nextCover.equals(coverUrl)) {
           coverUrl = nextCover;
           coverBitmap = null;
+          coverGeneration += 1;
+          lastMetaSig = "";
 
           if (!coverUrl.isEmpty()) loadCover(coverUrl);
         }
@@ -218,14 +229,75 @@ public class RadioForegroundService extends Service {
     Notification foreground = null;
     try { foreground = buildNotification(); } catch (Throwable ignored) {}
     if (foreground == null) foreground = buildMinimalNotification();
-    if (foreground != null) {
-      try {
-        if (Build.VERSION.SDK_INT >= 29) {
-          startForeground(NOTIFICATION_ID, foreground, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-          startForeground(NOTIFICATION_ID, foreground);
+    if (isPlaying) {
+      progressHandler.removeCallbacks(pauseIdleRunnable);
+      if (!isForegroundStarted) {
+        if (foreground == null) {
+          Log.w("RadioFg", "startForeground skipped because notification was null");
+          serviceAlive = false;
+          isForegroundStarted = false;
+          stopSelf();
+          return START_NOT_STICKY;
         }
-      } catch (Throwable ignored) {}
+        try {
+          if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, foreground, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+          } else {
+            startForeground(NOTIFICATION_ID, foreground);
+          }
+          isForegroundStarted = true;
+        } catch (Throwable t) {
+          Log.e("RadioFg", "startForeground failed", t);
+          serviceAlive = false;
+          isForegroundStarted = false;
+          stopSelf();
+          return START_NOT_STICKY;
+        }
+      } else if (foreground != null) {
+        try {
+          NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+          if (nm != null) nm.notify(NOTIFICATION_ID, foreground);
+        } catch (Throwable ignored) {}
+      }
+    } else {
+      progressHandler.removeCallbacks(pauseIdleRunnable);
+      progressHandler.postDelayed(pauseIdleRunnable, PAUSE_IDLE_TIMEOUT_MS);
+      if (startedViaFgs && !isForegroundStarted) {
+        Notification placeholder = foreground != null ? foreground : buildMinimalNotification();
+        if (placeholder == null) {
+          Log.w("RadioFg", "startForeground skipped because notification was null (paused)");
+          serviceAlive = false;
+          isForegroundStarted = false;
+          stopSelf();
+          return START_NOT_STICKY;
+        }
+        try {
+          if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+          } else {
+            startForeground(NOTIFICATION_ID, placeholder);
+          }
+          isForegroundStarted = true;
+        } catch (Throwable t) {
+          Log.e("RadioFg", "startForeground failed (paused)", t);
+          serviceAlive = false;
+          isForegroundStarted = false;
+          stopSelf();
+          return START_NOT_STICKY;
+        }
+      }
+      if (isForegroundStarted) {
+        try {
+          ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
+        } catch (Throwable ignored) {}
+        isForegroundStarted = false;
+      }
+      if (foreground != null) {
+        try {
+          NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+          if (nm != null) nm.notify(NOTIFICATION_ID, foreground);
+        } catch (Throwable ignored) {}
+      }
     }
     if (Build.VERSION.SDK_INT < 29) {
       Log.i("RadioFg", "start: play=" + isPlaying + " posMs=" + position + " durMs=" + duration
@@ -349,7 +421,7 @@ public class RadioForegroundService extends Service {
         }
       }
       if (bytes == null || bytes.length == 0) return null;
-      return decodeSampled(bytes, 1024);
+      return decodeSampled(bytes, COVER_MAX_DIM);
     } catch (Throwable t) {
       return null;
     }
@@ -362,8 +434,8 @@ public class RadioForegroundService extends Service {
       BitmapFactory.decodeFile(path, bounds);
       if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
       BitmapFactory.Options opts = new BitmapFactory.Options();
-      opts.inSampleSize = calcInSampleSize(bounds.outWidth, bounds.outHeight, 1024);
-      return BitmapFactory.decodeFile(path, opts);
+      opts.inSampleSize = calcInSampleSize(bounds.outWidth, bounds.outHeight, COVER_MAX_DIM);
+      return capBitmap(BitmapFactory.decodeFile(path, opts), COVER_MAX_DIM);
     } catch (Throwable t) {
       return null;
     }
@@ -377,10 +449,26 @@ public class RadioForegroundService extends Service {
       if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
       BitmapFactory.Options opts = new BitmapFactory.Options();
       opts.inSampleSize = calcInSampleSize(bounds.outWidth, bounds.outHeight, maxDim);
-      return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+      return capBitmap(BitmapFactory.decodeByteArray(data, 0, data.length, opts), maxDim);
     } catch (Throwable t) {
       return null;
     }
+  }
+
+  private static Bitmap capBitmap(Bitmap bmp, int maxDim) {
+    if (bmp == null) return null;
+    int w = bmp.getWidth();
+    int h = bmp.getHeight();
+    int longest = Math.max(w, h);
+    if (longest <= maxDim || w <= 0 || h <= 0) return bmp;
+    float scale = (float) maxDim / (float) longest;
+    int nw = Math.max(1, Math.round(w * scale));
+    int nh = Math.max(1, Math.round(h * scale));
+    Bitmap scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+    if (scaled != bmp) {
+      bmp.recycle();
+    }
+    return scaled;
   }
 
   private static int calcInSampleSize(int width, int height, int maxDim) {
@@ -405,6 +493,8 @@ public class RadioForegroundService extends Service {
         return;
       }
       coverBitmap = bmp;
+      coverGeneration += 1;
+      lastMetaSig = "";
       Log.i("RadioFg", "cover OK " + bmp.getWidth() + "x" + bmp.getHeight());
       renotify();
     });
@@ -443,7 +533,7 @@ public class RadioForegroundService extends Service {
         return false;
       }
       if (!isCurrentCover(url)) return false;
-      Bitmap bmp = decodeSampled(bytes, 1024);
+      Bitmap bmp = decodeSampled(bytes, COVER_MAX_DIM);
       if (bmp == null) {
         Log.i("RadioFg", "cover decode null");
         return false;
@@ -489,22 +579,31 @@ public class RadioForegroundService extends Service {
     PendingIntent favPi = mediaPi(RadioMediaReceiver.ACTION_FAVORITE, 13);
     PendingIntent listPi = mediaPi(RadioMediaReceiver.ACTION_PLAYLIST, 14);
     PendingIntent prevPi = mediaPi(RadioMediaReceiver.ACTION_PREV, 10);
-    PendingIntent playPausePi = mediaPi(isPlaying ? RadioMediaReceiver.ACTION_PLAY_PAUSE : RadioMediaReceiver.ACTION_PLAY_PAUSE, 11);
+    PendingIntent playPausePi = mediaPi(RadioMediaReceiver.ACTION_PLAY_PAUSE, 11);
     PendingIntent nextPi = mediaPi(RadioMediaReceiver.ACTION_NEXT, 12);
     PendingIntent stopPi = mediaPi(RadioMediaReceiver.ACTION_STOP, 15);
 
-    try {
-      MediaMetadata.Builder md = new MediaMetadata.Builder();
-      md.putString(MediaMetadata.METADATA_KEY_TITLE, (title == null || title.isEmpty()) ? "牙牙消息" : title);
-      md.putString(MediaMetadata.METADATA_KEY_ARTIST, artist == null ? "" : artist);
-      md.putString(MediaMetadata.METADATA_KEY_ALBUM, album == null ? "" : album);
-      if (duration > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
-      if (coverBitmap != null) md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap);
-      mediaSession.setMetadata(md.build());
-    } catch (Throwable ignored) {
+    String safeTitle = (title == null || title.isEmpty()) ? "牙牙消息" : title;
+    String safeArtist = artist == null ? "" : artist;
+    String safeAlbum = album == null ? "" : album;
+    String metaSig = safeTitle + "|" + safeArtist + "|" + safeAlbum + "|"
+        + (coverUrl == null ? "" : coverUrl) + "|" + coverGeneration + "|" + duration;
+    if (!metaSig.equals(lastMetaSig)) {
+      try {
+        MediaMetadata.Builder md = new MediaMetadata.Builder();
+        md.putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle);
+        md.putString(MediaMetadata.METADATA_KEY_ARTIST, safeArtist);
+        md.putString(MediaMetadata.METADATA_KEY_ALBUM, safeAlbum);
+        if (duration > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
+        if (coverBitmap != null && !coverBitmap.isRecycled()) md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap);
+        mediaSession.setMetadata(md.build());
+        lastMetaSig = metaSig;
+      } catch (Throwable ignored) {
+      }
     }
 
     long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+        | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
         | (duration > 0 ? PlaybackState.ACTION_SEEK_TO : 0);
     PlaybackState playbackState = new PlaybackState.Builder()
@@ -533,7 +632,7 @@ public class RadioForegroundService extends Service {
         .setCategory(Notification.CATEGORY_TRANSPORT)
 
         .setVisibility(Notification.VISIBILITY_PUBLIC)
-        .setOngoing(true)
+        .setOngoing(isPlaying)
         .setOnlyAlertOnce(true)
         .setContentIntent(contentPi)
         .setDeleteIntent(stopPi)
@@ -577,9 +676,16 @@ public class RadioForegroundService extends Service {
   @Override
   public void onDestroy() {
     destroyed = true;
+    serviceAlive = false;
+    isForegroundStarted = false;
     stopTicker();
     progressHandler.removeCallbacksAndMessages(null);
+    try {
+      NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+      if (nm != null) nm.cancel(NOTIFICATION_ID);
+    } catch (Throwable ignored) {}
     coverBitmap = null;
+    lastMetaSig = "";
     if (mediaSession != null) {
       try {
         mediaSession.setActive(false);

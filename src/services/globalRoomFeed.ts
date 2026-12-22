@@ -8,6 +8,7 @@ import {
   type ChatroomChannelNativeMessage,
   type ChatroomNativeState,
 } from '../native/PocketNimChatroom';
+import type { NativeGlobalFeedSpoolItem } from '../native/PushNotify';
 import { loadNimCredentials } from './pocketNim/credentials';
 import { getNimSessionEpoch, subscribeNimSession } from './pocketNim/session';
 import { useMemberStore } from '../store';
@@ -600,12 +601,14 @@ function detachNativeListeners(): void {
 }
 
 async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
+  const epoch = getNimSessionEpoch();
   try {
     const history = await chatroomFetchChannelHistory(
       GLOBAL_FEED_CHANNEL_KEY,
       SEED_HISTORY_LIMIT,
       0,
     );
+    if (epoch !== getNimSessionEpoch()) return { ok: true };
     if (!history.length) return { ok: true };
     const members = useMemberStore.getState().members;
     const parsed = history
@@ -617,8 +620,13 @@ async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
     }
     return { ok: true };
   } catch (e: any) {
+    if (epoch !== getNimSessionEpoch()) return { ok: true };
     logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${e?.message || String(e)}`, 'nim');
     return { ok: false, error: e };
+  } finally {
+    if (epoch === getNimSessionEpoch()) {
+      historySeedSeq += 1;
+    }
   }
 }
 
@@ -639,7 +647,8 @@ export async function loadMoreGlobalRoomFeedHistory(): Promise<number> {
   notifySnapshot(true);
 
   const epoch = getNimSessionEpoch();
-  loadMoreInFlight = (async () => {
+  let task: Promise<number> | null = null;
+  task = (async () => {
     try {
       const history = await chatroomFetchChannelHistory(
         GLOBAL_FEED_CHANNEL_KEY,
@@ -665,16 +674,22 @@ export async function loadMoreGlobalRoomFeedHistory(): Promise<number> {
       }
       return added;
     } catch (e: any) {
+      if (epoch !== getNimSessionEpoch()) return 0;
       logWarn(`[globalRoomFeed] 加载更早历史失败：${e?.message || String(e)}`, 'nim');
       return 0;
     } finally {
-      loadingMore = false;
-      loadMoreInFlight = null;
-      notifySnapshot(true);
+      if (loadMoreInFlight === task) {
+        loadMoreInFlight = null;
+      }
+      if (epoch === getNimSessionEpoch()) {
+        loadingMore = false;
+        notifySnapshot(true);
+      }
     }
   })();
+  loadMoreInFlight = task;
 
-  return loadMoreInFlight;
+  return task;
 }
 
 export async function clearGlobalFeedHistory(): Promise<void> {
@@ -697,6 +712,8 @@ export async function clearGlobalFeedHistory(): Promise<void> {
 }
 
 let lastConnectSeedError: unknown = null;
+let historySeedSeq = 0;
+let syncHistorySnapshotInFlight: Promise<GlobalFeedItem[]> | null = null;
 
 export async function startGlobalRoomFeed(): Promise<void> {
   ensureSessionBinding();
@@ -874,6 +891,140 @@ export function onGlobalFeedRealtimeItem(listener: RealtimeItemListener): () => 
 }
 
 export const subscribeGlobalRoomFeedRealtime = onGlobalFeedRealtimeItem;
+
+export function ingestExternalGlobalFeedItems(
+  rawItems: NativeGlobalFeedSpoolItem[],
+  options?: { emitRealtime?: boolean },
+): GlobalFeedItem[] {
+  ensureSessionBinding();
+  if (!Array.isArray(rawItems) || !rawItems.length) return [];
+  const members = useMemberStore.getState().members;
+  const normalized: GlobalFeedItem[] = [];
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue;
+    const ownerId = String(raw.ownerId || '').trim();
+    const serverId = String(raw.serverId || '').trim();
+    // Preserve exact channelId from spool (including small room yklzId!)
+    const channelId = String(raw.channelId || '').trim();
+    const starName = String(raw.starName || '').trim();
+    const rawMsg = String(raw.msg ?? '').trim();
+    if (!starName && !channelId && !serverId && !ownerId) continue;
+
+    const matched = resolveMemberForFeed(members, serverId, channelId, starName, ownerId);
+    const msgType = inferFeedMsgType(normalizeFeedMsgType(raw.msgType), rawMsg);
+    const numericTime = Number(raw.time);
+    const time =
+      Number.isFinite(numericTime) && numericTime > 0
+        ? numericTime > 1e9 && numericTime < 1e11
+          ? Math.floor(numericTime * 1000)
+          : Math.floor(numericTime)
+        : 0;
+    const id =
+      String(raw.uuid || '').trim() ||
+      `${serverId || 's'}-${channelId || 'c'}-${time}-${starName}-${rawMsg.slice(0, 24)}`;
+    const realMemberName = formatFeedRealName(matched?.ownerName) || formatFeedRealName(starName);
+
+    normalized.push({
+      id,
+      serverId: serverId || String(matched?.serverId || ''),
+      channelId: channelId || String(matched?.channelId || ''),
+      starName: starName || matched?.ownerName || '',
+      memberName: realMemberName || undefined,
+      memberId: matched?.id ? String(matched.id) : ownerId || undefined,
+      avatar: matched?.avatar || undefined,
+      team: matched?.team || undefined,
+      groupName: matched?.groupName || undefined,
+      teamColor: matched?.teamColor || matched?.groupColor || undefined,
+      msg: formatGlobalFeedSnippet(rawMsg, msgType),
+      msgType,
+      time,
+    });
+  }
+  if (!normalized.length) return [];
+  mergeItems(normalized, Boolean(options?.emitRealtime), true);
+  notifySnapshot(true);
+  return normalized;
+}
+
+export async function syncGlobalFeedHistorySnapshotOnce(
+  timeoutMs = 8000,
+): Promise<GlobalFeedItem[]> {
+  if (syncHistorySnapshotInFlight) return syncHistorySnapshotInFlight;
+
+  const task = (async () => {
+    if (!isPocketNimChatroomAvailable()) {
+      return getGlobalFeedSnapshot().items.slice();
+    }
+    if (status === 'connected' && !errorMessage && boundAccid && items.length > 0) {
+      await seedHistory();
+      return getGlobalFeedSnapshot().items.slice();
+    }
+
+    const startSeedSeq = historySeedSeq;
+    const release = retainGlobalRoomFeed();
+    try {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let pollTimer: ReturnType<typeof setInterval> | null = null;
+        let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+        let unsub: (() => void) | null = null;
+
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          if (timeoutTimer) {
+            clearTimeout(timeoutTimer);
+            timeoutTimer = null;
+          }
+          if (unsub) {
+            unsub();
+            unsub = null;
+          }
+          resolve();
+        };
+
+        const checkDone = (snap: GlobalFeedSnapshot) => {
+          if (snap.status === 'error') {
+            finish();
+            return;
+          }
+          if (snap.status === 'connected' && historySeedSeq > startSeedSeq) {
+            finish();
+          }
+        };
+
+        unsub = subscribeGlobalRoomFeed((snap) => {
+          checkDone(snap);
+        });
+
+        pollTimer = setInterval(() => {
+          checkDone(getGlobalFeedSnapshot());
+        }, 120);
+        (pollTimer as { unref?: () => void }).unref?.();
+
+        const safeTimeout =
+          Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 8000;
+        timeoutTimer = setTimeout(finish, safeTimeout);
+        (timeoutTimer as { unref?: () => void }).unref?.();
+      });
+      return getGlobalFeedSnapshot().items.slice();
+    } finally {
+      release();
+    }
+  })();
+
+  syncHistorySnapshotInFlight = task;
+  void task.finally(() => {
+    if (syncHistorySnapshotInFlight === task) {
+      syncHistorySnapshotInFlight = null;
+    }
+  });
+  return task;
+}
 
 export function getGlobalFeedSnapshot(): GlobalFeedSnapshot {
   return buildSnapshot();

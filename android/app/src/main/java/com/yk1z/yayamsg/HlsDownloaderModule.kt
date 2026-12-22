@@ -1,11 +1,16 @@
 package com.yk1z.yayamsg
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
@@ -52,9 +57,12 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     private const val MIN_PROGRESS_INTERVAL_MS = 220L
     private const val RESOLVE_PEEK_BYTES = 4096L
     private const val MAX_PLAYLIST_TEXT_BYTES = 8L * 1024 * 1024
+    private const val WAKE_LOCK_TAG = "yaya:HlsDownloadWakeLock"
+    private const val WAKE_LOCK_TIMEOUT_MS = 2L * 60L * 60L * 1000L
   }
 
   private data class TaskControl(
+    val runId: Long,
     val cancelled: AtomicBoolean = AtomicBoolean(false),
     val paused: AtomicBoolean = AtomicBoolean(false),
     val calls: CopyOnWriteArrayList<Call> = CopyOnWriteArrayList(),
@@ -105,14 +113,83 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
 
   private val taskPool = Executors.newCachedThreadPool()
   private val activeTasks = ConcurrentHashMap<String, TaskControl>()
+  private val lastPausedWorkDir = ConcurrentHashMap<String, File>()
+  private val runSeq = AtomicLong(0L)
+  private val destCommitLock = Any()
+  private val wakeLockLock = Any()
+  private var downloadWakeLock: PowerManager.WakeLock? = null
 
   override fun getName(): String = NAME
+
+  private fun ensureWakeLockLocked(): PowerManager.WakeLock? {
+    val existing = downloadWakeLock
+    if (existing != null) return existing
+    val pm = try {
+      reactApplicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    } catch (_: Throwable) {
+      null
+    } ?: return null
+    return try {
+      pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+        setReferenceCounted(false)
+        downloadWakeLock = this
+      }
+    } catch (e: Throwable) {
+      Log.w(TAG, "Failed to create download WakeLock: ${e.message}")
+      null
+    }
+  }
+
+  private fun updateWakeLockForActiveTasks(refresh: Boolean = false) {
+    synchronized(wakeLockLock) {
+      try {
+        if (activeTasks.isNotEmpty()) {
+          val wl = ensureWakeLockLocked() ?: return
+          if (refresh || !wl.isHeld) {
+            wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+          }
+        } else {
+          val wl = downloadWakeLock
+          if (wl != null && wl.isHeld) {
+            wl.release()
+          }
+        }
+      } catch (e: Throwable) {
+        Log.w(TAG, "Failed to update download WakeLock: ${e.message}")
+      }
+    }
+  }
+
+  private fun releaseWakeLockForce() {
+    synchronized(wakeLockLock) {
+      try {
+        val wl = downloadWakeLock
+        if (wl != null && wl.isHeld) {
+          wl.release()
+        }
+      } catch (e: Throwable) {
+        Log.w(TAG, "Failed to release download WakeLock: ${e.message}")
+      }
+    }
+  }
+
+  private fun tryStartActivity(intent: Intent) {
+    val activity = reactApplicationContext.currentActivity
+    if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+      activity.startActivity(intent)
+      return
+    }
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    reactApplicationContext.startActivity(intent)
+  }
 
   override fun invalidate() {
     // Called on the native modules thread when the React instance goes away. Call.cancel() and
     // ExecutorService.shutdownNow() are thread-safe and do not block, so this stays main-thread safe.
     val controls = activeTasks.values.toList()
     activeTasks.clear()
+    lastPausedWorkDir.clear()
+    releaseWakeLockForce()
     for (control in controls) {
       try {
         control.cancelAll()
@@ -143,6 +220,38 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     return File(reactApplicationContext.cacheDir, "hls_dl_$safeId")
   }
 
+  private fun workDirForRun(taskId: String, runId: Long): File {
+    val safeId = taskId.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+    return File(reactApplicationContext.cacheDir, "hls_dl_${safeId}_r$runId")
+  }
+
+  private fun deleteDestIfActive(taskId: String, control: TaskControl, destFile: File) {
+    synchronized(destCommitLock) {
+      if (activeTasks[taskId] === control) {
+        destFile.delete()
+      }
+    }
+  }
+
+  private fun commitStagedFile(taskId: String, control: TaskControl, staged: File, dest: File) {
+    if (!staged.isFile || staged.length() <= 0L) {
+      throw IllegalStateException("输出文件为空")
+    }
+    synchronized(destCommitLock) {
+      if (control.paused.get()) throw PausedException()
+      if (control.cancelled.get() || Thread.currentThread().isInterrupted || activeTasks[taskId] !== control) {
+        throw CancelledException()
+      }
+      if (dest.exists()) dest.delete()
+      if (!staged.renameTo(dest)) {
+        staged.inputStream().use { inp ->
+          FileOutputStream(dest).use { out -> inp.copyTo(out) }
+        }
+        staged.delete()
+      }
+    }
+  }
+
   @ReactMethod
   fun pauseDownload(taskId: String) {
     activeTasks[taskId]?.pauseAll()
@@ -154,9 +263,11 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     if (cleanId.isEmpty()) return
     val existing = activeTasks[cleanId]
     existing?.cancelAll()
+    val pausedDir = synchronized(destCommitLock) { lastPausedWorkDir.remove(cleanId) }
     try {
       taskPool.execute {
         try {
+          pausedDir?.deleteRecursively()
           val cur = activeTasks[cleanId]
           if (cur == null || cur === existing) {
             workDirForTask(cleanId).deleteRecursively()
@@ -165,6 +276,88 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         }
       }
     } catch (_: java.util.concurrent.RejectedExecutionException) {
+    }
+  }
+
+  @ReactMethod
+  fun isIgnoringBatteryOptimizations(promise: Promise) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+      promise.resolve(true)
+      return
+    }
+    try {
+      val pm = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+      val ignored = pm?.isIgnoringBatteryOptimizations(reactApplicationContext.packageName) == true
+      promise.resolve(ignored)
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun requestIgnoreBatteryOptimizations(promise: Promise) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+      promise.resolve("already_ignored")
+      return
+    }
+    val pkg = reactApplicationContext.packageName
+    try {
+      val pm = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+      if (pm?.isIgnoringBatteryOptimizations(pkg) == true) {
+        promise.resolve("already_ignored")
+        return
+      }
+    } catch (_: Throwable) {
+    }
+
+    try {
+      val intent = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:$pkg"),
+      )
+      tryStartActivity(intent)
+      promise.resolve("prompted")
+      return
+    } catch (e: ActivityNotFoundException) {
+      Log.w(TAG, "Direct battery whitelist prompt unavailable: ${e.message}")
+    } catch (e: SecurityException) {
+      Log.w(TAG, "Direct battery whitelist prompt denied: ${e.message}")
+    } catch (e: Throwable) {
+      Log.w(TAG, "Direct battery whitelist prompt failed: ${e.message}")
+    }
+
+    try {
+      val settingsIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+      tryStartActivity(settingsIntent)
+      promise.resolve("settings")
+      return
+    } catch (_: Throwable) {
+    }
+
+    try {
+      val detailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:$pkg"),
+      )
+      tryStartActivity(detailsIntent)
+      promise.resolve("settings")
+    } catch (_: Throwable) {
+      promise.resolve("unavailable")
+    }
+  }
+
+  @ReactMethod
+  fun openAppBatterySettings(promise: Promise) {
+    try {
+      val pkg = reactApplicationContext.packageName
+      val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:$pkg"),
+      )
+      tryStartActivity(intent)
+      promise.resolve(true)
+    } catch (_: Throwable) {
+      promise.resolve(false)
     }
   }
 
@@ -195,12 +388,21 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     }
 
     val headerMap = extractHeaders(headers)
-    val control = TaskControl()
-    activeTasks.put(cleanId, control)?.cancelAll()
+    val control = TaskControl(runId = runSeq.incrementAndGet())
+    val replaced = activeTasks.put(cleanId, control)
+    replaced?.cancelAll()
+    updateWakeLockForActiveTasks(refresh = true)
 
     try {
       taskPool.execute {
-      val workDir = workDirForTask(cleanId)
+      val workDir = synchronized(destCommitLock) {
+        if (replaced == null && activeTasks[cleanId] === control) {
+          val prev = lastPausedWorkDir.remove(cleanId)
+          if (prev != null && prev.isDirectory) prev else workDirForRun(cleanId, control.runId)
+        } else {
+          workDirForRun(cleanId, control.runId)
+        }
+      }
       var lastEmitMs = 0L
       var shouldCleanupWorkDir = true
 
@@ -242,20 +444,21 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         val resolved = resolvePlaylistOrDirect(cleanUrl, headerMap, control, 0)
 
         if (resolved is ResolvedStream.DirectBinary) {
-          if (activeTasks[cleanId] === control) {
-            workDir.deleteRecursively()
-          }
+          workDir.deleteRecursively()
+          val stageFile = File(destFile.parentFile, "${destFile.name}.dl.tmp.${control.runId}")
           try {
             resolved.response.use { res ->
               checkNotCancelled(control)
               if (!res.isSuccessful) throw IOException("下载失败: HTTP ${res.code}")
-              streamResponseToFile(res, destFile, control) { written, total ->
+              streamResponseToFile(res, stageFile, control) { written, total ->
                 val p = if (total > 0) written.toDouble() / total.toDouble() else 0.0
                 emitProgress(p, written, total, 0, 0, "downloading")
               }
             }
+            commitStagedFile(cleanId, control, stageFile, destFile)
           } finally {
             control.calls.remove(resolved.call)
+            if (stageFile.exists()) stageFile.delete()
           }
           val map = Arguments.createMap().apply {
             putString("uri", Uri.fromFile(destFile).toString())
@@ -281,11 +484,9 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         }
         if (!metaMatches) {
           checkNotCancelled(control)
-          if (activeTasks[cleanId] === control) {
-            workDir.deleteRecursively()
-            workDir.mkdirs()
-            metaFile.writeText(fingerprint)
-          }
+          workDir.deleteRecursively()
+          workDir.mkdirs()
+          metaFile.writeText(fingerprint)
         } else {
           workDir.listFiles()?.forEach { f ->
             if (f.name.endsWith(".part") || f.name == "combined.tmp") {
@@ -410,7 +611,7 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         checkNotCancelled(control)
         emitProgress(0.93, totalSegBytes, totalSegBytes, totalSegments, totalSegments, "remuxing", force = true)
 
-        val tempMp4 = File(destFile.parentFile, "${destFile.name}.mux.tmp")
+        val tempMp4 = File(destFile.parentFile, "${destFile.name}.mux.tmp.${control.runId}")
         var finalFile = destFile
         var finalExt = ".mp4"
         try {
@@ -422,18 +623,12 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
           if (!tempMp4.isFile || tempMp4.length() <= 0L) {
             throw IllegalStateException("MP4 封装结果为空")
           }
-          if (destFile.exists()) destFile.delete()
-          if (!tempMp4.renameTo(destFile)) {
-            tempMp4.inputStream().use { inp ->
-              FileOutputStream(destFile).use { out -> inp.copyTo(out) }
-            }
-            tempMp4.delete()
-          }
+          commitStagedFile(cleanId, control, tempMp4, destFile)
           finalFile = destFile
           finalExt = ".mp4"
         } catch (muxError: Throwable) {
           tempMp4.delete()
-          if (control.cancelled.get() || control.paused.get()) throw muxError
+          if (control.cancelled.get() || control.paused.get() || muxError is CancelledException || activeTasks[cleanId] !== control) throw muxError
           if (looksLikeMpegTs(combinedFile)) {
             Log.w(TAG, "MP4 remux failed, falling back to TS: ${muxError.message}", muxError)
             val fallbackPath = if (destFile.name.endsWith(".mp4", ignoreCase = true)) {
@@ -441,11 +636,16 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
             } else {
               File(destFile.parentFile, destFile.name + ".ts")
             }
-            if (fallbackPath.exists()) fallbackPath.delete()
-            if (!combinedFile.renameTo(fallbackPath)) {
-              combinedFile.inputStream().use { inp ->
-                FileOutputStream(fallbackPath).use { out -> inp.copyTo(out) }
+            val fallbackStage = File(fallbackPath.parentFile, "${fallbackPath.name}.tmp.${control.runId}")
+            try {
+              if (!combinedFile.renameTo(fallbackStage)) {
+                combinedFile.inputStream().use { inp ->
+                  FileOutputStream(fallbackStage).use { out -> inp.copyTo(out) }
+                }
               }
+              commitStagedFile(cleanId, control, fallbackStage, fallbackPath)
+            } finally {
+              if (fallbackStage.exists()) fallbackStage.delete()
             }
             finalFile = fallbackPath
             finalExt = ".ts"
@@ -474,18 +674,14 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         shouldCleanupWorkDir = false
         promise.reject("EPAUSED", pauseEx.message ?: "下载已暂停", pauseEx)
       } catch (cancelEx: CancelledException) {
-        if (activeTasks[cleanId] === control) {
-          destFile.delete()
-        }
+        deleteDestIfActive(cleanId, control, destFile)
         promise.reject("ECANCEL", cancelEx.message ?: "下载已取消", cancelEx)
       } catch (e: Throwable) {
         if (control.paused.get()) {
           shouldCleanupWorkDir = false
           promise.reject("EPAUSED", "下载已暂停", e)
         } else {
-          if (activeTasks[cleanId] === control) {
-            destFile.delete()
-          }
+          deleteDestIfActive(cleanId, control, destFile)
           if (control.cancelled.get()) {
             promise.reject("ECANCEL", "下载已取消", e)
           } else {
@@ -497,7 +693,26 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
         }
       } finally {
         val wasActive = activeTasks.remove(cleanId, control)
-        if (shouldCleanupWorkDir && wasActive) {
+        updateWakeLockForActiveTasks(refresh = false)
+        var shouldDeleteNow = shouldCleanupWorkDir
+        var oldPausedToDelete: File? = null
+        if (!shouldCleanupWorkDir) {
+          synchronized(destCommitLock) {
+            if (wasActive && activeTasks[cleanId] == null) {
+              val old = lastPausedWorkDir.put(cleanId, workDir)
+              if (old != null && old != workDir) {
+                oldPausedToDelete = old
+              }
+            } else {
+              shouldDeleteNow = true
+            }
+          }
+        }
+        try {
+          oldPausedToDelete?.deleteRecursively()
+        } catch (_: Throwable) {
+        }
+        if (shouldDeleteNow) {
           try {
             workDir.deleteRecursively()
           } catch (_: Throwable) {
@@ -507,6 +722,7 @@ class HlsDownloaderModule(context: ReactApplicationContext) : ReactContextBaseJa
     }
     } catch (e: RejectedExecutionException) {
       activeTasks.remove(cleanId, control)
+      updateWakeLockForActiveTasks(refresh = false)
       promise.reject("HLS_DOWNLOAD_FAILED", "下载器已关闭，请重试", e)
     }
   }

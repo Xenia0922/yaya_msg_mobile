@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -36,6 +36,7 @@ function inferToastTone(message: string): ToastTone {
 export default function AppToast({ passive = false }: { passive?: boolean } = {}) {
   const message = useUiStore((state) => state.toastMessage);
   const explicitTone = useUiStore((state) => state.toastTone);
+  const toastAction = useUiStore((state) => state.toastAction);
   const toastId = useUiStore((state) => state.toastId);
   const hideToast = useUiStore((state) => state.hideToast);
   const palette = usePalette();
@@ -44,6 +45,7 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
   const ty = useSharedValue(-8);
   const op = useSharedValue(0);
   const mountedToastIdRef = useRef(passive ? useUiStore.getState().toastId : 0);
+  const [fadingOut, setFadingOut] = useState(false);
   const shouldShow = shouldRenderToast({
     message,
     toastId,
@@ -58,11 +60,13 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
 
   useEffect(() => {
     if (!shouldShow) {
+      setFadingOut(false);
       ty.value = reduceMotion ? 0 : -8;
       op.value = 0;
       return;
     }
 
+    setFadingOut(false);
     if (reduceMotion) {
       ty.value = 0;
       op.value = 1;
@@ -74,9 +78,10 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
       op.value = withTiming(1, { duration: 150, easing: enterEase });
     }
 
-    const duration = toastDurationMs(message);
+    const duration = toastDurationMs(message) + (toastAction && !passive ? 800 : 0);
     let clearTimer: ReturnType<typeof setTimeout> | null = null;
     const exitTimer = setTimeout(() => {
+      setFadingOut(true);
       if (reduceMotion) {
         op.value = 0;
       } else {
@@ -101,7 +106,7 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
         clearTimer = null;
       }
     };
-  }, [hideToast, message, op, passive, reduceMotion, shouldShow, toastId, ty]);
+  }, [hideToast, message, op, passive, reduceMotion, shouldShow, toastAction, toastId, ty]);
 
   if (!shouldShow) return null;
 
@@ -117,9 +122,12 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
   const iconName =
     tone === 'error' ? 'alert-circle' : tone === 'success' ? 'check-circle' : 'information-outline';
 
+  const showAction = Boolean(toastAction && !passive);
+  const interactive = Boolean(showAction && !fadingOut);
+
   return (
     <Animated.View
-      pointerEvents="none"
+      pointerEvents={interactive ? 'box-none' : 'none'}
       accessibilityRole="alert"
       accessibilityLiveRegion="polite"
       style={[
@@ -131,8 +139,10 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
       ]}
     >
       <View
+        pointerEvents={interactive ? 'auto' : 'none'}
         style={[
           styles.banner,
+          showAction ? styles.bannerWithAction : null,
           {
             backgroundColor: palette.surfaceElevated,
             borderColor: palette.hairline,
@@ -150,6 +160,29 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
         >
           {message}
         </Text>
+        {showAction && toastAction ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={toastAction.label}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            onPress={() => {
+              const fn = toastAction.onPress;
+              hideToast(toastId);
+              fn();
+            }}
+            style={({ pressed }) => [
+              styles.actionBtn,
+              {
+                backgroundColor: toneSoft,
+                opacity: pressed ? 0.72 : 1,
+              },
+            ]}
+          >
+            <Text style={[typography.footnote, styles.actionText, { color: toneColor }]}>
+              {toastAction.label}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     </Animated.View>
   );
@@ -187,6 +220,9 @@ const styles = StyleSheet.create({
       default: null,
     }),
   },
+  bannerWithAction: {
+    paddingRight: 8,
+  },
   iconWrap: {
     width: 28,
     height: 28,
@@ -200,5 +236,18 @@ const styles = StyleSheet.create({
     minWidth: 0,
     fontWeight: '600',
     lineHeight: 18,
+  },
+  actionBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  actionText: {
+    fontWeight: '700',
+    lineHeight: 16,
   },
 });

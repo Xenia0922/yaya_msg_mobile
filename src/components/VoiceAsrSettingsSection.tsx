@@ -57,6 +57,7 @@ function formatBytes(bytes: number): string {
 export function VoiceAsrSettingsSection({
   onUpdateSetting,
   onPluginChanged,
+  hideTitle = false,
 }: {
   onUpdateSetting: (
     key: string,
@@ -65,6 +66,7 @@ export function VoiceAsrSettingsSection({
     opts?: { silent?: boolean; silentSuccess?: boolean },
   ) => Promise<boolean | void> | void;
   onPluginChanged?: () => void;
+  hideTitle?: boolean;
 }) {
   const { t } = useI18n();
   const palette = usePalette();
@@ -542,12 +544,14 @@ export function VoiceAsrSettingsSection({
 
   return (
     <View>
-      <View style={styles.sectionTitleRow}>
-        <View style={[styles.sectionIcon, { backgroundColor: palette.tintSoft }]}>
-          <MaterialCommunityIcons name="text-to-speech" size={11} color={palette.tint} />
+      {!hideTitle ? (
+        <View style={styles.sectionTitleRow}>
+          <View style={[styles.sectionIcon, { backgroundColor: palette.tintSoft }]}>
+            <MaterialCommunityIcons name="text-to-speech" size={11} color={palette.tint} />
+          </View>
+          <Text style={[styles.sectionTitle, { color: palette.label }]}>{t('语音转文字')}</Text>
         </View>
-        <Text style={[styles.sectionTitle, { color: palette.label }]}>{t('语音转文字')}</Text>
-      </View>
+      ) : null}
 
       <GlassSurface radius={22} role="card" frostedOnly style={styles.section}>
         <View style={styles.innerPad}>

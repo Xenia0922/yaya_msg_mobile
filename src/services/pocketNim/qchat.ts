@@ -108,11 +108,11 @@ function watchQChatStatus(): void {
       if (qchatLiveState === 'disconnected' || qchatLiveState === 'error') {
         subscribedInSession.clear();
       } else if (nextState === 'connected') {
+        subscribedInSession.clear();
+        if (pendingSubscribeServerIds.size > 0) {
+          void flushPendingSubscriptions();
+        }
         if (prevState !== 'connected') {
-          subscribedInSession.clear();
-          if (pendingSubscribeServerIds.size > 0) {
-            void flushPendingSubscriptions();
-          }
           qchatConnectListeners.forEach((fn) => {
             try {
               fn();
@@ -263,6 +263,8 @@ async function ensureQChatNativeLogin(force = false, bypassCooldown = false): Pr
 
   if (force) {
     qchatGeneration += 1;
+    qchatLiveState = 'idle';
+    subscribedInSession.clear();
     qchatNativeLogins.delete(creds.accid);
     try {
       qchatDisconnect();
@@ -524,19 +526,6 @@ export async function sendRoomTextMessage(
   const body = String(text || '').trim();
   if (!body) return '';
 
-  const content = reply?.replyMessageId
-    ? JSON.stringify({
-        replyInfo: {
-          replyMessageId: String(reply.replyMessageId),
-          replyName: String(reply.replyName || ''),
-          replyText: String(reply.replyText || ''),
-          text: body,
-          userId: 0,
-        },
-        messageType: 'REPLY',
-      })
-    : body;
-
   const serverId = String(target.serverId ?? '').trim();
   const channelId = String(target.channelId ?? '').trim();
   if (
@@ -554,7 +543,22 @@ export async function sendRoomTextMessage(
   if (!isPocketNimQChatAvailable()) {
     throw new Error('房间发言需要云信圈组通道，当前构建未包含该原生模块');
   }
-  return runQChatSendWithRetry('房间消息发送', () => qchatSend(serverId, channelId, content, ext));
+
+  if (reply?.replyMessageId) {
+    const attachment = JSON.stringify({
+      messageType: 'REPLY',
+      replyInfo: {
+        replyMessageId: String(reply.replyMessageId),
+        replyName: String(reply.replyName || ''),
+        replyText: String(reply.replyText || ''),
+        text: body,
+      },
+    });
+    return runQChatSendWithRetry('房间消息发送', () =>
+      qchatSendCustom(serverId, channelId, attachment, ext),
+    );
+  }
+  return runQChatSendWithRetry('房间消息发送', () => qchatSend(serverId, channelId, body, ext));
 }
 
 export async function deleteRoomMessage(params: {
@@ -690,6 +694,24 @@ export async function observeRoomMessages(
     try {
       attachment = message.attachment ? JSON.parse(message.attachment) : {};
     } catch {}
+    const rawBody = String(message.body || '').trim();
+    let parsedReplyBody: Record<string, any> | null = null;
+    if (rawBody.startsWith('{') && rawBody.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          (parsed.replyInfo || String(parsed.messageType || '').toUpperCase() === 'REPLY')
+        ) {
+          parsedReplyBody = parsed;
+          attachment = { ...parsed, ...attachment };
+        }
+      } catch {}
+    }
+    const cleanText = parsedReplyBody
+      ? String(attachment?.replyInfo?.text || attachment?.text || ext.text || '')
+      : message.body || String(attachment?.replyInfo?.text || ext.text || '');
     pendingBatch.push({
       uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
       msgIdClient: message.msgIdClient || '',
@@ -699,7 +721,7 @@ export async function observeRoomMessages(
       fromAccount: message.fromAccount,
       fromNick: message.fromNick || String(user.nickName || ''),
       time: message.time || Date.now(),
-      text: message.body || String(ext.text || ''),
+      text: cleanText,
       messageType: resolveQChatMessageType(message, attachment, ext),
       attachment,
       ext,
@@ -709,11 +731,20 @@ export async function observeRoomMessages(
     }
   });
 
+  const MAX_ATTACH_RETRIES = 4;
+  const ATTACH_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000];
+  let retryCount = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let attaching = false;
+
   const attach = async () => {
+    if (disposed || observerAttached || attaching || generation !== qchatGeneration) return;
+    attaching = true;
     try {
       await ensureQChatNativeLogin();
     } catch (e) {
-      if (disposed) return;
+      attaching = false;
+      if (disposed || generation !== qchatGeneration) return;
       if (isQChatCancellation(e)) {
         logInfo('[qchat] 登录被房间切换取消，走轮询', 'nim');
       } else if (/超时|冷却中/.test(String((e as any)?.message || e))) {
@@ -724,9 +755,26 @@ export async function observeRoomMessages(
           'nim',
         );
       }
+      if (retryCount < MAX_ATTACH_RETRIES && !retryTimer) {
+        const delayMs =
+          ATTACH_RETRY_DELAYS_MS[Math.min(retryCount, ATTACH_RETRY_DELAYS_MS.length - 1)];
+        retryCount += 1;
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (!disposed && !observerAttached && generation === qchatGeneration) {
+            void attach();
+          }
+        }, delayMs);
+        (retryTimer as { unref?: () => void }).unref?.();
+      }
       return;
     }
-    if (disposed || generation !== qchatGeneration) return;
+    attaching = false;
+    if (disposed || observerAttached || generation !== qchatGeneration) return;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     if (observeRefGeneration !== generation) {
       observeRefCount = 0;
       observeRefGeneration = generation;
@@ -737,11 +785,21 @@ export async function observeRoomMessages(
       void flushPendingSubscriptions();
     }
   };
+  const offReconnect = onQChatConnected(() => {
+    if (!disposed && !observerAttached && generation === qchatGeneration) {
+      void attach();
+    }
+  });
   void attach();
 
   return () => {
     if (disposed) return;
     disposed = true;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    offReconnect();
     if (batchTimer) {
       clearTimeout(batchTimer);
       batchTimer = null;

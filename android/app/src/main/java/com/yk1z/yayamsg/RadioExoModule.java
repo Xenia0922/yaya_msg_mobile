@@ -48,7 +48,7 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
 
   static boolean emitJs(Context ctx, String type, Map<String, Object> extra) {
     ReactApplicationContext rc = contextRef == null ? null : contextRef.get();
-    if (rc == null || !rc.hasActiveCatalystInstance()) return false;
+    if (rc == null || !rc.hasActiveReactInstance()) return false;
     WritableMap payload = Arguments.createMap();
     payload.putString("type", type);
     if (extra != null) {
@@ -73,7 +73,7 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
   public static void notifyOpenFullScreenMusic() {
     pendingOpenFullScreen = true;
     ReactApplicationContext rc = contextRef == null ? null : contextRef.get();
-    if (rc == null || !rc.hasActiveCatalystInstance()) return;
+    if (rc == null || !rc.hasActiveReactInstance()) return;
     try {
       WritableMap payload = Arguments.createMap();
       payload.putBoolean("fromNotification", true);
@@ -83,13 +83,23 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
     } catch (Throwable ignored) {}
   }
 
-  private void send(Intent i) {
+  private void send(Intent i, boolean needsForegroundStart) {
     ReactApplicationContext ctx = getReactApplicationContext();
     try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      if (!YayaExoService.serviceAlive && needsForegroundStart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        i.putExtra("_fg", true);
         ctx.startForegroundService(i);
       } else {
-        ctx.startService(i);
+        try {
+          ctx.startService(i);
+        } catch (IllegalStateException bgRestricted) {
+          if (needsForegroundStart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            i.putExtra("_fg", true);
+            ctx.startForegroundService(i);
+          } else {
+            throw bgRestricted;
+          }
+        }
       }
     } catch (Throwable t) {
       android.util.Log.w("RadioExoModule", "start service failed action=" + i.getAction(), t);
@@ -116,11 +126,24 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
         .putExtra("volume", Math.max(0.0, Math.min(1.0, volume)))
         .putExtra("repeat", Math.max(0, repeat))
         .putExtra("speed", Math.max(0.5, Math.min(2.0, speed > 0 ? speed : 1.0)));
-    send(i);
+    send(i, true);
   }
 
   @ReactMethod
   public void control(String cmd, double value) {
+    if ("stop".equals(cmd)) {
+      if (YayaExoService.serviceAlive) {
+        try {
+          getReactApplicationContext().stopService(
+              new Intent(getReactApplicationContext(), YayaExoService.class));
+        } catch (Throwable ignored) {}
+      }
+      return;
+    }
+    boolean isStartCmd = "play".equals(cmd) || "resume".equals(cmd) || "play_pause".equals(cmd);
+    if (!YayaExoService.serviceAlive && !isStartCmd) {
+      return;
+    }
     Intent i = new Intent(getReactApplicationContext(), YayaExoService.class)
         .putExtra("cmd", cmd)
         .putExtra("position", value);
@@ -131,7 +154,7 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
     } else if ("volume".equals(cmd)) {
       i.putExtra("volume", value);
     }
-    send(i);
+    send(i, isStartCmd);
   }
 
   @ReactMethod
@@ -155,11 +178,12 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void setSkipHints(String nextJson, String prevJson) {
+    if (!YayaExoService.serviceAlive) return;
     Intent i = new Intent(getReactApplicationContext(), YayaExoService.class)
         .setAction(YayaExoService.ACTION_SET_HINTS)
         .putExtra("next", nextJson == null ? "null" : nextJson)
         .putExtra("prev", prevJson == null ? "null" : prevJson);
-    send(i);
+    send(i, false);
   }
 
   @ReactMethod
@@ -169,7 +193,7 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
         .setAction(YayaExoService.ACTION_UPDATE_ART)
         .putExtra("trackId", trackId == null ? "" : trackId)
         .putExtra("art", artPath);
-    send(i);
+    send(i, false);
   }
 
   @ReactMethod

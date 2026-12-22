@@ -3,8 +3,11 @@ import { showDialog } from '../components/AppDialog';
 import { LinearGradient } from 'expo-linear-gradient';
 import { toMs } from '../utils/format';
 import {
+  AppState,
+  InteractionManager,
   Linking,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,15 +29,10 @@ import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 import { RootStackParamList, TabParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore, useMemberStore, useUpdateStore } from '../store';
 import { saveSettings } from '../services/settings';
-import {
-  FloatingHeaderAction,
-  FloatingTabHeader,
-  getFloatingHeaderOffset,
-} from '../components/FloatingTabHeader';
+import { FloatingTabHeader, getFloatingHeaderOffset } from '../components/FloatingTabHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import { ScalePressable } from '../components/Motion';
-import RuntimeLogViewer from '../components/RuntimeLogViewer';
 import UpdateInstaller from '../components/UpdateInstaller';
 import { StarredMessagesModal } from '../components/StarredMessagesModal';
 import { BackupRestoreModal } from '../components/BackupRestoreModal';
@@ -56,6 +54,15 @@ import {
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { MAX_CUSTOM_APP_NAME_LENGTH, sanitizeCustomAppName } from '../utils/appBrand';
+import { formatAsrModelShortLabel } from '../utils/asrRules';
+import {
+  getPushStatus,
+  isPushNotifyAvailable,
+  onPushStatus,
+  type PushRuntimeStatus,
+} from '../native/PushNotify';
+import { resolveWatchedPushRooms } from '../services/realtimePush';
+import { useRoomGroupsStore } from '../services/roomGroups';
 import { runManualUpdateCheck } from '../utils/appUpdateAction';
 
 type SettingsNavProp = CompositeNavigationProp<
@@ -236,7 +243,9 @@ export default function SettingsScreen() {
   const settings = useSettingsStore((state) => state.settings);
   const setSettings = useSettingsStore((state) => state.setSettings);
   const showToast = useUiStore((state) => state.showToast);
-  const memberCount = useMemberStore((state) => state.members.length);
+  const members = useMemberStore((state) => state.members);
+  const memberCount = members.length;
+  const roomGroups = useRoomGroupsStore((state) => state.groups);
   const { t } = useI18n();
   const hasUpdate = useUpdateStore((s) => s.hasUpdate);
   const latestVersion = useUpdateStore((s) => s.latestVersion);
@@ -252,7 +261,6 @@ export default function SettingsScreen() {
   const [updateVisible, setUpdateVisible] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [meta, setMeta] = useState<MemberDataMeta | null>(null);
-  const [logVisible, setLogVisible] = useState(false);
   const [memberSyncing, setMemberSyncing] = useState(false);
   const account = usePocketAccountSummary(settings.p48Token);
   const [langVisible, setLangVisible] = useState(false);
@@ -262,6 +270,7 @@ export default function SettingsScreen() {
   const [starredVisible, setStarredVisible] = useState(false);
   const [backupVisible, setBackupVisible] = useState(false);
   const [groupsVisible, setGroupsVisible] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushRuntimeStatus | null>(null);
 
   const mountedRef = useRef(true);
   useEffect(
@@ -271,6 +280,29 @@ export default function SettingsScreen() {
     [],
   );
 
+  const refreshNotifyStatus = useCallback(async () => {
+    if (Platform.OS !== 'android' || !isPushNotifyAvailable) return;
+    const nextPush = await getPushStatus();
+    if (!mountedRef.current) return;
+    if (nextPush) setPushStatus(nextPush);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshNotifyStatus();
+    });
+    const statusSub = isPushNotifyAvailable
+      ? onPushStatus((nextStatus) => {
+          if (mountedRef.current) setPushStatus(nextStatus);
+        })
+      : () => {};
+    return () => {
+      appSub.remove();
+      statusSub();
+    };
+  }, [refreshNotifyStatus]);
+
   useEffect(() => {
     getMemberDataMeta()
       .then(setMeta)
@@ -279,15 +311,27 @@ export default function SettingsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (IS_PLUS_BUILD) return undefined;
-      const timer = setTimeout(() => {
-        const st = useUpdateStore.getState();
-        if (st.checkStatus === 'idle' || st.checkStatus === 'error') {
-          void st.checkUpdate().catch(() => {});
-        }
-      }, 260);
-      return () => clearTimeout(timer);
-    }, []),
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const interaction = InteractionManager.runAfterInteractions(() => {
+        if (cancelled) return;
+        void useRoomGroupsStore.getState().hydrate();
+        void refreshNotifyStatus();
+        if (IS_PLUS_BUILD) return;
+        timer = setTimeout(() => {
+          if (cancelled) return;
+          const st = useUpdateStore.getState();
+          if (st.checkStatus === 'idle' || st.checkStatus === 'error') {
+            void st.checkUpdate().catch(() => {});
+          }
+        }, 260);
+      });
+      return () => {
+        cancelled = true;
+        interaction.cancel();
+        if (timer) clearTimeout(timer);
+      };
+    }, [refreshNotifyStatus]),
   );
 
   const manualSyncMembers = useCallback(async () => {
@@ -328,19 +372,28 @@ export default function SettingsScreen() {
   const update = useCallback(
     async (key: string, value: any, extra: any = {}) => {
       const patch: Record<string, any> = { [key]: value, ...extra };
-
+      const currentSettings = useSettingsStore.getState().settings as Record<string, any>;
       const previous: Record<string, any> = {};
-      for (const k of Object.keys(patch)) previous[k] = (settings as any)[k];
+      for (const k of Object.keys(patch)) previous[k] = currentSettings[k];
       setSettings(patch);
       try {
         await saveSettings(patch);
         showToast(t('设置已保存'));
       } catch (error: any) {
-        setSettings(previous as any);
+        const latest = useSettingsStore.getState().settings as Record<string, any>;
+        const rollback: Record<string, any> = {};
+        for (const k of Object.keys(patch)) {
+          if (latest[k] === patch[k]) {
+            rollback[k] = previous[k];
+          }
+        }
+        if (Object.keys(rollback).length > 0) {
+          setSettings(rollback as any);
+        }
         showToast(t('保存失败：{msg}', { msg: error?.message || String(error) }));
       }
     },
-    [setSettings, settings, showToast, t],
+    [setSettings, showToast, t],
   );
 
   const customAppName = sanitizeCustomAppName(settings.customAppName);
@@ -400,6 +453,81 @@ export default function SettingsScreen() {
     return item ? (cur === 'system' ? t(item.label) : item.label) : t('跟随系统');
   })();
 
+  const realtimePushRoomCount = useMemo(
+    () =>
+      resolveWatchedPushRooms(
+        members,
+        roomGroups,
+        settings.yaya_realtime_push_room_ids,
+        settings.yaya_realtime_push_group_ids,
+        settings.yaya_realtime_push_room_scopes,
+      ).length,
+    [
+      members,
+      roomGroups,
+      settings.yaya_realtime_push_group_ids,
+      settings.yaya_realtime_push_room_ids,
+      settings.yaya_realtime_push_room_scopes,
+    ],
+  );
+
+  const flipNotifyEnabled = settings.yaya_realtime_push_flip !== false;
+  const pmNotifyEnabled = settings.yaya_realtime_push_pm !== false;
+  const roomNotifyEnabled = Boolean(settings.yaya_realtime_push_room);
+  const hasAnyRealtimeFeature = flipNotifyEnabled || pmNotifyEnabled || roomNotifyEnabled;
+  const enabledFeatureSummary = [
+    pmNotifyEnabled ? t('私信') : '',
+    flipNotifyEnabled ? t('翻牌') : '',
+    roomNotifyEnabled
+      ? t('{count} 房', {
+          count: pushStatus?.watchedRoomCount ?? realtimePushRoomCount,
+        })
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const realtimePushSubtitle = !String(settings.p48Token || '').trim()
+    ? t('请先登录口袋48账号')
+    : settings.yaya_realtime_push_enabled
+      ? !hasAnyRealtimeFeature
+        ? t('已开启但未勾选提醒项')
+        : pushStatus?.running
+          ? t('运行中 · {summary}', { summary: enabledFeatureSummary })
+          : t('已开启 · {summary}', { summary: enabledFeatureSummary })
+      : Platform.OS === 'android'
+        ? t('推送提醒 · 后台防杀 · 隐藏后台卡片')
+        : t('私信、翻牌与成员发言后台提醒');
+
+  const autoCheckinOn = Boolean(settings.yaya_auto_checkin_enabled);
+  const autoArea48On = Boolean(settings.yaya_auto_area48_experience_enabled);
+  const autoTasksSubtitle =
+    autoCheckinOn && autoArea48On
+      ? t('签到已开 · 赞评已开')
+      : autoCheckinOn
+        ? t('签到已开 · 赞评已关')
+        : autoArea48On
+          ? t('签到已关 · 赞评已开')
+          : t('每日自动签到与社区经验');
+
+  const asrSubtitle = (() => {
+    if (settings.yaya_asr_mode === 'local') {
+      const modelShort = formatAsrModelShortLabel(settings.yaya_asr_local_model);
+      return modelShort ? t('离线模型 · {model}', { model: modelShort }) : t('离线模型');
+    }
+    if (settings.yaya_asr_mode === 'cloud') {
+      const provider =
+        settings.yaya_asr_cloud_provider === 'groq'
+          ? 'Groq'
+          : settings.yaya_asr_cloud_provider === 'custom'
+            ? t('自定义')
+            : t('硅基流动');
+      const hasKey = Boolean(String(settings.yaya_asr_cloud_api_key || '').trim());
+      return hasKey ? t('云端转写 · {provider}', { provider }) : t('云端转写 · 未配置');
+    }
+    return t('未配置');
+  })();
+
   const headerLeft = useMemo(
     () => (
       <Text style={[styles.headerTitle, { color: palette.label }]} numberOfLines={1}>
@@ -409,28 +537,10 @@ export default function SettingsScreen() {
     [palette.label, t],
   );
 
-  const headerRight = useMemo(
-    () => (
-      <>
-        <FloatingHeaderAction
-          icon={palette.name === 'dark' ? 'white-balance-sunny' : 'weather-night'}
-          accessibilityLabel={t('切换主题')}
-          onPress={() => update('theme', palette.name === 'dark' ? 'light' : 'dark')}
-        />
-        <FloatingHeaderAction
-          icon="tune-variant"
-          accessibilityLabel={t('使用偏好')}
-          onPress={() => navigation.navigate('UsagePreferences' as never)}
-        />
-      </>
-    ),
-    [navigation, palette.name, t, update],
-  );
-
   return (
     <>
       <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-        <FloatingTabHeader left={headerLeft} right={headerRight} />
+        <FloatingTabHeader left={headerLeft} />
         <ScrollView
           ref={scrollRef}
           style={{ flex: 1 }}
@@ -511,13 +621,13 @@ export default function SettingsScreen() {
             </GlassSurface>
           ) : null}
 
-          <Section title={t('账号与资料')} icon="account-circle-outline">
+          <Section title={t('账号与成长')} icon="account-circle-outline">
             <TouchableOpacity
               style={styles.accountCard}
               activeOpacity={0.9}
               onPress={() => navigation.navigate('LoginScreen')}
               accessibilityRole="button"
-              accessibilityLabel={t('账号与资料')}
+              accessibilityLabel={t('账号与成长')}
             >
               <LinearGradient
                 colors={[palette.tintSoft, 'transparent']}
@@ -571,7 +681,14 @@ export default function SettingsScreen() {
               icon="chart-donut"
               title={t('成长与资产中心')}
               subtitle={t('等级 · 流水 · 徽章 · 隐私')}
-              onPress={() => navigation.navigate('AccountCenterScreen' as never)}
+              onPress={() => navigation.navigate('AccountCenterScreen')}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="account-heart-outline"
+              title={t('关注与粉丝')}
+              subtitle={t('成员与聚聚 · 关注 · 回关 · 互关')}
+              onPress={() => navigation.navigate('SocialRelationsScreen')}
             />
           </Section>
 
@@ -629,16 +746,39 @@ export default function SettingsScreen() {
               value={languageLabel}
               onPress={() => setLangVisible(true)}
             />
+          </Section>
+
+          <Section title={t('功能与偏好')} icon="tune-variant">
+            <Row
+              icon="play-box-outline"
+              title={t('界面与播放偏好')}
+              subtitle={t('小窗 · 迷你播放栏 · 语音连播 · 首页模块')}
+              onPress={() => navigation.navigate('UsagePreferences')}
+            />
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
             <Row
-              icon="tune-variant"
-              title={t('使用偏好')}
-              value={t('小窗 / 首页模块 / 签到')}
-              onPress={() => navigation.navigate('UsagePreferences' as never)}
+              icon="bell-ring-outline"
+              title={t('消息提醒与后台')}
+              subtitle={realtimePushSubtitle}
+              onPress={() => navigation.navigate('RealtimeNotifyScreen')}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="calendar-check-outline"
+              title={t('自动签到与赞评')}
+              subtitle={autoTasksSubtitle}
+              onPress={() => navigation.navigate('AutoTasksScreen')}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
+              icon="waveform"
+              title={t('语音转文字')}
+              subtitle={asrSubtitle}
+              onPress={() => navigation.navigate('VoiceAsrSettingsScreen')}
             />
           </Section>
 
-          <Section title={t('数据与工具')} icon="database-outline">
+          <Section title={t('数据与存储')} icon="database-outline">
             <TouchableOpacity
               style={styles.memberCompact}
               activeOpacity={0.9}
@@ -673,8 +813,16 @@ export default function SettingsScreen() {
             </TouchableOpacity>
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
             <Row
+              icon="harddisk"
+              title={t('存储与缓存管理')}
+              subtitle={t('音乐 · 房间 · 翻牌 · 转写缓存')}
+              onPress={() => navigation.navigate('StorageCacheScreen')}
+            />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <Row
               icon="folder-multiple-outline"
-              title={t('管理推单分组')}
+              title={t('管理房间分组')}
+              value={t('{count} 个分组', { count: roomGroups.length })}
               onPress={() => setGroupsVisible(true)}
             />
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
@@ -684,12 +832,6 @@ export default function SettingsScreen() {
               icon="backup-restore"
               title={t('配置备份与恢复')}
               onPress={() => setBackupVisible(true)}
-            />
-            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-            <Row
-              icon="text-box-search-outline"
-              title={t('运行日志')}
-              onPress={() => setLogVisible(true)}
             />
             <Text style={[styles.note, { color: palette.labelTertiary }]}>
               {t('进入软件时自动同步成员数据 · 数据来源于 yk1z 数据库')}
@@ -923,8 +1065,6 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
-
-      <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
 
       <StarredMessagesModal visible={starredVisible} onClose={() => setStarredVisible(false)} />
 

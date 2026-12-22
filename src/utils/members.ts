@@ -185,6 +185,7 @@ function fallbackMemberId(raw: any): string {
 
 export function pinyinInitials(value: any): string {
   return text(value)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[^a-zA-Z\s-]/g, ' ')
     .split(/[\s-]+/)
     .filter(Boolean)
@@ -194,23 +195,28 @@ export function pinyinInitials(value: any): string {
 }
 
 export function memberSearchText(member: Member): string {
-  const short = member.ownerName.split('-').pop() || '';
+  const short = (member.ownerName || '').split('-').pop() || '';
   const rawPinyin = (member.pinyin || '').trim();
-
-  const camelParts = rawPinyin.split(/(?=[A-Z])/).filter(Boolean);
+  const parts = rawPinyin
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[^a-zA-Z\s-]/g, ' ')
+    .split(/[\s-]+/)
+    .filter(Boolean);
   const pinyinLower = rawPinyin.toLowerCase();
-  const initials = camelParts
+  const pinyinCompact = rawPinyin.replace(/[\s-]+/g, '').toLowerCase();
+  const initials = parts
     .map((p) => p[0])
     .join('')
     .toLowerCase();
-  const initialsSpaced = camelParts
+  const initialsSpaced = parts
     .map((p) => p[0])
     .join(' ')
     .toLowerCase();
   return [
-    member.ownerName,
+    member.ownerName || '',
     short,
     pinyinLower,
+    pinyinCompact,
     initials,
     initialsSpaced,
     member.team || '',

@@ -368,6 +368,7 @@ export const styles = StyleSheet.create({
   roomBackIcon: {
     width: 26,
     height: 32,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1116,7 +1117,6 @@ export const styles = StyleSheet.create({
   },
   userCardName: { fontSize: 19, fontFamily: fontFamily.system, fontWeight: '800' },
   userCardMeta: { marginTop: 5, fontSize: 12 },
-  userCardStatus: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14 },
   userCardNotice: { marginTop: 12, padding: 10, borderRadius: 12, borderCurve: 'continuous' },
   userCardTip: { fontSize: 13, fontFamily: fontFamily.system, lineHeight: 19 },
   userCardActions: {

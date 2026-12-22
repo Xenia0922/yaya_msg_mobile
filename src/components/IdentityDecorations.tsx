@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -573,9 +572,6 @@ export default function IdentityDecorations({
               {t('登录口袋账号后加载头像框、勋章和官方气泡')}
             </Text>
           ) : null}
-          {loading && !frames.length ? (
-            <ActivityIndicator size="small" color={palette.tint} />
-          ) : null}
           {decorationRow(
             t('头像框'),
             selectedFrame?.name || (frame ? t('自定义头像框') : t('跟随账号 · 点击选择')),
@@ -849,7 +845,6 @@ export default function IdentityDecorations({
                   {status && !bubblesFailed ? (
                     <Text style={[styles.hint, { color: palette.labelSecondary }]}>{status}</Text>
                   ) : null}
-                  {loading ? <ActivityIndicator size="small" color={palette.tint} /> : null}
                   <Text style={[styles.hint, { color: palette.labelTertiary }]}>
                     {t(
                       '带锁的气泡账号未拥有，仍可发送；对方客户端是否渲染取决于官方校验。选择后同步到口袋账号，发言消息也携带气泡 ID。',
@@ -873,7 +868,6 @@ export default function IdentityDecorations({
                       {t('暂无直播进场特效')}
                     </Text>
                   ) : null}
-                  {loading ? <ActivityIndicator size="small" color={palette.tint} /> : null}
                   <Text style={[styles.hint, { color: palette.labelTertiary }]}>
                     {t(
                       '选中后同步到口袋账号，进入直播间时官方客户端会播放该进场动画。官方对未拥有/已过期的特效会返回「特效已过期」，此时只记住本机选择。',
@@ -897,7 +891,6 @@ export default function IdentityDecorations({
                       {t('暂无直播弹幕气泡')}
                     </Text>
                   ) : null}
-                  {loading ? <ActivityIndicator size="small" color={palette.tint} /> : null}
                   <Text style={[styles.hint, { color: palette.labelTertiary }]}>
                     {t(
                       '直播弹幕气泡作用在直播间发言上，选中即同步到口袋账号；未拥有/已下架的气泡官方会返回「无权限设置该气泡」。',

@@ -536,6 +536,32 @@ export interface AppSettings {
 
   yaya_flip_deadline_reminder?: boolean;
 
+  yaya_realtime_push_enabled?: boolean;
+
+  yaya_realtime_push_flip?: boolean;
+
+  yaya_realtime_push_pm?: boolean;
+
+  yaya_realtime_push_flip_interval_sec?: number;
+
+  yaya_realtime_push_flip_pending_only?: boolean;
+
+  yaya_realtime_push_room?: boolean;
+
+  yaya_realtime_push_room_ids?: string[];
+
+  yaya_realtime_push_group_ids?: string[];
+
+  yaya_realtime_push_include_guest_idols?: boolean;
+
+  yaya_realtime_push_room_scopes?: Record<string, { big?: boolean; small?: boolean }>;
+
+  yaya_realtime_push_boot_autostart?: boolean;
+
+  yaya_realtime_push_quiet_hours?: boolean;
+
+  yaya_exclude_from_recents?: boolean;
+
   yaya_auto_checkin_all_accounts?: boolean;
 
   yaya_auto_checkin_batch_last_date?: string;

@@ -43,6 +43,7 @@ import { EmptyState, ErrorState } from '../components/StateViews';
 import { Skeleton } from '../components/Skeleton';
 import { GlassSurface } from '../components/GlassSurface';
 import { useDockInset } from '../hooks/useDockInset';
+import { useMemberStore } from '../store';
 
 type ViewMode = 'week' | 'members' | 'contribution';
 type ScanStatus = 'idle' | 'scanning' | 'done' | 'cancelled' | 'error';
@@ -585,11 +586,59 @@ export default function MeleeRankScreen() {
     }
   };
 
+  const handleOpenMemberHistory = useCallback(
+    (rawItem: any) => {
+      const user = getMeleeBaseUser(rawItem);
+      const rawUid = String(
+        user?.userId || user?.id || rawItem?.userId || rawItem?.resId || '',
+      ).trim();
+      const rawName = getMeleeUserName(user).trim();
+      const allMembers = useMemberStore.getState().members;
+      const matched =
+        (rawUid
+          ? allMembers.find(
+              (m) =>
+                String(m.id || '') === rawUid ||
+                String(m.userId || '') === rawUid ||
+                String(m.memberId || '') === rawUid,
+            )
+          : undefined) ||
+        (rawName
+          ? allMembers.find(
+              (m) =>
+                m.ownerName === rawName ||
+                (m.ownerName.split('-').pop() || m.ownerName) === rawName,
+            )
+          : undefined);
+      const target: Member = matched || {
+        id: rawUid || rawName,
+        userId: rawUid || undefined,
+        ownerName: rawName || rawUid,
+        serverId: '',
+        channelId: '',
+        yklzId: '',
+        team: getMeleeUserTeam(user) || '',
+        pinyin: '',
+        isInGroup: true,
+        avatar: normalizeUrl(getMeleeUserAvatar(user)) || '',
+        groupName: '',
+        teamId: '',
+      };
+      if (!target.id && !target.ownerName) return;
+      Keyboard.dismiss();
+      memberRef.current = target;
+      setMember(target);
+      setMode('members');
+      void startMemberScan(target, true);
+    },
+    [startMemberScan],
+  );
+
   const renderRankItem = useCallback(
     ({ item, index }: { item: any; index: number }) => (
-      <RankRow item={item} index={index} max={rankMax} />
+      <RankRow item={item} index={index} max={rankMax} onPress={handleOpenMemberHistory} />
     ),
-    [rankMax],
+    [handleOpenMemberHistory, rankMax],
   );
 
   const handleOpenScanHitWeek = useCallback(
@@ -683,7 +732,11 @@ export default function MeleeRankScreen() {
                         }}
                       />
                     ) : null}
-                    <Podium ranks={rankItems.slice(0, 3)} weekName={selectedWeek?.weekRankName} />
+                    <Podium
+                      ranks={rankItems.slice(0, 3)}
+                      weekName={selectedWeek?.weekRankName}
+                      onSelectMember={handleOpenMemberHistory}
+                    />
                   </>
                 ) : null
               }
@@ -963,9 +1016,11 @@ function InlineErrorBanner({ message, onRetry }: { message: string; onRetry: () 
 const Podium = React.memo(function Podium({
   ranks,
   weekName,
+  onSelectMember,
 }: {
   ranks: any[];
   weekName?: string;
+  onSelectMember?: (item: any) => void;
 }) {
   const palette = usePalette();
   const { t } = useI18n();
@@ -1001,7 +1056,16 @@ const Podium = React.memo(function Podium({
           const avatarSize = isFirst ? 62 : 50;
           const barHeight = rank === 1 ? 54 : rank === 2 ? 40 : 32;
           return (
-            <View key={rank} style={[styles.podiumCell, { flex: isFirst ? 1.16 : 1 }]}>
+            <Pressable
+              key={rank}
+              accessibilityRole="button"
+              accessibilityLabel={name}
+              onPress={() => onSelectMember?.(item)}
+              style={({ pressed }) => [
+                styles.podiumCell,
+                { flex: isFirst ? 1.16 : 1, opacity: pressed ? 0.72 : 1 },
+              ]}
+            >
               <View
                 style={[
                   styles.podiumAvatarWrap,
@@ -1064,7 +1128,7 @@ const Podium = React.memo(function Podium({
                   {formatMeleeCount(melee)}
                 </Text>
               </View>
-            </View>
+            </Pressable>
           );
         })}
       </View>
@@ -1076,10 +1140,12 @@ const RankRow = React.memo(function RankRow({
   item,
   index,
   max,
+  onPress,
 }: {
   item: any;
   index: number;
   max: number;
+  onPress?: (item: any) => void;
 }) {
   const palette = usePalette();
   const { t } = useI18n();
@@ -1095,78 +1161,87 @@ const RankRow = React.memo(function RankRow({
   const percent = max > 0 ? Math.max(2, Math.min(100, (melee / max) * 100)) : 2;
 
   return (
-    <GlassSurface
-      radius={radiiAlias.card}
-      role="card"
-      frostedOnly
-      tintColor={palette.surface}
-      style={[styles.rankCard, { borderColor: palette.innerStroke }]}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={name}
+      onPress={() => onPress?.(item)}
+      style={({ pressed }) => (pressed ? { opacity: 0.78 } : undefined)}
     >
-      <View style={styles.rankTopRow}>
-        <View
-          style={[
-            styles.rankBadge,
-            {
-              backgroundColor:
-                rankNum === 1 ? palette.tint : isTop ? palette.tintSoft : palette.fill2,
-            },
-          ]}
-        >
-          <Text
+      <GlassSurface
+        radius={radiiAlias.card}
+        role="card"
+        frostedOnly
+        tintColor={palette.surface}
+        style={[styles.rankCard, { borderColor: palette.innerStroke }]}
+      >
+        <View style={styles.rankTopRow}>
+          <View
             style={[
-              styles.rankBadgeText,
+              styles.rankBadge,
               {
-                color:
-                  rankNum === 1 ? palette.onTint : isTop ? palette.tint : palette.labelSecondary,
-                fontSize: isTop ? 15 : 13,
+                backgroundColor:
+                  rankNum === 1 ? palette.tint : isTop ? palette.tintSoft : palette.fill2,
               },
             ]}
           >
-            {rankNum}
-          </Text>
-        </View>
-        {avatar ? (
-          <NetworkImage
-            source={{ uri: avatar }}
-            style={[styles.avatar, { backgroundColor: palette.fill2 }]}
-            thumbnail={96}
-          />
-        ) : (
-          <View
-            style={[styles.avatar, styles.avatarPlaceholder, { backgroundColor: palette.fill3 }]}
-          >
-            <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
-          </View>
-        )}
-        <View style={styles.rankInfo}>
-          <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
-            {name}
-          </Text>
-        </View>
-      </View>
-      <View style={styles.rankMetaRow}>
-        {team ? (
-          <View style={[styles.teamPill, { backgroundColor: palette.fill3 }]}>
-            <Text style={[styles.teamText, { color: palette.labelSecondary }]} numberOfLines={1}>
-              {team}
+            <Text
+              style={[
+                styles.rankBadgeText,
+                {
+                  color:
+                    rankNum === 1 ? palette.onTint : isTop ? palette.tint : palette.labelSecondary,
+                  fontSize: isTop ? 15 : 13,
+                },
+              ]}
+            >
+              {rankNum}
             </Text>
           </View>
-        ) : null}
-        <MaterialCommunityIcons name="crown" size={11} color={palette.warning} />
-        <Text style={[styles.rankMeta, { color: palette.labelSecondary }]} numberOfLines={1}>
-          {t('榜首: {topUser}', { topUser: topName })}
-        </Text>
-        <View style={styles.meleeWrap}>
-          <MaterialCommunityIcons name="food-drumstick-outline" size={15} color={palette.tint} />
-          <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
-            {formatMeleeCount(melee)}
-          </Text>
+          {avatar ? (
+            <NetworkImage
+              source={{ uri: avatar }}
+              style={[styles.avatar, { backgroundColor: palette.fill2 }]}
+              thumbnail={96}
+            />
+          ) : (
+            <View
+              style={[styles.avatar, styles.avatarPlaceholder, { backgroundColor: palette.fill3 }]}
+            >
+              <MaterialCommunityIcons name="account" size={20} color={palette.labelTertiary} />
+            </View>
+          )}
+          <View style={styles.rankInfo}>
+            <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
+              {name}
+            </Text>
+          </View>
         </View>
-      </View>
-      <View style={[styles.miniTrack, { backgroundColor: palette.fill3 }]}>
-        <View style={[styles.miniFill, { backgroundColor: palette.tint, width: `${percent}%` }]} />
-      </View>
-    </GlassSurface>
+        <View style={styles.rankMetaRow}>
+          {team ? (
+            <View style={[styles.teamPill, { backgroundColor: palette.fill3 }]}>
+              <Text style={[styles.teamText, { color: palette.labelSecondary }]} numberOfLines={1}>
+                {team}
+              </Text>
+            </View>
+          ) : null}
+          <MaterialCommunityIcons name="crown" size={11} color={palette.warning} />
+          <Text style={[styles.rankMeta, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {t('榜首: {topUser}', { topUser: topName })}
+          </Text>
+          <View style={styles.meleeWrap}>
+            <MaterialCommunityIcons name="food-drumstick-outline" size={15} color={palette.tint} />
+            <Text style={[styles.meleeValue, { color: palette.tint }]} numberOfLines={1}>
+              {formatMeleeCount(melee)}
+            </Text>
+          </View>
+        </View>
+        <View style={[styles.miniTrack, { backgroundColor: palette.fill3 }]}>
+          <View
+            style={[styles.miniFill, { backgroundColor: palette.tint, width: `${percent}%` }]}
+          />
+        </View>
+      </GlassSurface>
+    </Pressable>
   );
 });
 

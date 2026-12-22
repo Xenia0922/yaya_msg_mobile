@@ -894,6 +894,9 @@ const roomGate = loadTs('../src/utils/roomGate.ts', {
       fetchLatestUpdateManifest: async () => null,
       UPDATE_DOWNLOAD_PAGE: 'https://seine48.com/',
     },
+    '../utils/announcement': {
+      parseAnnouncementSeenStorage: () => ({ seenIds: [], seenCounts: {} }),
+    },
     '../utils/updateCache': {
       evaluateUpdateFromCache: () => ({}),
       isNewerVersion: () => false,

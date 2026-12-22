@@ -79,4 +79,24 @@ assert.equal(TopDockHost().props.entry.id, 'media');
 setTopDockEntry('home', { id: 'home', hidden: false });
 removeTopDockEntry('media');
 assert.equal(TopDockHost().props.entry.id, 'home');
+
+// 静态回归门禁：MediaScreen 播放器覆盖层打开时必须隐藏顶部 FloatingTabHeader，且 headerSeg 必须显式给宽防 Yoga 塌陷
+const mediaScreenSource = readFileSync(
+  new URL('../src/screens/MediaScreen.tsx', import.meta.url),
+  'utf8',
+);
+assert.match(
+  mediaScreenSource,
+  /<FloatingTabHeader[\s\S]{0,200}hidden=\{playerOverlayVisible\}/,
+  'MediaScreen 播放覆盖层开启时必须向 FloatingTabHeader 传入 hidden={playerOverlayVisible}',
+);
+const mediaStylesSource = readFileSync(
+  new URL('../src/screens/media/styles.ts', import.meta.url),
+  'utf8',
+);
+assert.match(
+  mediaStylesSource,
+  /headerSeg:\s*\{[^}]*\bwidth:\s*\d+/,
+  'MediaScreen headerSeg 必须保留显式 width，避免 GlassSegmented(bare) 在 FloatingTabHeader 中塌成 0 宽细线',
+);
 console.log('底栏与顶栏 DockPortal 状态切换测试通过');

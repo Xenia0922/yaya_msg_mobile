@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -11,6 +12,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
@@ -52,16 +54,20 @@ class NimChatroomClient(
 
   private val main = Handler(Looper.getMainLooper())
   private val lock = Any()
+  private val destroyed = AtomicBoolean(false)
 
   @Volatile private var stopped = true
   @Volatile private var connected = false
+  @Volatile private var lastRxAt: Long = 0L
+  @Volatile var heartbeatIntervalMs: Long = 15_000L
 
   // sendText() 可能从任意线程调用，心跳/在线人数刷新/收消息 ACK 来自 worker 线程，
   // 因此 serial 必须原子自增，避免多个并发发送拿到同一个 serial 导致回包错配。
   private val serial = AtomicInteger(1)
   private var reconnectAttempt = 0
+  @Volatile private var resetBackoffOnWake = false
   private var reconnectAt = 0L
-  private var socket: Socket? = null
+  @Volatile private var socket: Socket? = null
   private var output: OutputStream? = null
   private var encryptor: NimProtocol.Rc4Stream? = null
   private var decryptor: NimProtocol.Rc4Stream? = null
@@ -92,11 +98,13 @@ class NimChatroomClient(
   }
 
   fun start() {
+    if (destroyed.get()) return
     var generation = 0
     synchronized(lock) {
-      if (!stopped) return
+      if (destroyed.get() || !stopped) return
       stopped = false
       reconnectAttempt = 0
+      resetBackoffOnWake = false
       workerGeneration += 1
       generation = workerGeneration
     }
@@ -104,15 +112,17 @@ class NimChatroomClient(
   }
 
   fun stop() {
+    destroyed.set(true)
     stopped = true
     connected = false
+    val currentSocket = socket
+    socket = null
+    try { currentSocket?.close() } catch (_: Throwable) {}
     var oldWorker: Thread? = null
     var abandoned: List<PendingSend> = emptyList()
     var abandonedHistory: List<PendingHistory> = emptyList()
     synchronized(lock) {
       workerGeneration += 1
-      try { socket?.close() } catch (_: Throwable) {}
-      socket = null
       output = null
       oldWorker = worker
       worker = null
@@ -134,6 +144,17 @@ class NimChatroomClient(
       post { h.callback(false, emptyList(), "聊天室已断开") }
     }
     post { listener.onStatus("disconnected", null) }
+  }
+
+  fun isConnected(): Boolean = !destroyed.get() && !stopped && connected
+
+  fun nudgeReconnect(resetBackoff: Boolean = false) {
+    if (!destroyed.get() && !stopped && !connected) {
+      if (resetBackoff) {
+        resetBackoffOnWake = true
+      }
+      synchronized(lock) { worker }?.interrupt()
+    }
   }
 
   /**
@@ -238,20 +259,29 @@ class NimChatroomClient(
   }
 
   private fun runLoop(generation: Int) {
-    while (!stopped && generation == workerGeneration) {
+    while (!stopped && !destroyed.get() && generation == workerGeneration) {
       try {
         post { listener.onStatus("connecting", null) }
         openConnection(generation)
 
       } catch (t: Throwable) {
-        if (!stopped && generation == workerGeneration) post { listener.onStatus("error", t.message ?: t.javaClass.simpleName) }
+        if (!stopped && !destroyed.get() && generation == workerGeneration) post { listener.onStatus("error", t.message ?: t.javaClass.simpleName) }
       }
-      connected = false
-      if (!autoReconnect || stopped || generation != workerGeneration) break
+      if (generation == workerGeneration) connected = false
+      if (!autoReconnect || stopped || destroyed.get() || generation != workerGeneration) break
       post { listener.onStatus("reconnecting", null) }
       val delay = min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
       reconnectAttempt += 1
-      try { Thread.sleep(delay) } catch (_: InterruptedException) { break }
+      try {
+        Thread.sleep(delay)
+      } catch (_: InterruptedException) {
+        if (stopped || destroyed.get() || generation != workerGeneration) break
+        if (resetBackoffOnWake) {
+          resetBackoffOnWake = false
+          reconnectAttempt = 0
+        }
+        continue
+      }
     }
     if (generation == workerGeneration) post { listener.onStatus("disconnected", null) }
   }
@@ -281,16 +311,19 @@ class NimChatroomClient(
       sock.keepAlive = true
       sock.connect(InetSocketAddress(host, port), 20_000)
       sock.soTimeout = 1_000
-      if (stopped || generation != workerGeneration) {
+      if (stopped || destroyed.get() || generation != workerGeneration) {
         return
       }
-      synchronized(lock) {
+      lastRxAt = System.currentTimeMillis()
+      val out: OutputStream = synchronized(lock) {
+        if (stopped || destroyed.get() || generation != workerGeneration) {
+          return
+        }
         socket = sock
-        output = sock.getOutputStream()
         encryptor = localEncryptor
         decryptor = localDecryptor
+        sock.getOutputStream().also { output = it }
       }
-      val out = output!!
       out.write(handshake)
       out.flush()
 
@@ -303,10 +336,16 @@ class NimChatroomClient(
 
       var lastOnlineRequest = 0L
 
-      while (!stopped && generation == workerGeneration) {
+      while (!stopped && !destroyed.get() && generation == workerGeneration) {
 
         val now = System.currentTimeMillis()
-        if (now - lastHeartbeat >= 15_000) {
+        val hbInterval = heartbeatIntervalMs.coerceAtLeast(10_000L)
+        val hbTimeoutMs = maxOf(hbInterval * 3L, MIN_HEARTBEAT_TIMEOUT_MS)
+        if (connected && lastRxAt > 0L && now - lastRxAt > hbTimeoutMs) {
+          try { sock.close() } catch (_: Throwable) {}
+          throw IOException("聊天室心跳超时（${now - lastRxAt}ms > ${hbTimeoutMs}ms），强制重连")
+        }
+        if (now - lastHeartbeat >= hbInterval) {
           lastHeartbeat = now
           synchronized(lock) {
             out.write(encryptor!!.apply(NimProtocol.makePacket(1, 2, nextSerial())))
@@ -350,12 +389,22 @@ class NimChatroomClient(
         }
         if (read < 0) throw IllegalStateException("聊天室连接已断开")
         if (read == 0) continue
+        lastRxAt = System.currentTimeMillis()
+        if (read > MAX_BUFFER_SIZE || buffer.size > MAX_BUFFER_SIZE - read) {
+          throw IOException("聊天室接收缓冲区溢出（${buffer.size.toLong() + read.toLong()}B）")
+        }
         val decrypted = decryptor!!.apply(chunk.copyOfRange(0, read))
         buffer = NimProtocol.concat(buffer, decrypted)
 
         while (true) {
           val length = NimProtocol.readVarint(buffer, 0, buffer.size) ?: break
+          if (length.value < 5 || length.value > MAX_FRAME_SIZE) {
+            throw IOException("聊天室非法帧长度：${length.value}")
+          }
           val frameSize = length.size + length.value
+          if (frameSize <= 0 || frameSize > MAX_BUFFER_SIZE) {
+            throw IOException("聊天室非法帧总大小：$frameSize")
+          }
           if (buffer.size < frameSize) break
           val raw = buffer.copyOfRange(0, frameSize)
           buffer = buffer.copyOfRange(frameSize, buffer.size)
@@ -385,6 +434,9 @@ class NimChatroomClient(
                 post { listener.onStatus("connected", null) }
               }
             }
+            packet.serviceId == 13 && (packet.commandId == 3 || packet.commandId == 4) -> {
+              throw IllegalStateException("聊天室连接被踢出或已关闭（13/${packet.commandId}）")
+            }
             packet.serviceId == 13 && packet.commandId == 7 -> handleMessage(packet.body, out)
             packet.serviceId == 13 && packet.commandId == 6 -> handleSendResult(packet)
             packet.serviceId == 13 && packet.commandId == 9 -> handleHistoryResult(packet)
@@ -403,10 +455,16 @@ class NimChatroomClient(
           encryptor = null
           decryptor = null
         }
-        droppedSends = pending.values.toList()
-        pending.clear()
-        droppedHistory = pendingHistory.values.toList()
-        pendingHistory.clear()
+        if (generation == workerGeneration) {
+          connected = false
+          droppedSends = pending.values.toList()
+          pending.clear()
+          droppedHistory = pendingHistory.values.toList()
+          pendingHistory.clear()
+        } else {
+          droppedSends = emptyList()
+          droppedHistory = emptyList()
+        }
       }
       for (p in droppedSends) {
         post { listener.onSendResult(p.idClient, false, "聊天室连接已断开") }
@@ -591,3 +649,6 @@ fun extractOnlineMemberNum(buffer: ByteArray, depth: Int = 0): Int? {
 }
 
 private const val ONLINE_REFRESH_MS = 10_000L
+private const val MAX_FRAME_SIZE = 16 * 1024 * 1024
+private const val MAX_BUFFER_SIZE = 32 * 1024 * 1024
+private const val MIN_HEARTBEAT_TIMEOUT_MS = 90_000L

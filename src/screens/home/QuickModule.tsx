@@ -4,7 +4,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { FadeInView, ScalePressable } from '../../components/Motion';
 import { SectionTitle } from '../../components/SectionTitle';
 import { GlassSurface } from '../../components/GlassSurface';
-import { usePalette, fontFamily } from '../../theme';
+import { usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
 import { styles } from './styles';
 import type { NavItem } from './types';
@@ -12,16 +12,12 @@ import type { NavItem } from './types';
 export interface QuickModuleProps {
   quick: NavItem[];
   quickCellW: number;
-  pmUnread: number;
-  showPmBadge: boolean;
   onPressItem: (item: NavItem) => void;
 }
 
 export default React.memo(function QuickModule({
   quick,
   quickCellW,
-  pmUnread,
-  showPmBadge,
   onPressItem,
 }: QuickModuleProps) {
   const { t } = useI18n();
@@ -64,41 +60,12 @@ export default React.memo(function QuickModule({
                 <Text
                   style={[styles.quickTileText, { color: palette.label }]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.85}
+                  ellipsizeMode="tail"
+                  maxFontSizeMultiplier={1.15}
                 >
                   {item.title}
                 </Text>
               </GlassSurface>
-
-              {item.route === 'PrivateMessagesScreen' && pmUnread > 0 && showPmBadge ? (
-                <View
-                  style={{
-                    position: 'absolute',
-                    top: -4,
-                    right: -4,
-                    minWidth: 18,
-                    height: 18,
-                    borderRadius: 9,
-                    borderCurve: 'continuous',
-                    backgroundColor: palette.danger,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    paddingHorizontal: 5,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: palette.onTint,
-                      fontSize: 11,
-                      fontFamily: fontFamily.system,
-                      fontWeight: '800',
-                    }}
-                  >
-                    {pmUnread > 99 ? '99+' : String(pmUnread)}
-                  </Text>
-                </View>
-              ) : null}
             </ScalePressable>
           </FadeInView>
         ))}

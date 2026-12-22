@@ -226,12 +226,27 @@ import {
   buildChatExportMarkdown,
   exportMarkdownFile,
 } from '../services/starredMessages';
-import { useRoomGroupsStore } from '../services/roomGroups';
+import {
+  canonicalMemberGroupId,
+  collectMemberCandidateIds,
+  memberMatchesGroupIds,
+  useRoomGroupsStore,
+} from '../services/roomGroups';
+import {
+  getMemberPushWatchState,
+  syncRealtimePushForegroundContext,
+  toggleMemberRoomPush,
+} from '../services/realtimePush';
 import { RoomGateCard } from '../components/RoomGateCard';
 import { RoomDateJumpModal } from '../components/RoomDateJumpModal';
 import { enqueueDownload } from '../services/downloads';
 import { extractLiveIdFromReplayUrl, fetchReplayDanmakuItems } from '../services/replayDanmaku';
 import { buildMediaDownloadName } from '../utils/hlsParse';
+import {
+  extractRoomDeleteSpec,
+  formatDeleteSpecToken,
+  isSharePostRoomMessage,
+} from '../utils/roomShareCleanup';
 import { memberSearchText, isRoomMember, resolveOfficialTeamLogo } from '../utils/members';
 import {
   type CatalogMember,
@@ -302,6 +317,7 @@ import {
   stripPollutedSmallRoomMessages,
 } from '../utils/roomCacheLogic';
 import { markQChatCacheDeleted } from '../services/qchatRoomCache';
+import { subscribeGlobalFeedRoomCached } from '../services/globalFeedRoomCacher';
 import {
   isPollutedSmallPreview,
   isRoomChannelMissingError,
@@ -914,21 +930,40 @@ function computeRoomMedia(item: RoomMessageWire): RoomMedia | null {
       )
     : '';
 
-  const liveId =
-    firstTextFrom(
-      [item, ext, body, replyInfo],
-      [
-        'liveId',
-        'liveid',
-        'live_id',
-        'message.liveId',
-        'msg.liveId',
-        'content.liveId',
-        'data.liveId',
-      ],
-    ) ||
-    deepFindText([item, ext, body, replyInfo], ['liveId', 'liveid', 'live_id']) ||
-    extractLiveIdFromText([item, ext, body, replyInfo, text]);
+  const shareTypeUpper = String(body?.shareType || ext?.shareType || item?.shareType || '')
+    .trim()
+    .toUpperCase();
+  const jumpPathLower = String(body?.jumpPath || ext?.jumpPath || body?.shareInfo?.jumpPath || '')
+    .trim()
+    .toLowerCase();
+  const isNonLiveShare =
+    msgType === 'SHARE_POSTS' ||
+    msgType === 'POST' ||
+    msgType === 'VOTE' ||
+    msgType.includes('VOTE') ||
+    shareTypeUpper === 'SHARE_POSTS' ||
+    shareTypeUpper === 'POST' ||
+    shareTypeUpper === 'VOTE' ||
+    jumpPathLower.startsWith('post/') ||
+    jumpPathLower.startsWith('vote/') ||
+    jumpPathLower.startsWith('vote://');
+
+  const liveId = isNonLiveShare
+    ? ''
+    : firstTextFrom(
+        [item, ext, body, replyInfo],
+        [
+          'liveId',
+          'liveid',
+          'live_id',
+          'message.liveId',
+          'msg.liveId',
+          'content.liveId',
+          'data.liveId',
+        ],
+      ) ||
+      deepFindText([item, ext, body, replyInfo], ['liveId', 'liveid', 'live_id']) ||
+      extractLiveIdFromText([item, ext, body, replyInfo, text]);
 
   let url = '';
   let type: MediaType = 'link';
@@ -941,26 +976,20 @@ function computeRoomMedia(item: RoomMessageWire): RoomMedia | null {
   if (!url) {
     const urls = pickPlayableUrls(
       [item, ext, body, replyInfo],
-      !!liveId || msgType.includes('LIVE'),
+      !!liveId || (!isNonLiveShare && msgType.includes('LIVE')),
     );
     url = urls[0] || '';
 
     if (!url && !liveId) {
-      const allUrls: string[] = [];
-      collectUrls(ext, allUrls);
-      collectUrls(body, allUrls);
-      if (replyInfo) collectUrls(replyInfo, allUrls);
-      url = allUrls.find((u) => u && /^https?:\/\//i.test(u)) || '';
-    }
-
-    if (!url && !liveId) {
-      const rawUrls: string[] = [];
-      collectUrls(ext, rawUrls);
-      collectUrls(body, rawUrls);
-      if (replyInfo) collectUrls(replyInfo, rawUrls);
-      const textMatch = String(text || '').match(/(https?:\/\/[^\s]+)/i);
-      if (textMatch) rawUrls.push(textMatch[1]);
-      url = rawUrls.find((u) => u && /^https?:\/\//i.test(u)) || '';
+      const collectedUrls: string[] = [];
+      collectUrls(ext, collectedUrls);
+      collectUrls(body, collectedUrls);
+      if (replyInfo) collectUrls(replyInfo, collectedUrls);
+      url = collectedUrls.find((u) => u && /^https?:\/\//i.test(u)) || '';
+      if (!url) {
+        const textMatch = String(text || '').match(/(https?:\/\/[^\s"'<>，。！？、]+)/i);
+        if (textMatch) url = textMatch[1];
+      }
     }
 
     if (!url && !liveId) {
@@ -980,6 +1009,7 @@ function computeRoomMedia(item: RoomMessageWire): RoomMedia | null {
     if (url && senderTeamLogo && url === senderTeamLogo) return null;
     if (!url && !liveId) return null;
     type = liveId ? 'live' : classifyMedia(url, msgType, text, body);
+    if (isNonLiveShare && type === 'live') type = 'link';
   }
 
   const durationSec = [replyInfo, body?.voiceInfo, replyInfo?.voiceInfo, body, ext, item].reduce(
@@ -1507,7 +1537,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
     extPayload?.replyInfo ||
     extPayload?.giftReplyInfo;
   const replyName = replyInfo?.replyName || '';
-  const replyQuoted = replyInfo?.replyText || '';
+  const replyQuoted = humanizeRawMessageText(String(replyInfo?.replyText || ''));
   const msgTypeUpper = String(
     item?.msgType || item?.extMsgType || payload?.msgType || payload?.messageType || '',
   ).toUpperCase();
@@ -1903,12 +1933,18 @@ const RoomChatRow = React.memo(function RoomChatRow({
                   activeOpacity={0.85}
                 >
                   <MaterialCommunityIcons
-                    name={isMediaPlaying ? 'pause' : 'play'}
+                    name={media.type === 'link' ? 'open-in-new' : isMediaPlaying ? 'pause' : 'play'}
                     size={14}
                     color={palette.onTint}
                   />
                   <Text style={[styles.mediaPlayText, { color: palette.onTint }]}>
-                    {isMediaPlaying ? t('暂停') : media.duration ? `${media.duration}s` : t('播放')}
+                    {media.type === 'link'
+                      ? t('打开')
+                      : isMediaPlaying
+                        ? t('暂停')
+                        : media.duration
+                          ? `${media.duration}s`
+                          : t('播放')}
                   </Text>
                 </TouchableOpacity>
               </TouchableOpacity>
@@ -2756,9 +2792,57 @@ export default function FollowedRoomsScreen() {
     visible: boolean;
     memberId?: string;
     memberName?: string;
+    memberAliasIds?: string[];
   }>({ visible: false });
   const [starredOpen, setStarredOpen] = useState(false);
   const roomGroups = useRoomGroupsStore((s) => s.groups);
+  const realtimePushEnabled = useSettingsStore((s) =>
+    Boolean(s.settings.yaya_realtime_push_enabled),
+  );
+  const realtimePushRoom = useSettingsStore((s) => Boolean(s.settings.yaya_realtime_push_room));
+  const realtimePushRoomIds = useSettingsStore((s) => s.settings.yaya_realtime_push_room_ids);
+  const realtimePushGroupIds = useSettingsStore((s) => s.settings.yaya_realtime_push_group_ids);
+  const selectedRoomPushState = useMemo(
+    () =>
+      getMemberPushWatchState(
+        selectedRoom,
+        {
+          yaya_realtime_push_enabled: realtimePushEnabled,
+          yaya_realtime_push_room: realtimePushRoom,
+          yaya_realtime_push_room_ids: realtimePushRoomIds,
+          yaya_realtime_push_group_ids: realtimePushGroupIds,
+        },
+        roomGroups,
+      ),
+    [
+      selectedRoom,
+      realtimePushEnabled,
+      realtimePushRoom,
+      realtimePushRoomIds,
+      realtimePushGroupIds,
+      roomGroups,
+    ],
+  );
+  const handleToggleMemberPush = useCallback(
+    async (target: Member) => {
+      const name = String(target.ownerName || shortName(target) || '该成员').trim();
+      const res = await toggleMemberRoomPush(target, { autoEnable: true });
+      if (res.action === 'enabled') {
+        showToast(
+          res.masterAutoEnabled
+            ? `已开启 ${name} 实时提醒（只推本人），可在「设置-使用偏好」完成后台白名单体检`
+            : `已开启 ${name} 实时提醒（只推本人）`,
+        );
+      } else if (res.action === 'disabled') {
+        showToast(`已关闭 ${name} 实时提醒`);
+      } else if (res.action === 'covered_by_group') {
+        showToast(`${name} 已包含在提醒分组「${res.groupName}」中，可在实时提醒页调整`);
+      } else if (res.action === 'permission_denied') {
+        showToast('请先允许系统通知权限后再开启实时提醒');
+      }
+    },
+    [showToast],
+  );
   const starredItems = useStarredMessagesStore((s) => s.items);
   const starredIdSet = useMemo(() => new Set(starredItems.map((it) => it.id)), [starredItems]);
   const asrTranscripts = useVoiceAsrStore((s) => s.transcriptsByUrl);
@@ -2918,6 +3002,18 @@ export default function FollowedRoomsScreen() {
   const roomListRef = useRef<any>(null);
   const pendingScrollMsgIdRef = useRef<string | null>(null);
   const pendingScrollMsgTimeRef = useRef<number | null>(null);
+  const roomScrollGuardUntilRef = useRef(0);
+  const scrollToIndexRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollToIndexRetryCountRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (scrollToIndexRetryTimerRef.current) {
+        clearTimeout(scrollToIndexRetryTimerRef.current);
+        scrollToIndexRetryTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [roomMeta, setRoomMeta] = useState<RoomMeta>({ name: '', bg: '' });
   const roomMetaInflightRef = useRef<Map<string, Promise<{ meta: RoomMeta | null; ok: boolean }>>>(
@@ -3707,6 +3803,20 @@ export default function FollowedRoomsScreen() {
     setTabBarHidden((!!selectedRoom && !roomClosing) || !!roomPlayer);
   }, [roomPlayer, selectedRoom, roomClosing, setTabBarHidden]);
 
+  useFocusEffect(
+    useCallback(() => {
+      syncRealtimePushForegroundContext(
+        true,
+        'Rooms',
+        String(selectedRoom?.id || selectedRoom?.userId || ''),
+        String(selectedRoom?.serverId || ''),
+      );
+      return () => {
+        syncRealtimePushForegroundContext(true, '', '', '');
+      };
+    }, [selectedRoom?.id, selectedRoom?.serverId, selectedRoom?.userId]),
+  );
+
   useEffect(() => {
     return () => {
       if (selectedRoomRef.current) {
@@ -4159,14 +4269,29 @@ export default function FollowedRoomsScreen() {
           throw new Error(t('缺少房间 serverId，无法发言'));
         }
         if (activeRoomRef.current.channelId !== channelId) return false;
+        const cleanReplyTarget = replyTarget
+          ? {
+              ...replyTarget,
+              replyText: humanizeRawMessageText(String(replyTarget.replyText || '')),
+            }
+          : null;
         const sentMsgId = await sendRoomTextMessage(
           { serverId, channelId, bubbleId: sendBubbleId },
           text,
-          replyTarget,
+          cleanReplyTarget,
         );
         if (activeRoomRef.current.channelId !== channelId) return false;
         const sentAt = Date.now();
         const selfId = Number(currentUserId) || 0;
+        const optimisticMsgType = cleanReplyTarget ? 'REPLY' : 'TEXT';
+        const optimisticReplyInfo = cleanReplyTarget
+          ? {
+              replyMessageId: String(cleanReplyTarget.replyMessageId),
+              replyName: String(cleanReplyTarget.replyName || ''),
+              replyText: String(cleanReplyTarget.replyText || ''),
+              text,
+            }
+          : null;
         const optimistic: RoomMessageWire = {
           uuid: sentMsgId,
           msgId: sentMsgId,
@@ -4174,14 +4299,15 @@ export default function FollowedRoomsScreen() {
           msgidClient: sentMsgId,
           msgTime: sentAt,
           time: sentAt,
-          msgType: 'TEXT',
+          msgType: optimisticMsgType,
           bodys: {
             text,
-            messageType: 'TEXT',
+            messageType: optimisticMsgType,
+            ...(optimisticReplyInfo ? { replyInfo: optimisticReplyInfo } : {}),
             user: { userId: selfId, nickName: selfName, avatar: selfAvatar },
           },
           extInfo: {
-            messageType: 'TEXT',
+            messageType: optimisticMsgType,
             user: { userId: selfId, nickName: selfName, avatar: selfAvatar },
           },
           fromUserId: selfId,
@@ -5482,6 +5608,16 @@ export default function FollowedRoomsScreen() {
           ? roomMessagesRef.current
           : [];
       const channelChanged = prevChannel !== channelId;
+      const scopeChanged = showFanMessagesRef.current !== includeFans;
+      if (scrollToIndexRetryTimerRef.current) {
+        clearTimeout(scrollToIndexRetryTimerRef.current);
+        scrollToIndexRetryTimerRef.current = null;
+      }
+      scrollToIndexRetryCountRef.current = 0;
+      if (channelChanged || scopeChanged || mode === 'internal') {
+        lastRoomScrollRef.current = { y: 0, contentH: 0, layoutH: 0 };
+        roomScrollGuardUntilRef.current = Date.now() + 500;
+      }
       if ((prevChannel || mode === 'enter') && channelChanged) {
         useVoicePlayerStore.getState().stop();
       }
@@ -5546,6 +5682,9 @@ export default function FollowedRoomsScreen() {
         pendingScrollMsgIdRef.current = null;
         pendingScrollMsgTimeRef.current = null;
         setRoomToolsSheetOpen(false);
+      } else if (scopeChanged && !targetMsg?.msgId && !targetMsg?.msgTime) {
+        pendingScrollMsgIdRef.current = null;
+        pendingScrollMsgTimeRef.current = null;
       }
       if (targetMsg?.msgId || targetMsg?.msgTime) {
         pendingScrollMsgIdRef.current = targetMsg.msgId ? String(targetMsg.msgId).trim() : null;
@@ -6600,6 +6739,7 @@ export default function FollowedRoomsScreen() {
       loadingMoreMessagesRef.current ||
       !hasMoreMessagesRef.current ||
       roomNextTimeRef.current <= 0 ||
+      now < roomScrollGuardUntilRef.current ||
       now - lastLoadMoreAtRef.current < ROOM_LOAD_MORE_COOLDOWN_MS
     ) {
       return;
@@ -6985,6 +7125,79 @@ export default function FollowedRoomsScreen() {
     };
   }, [nimEpoch, tokenTrimmed, recordRoomPreviewTime, rejoinActiveChannel, rememberDeletedMsgIds]);
 
+  useEffect(() => {
+    if (!tokenTrimmed) return;
+    return subscribeGlobalFeedRoomCached((ev) => {
+      if (String(ev.token || '').trim() !== tokenTrimmed) return;
+      const cid = String(ev.channelId || '').trim();
+      const latestMsg = ev.latestMsg;
+      if (!cid || !latestMsg) return;
+      const latestTs = getMessageTime(latestMsg);
+      if (latestTs <= 0) return;
+      const previewText = messagePreviewText(latestMsg);
+      const prevCachedTime = roomTimeCacheRef.current[cid]?.timeMs || 0;
+      if (latestTs >= prevCachedTime) {
+        recordRoomPreviewTime(cid, latestTs, previewText);
+      }
+
+      const evMemberId = String(ev.memberId || '').trim();
+      const evServerId = String(ev.serverId || '').trim();
+      setFollowed((prev) => {
+        let changed = false;
+        const next = prev.map((entry) => {
+          const bigCid = String(entry.member?.channelId || '').trim();
+          const smallCid = String(entry.member?.yklzId || '').trim();
+          const isBigMatch = Boolean(bigCid && bigCid === cid);
+          const isSmallMatch = Boolean(smallCid && smallCid !== '0' && smallCid === cid);
+          const isDiscoveredSmallMatch =
+            !isBigMatch &&
+            !isSmallMatch &&
+            Boolean(bigCid && bigCid !== '0' && bigCid !== cid) &&
+            ((evMemberId &&
+              (entry.memberId === evMemberId ||
+                String(entry.member?.id || '') === evMemberId ||
+                String(entry.member?.userId || '') === evMemberId ||
+                String(entry.member?.memberId || '') === evMemberId)) ||
+              (evServerId && String(entry.member?.serverId || '').trim() === evServerId));
+
+          if (!isBigMatch && !isSmallMatch && !isDiscoveredSmallMatch) return entry;
+
+          const safeMsg = sanitizeRoomPreview(latestMsg, entry.member);
+          if (!safeMsg) return entry;
+
+          if (isBigMatch) {
+            const prevTs = entry.lastMessage ? getMessageTime(entry.lastMessage) : 0;
+            if (!entry.lastMessage || latestTs >= prevTs) {
+              changed = true;
+              return {
+                ...entry,
+                lastMessage: safeMsg,
+              };
+            }
+            return entry;
+          }
+
+          const prevSmallTs = entry.lastSmallMessage ? getMessageTime(entry.lastSmallMessage) : 0;
+          if (!entry.lastSmallMessage || latestTs >= prevSmallTs) {
+            changed = true;
+            const patchedMember =
+              isDiscoveredSmallMatch && entry.member && String(entry.member.yklzId || '') !== cid
+                ? { ...entry.member, yklzId: cid }
+                : entry.member;
+            return {
+              ...entry,
+              member: patchedMember,
+              lastSmallMessage: safeMsg,
+            };
+          }
+          return entry;
+        });
+        if (changed) void writeFollowedRoomsSnapshot(tokenTrimmed, next);
+        return changed ? next : prev;
+      });
+    });
+  }, [tokenTrimmed, recordRoomPreviewTime]);
+
   const resolveLiveAndOpen = useCallback(
     async (media: RoomMedia) => {
       const key = String(media.liveId || media.url || 'live');
@@ -7238,12 +7451,41 @@ export default function FollowedRoomsScreen() {
     [followed, liveMemberMap, effectiveLiveNow, onMicMap, voiceRooms],
   );
 
+  const visibleFollowedRooms = useMemo(
+    () =>
+      followed.filter((item) => {
+        const m = liveMemberMap.get(item.memberId) || item.member;
+        return !m || isRoomMember(m);
+      }),
+    [followed, liveMemberMap],
+  );
+
+  const followedMembers = useMemo(() => {
+    const out: Array<{
+      memberId: string;
+      name: string;
+      team: string;
+      aliasIds: string[];
+    }> = [];
+    const seen = new Set<string>();
+    for (const item of visibleFollowedRooms) {
+      const m = liveMemberMap.get(item.memberId) || item.member;
+      const cid = canonicalMemberGroupId(item.memberId, m);
+      if (!cid || seen.has(cid)) continue;
+      seen.add(cid);
+      out.push({
+        memberId: cid,
+        name: shortName(m, item.memberId),
+        team: m?.team || '',
+        aliasIds: collectMemberCandidateIds(item.memberId, m),
+      });
+    }
+    return out;
+  }, [visibleFollowedRooms, liveMemberMap]);
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    let list = followed.filter((item) => {
-      const m = liveMemberMap.get(item.memberId) || item.member;
-      return !m || isRoomMember(m);
-    });
+    let list = visibleFollowedRooms;
     const pinnedIds = new Set(pinned);
     if (q) {
       list = list.filter((item) => {
@@ -7263,8 +7505,13 @@ export default function FollowedRoomsScreen() {
     if (activeGroupId) {
       const grp = roomGroups.find((g) => g.id === activeGroupId);
       if (grp) {
-        const gSet = new Set(grp.memberIds);
-        list = list.filter((item) => gSet.has(item.memberId));
+        list = list.filter((item) =>
+          memberMatchesGroupIds(
+            grp.memberIds,
+            item.memberId,
+            liveMemberMap.get(item.memberId) || item.member,
+          ),
+        );
       }
     }
 
@@ -7277,7 +7524,7 @@ export default function FollowedRoomsScreen() {
       return 0;
     });
   }, [
-    followed,
+    visibleFollowedRooms,
     liveMemberMap,
     searchQuery,
     pinned,
@@ -7310,17 +7557,51 @@ export default function FollowedRoomsScreen() {
   }, [activeGroupId, roomFilter, selectedRoom, searchOpen, memberBrowseOpen]);
 
   const roomsGroupHeader = useMemo(() => {
-    if (!token || followed.length === 0 || roomGroups.length === 0) return null;
-    const followedSet = followedIds;
+    if (!token || visibleFollowedRooms.length === 0) return null;
+    if (roomGroups.length === 0) {
+      return (
+        <View style={styles.groupStripWrap}>
+          <ScalePressable
+            pressedScale={0.94}
+            onPress={() => setGroupsModalState({ visible: true })}
+            accessibilityRole="button"
+            accessibilityLabel={t('创建分组')}
+            hitSlop={6}
+          >
+            <GlassSurface
+              role="chip"
+              radius={17}
+              frostedOnly
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                height: 34,
+                paddingHorizontal: 12,
+                borderColor:
+                  palette.name === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(18,22,36,0.07)',
+              }}
+            >
+              <MaterialCommunityIcons name="folder-plus-outline" size={16} color={palette.tint} />
+              <Text style={{ fontSize: 12, fontWeight: '600', color: palette.tint }}>
+                {t('分组')}
+              </Text>
+            </GlassSurface>
+          </ScalePressable>
+        </View>
+      );
+    }
     const groupOptions = [
       { key: '__all__', label: t('全部分组') },
       ...roomGroups.map((grp) => {
-        let groupFollowedCount = 0;
-        for (const mid of grp.memberIds) {
-          if (followedSet.has(mid)) groupFollowedCount += 1;
-        }
-        const displayCount = groupFollowedCount > 0 ? groupFollowedCount : grp.memberIds.length;
-        return { key: grp.id, label: `${grp.name} (${displayCount})` };
+        const activeCount = visibleFollowedRooms.filter((item) =>
+          memberMatchesGroupIds(
+            grp.memberIds,
+            item.memberId,
+            liveMemberMap.get(item.memberId) || item.member,
+          ),
+        ).length;
+        return { key: grp.id, label: `${grp.name} (${activeCount})` };
       }),
     ];
     return (
@@ -7363,8 +7644,8 @@ export default function FollowedRoomsScreen() {
     );
   }, [
     token,
-    followed.length,
-    followedIds,
+    visibleFollowedRooms,
+    liveMemberMap,
     activeGroupId,
     roomGroups,
     palette.name,
@@ -8262,7 +8543,12 @@ export default function FollowedRoomsScreen() {
 
   roomLatestImsRef.current = chatIms;
 
+  const handleRoomListScrollBeginDrag = useCallback(() => {
+    roomScrollGuardUntilRef.current = 0;
+  }, []);
+
   const handleRoomListScroll = useCallback((event: RoomChatListScrollEvent) => {
+    if (Date.now() < roomScrollGuardUntilRef.current) return;
     const src: any = 'nativeEvent' in event && event.nativeEvent ? event.nativeEvent : event;
     const y = Number(src?.contentOffset?.y) || 0;
     const contentH = Number(src?.contentSize?.height) || 0;
@@ -8349,11 +8635,32 @@ export default function FollowedRoomsScreen() {
 
   const handleRoomScrollToIndexFailed = useCallback(
     (info: { index: number; averageItemLength: number }) => {
+      if (scrollToIndexRetryTimerRef.current) {
+        clearTimeout(scrollToIndexRetryTimerRef.current);
+        scrollToIndexRetryTimerRef.current = null;
+      }
+      const listLen = roomListImsRef.current.length;
+      if (info.index < 0 || info.index >= listLen || scrollToIndexRetryCountRef.current >= 2) {
+        scrollToIndexRetryCountRef.current = 0;
+        return;
+      }
+      scrollToIndexRetryCountRef.current += 1;
+      const reqSeq = roomSeqRef.current;
+      const reqScope = showFanMessagesRef.current;
       const offset = Math.max(0, info.averageItemLength * info.index);
       try {
         roomListRef.current?.scrollToOffset?.({ offset, animated: false });
       } catch {}
-      setTimeout(() => {
+      scrollToIndexRetryTimerRef.current = setTimeout(() => {
+        scrollToIndexRetryTimerRef.current = null;
+        if (
+          reqSeq !== roomSeqRef.current ||
+          reqScope !== showFanMessagesRef.current ||
+          info.index >= roomListImsRef.current.length
+        ) {
+          scrollToIndexRetryCountRef.current = 0;
+          return;
+        }
         try {
           roomListRef.current?.scrollToIndex?.({
             index: info.index,
@@ -8375,6 +8682,7 @@ export default function FollowedRoomsScreen() {
       scrollEventThrottle: 80,
       onEndReachedThreshold: 0.9,
       onScroll: handleRoomListScroll,
+      onScrollBeginDrag: handleRoomListScrollBeginDrag,
 
       onScrollEndDrag: handleRoomListScroll,
       onMomentumScrollEnd: handleRoomListScroll,
@@ -8387,7 +8695,7 @@ export default function FollowedRoomsScreen() {
       updateCellsBatchingPeriod: 40,
       windowSize: 9,
     }),
-    [handleRoomListScroll, handleRoomScrollToIndexFailed],
+    [handleRoomListScroll, handleRoomListScrollBeginDrag, handleRoomScrollToIndexFailed],
   );
 
   useEffect(() => {
@@ -8441,6 +8749,7 @@ export default function FollowedRoomsScreen() {
     if (idx < 0) return;
     pendingScrollMsgIdRef.current = null;
     pendingScrollMsgTimeRef.current = null;
+    scrollToIndexRetryCountRef.current = 0;
     const timer = setTimeout(() => {
       try {
         roomListRef.current?.scrollToIndex?.({
@@ -8641,6 +8950,7 @@ export default function FollowedRoomsScreen() {
       navigation.navigate('PrivateMessagesScreen', {
         targetUserId: id,
         targetName: card.name || '',
+        nonce: Date.now(),
       });
     },
     [navigation],
@@ -8711,14 +9021,37 @@ export default function FollowedRoomsScreen() {
       key: 'groups',
       icon: 'folder-multiple-outline',
       label: t('加入分组'),
-      onPress: run(() =>
+      onPress: run(() => {
+        const targetMember = liveMemberMap.get(item.memberId) || member;
         setGroupsModalState({
           visible: true,
-          memberId: item.memberId,
-          memberName: shortName(member, item.memberId),
-        }),
-      ),
+          memberId: canonicalMemberGroupId(item.memberId, targetMember),
+          memberName: shortName(targetMember, item.memberId),
+          memberAliasIds: collectMemberCandidateIds(item.memberId, targetMember),
+        });
+      }),
     });
+    if (Platform.OS === 'android' && member) {
+      const pushState = getMemberPushWatchState(
+        member,
+        {
+          yaya_realtime_push_enabled: realtimePushEnabled,
+          yaya_realtime_push_room: realtimePushRoom,
+          yaya_realtime_push_room_ids: realtimePushRoomIds,
+          yaya_realtime_push_group_ids: realtimePushGroupIds,
+        },
+        roomGroups,
+      );
+      const pushActive = pushState.isActive;
+      rows.push({
+        key: 'realtime-push',
+        icon: pushActive ? 'bell-off-outline' : 'bell-ring-outline',
+        label: pushActive ? '关闭实时发言提醒' : '开启实时发言提醒（只推本人）',
+        onPress: run(() => {
+          void handleToggleMemberPush(member);
+        }),
+      });
+    }
     rows.push({
       key: 'follow',
       icon: isFollowing ? 'account-remove-outline' : 'account-plus-outline',
@@ -8756,6 +9089,7 @@ export default function FollowedRoomsScreen() {
     return rows;
   }, [
     roomMenu,
+    liveMemberMap,
     pinned,
     followedIds,
     openRoom,
@@ -8766,6 +9100,12 @@ export default function FollowedRoomsScreen() {
     togglePin,
     movePin,
     toggleFollow,
+    realtimePushEnabled,
+    realtimePushRoom,
+    realtimePushRoomIds,
+    realtimePushGroupIds,
+    roomGroups,
+    handleToggleMemberPush,
   ]);
 
   const confirmDeleteMessage = useCallback(
@@ -8835,10 +9175,13 @@ export default function FollowedRoomsScreen() {
 
   const openMessageActions = useCallback(
     (item: RoomMessageWire, mine: boolean, senderName: string, media?: RoomMedia | null) => {
-      const text = humanizeRawMessageText(String(messageText(item) || '').trim());
+      const payload = messagePayload(item);
+      const replyInfo = payload?.replyInfo || payload?.giftReplyInfo;
+      const rawCandidate = String(replyInfo?.text || messageText(item) || '').trim();
+      const text = humanizeRawMessageText(rawCandidate);
       const replyMessageId = String(item?.msgIdClient || item?.uuid || item?.msgId || '');
       const isMedia = !!media;
-      if (!isMedia && !text) {
+      if (!isMedia && !text && !mine && !isSharePostRoomMessage(item)) {
         showToast(t('该消息暂不支持操作'));
         return;
       }
@@ -8853,10 +9196,11 @@ export default function FollowedRoomsScreen() {
     const meta = msgReplyRef.current;
     setMsgMenu(null);
     if (!meta) return;
+    const cleanQuoted = humanizeRawMessageText(String(meta.text || '').trim());
     setReplyTarget({
       replyMessageId: meta.replyMessageId,
       replyName: meta.senderName,
-      replyText: meta.text || t('媒体消息'),
+      replyText: cleanQuoted || t('媒体消息'),
     });
   }, [t]);
 
@@ -10425,14 +10769,6 @@ export default function FollowedRoomsScreen() {
                           />
                         </ScalePressable>
                       </View>
-                      {userCard?.loading ? (
-                        <View style={styles.userCardStatus}>
-                          <ActivityIndicator color={palette.tint} />
-                          <Text style={[styles.userCardTip, { color: palette.labelSecondary }]}>
-                            {t('正在加载用户资料…')}
-                          </Text>
-                        </View>
-                      ) : null}
                       {userCard?.error ? (
                         <View style={[styles.userCardNotice, { backgroundColor: palette.fill2 }]}>
                           <Text style={[styles.userCardTip, { color: palette.labelSecondary }]}>
@@ -10712,6 +11048,26 @@ export default function FollowedRoomsScreen() {
                         </Text>
                       </TouchableOpacity>
 
+                      {Platform.OS === 'android' ? (
+                        <TouchableOpacity
+                          style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                          onPress={() => {
+                            setRoomToolsSheetOpen(false);
+                            (navigation as any).navigate('RealtimeNotifyScreen');
+                          }}
+                          activeOpacity={0.85}
+                        >
+                          <MaterialCommunityIcons
+                            name="bell-ring-outline"
+                            size={18}
+                            color={palette.label}
+                          />
+                          <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                            {t('实时提醒管理')}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+
                       <TouchableOpacity
                         style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                         onPress={() => {
@@ -10912,6 +11268,38 @@ export default function FollowedRoomsScreen() {
                     </ScalePressable>
                   ) : null}
 
+                  {Platform.OS === 'android' ? (
+                    <ScalePressable
+                      onPress={() => void handleToggleMemberPush(selectedRoom)}
+                      onLongPress={() => (navigation as any).navigate('RealtimeNotifyScreen')}
+                      delayLongPress={380}
+                      pressedScale={0.94}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        selectedRoomPushState.isActive
+                          ? '关闭实时发言提醒'
+                          : '开启实时发言提醒（只推本人）'
+                      }
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    >
+                      <GlassSurface
+                        role="bar"
+                        radius={19}
+                        frostedOnly
+                        tintColor={selectedRoomPushState.isActive ? palette.tint : undefined}
+                        style={styles.roomMoreBtn}
+                      >
+                        <MaterialCommunityIcons
+                          name={selectedRoomPushState.isActive ? 'bell-ring' : 'bell-outline'}
+                          size={17}
+                          color={
+                            selectedRoomPushState.isActive ? palette.onTint : palette.labelSecondary
+                          }
+                        />
+                      </GlassSurface>
+                    </ScalePressable>
+                  ) : null}
+
                   <ScalePressable
                     onPress={() => handleListFollowPress(selectedRoom, fid, isFollowingRoom)}
                     disabled={followBusyRoom}
@@ -10926,7 +11314,7 @@ export default function FollowedRoomsScreen() {
                       frostedOnly
                       tintColor={isFollowingRoom ? undefined : palette.tint}
                       style={[
-                        styles.roomFollowPill,
+                        styles.roomMoreBtn,
                         !isFollowingRoom && { borderColor: palette.tint },
                       ]}
                     >
@@ -10936,14 +11324,11 @@ export default function FollowedRoomsScreen() {
                           size="small"
                         />
                       ) : (
-                        <Text
-                          style={[
-                            styles.roomFollowPillText,
-                            { color: isFollowingRoom ? palette.tint : palette.onTint },
-                          ]}
-                        >
-                          {isFollowingRoom ? t('已关注') : t('关注')}
-                        </Text>
+                        <MaterialCommunityIcons
+                          name={isFollowingRoom ? 'heart' : 'heart-outline'}
+                          size={18}
+                          color={isFollowingRoom ? palette.tint : palette.onTint}
+                        />
                       )}
                     </GlassSurface>
                   </ScalePressable>
@@ -11112,8 +11497,7 @@ export default function FollowedRoomsScreen() {
                             />
                             <Text
                               numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.82}
+                              ellipsizeMode="tail"
                               maxFontSizeMultiplier={1.15}
                               style={[
                                 styles.chatPerspectivePillText,
@@ -11379,6 +11763,7 @@ export default function FollowedRoomsScreen() {
               />
 
               <RoomChatListPane
+                key={`${String(selectedRoom.id || '')}:${roomMode}:${showFanMessages ? 'all' : 'idol'}`}
                 messages={roomListIms}
                 listRef={roomListRef}
                 listProps={roomChatListProps}
@@ -11523,20 +11908,22 @@ export default function FollowedRoomsScreen() {
                             {t('回复')}
                           </Text>
                         </TouchableOpacity>
-                        <TouchableOpacity
-                          style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                          onPress={msgMenuCopy}
-                          activeOpacity={0.85}
-                        >
-                          <MaterialCommunityIcons
-                            name="content-copy"
-                            size={18}
-                            color={palette.label}
-                          />
-                          <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                            {t('复制')}
-                          </Text>
-                        </TouchableOpacity>
+                        {msgMenu?.text ? (
+                          <TouchableOpacity
+                            style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                            onPress={msgMenuCopy}
+                            activeOpacity={0.85}
+                          >
+                            <MaterialCommunityIcons
+                              name="content-copy"
+                              size={18}
+                              color={palette.label}
+                            />
+                            <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                              {t('复制')}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
                       </>
                     )}
                     {(() => {
@@ -11567,6 +11954,35 @@ export default function FollowedRoomsScreen() {
                         </TouchableOpacity>
                       );
                     })()}
+                    {msgMenu?.item && isSharePostRoomMessage(msgMenu.item) ? (
+                      <TouchableOpacity
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          const it = msgMenu?.item;
+                          setMsgMenu(null);
+                          const spec = extractRoomDeleteSpec(
+                            it,
+                            String(activeChannelRef.current || ''),
+                          );
+                          if (!spec) {
+                            showToast(t('该消息不支持撤回'));
+                            return;
+                          }
+                          Clipboard.setString(formatDeleteSpecToken(spec));
+                          showToast(t('已复制删帖参数，可切回原号到成长与资产中心粘贴直删'));
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <MaterialCommunityIcons
+                          name="link-variant"
+                          size={18}
+                          color={palette.tint}
+                        />
+                        <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
+                          {t('复制删帖参数')}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
                     {msgMenu?.mine ? (
                       <TouchableOpacity
                         style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
@@ -11974,6 +12390,8 @@ export default function FollowedRoomsScreen() {
         visible={groupsModalState.visible}
         memberId={groupsModalState.memberId}
         memberName={groupsModalState.memberName}
+        memberAliasIds={groupsModalState.memberAliasIds}
+        followedMembers={followedMembers}
         onGroupDeleted={(gid) => {
           setActiveGroupId((prev) => (prev === gid ? null : prev));
         }}
@@ -12222,4 +12640,4 @@ const FollowedRoomRowCard = React.memo(function FollowedRoomRowCard({
   );
 });
 
-const ROOM_CHAT_LIST_CONTENT_STYLE = { paddingBottom: 4, paddingTop: 0 } as const;
+const ROOM_CHAT_LIST_CONTENT_STYLE = { paddingBottom: 8, paddingTop: 16 } as const;

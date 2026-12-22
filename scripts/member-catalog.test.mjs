@@ -181,4 +181,36 @@ assert.ok(realInGroups.some((g) => g.group === 'SNH48' && g.count > 0));
 assert.ok(!realInGroups.some((g) => g.group === '作者'));
 assert.ok(!summarizeMemberGroups(realMembers, 'all').some((g) => g.group === '作者'));
 
+// 7. 拼音首字母匹配（兼容驼峰与空格拼音，并校验实时推送页使用 memberSearchText）
+const { pinyinInitials, memberSearchText } = membersMod.exports;
+assert.equal(pinyinInitials('ZhangYuGe'), 'zyg');
+assert.equal(pinyinInitials('zhang yu ge'), 'zyg');
+assert.equal(pinyinInitials('Bao-Yu-Xin'), 'byx');
+assert.ok(
+  memberSearchText({
+    id: '1',
+    ownerName: 'GNZ48-黄楚茵',
+    pinyin: 'HuangChuYin',
+    team: 'TEAM G',
+    groupName: 'GNZ48',
+  }).includes('hcy'),
+);
+assert.ok(
+  memberSearchText({
+    id: '2',
+    ownerName: 'SNH48-张语格',
+    pinyin: 'zhang yu ge',
+    team: 'TEAM SII',
+    groupName: 'SNH48',
+  }).includes('zyg'),
+);
+const realtimeNotifySrc = fs.readFileSync(
+  path.join(root, 'src/screens/RealtimeNotifyScreen.tsx'),
+  'utf8',
+);
+assert.ok(
+  realtimeNotifySrc.includes('memberSearchText(m)'),
+  'RealtimeNotifyScreen should search members with memberSearchText for pinyin initials support',
+);
+
 console.log('成员数据库分级筛选与热更新同步测试通过');

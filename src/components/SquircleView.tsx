@@ -5,17 +5,32 @@ import { NativeContinuousCornerView } from '../native/ContinuousCornerView';
 export interface SquircleViewProps extends ViewProps {
   radius?: number;
   clipOutline?: boolean;
+  /**
+   * 启用 Android 原生 G2 连续曲率超椭圆路径裁剪（仅建议用于静态弹窗/对话框等非滚动列表容器）。
+   */
+  smoothCurve?: boolean;
   children?: React.ReactNode;
 }
 
-export function SquircleView({ radius, clipOutline, style, children, ...rest }: SquircleViewProps) {
+export function SquircleView({
+  radius,
+  clipOutline,
+  smoothCurve,
+  style,
+  children,
+  ...rest
+}: SquircleViewProps) {
   const incoming = style ? (StyleSheet.flatten(style) as ViewStyle | undefined) : undefined;
   const r = radius ?? (typeof incoming?.borderRadius === 'number' ? incoming.borderRadius : 0);
 
   // Only mount NativeContinuousCornerView on Android when descendant SurfaceView outline
-  // clipping is explicitly requested (e.g. MiniPlayer / video preview cards). Regular UI
-  // containers use standard Fabric hardware RoundRect clipping directly with zero extra view cost.
-  if (Platform.OS === 'android' && clipOutline && r > 0 && NativeContinuousCornerView) {
+  // clipping or explicit static-modal G2 smoothCurve is requested.
+  if (
+    Platform.OS === 'android' &&
+    (clipOutline || smoothCurve) &&
+    r > 0 &&
+    NativeContinuousCornerView
+  ) {
     const strokeWidth = typeof incoming?.borderWidth === 'number' ? incoming.borderWidth : 0;
     const strokeColor =
       typeof incoming?.borderColor === 'string' ? incoming.borderColor : 'transparent';
@@ -46,6 +61,7 @@ export function SquircleView({ radius, clipOutline, style, children, ...rest }: 
         strokeWidthDp={strokeWidth}
         strokeColor={strokeColor}
         clipOutline={Boolean(clipOutline) && r > 0}
+        smoothCurve={Boolean(smoothCurve) && r > 0}
         style={hostStyle}
         {...rest}
       >

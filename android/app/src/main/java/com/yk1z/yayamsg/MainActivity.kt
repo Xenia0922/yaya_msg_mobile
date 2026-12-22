@@ -172,8 +172,10 @@ class MainActivity : ReactActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(null)
+    com.yk1z.yayamsg.push.PushConfigStore.applyExcludeFromRecents(this)
     setupNativeSplash()
     handleMusicIntent(intent)
+    handlePushIntent(intent)
     window.decorView.addOnLayoutChangeListener(compactWindowListener)
     ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
       val applied = ViewCompat.onApplyWindowInsets(view, insets)
@@ -199,7 +201,35 @@ class MainActivity : ReactActivity() {
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    com.yk1z.yayamsg.push.PushConfigStore.applyExcludeFromRecents(this)
     handleMusicIntent(intent)
+    handlePushIntent(intent)
+  }
+
+  private fun handlePushIntent(intent: android.content.Intent?) {
+    if (intent == null || !intent.hasExtra("pushTarget")) return
+    val target = intent.getStringExtra("pushTarget").orEmpty()
+    val memberId = intent.getStringExtra("pushMemberId").orEmpty()
+    val serverId = intent.getStringExtra("pushServerId").orEmpty()
+    val channelId = intent.getStringExtra("pushChannelId").orEmpty()
+    val targetUserId = intent.getStringExtra("pushTargetUserId").orEmpty()
+    val targetName = intent.getStringExtra("pushTargetName").orEmpty()
+    intent.removeExtra("pushTarget")
+    intent.removeExtra("pushMemberId")
+    intent.removeExtra("pushServerId")
+    intent.removeExtra("pushChannelId")
+    intent.removeExtra("pushTargetUserId")
+    intent.removeExtra("pushTargetName")
+    if (target.isNotBlank()) {
+      com.yk1z.yayamsg.push.PushNotifyModule.notifyPushNavigation(
+        target,
+        memberId,
+        serverId,
+        channelId,
+        targetUserId,
+        targetName,
+      )
+    }
   }
 
   private fun handleMusicIntent(intent: android.content.Intent?) {
@@ -317,6 +347,20 @@ class MainActivity : ReactActivity() {
     PipModule.emitPipChanged(compactPlayerWindow)
     PipOverlayController.setHidden(this, compactPlayerWindow)
     PipModule.refreshPipActions()
+
+    try {
+      com.yk1z.yayamsg.push.PushConfigStore.applyExcludeFromRecents(this)
+      val pushCfg = com.yk1z.yayamsg.push.PushConfigStore.load(this)
+      if (
+        pushCfg.enabled &&
+          (pushCfg.roomNotifyEnabled || pushCfg.flipNotifyEnabled || pushCfg.pmNotifyEnabled)
+      ) {
+        com.yk1z.yayamsg.push.PushKeepAliveScheduler.ensureScheduled(this)
+        if (!com.yk1z.yayamsg.push.PushKeepAliveService.isRunning) {
+          com.yk1z.yayamsg.push.PushKeepAliveService.startOrReload(this)
+        }
+      }
+    } catch (_: Throwable) {}
   }
 
   override fun onStop() {

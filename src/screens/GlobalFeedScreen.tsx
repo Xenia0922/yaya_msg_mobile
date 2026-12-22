@@ -46,11 +46,8 @@ import {
   type GlobalFeedItem,
   type GlobalFeedSnapshot,
 } from '../services/globalRoomFeed';
-import {
-  clearGlobalFeedRoomCacheQueue,
-  enqueueGlobalFeedRoomCache,
-} from '../services/globalFeedRoomCacher';
-import { useRoomGroupsStore } from '../services/roomGroups';
+import { enqueueGlobalFeedRoomCache } from '../services/globalFeedRoomCacher';
+import { collectMemberCandidateIds, useRoomGroupsStore } from '../services/roomGroups';
 import { resolveTeamBadgeColors } from '../utils/members';
 
 const FALLBACK_GROUPS = ['SNH48', 'GNZ48', 'BEJ48', 'CKG48', 'CGT48'];
@@ -258,6 +255,7 @@ export default function GlobalFeedScreen() {
     savedFeedUiState.active ? savedFeedUiState.keyword : '',
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [followedSet, setFollowedSet] = useState<Set<string>>(() => new Set());
   const [groupTabs, setGroupTabs] = useState<string[]>(FALLBACK_GROUPS);
   const [unseenCount, setUnseenCount] = useState(0);
@@ -283,8 +281,20 @@ export default function GlobalFeedScreen() {
     if (selectedRoomGroupId === 'ALL') return null;
     const grp = roomGroups.find((g) => g.id === selectedRoomGroupId);
     if (!grp) return null;
-    return new Set(grp.memberIds.map(String));
-  }, [roomGroups, selectedRoomGroupId]);
+    const set = new Set<string>();
+    for (const rawId of grp.memberIds) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      set.add(id);
+      const member = memberById.get(id);
+      if (member) {
+        for (const candidateId of collectMemberCandidateIds(id, member)) {
+          set.add(candidateId);
+        }
+      }
+    }
+    return set;
+  }, [memberById, roomGroups, selectedRoomGroupId]);
 
   const listRef = useRef<FlatList<FeedListRow>>(null);
   const isScrolledDownRef = useRef(false);
@@ -453,7 +463,6 @@ export default function GlobalFeedScreen() {
     });
     return () => {
       unsubRealtime();
-      clearGlobalFeedRoomCacheQueue();
     };
   }, []);
 
@@ -982,6 +991,11 @@ export default function GlobalFeedScreen() {
     [followedSet, handleCopyFeedItem, handleOpenProfile, handleOpenRoom, isDark, palette, t],
   );
 
+  const activeFilterCount =
+    (selectedTab !== 'ALL' ? 1 : 0) +
+    (selectedRoomGroupId !== 'ALL' ? 1 : 0) +
+    (msgTypeFilter !== 'all' ? 1 : 0);
+
   const headerComponent = useMemo(
     () => (
       <View style={styles.listHeader}>
@@ -1010,126 +1024,172 @@ export default function GlobalFeedScreen() {
           frostedOnly
         />
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipRow}
-        >
-          {['ALL', ...groupTabs].map((tab) => {
-            const active = selectedTab === tab;
-            return (
-              <Pressable
-                key={tab}
-                onPress={() => setSelectedTab(tab)}
-                style={[
-                  styles.filterChip,
-                  {
-                    backgroundColor: active ? palette.tint : palette.fill1,
-                    borderColor: active ? palette.tint : palette.hairline,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: active ? '#FFFFFF' : palette.labelSecondary },
-                  ]}
-                >
-                  {tab === 'ALL' ? t('全部') : tab}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        <SearchBar
-          value={keyword}
-          onChangeText={setKeyword}
-          placeholder={t('搜索成员或动态内容')}
-        />
-
-        {roomGroups.length > 0 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipRow}
+        <View style={styles.searchFilterRow}>
+          <SearchBar
+            value={keyword}
+            onChangeText={setKeyword}
+            placeholder={t('搜索成员或动态内容')}
+            style={styles.searchFlex}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('筛选')}
+            accessibilityState={{ expanded: filtersExpanded }}
+            onPress={() => setFiltersExpanded((v) => !v)}
+            style={({ pressed }) => [
+              styles.filterToggleBtn,
+              {
+                backgroundColor:
+                  filtersExpanded || activeFilterCount > 0 ? palette.tintSoft : palette.fill1,
+                borderColor:
+                  filtersExpanded || activeFilterCount > 0 ? palette.tintBorder : palette.hairline,
+                opacity: pressed ? 0.8 : 1,
+              },
+            ]}
           >
-            {[
-              { id: 'ALL', name: t('全部分组') },
-              ...roomGroups.map((g) => ({ id: g.id, name: g.name })),
-            ].map((grp) => {
-              const active = selectedRoomGroupId === grp.id;
-              return (
-                <Pressable
-                  key={grp.id}
-                  onPress={() => setSelectedRoomGroupId(grp.id)}
-                  style={[
-                    styles.typeFilterChip,
-                    {
-                      backgroundColor: active ? palette.tintSoft : palette.fill2,
-                      borderColor: active ? palette.tintBorder : palette.hairline,
-                    },
-                  ]}
-                >
-                  <MaterialCommunityIcons
-                    name="folder-account-outline"
-                    size={13}
-                    color={active ? palette.tint : palette.labelSecondary}
-                  />
-                  <Text
+            <MaterialCommunityIcons
+              name="filter-variant"
+              size={15}
+              color={
+                filtersExpanded || activeFilterCount > 0 ? palette.tint : palette.labelSecondary
+              }
+            />
+            <Text
+              style={[
+                styles.filterToggleText,
+                {
+                  color:
+                    filtersExpanded || activeFilterCount > 0
+                      ? palette.tint
+                      : palette.labelSecondary,
+                },
+              ]}
+            >
+              {activeFilterCount > 0 ? `${t('筛选')} · ${activeFilterCount}` : t('筛选')}
+            </Text>
+          </Pressable>
+        </View>
+
+        {filtersExpanded ? (
+          <View style={styles.filterDrawer}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipRow}
+            >
+              {['ALL', ...groupTabs].map((tab) => {
+                const active = selectedTab === tab;
+                return (
+                  <Pressable
+                    key={tab}
+                    onPress={() => setSelectedTab(tab)}
                     style={[
-                      styles.filterChipText,
-                      { color: active ? palette.tint : palette.labelSecondary },
+                      styles.filterChip,
+                      {
+                        backgroundColor: active ? palette.tint : palette.fill1,
+                        borderColor: active ? palette.tint : palette.hairline,
+                      },
                     ]}
                   >
-                    {grp.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        ) : null}
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        { color: active ? '#FFFFFF' : palette.labelSecondary },
+                      ]}
+                    >
+                      {tab === 'ALL' ? t('全部') : tab}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipRow}
-        >
-          {msgTypeOptions.map((opt) => {
-            const active = msgTypeFilter === opt.key;
-            return (
-              <Pressable
-                key={opt.key}
-                onPress={() => setMsgTypeFilter(opt.key)}
-                style={[
-                  styles.typeFilterChip,
-                  {
-                    backgroundColor: active ? palette.tintSoft : palette.fill2,
-                    borderColor: active ? palette.tintBorder : palette.hairline,
-                  },
-                ]}
+            {roomGroups.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipRow}
               >
-                <MaterialCommunityIcons
-                  name={opt.icon}
-                  size={13}
-                  color={active ? palette.tint : palette.labelSecondary}
-                />
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: active ? palette.tint : palette.labelSecondary },
-                  ]}
-                >
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                {[
+                  { id: 'ALL', name: t('全部分组') },
+                  ...roomGroups.map((g) => ({ id: g.id, name: g.name })),
+                ].map((grp) => {
+                  const active = selectedRoomGroupId === grp.id;
+                  return (
+                    <Pressable
+                      key={grp.id}
+                      onPress={() => setSelectedRoomGroupId(grp.id)}
+                      style={[
+                        styles.typeFilterChip,
+                        {
+                          backgroundColor: active ? palette.tintSoft : palette.fill2,
+                          borderColor: active ? palette.tintBorder : palette.hairline,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="folder-account-outline"
+                        size={13}
+                        color={active ? palette.tint : palette.labelSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          { color: active ? palette.tint : palette.labelSecondary },
+                        ]}
+                      >
+                        {grp.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipRow}
+            >
+              {msgTypeOptions.map((opt) => {
+                const active = msgTypeFilter === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => setMsgTypeFilter(opt.key)}
+                    style={[
+                      styles.typeFilterChip,
+                      {
+                        backgroundColor: active ? palette.tintSoft : palette.fill2,
+                        borderColor: active ? palette.tintBorder : palette.hairline,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={opt.icon}
+                      size={13}
+                      color={active ? palette.tint : palette.labelSecondary}
+                    />
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        { color: active ? palette.tint : palette.labelSecondary },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
       </View>
     ),
     [
+      activeFilterCount,
       filteredItems.length,
+      filtersExpanded,
       groupTabs,
       keyword,
       msgTypeFilter,
@@ -1213,18 +1273,28 @@ export default function GlobalFeedScreen() {
         title={t('全团动态')}
         frostedOnly
         leading={
-          <View
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel={statusMeta.label}
-            style={[
+            hitSlop={10}
+            onPress={() => {
+              if (Platform.OS === 'android') {
+                navigation.navigate('RealtimeNotifyScreen' as never);
+              } else {
+                showToast(statusMeta.label);
+              }
+            }}
+            style={({ pressed }) => [
               styles.headerDotHalo,
               {
                 backgroundColor:
                   snapshot.status === 'connected' ? palette.successSoft : 'transparent',
+                opacity: pressed ? 0.65 : 1,
               },
             ]}
           >
             <View style={[styles.statusDot, { backgroundColor: statusMeta.dot }]} />
-          </View>
+          </Pressable>
         }
         right={
           <View style={styles.headerActions}>
@@ -1234,6 +1304,7 @@ export default function GlobalFeedScreen() {
               onPress={() => void handleRefresh()}
               loading={refreshing}
             />
+            <View style={[styles.headerActionDivider, { backgroundColor: palette.hairline }]} />
             <HeaderAction
               icon="trash-can-outline"
               label={t('清除缓存')}
@@ -1324,7 +1395,39 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+  },
+  headerActionDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
+    marginHorizontal: 2,
+  },
+  searchFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  searchFlex: {
+    flex: 1,
+  },
+  filterToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
+    height: 38,
+    paddingHorizontal: 11,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+  },
+  filterToggleText: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontFamily: fontFamily.system,
+  },
+  filterDrawer: {
+    gap: 8,
   },
   listContainer: { flex: 1, position: 'relative' },
   listContent: { paddingHorizontal: spacing.md, paddingTop: 6 },

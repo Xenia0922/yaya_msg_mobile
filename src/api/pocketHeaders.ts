@@ -314,6 +314,8 @@ export function createInvoiceHeaders(
     'Content-Type': 'application/json; charset=utf-8',
     Accept: 'application/json, text/plain, */*',
     Host: 'pocketapi.48.cn',
+    Origin: 'https://h5.48.cn',
+    Referer: 'https://h5.48.cn/2022apppage/invoice/',
     'User-Agent':
       'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
   };

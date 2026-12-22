@@ -1,10 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import pocketApi from '../api/pocket48';
+import { useSettingsStore } from '../store';
 import { parseExpPayload } from '../utils/accountCenter';
-import { logInfo } from '../utils/runtimeLog';
+import { logInfo, logWarn } from '../utils/runtimeLog';
 
 /**
- * 社区帖子“转赞评”经验任务。
+ * 社区帖子“赞评”经验任务。
  * 接口取自官方 Android 包 classes4.dex：praise/api/v1/praise/source（点赞）、
  * praise/api/v1/share/source（分享上报）；sourceType 为 POST，action 1 点赞 / 0 取消。
  */
@@ -56,16 +57,41 @@ export interface Area48AutomationResult {
   expBefore: number;
   expAfter: number;
   items: Area48AutomationItemResult[];
+  lastError?: string;
 }
 
 const STORAGE_KEY = 'yaya:area48:experience:v1';
 const LAST_RUN_KEY = 'yaya:area48:experience:lastrun:v1';
-const DEFAULT_COMMENT_TEXTS = [
-  '来打卡啦，感谢分享～',
-  '看一眼留个脚印～',
-  '谢谢分享，支持一下～',
-  '路过看看，挺好的～',
-];
+const DEFAULT_COMMENT_TEXTS = ['1'];
+
+function readCurrentToken(): string {
+  try {
+    return String(useSettingsStore.getState()?.settings?.p48Token || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function tokenFingerprint(token: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < token.length; i += 1) {
+    hash ^= token.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function scopedKeys(token: string): { stateKey: string; lastRunKey: string } {
+  const clean = String(token || '').trim();
+  if (!clean) {
+    return { stateKey: STORAGE_KEY, lastRunKey: LAST_RUN_KEY };
+  }
+  const fp = tokenFingerprint(clean);
+  return {
+    stateKey: `${STORAGE_KEY}:${fp}`,
+    lastRunKey: `${LAST_RUN_KEY}:${fp}`,
+  };
+}
 
 interface AutomationState {
   date: string;
@@ -79,9 +105,10 @@ function todayKey(): string {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
-async function loadAutomationState(): Promise<AutomationState> {
+async function loadAutomationState(token: string): Promise<AutomationState> {
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const { stateKey } = scopedKeys(token);
+    const raw = await AsyncStorage.getItem(stateKey);
     const parsed = raw ? JSON.parse(raw) : null;
     if (parsed && typeof parsed === 'object' && typeof parsed.date === 'string') {
       return {
@@ -93,9 +120,10 @@ async function loadAutomationState(): Promise<AutomationState> {
   return { date: todayKey(), done: {} };
 }
 
-async function saveAutomationState(state: AutomationState): Promise<void> {
+async function saveAutomationState(state: AutomationState, token: string): Promise<void> {
   try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const { stateKey } = scopedKeys(token);
+    await AsyncStorage.setItem(stateKey, JSON.stringify(state));
   } catch {}
 }
 
@@ -107,6 +135,27 @@ function pickPostId(item: any): string {
   const data = item?.data || item;
   const post = data?.postsInfo || data?.post || data || {};
   return String(post.postId || post.postID || data.postId || item?.postId || '').trim();
+}
+
+function pickHasPraise(...objs: any[]): boolean {
+  for (const obj of objs) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const key of ['hasPraise', 'isPraise', 'isLiked', 'liked', 'praiseStatus', 'praise']) {
+      if (obj[key] !== undefined && obj[key] !== null) {
+        if (toFlag(obj[key])) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function errMsgOf(err: unknown, res?: any): string {
+  if (err && typeof err === 'object' && 'message' in err && (err as any).message) {
+    return String((err as any).message).slice(0, 80);
+  }
+  if (err) return String(err).slice(0, 80);
+  const raw = res?.message || res?.msg || res?.error || res?.statusDesc || '';
+  return raw ? String(raw).slice(0, 80) : '';
 }
 
 export function collectArea48Posts(res: any): Area48PostSummary[] {
@@ -133,9 +182,7 @@ export function collectArea48Posts(res: any): Area48PostSummary[] {
       title: String(post.title || '').trim(),
       text: String(post.postContent || post.previewText || post.content || '').trim(),
       author: String(user.nickName || user.nickname || user.realNickName || user.name || '').trim(),
-      hasPraise: toFlag(
-        post.hasPraise ?? post.isPraise ?? post.isLiked ?? post.liked ?? post.praiseStatus,
-      ),
+      hasPraise: pickHasPraise(data, item, post),
       commentCount: Number(post.commentCount ?? post.commentNum ?? data?.commentCount ?? 0) || 0,
       likeCount: Number(post.likeCount ?? post.praiseCount ?? post.praiseNum ?? 0) || 0,
     });
@@ -179,7 +226,7 @@ export function area48PostFromDetail(res: any): Area48PostSummary | null {
     title: String(post?.title || '').trim(),
     text: String(post?.postContent || post?.previewText || post?.content || '').trim(),
     author: String(user.nickName || user.nickname || user.realNickName || user.name || '').trim(),
-    hasPraise: toFlag(post?.hasPraise ?? post?.isPraise ?? post?.isLiked ?? post?.liked),
+    hasPraise: pickHasPraise(content, res, post),
     commentCount: Number(post?.commentCount ?? post?.commentNum ?? 0) || 0,
     likeCount: Number(post?.likeCount ?? post?.praiseCount ?? post?.praiseNum ?? 0) || 0,
   };
@@ -202,12 +249,15 @@ function randomBetween(min: number, max: number): number {
 
 export async function loadArea48LastRun(): Promise<Area48LastRun | null> {
   try {
-    const raw = await AsyncStorage.getItem(LAST_RUN_KEY);
+    const token = readCurrentToken();
+    if (!token) return null;
+    const { stateKey, lastRunKey } = scopedKeys(token);
+    const raw = await AsyncStorage.getItem(lastRunKey);
     const parsed = raw ? JSON.parse(raw) : null;
     if (parsed && Array.isArray(parsed.items)) return parsed as Area48LastRun;
 
     // 旧版本只写了 done 列表；按当时的固定评论轮换顺序还原，便于查看上次评论内容。
-    const stateRaw = await AsyncStorage.getItem(STORAGE_KEY);
+    const stateRaw = await AsyncStorage.getItem(stateKey);
     const state = stateRaw ? JSON.parse(stateRaw) : null;
     const ids = state?.done && typeof state.done === 'object' ? Object.keys(state.done) : [];
     if (ids.length) {
@@ -227,23 +277,84 @@ export async function loadArea48LastRun(): Promise<Area48LastRun | null> {
   return null;
 }
 
-export async function runArea48ExperienceAutomation(options?: {
+let activeAutomationPromise: Promise<Area48AutomationResult> | null = null;
+
+export function runArea48ExperienceAutomation(options?: {
   maxPosts?: number;
   delayMs?: number;
   commentTexts?: string[];
   onProgress?: (progress: Area48AutomationProgress) => void;
 }): Promise<Area48AutomationResult> {
+  if (activeAutomationPromise) return activeAutomationPromise;
+  const run = runArea48ExperienceAutomationInner(options);
+  const wrapped = run.finally(() => {
+    if (activeAutomationPromise === wrapped) activeAutomationPromise = null;
+  });
+  activeAutomationPromise = wrapped;
+  return wrapped;
+}
+
+async function runArea48ExperienceAutomationInner(options?: {
+  maxPosts?: number;
+  delayMs?: number;
+  commentTexts?: string[];
+  onProgress?: (progress: Area48AutomationProgress) => void;
+}): Promise<Area48AutomationResult> {
+  const startToken = readCurrentToken();
+  if (!startToken) {
+    return {
+      scanned: 0,
+      attempted: 0,
+      likes: 0,
+      comments: 0,
+      shares: 0,
+      failures: 0,
+      expBefore: 0,
+      expAfter: 0,
+      items: [],
+      lastError: '未登录口袋48账号',
+    };
+  }
+  const isAccountSwitched = () => readCurrentToken() !== startToken;
   const maxPosts = Math.max(1, Math.min(20, options?.maxPosts ?? 5));
   const delayMs = Math.max(0, options?.delayMs ?? 1200);
   const commentTexts = options?.commentTexts?.length ? options.commentTexts : DEFAULT_COMMENT_TEXTS;
   const onProgress = options?.onProgress;
 
   const expBeforeRaw = await pocketApi.getUserExp().catch(() => null);
+  if (isAccountSwitched()) {
+    return {
+      scanned: 0,
+      attempted: 0,
+      likes: 0,
+      comments: 0,
+      shares: 0,
+      failures: 0,
+      expBefore: 0,
+      expAfter: 0,
+      items: [],
+      lastError: '账号已切换，任务已中止',
+    };
+  }
   const expBefore = expBeforeRaw ? parseExpPayload(expBeforeRaw).exp : 0;
 
   onProgress?.({ phase: 'fetch', index: 0, total: 0, message: '获取社区最新动态' });
   const newestRes = await pocketApi.getArea48Newest(0);
   const recommendRes = await pocketApi.getArea48Recommend(0).catch(() => null);
+  if (isAccountSwitched()) {
+    return {
+      scanned: 0,
+      attempted: 0,
+      likes: 0,
+      comments: 0,
+      shares: 0,
+      failures: 0,
+      expBefore,
+      expAfter: expBefore,
+      items: [],
+      lastError: '账号已切换，任务已中止',
+    };
+  }
   const seen = new Set<string>();
   const posts: Area48PostSummary[] = [];
   for (const p of [...collectArea48Posts(newestRes), ...collectArea48Posts(recommendRes)]) {
@@ -252,13 +363,31 @@ export async function runArea48ExperienceAutomation(options?: {
     posts.push(p);
   }
 
-  const state = await loadAutomationState();
+  const state = await loadAutomationState(startToken);
+  if (isAccountSwitched()) {
+    return {
+      scanned: posts.length,
+      attempted: 0,
+      likes: 0,
+      comments: 0,
+      shares: 0,
+      failures: 0,
+      expBefore,
+      expAfter: expBefore,
+      items: [],
+      lastError: '账号已切换，任务已中止',
+    };
+  }
   const today = todayKey();
   if (state.date !== today) {
     state.date = today;
     state.done = {};
   }
-  const candidates = posts.filter((p) => !state.done[p.postId]).slice(0, maxPosts);
+  const remainingPool = posts.filter((p) => !state.done[p.postId]);
+  const unlikedPool = remainingPool.filter((p) => !p.hasPraise);
+  const candidates = (unlikedPool.length ? unlikedPool : remainingPool).slice(0, maxPosts);
+  const candidateIds = new Set(candidates.map((p) => p.postId));
+  const likeFallbackQueue = unlikedPool.filter((p) => !candidateIds.has(p.postId));
   if (!candidates.length) {
     onProgress?.({ phase: 'done', index: 0, total: 0, message: '没有可处理的社区帖子' });
     return {
@@ -274,24 +403,21 @@ export async function runArea48ExperienceAutomation(options?: {
     };
   }
 
-  let shareTarget: Area48ShareTarget | null = null;
-  try {
-    shareTarget = extractArea48ShareTargets(await pocketApi.getArea48ShareTargets())[0] || null;
-  } catch {
-    shareTarget = null;
-  }
-  logInfo(
-    `[area48] 分享目标：${shareTarget ? shareTarget.serverName || shareTarget.channelId : '无'}`,
-    'area48',
-  );
+  logInfo('[area48] 仅执行点赞与评论，不转发也不上报分享', 'area48');
 
   let likes = 0;
   let comments = 0;
-  let shares = 0;
+  const shares = 0;
   let failures = 0;
+  let lastError = '';
   const items: Area48AutomationItemResult[] = [];
 
   for (let i = 0; i < candidates.length; i += 1) {
+    if (isAccountSwitched()) {
+      lastError = '账号已切换，任务已中止';
+      logWarn('[area48] 检测到账号切换或登出，中止当前经验任务', 'area48');
+      break;
+    }
     const candidate = candidates[i];
     const total = candidates.length;
     onProgress?.({
@@ -305,14 +431,19 @@ export async function runArea48ExperienceAutomation(options?: {
     let hasPraise = candidate.hasPraise;
     try {
       const detail = area48PostFromDetail(await pocketApi.getArea48PostDetails(candidate.postId));
-      if (detail) hasPraise = detail.hasPraise;
+      if (detail) hasPraise = hasPraise || detail.hasPraise;
     } catch {
       // detail is optional; still try the action if not known
+    }
+    if (isAccountSwitched()) {
+      lastError = '账号已切换，任务已中止';
+      logWarn('[area48] 检测到账号切换或登出，中止当前经验任务', 'area48');
+      break;
     }
 
     let liked = false;
     let commented = false;
-    let shared = false;
+    const shared = false;
     const commentText = commentTexts[i % commentTexts.length];
 
     if (!hasPraise) {
@@ -321,11 +452,65 @@ export async function runArea48ExperienceAutomation(options?: {
         if (responseOk(res)) {
           likes += 1;
           liked = true;
-        } else failures += 1;
-      } catch {
-        failures += 1;
+        } else {
+          const msg = errMsgOf(null, res);
+          if (msg) lastError = msg;
+          logWarn(`[area48] 点赞失败(${candidate.postId}): ${msg || 'non-200'}`, 'area48');
+        }
+      } catch (e) {
+        const msg = errMsgOf(e);
+        if (msg) lastError = msg;
+        logWarn(`[area48] 点赞异常(${candidate.postId}): ${msg || 'error'}`, 'area48');
       }
       if (delayMs) await sleep(randomBetween(delayMs, Math.min(delayMs * 2, 4000)));
+      if (isAccountSwitched()) {
+        lastError = '账号已切换，任务已中止';
+        logWarn('[area48] 检测到账号切换或登出，中止当前经验任务', 'area48');
+        break;
+      }
+    }
+
+    // 若当前帖已赞或点赞失败，顺延尝试候选池中的下一条未赞帖子补赞（最多 3 次）
+    if (!liked && likeFallbackQueue.length > 0) {
+      let fallbackAttempts = 0;
+      while (!liked && likeFallbackQueue.length > 0 && fallbackAttempts < 3) {
+        if (isAccountSwitched()) break;
+        const alt = likeFallbackQueue.shift()!;
+        fallbackAttempts += 1;
+        let altPraised = alt.hasPraise;
+        try {
+          const altDetail = area48PostFromDetail(await pocketApi.getArea48PostDetails(alt.postId));
+          if (altDetail) altPraised = altPraised || altDetail.hasPraise;
+        } catch {}
+        if (isAccountSwitched()) break;
+        if (altPraised) continue;
+        try {
+          const altRes = await pocketApi.likeArea48Post(alt.postId, true);
+          if (responseOk(altRes)) {
+            likes += 1;
+            liked = true;
+            lastError = '';
+            logInfo(`[area48] 顺延点赞成功(${alt.postId})`, 'area48');
+          } else {
+            const msg = errMsgOf(null, altRes);
+            if (msg) lastError = msg;
+            logWarn(`[area48] 顺延点赞失败(${alt.postId}): ${msg || 'non-200'}`, 'area48');
+          }
+        } catch (e) {
+          const msg = errMsgOf(e);
+          if (msg) lastError = msg;
+          logWarn(`[area48] 顺延点赞异常(${alt.postId}): ${msg || 'error'}`, 'area48');
+        }
+        if (delayMs && !liked) await sleep(randomBetween(delayMs, Math.min(delayMs * 2, 4000)));
+      }
+    }
+    if (isAccountSwitched()) {
+      lastError = '账号已切换，任务已中止';
+      logWarn('[area48] 检测到账号切换或登出，中止当前经验任务', 'area48');
+      break;
+    }
+    if (!liked && !hasPraise) {
+      failures += 1;
     }
 
     try {
@@ -333,39 +518,24 @@ export async function runArea48ExperienceAutomation(options?: {
       if (responseOk(res)) {
         comments += 1;
         commented = true;
-      } else failures += 1;
-    } catch {
+      } else {
+        failures += 1;
+        const msg = errMsgOf(null, res);
+        if (msg) lastError = msg;
+        logWarn(`[area48] 评论失败(${candidate.postId}): ${msg || 'non-200'}`, 'area48');
+      }
+    } catch (e) {
       failures += 1;
+      const msg = errMsgOf(e);
+      if (msg) lastError = msg;
+      logWarn(`[area48] 评论异常(${candidate.postId}): ${msg || 'error'}`, 'area48');
+    }
+    if (isAccountSwitched()) {
+      lastError = '账号已切换，任务已中止';
+      logWarn('[area48] 检测到账号切换或登出，中止当前经验任务', 'area48');
+      break;
     }
     if (delayMs) await sleep(randomBetween(delayMs, Math.min(delayMs * 2, 4000)));
-
-    if (shareTarget) {
-      try {
-        const sent = await pocketApi.sendArea48ShareMessage(candidate.postId, shareTarget, {
-          shareDesc: candidate.text,
-          shareTitle: candidate.title || '动态',
-        });
-        if (responseOk(sent)) {
-          const res = await pocketApi.shareArea48Post(candidate.postId);
-          if (responseOk(res)) {
-            shares += 1;
-            shared = true;
-          } else failures += 1;
-        } else failures += 1;
-      } catch {
-        failures += 1;
-      }
-    } else {
-      try {
-        const res = await pocketApi.shareArea48Post(candidate.postId);
-        if (responseOk(res)) {
-          shares += 1;
-          shared = true;
-        } else failures += 1;
-      } catch {
-        failures += 1;
-      }
-    }
 
     items.push({
       postId: candidate.postId,
@@ -376,20 +546,47 @@ export async function runArea48ExperienceAutomation(options?: {
       shared,
     });
     logInfo(
-      `[area48] ${candidate.postId} 评论「${commentText}」 赞=${liked} 评=${commented} 转=${shared}`,
+      `[area48] ${candidate.postId} 评论「${commentText}」 赞=${liked} 评=${commented}`,
       'area48',
     );
+    if (isAccountSwitched()) {
+      lastError = '账号已切换，任务已中止';
+      logWarn('[area48] 检测到账号切换或登出，中止当前经验任务', 'area48');
+      break;
+    }
     state.done[candidate.postId] = true;
-    await saveAutomationState(state);
+    await saveAutomationState(state, startToken);
     if (delayMs) await sleep(randomBetween(delayMs, Math.min(delayMs * 2, 4000)));
   }
 
+  if (isAccountSwitched()) {
+    onProgress?.({
+      phase: 'done',
+      index: items.length,
+      total: candidates.length,
+      message: '账号已切换，已中止',
+    });
+    return {
+      scanned: posts.length,
+      attempted: items.length,
+      likes,
+      comments,
+      shares,
+      failures,
+      expBefore,
+      expAfter: expBefore,
+      items,
+      lastError: lastError || '账号已切换，任务已中止',
+    };
+  }
+
   try {
-    await AsyncStorage.setItem(LAST_RUN_KEY, JSON.stringify({ at: Date.now(), items }));
+    const { lastRunKey } = scopedKeys(startToken);
+    await AsyncStorage.setItem(lastRunKey, JSON.stringify({ at: Date.now(), items }));
   } catch {}
 
   logInfo(
-    `[area48] 完成 ${candidates.length} 帖：赞 ${likes} / 评 ${comments} / 转 ${shares} / 失败 ${failures}`,
+    `[area48] 完成 ${candidates.length} 帖：赞 ${likes} / 评 ${comments} / 失败 ${failures}`,
     'area48',
   );
   const expAfterRaw = await pocketApi.getUserExp().catch(() => null);
@@ -411,11 +608,16 @@ export async function runArea48ExperienceAutomation(options?: {
     expBefore,
     expAfter,
     items,
+    ...(lastError ? { lastError } : {}),
   };
 }
 
 export async function resetArea48ExperienceAutomationState(): Promise<void> {
   try {
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    const token = readCurrentToken();
+    if (!token) return;
+    const { stateKey, lastRunKey } = scopedKeys(token);
+    await AsyncStorage.removeItem(stateKey);
+    await AsyncStorage.removeItem(lastRunKey);
   } catch {}
 }

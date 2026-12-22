@@ -19,6 +19,16 @@ const {
   resolveInvoiceOrderConfig,
   formatInvoiceCompanyName,
   validateInvoiceOrderSelection,
+  orderCompanyKey,
+  getCurrentYearMonth,
+  formatInvoiceMonthLabel,
+  shiftInvoiceYearMonth,
+  getInvoiceHistoryMonths,
+  classifyInvoiceRecordStatus,
+  normalizeInvoiceRecords,
+  extractNextInvoiceCursor,
+  resolveOrderInvoiceStatus,
+  resolveRecordCompanyName,
 } = module.exports;
 
 assert.equal(parseInvoiceFeeCents('68'), 6800);
@@ -71,4 +81,82 @@ assert.equal(validateInvoiceOrderSelection([o1], o2, configs).ok, true);
 assert.equal(validateInvoiceOrderSelection([o1], o3, configs).reason, 'DIFFERENT_COMPANY');
 assert.equal(validateInvoiceOrderSelection([o1], o4, configs).reason, 'EXCEEDS_MAX_FEE');
 
-console.log('发票累计金额与开具公司校验测试通过');
+// 月份工具与开票主体 key 回归测试
+const fixedNow = new Date(2026, 11, 21); // 2026-12-21
+assert.equal(getCurrentYearMonth(fixedNow), '2026-12');
+assert.equal(formatInvoiceMonthLabel(''), '最近一个月');
+assert.equal(formatInvoiceMonthLabel('ALL'), '全部历史');
+assert.equal(formatInvoiceMonthLabel('2026-08'), '2026年08月');
+assert.equal(shiftInvoiceYearMonth('2026-12', -1, fixedNow), '2026-11');
+assert.equal(shiftInvoiceYearMonth('2026-12', 1, fixedNow), '2026-12', '不能超过当前月份');
+assert.equal(shiftInvoiceYearMonth('2020-01', -1, fixedNow), '2020-01', '不能早于 2020-01');
+assert.equal(shiftInvoiceYearMonth('2026-01', -1, fixedNow), '2025-12', '跨年回退应正确');
+const hist = Array.from(getInvoiceHistoryMonths(3, fixedNow));
+assert.deepEqual(hist, ['2026-12', '2026-11', '2026-10']);
+assert.equal(orderCompanyKey(o1, []), '1');
+assert.equal(orderCompanyKey(o3, []), '2');
+assert.notEqual(orderCompanyKey(o1, []), orderCompanyKey(o3, []));
+
+// 官方开票记录列表解析与订单状态联动测试
+assert.equal(classifyInvoiceRecordStatus('开票成功'), 'success');
+assert.equal(classifyInvoiceRecordStatus('开票中'), 'pending');
+assert.equal(classifyInvoiceRecordStatus('开票失败'), 'failed');
+assert.equal(classifyInvoiceRecordStatus('', 'https://fp.example.com/a.pdf'), 'success');
+
+const rawRecordResp = {
+  status: 200,
+  content: {
+    nextInvoiceId: '9988',
+    data: [
+      {
+        invoiceId: '1001',
+        invoiceNo: 'kd_2026122100000013',
+        buyerName: '个人',
+        totalFee: '35.00',
+        applyTime: '2026-12-21 18:10:00',
+        invoiceStatus: '开票中',
+        invoicePdfUrl: '',
+      },
+      {
+        invoiceId: '1002',
+        invoiceNo: 'kd_2026121800000002',
+        buyerName: '个人',
+        totalFee: '100.00',
+        applyTime: '2026-12-18 11:00:00',
+        invoiceStatus: '开票成功',
+        invoicePdfUrl: 'https://invoice.48.cn/pdf/1002.pdf',
+      },
+    ],
+  },
+};
+const records = normalizeInvoiceRecords(rawRecordResp);
+assert.equal(records.length, 2);
+assert.equal(records[0].statusKind, 'pending');
+assert.equal(records[1].statusKind, 'success');
+assert.equal(records[1].invoicePdfUrl, 'https://invoice.48.cn/pdf/1002.pdf');
+assert.equal(extractNextInvoiceCursor(rawRecordResp, '0', records), '9988');
+assert.equal(extractNextInvoiceCursor(rawRecordResp, '9988', records), '');
+
+const recordMap = new Map(records.map((r) => [r.invoiceNo, r]));
+const cqPendingOrder = {
+  dataId: 'd_cq_1',
+  companyId: 2,
+  invoiceStatus: 1,
+  invoiceNo: 'kd_2026122100000013',
+  totalFee: '30.00',
+};
+const cqDoneOrder = {
+  dataId: 'd_cq_2',
+  companyId: 2,
+  invoiceStatus: 1,
+  invoiceNo: 'kd_2026121800000002',
+  totalFee: '100.00',
+};
+assert.equal(resolveOrderInvoiceStatus(cqPendingOrder, recordMap).bucket, 'pending');
+assert.equal(resolveOrderInvoiceStatus(cqDoneOrder, recordMap).bucket, 'issued');
+assert.equal(
+  resolveRecordCompanyName(records[0], [cqPendingOrder, cqDoneOrder], configs),
+  '重庆美踏创宇人工智能科技有限公司',
+);
+
+console.log('发票累计金额、开具公司、开票记录与月份筛选测试通过');

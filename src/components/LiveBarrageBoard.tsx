@@ -216,12 +216,13 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
 
   const inputRow = (
     <View style={[styles.inputRow, pocket && styles.pocketInputRow]}>
-      <View style={{ flex: 1 }}>
+      <View style={styles.inputBoxWrap}>
         <TextInput
           style={[
             styles.input,
             { color: tone.primary, backgroundColor: tone.fieldBg, borderColor: tone.fieldBorder },
             pocket && styles.pocketInput,
+            (draft || sending) ? styles.inputWithAccessory : null,
           ]}
           value={draft}
           onChangeText={setDraft}
@@ -229,10 +230,11 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
             ready ? t(pocket ? '对成员说...' : '发条弹幕...') : t('弹幕连接中，点此重连')
           }
           placeholderTextColor={tone.tertiary}
-
           editable={!sending}
+          multiline={false}
+          numberOfLines={1}
           onFocus={() => {
-            if (!ready) {
+            if (status === 'error' || status === 'closed' || status === 'idle') {
               try {
                 retry();
               } catch {}
@@ -240,49 +242,23 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
           }}
           maxLength={60}
           returnKeyType="send"
-          onSubmitEditing={handleSend}
+          enablesReturnKeyAutomatically
+          onSubmitEditing={() => {
+            if (ready && draft.trim() && !sending) {
+              void handleSend();
+            } else if (status === 'error' || status === 'closed' || status === 'idle') {
+              try {
+                retry();
+              } catch {}
+            }
+          }}
         />
-        {draft ? (
-          <Text style={[styles.counter, { color: tone.tertiary }]}>{draft.length}/60</Text>
+        {sending ? (
+          <Text style={[styles.inlineBadge, { color: tone.secondary }]}>··</Text>
+        ) : draft ? (
+          <Text style={[styles.inlineBadge, { color: tone.tertiary }]}>{draft.length}/60</Text>
         ) : null}
       </View>
-      <TouchableOpacity
-        onPress={handleSend}
-        disabled={!ready || sending || !draft.trim()}
-        activeOpacity={0.85}
-        style={[
-          styles.sendBtn,
-          pocket && styles.pocketSendBtn,
-          {
-            backgroundColor:
-              ready && draft.trim() && !sending
-                ? palette.tint
-                : pocket
-                  ? 'rgba(20,20,24,0.48)'
-                  : tone.fieldBg,
-          },
-        ]}
-      >
-        {sending ? (
-          <Text
-            style={[styles.sendText, { color: pocket ? 'rgba(255,255,255,0.75)' : tone.tertiary }]}
-          >
-            ··
-          </Text>
-        ) : (
-          <MaterialCommunityIcons
-            name="send"
-            size={pocket ? 18 : 16}
-            color={
-              ready && draft.trim()
-                ? palette.onTint
-                : pocket
-                  ? 'rgba(255,255,255,0.55)'
-                  : tone.tertiary
-            }
-          />
-        )}
-      </TouchableOpacity>
     </View>
   );
 
@@ -290,10 +266,25 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
     compact || inputOnly ? null : (
       <View style={styles.header}>
         <MaterialCommunityIcons name="message-text-outline" size={14} color={tone.secondary} />
-        <Text style={[styles.headerText, { color: tone.secondary }]} numberOfLines={1}>
-          {statusText}
-        </Text>
-        {status === 'error' ? (
+        {liveId && !ready ? (
+          <TouchableOpacity
+            onPress={retry}
+            hitSlop={styles.hit}
+            activeOpacity={0.7}
+            style={{ flexShrink: 1 }}
+            accessibilityRole="button"
+            accessibilityLabel={statusText}
+          >
+            <Text style={[styles.headerText, { color: tone.secondary }]} numberOfLines={1}>
+              {statusText}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <Text style={[styles.headerText, { color: tone.secondary }]} numberOfLines={1}>
+            {statusText}
+          </Text>
+        )}
+        {(status === 'error' || status === 'closed') && liveId ? (
           <TouchableOpacity onPress={retry} hitSlop={styles.hit} activeOpacity={0.7}>
             <Text style={[styles.headerAction, { color: palette.tint }]}>{t('重连')}</Text>
           </TouchableOpacity>
@@ -333,12 +324,19 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
         </View>
       ) : null}
       {ready || pocket ? null : (
-        <Text
-          style={[styles.empty, { color: tone.tertiary, paddingVertical: 2 }]}
-          numberOfLines={1}
+        <TouchableOpacity
+          onPress={liveId ? retry : undefined}
+          disabled={!liveId}
+          hitSlop={styles.hit}
+          activeOpacity={0.7}
         >
-          {statusText}
-        </Text>
+          <Text
+            style={[styles.empty, { color: tone.tertiary, paddingVertical: 2 }]}
+            numberOfLines={1}
+          >
+            {statusText}
+          </Text>
+        </TouchableOpacity>
       )}
       {inputRow}
     </>
@@ -346,10 +344,22 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
     <>
       {header}
       {items.length === 0 ? (
-        <View style={[styles.list, { height, justifyContent: 'center' }]}>
-          <Text style={[styles.empty, { color: tone.tertiary }]}>
-            {status === 'connected' ? t('暂无弹幕') : statusText}
-          </Text>
+        <View style={[styles.list, { height, justifyContent: 'center', alignItems: 'center' }]}>
+          <TouchableOpacity
+            onPress={liveId && !ready ? retry : undefined}
+            disabled={!liveId || ready}
+            hitSlop={styles.hit}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.empty, { color: tone.tertiary }]}>
+              {status === 'connected' ? t('暂无弹幕') : statusText}
+            </Text>
+          </TouchableOpacity>
+          {(status === 'error' || status === 'closed') && liveId ? (
+            <TouchableOpacity onPress={retry} hitSlop={styles.hit} activeOpacity={0.7}>
+              <Text style={[styles.headerAction, { color: palette.tint }]}>{t('重连')}</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       ) : (
         <FlatList
@@ -495,7 +505,8 @@ const styles = StyleSheet.create({
   rowText: { fontSize: 12, fontFamily: fontFamily.system, lineHeight: 17, flexShrink: 1 },
   empty: { fontSize: 11, textAlign: 'center', paddingVertical: 12 },
   hint: { fontSize: 11, paddingHorizontal: 2, paddingTop: 4 },
-  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 6 },
+  inputRow: { flexDirection: 'row', alignItems: 'center', paddingTop: 6 },
+  inputBoxWrap: { flex: 1, minWidth: 0, justifyContent: 'center' },
   input: {
     flex: 1,
     minHeight: 34,
@@ -503,35 +514,24 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 6,
-    fontSize: 13,
+    fontSize: 13.5,
     fontFamily: fontFamily.system,
     textAlignVertical: 'center',
     includeFontPadding: false,
   },
-  sendBtn: {
-    height: 34,
-    width: 34,
-    borderRadius: 17,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
+  inputWithAccessory: {
+    paddingRight: 46,
   },
-  pocketSendBtn: {
-    height: 42,
-    width: 42,
-    borderRadius: 21,
-    borderCurve: 'continuous',
-  },
-  counter: {
+  inlineBadge: {
     position: 'absolute',
-    right: 8,
-    bottom: -14,
-    fontSize: 10,
+    right: 12,
+    fontSize: 10.5,
     fontFamily: fontFamily.system,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
-  sendText: { fontSize: 13, fontWeight: '700' },
   hit: { top: 6, bottom: 6, left: 6, right: 6 },
 });
 

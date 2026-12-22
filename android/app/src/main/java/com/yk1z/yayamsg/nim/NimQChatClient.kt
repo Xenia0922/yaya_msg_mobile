@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import kotlin.math.min
 
 data class NimQChatMessage(
   val serverId: String,
@@ -65,10 +66,87 @@ class NimQChatClient(
   private val deviceId = UUID.randomUUID().toString()
   private var nimSession: NimCommonlinkSession? = null
   private var qchatSession: NimCommonlinkSession? = null
+  private var bootThread: Thread? = null
+  private var qchatLinkThread: Thread? = null
   private var qchatLinkSeq: Long = 0L
 
   @Volatile private var stopped = true
   @Volatile private var destroyed = false
+  @Volatile private var heartbeatIntervalMs: Long = 15_000L
+  @Volatile private var nimClientType: Int = 1
+  @Volatile private var resetBootBackoff = false
+  @Volatile private var resetQChatLinkBackoff = false
+
+  fun setHeartbeatIntervalMs(ms: Long) {
+    val clamped = ms.coerceAtLeast(10_000L)
+    heartbeatIntervalMs = clamped
+    synchronized(stateLock) {
+      nimSession?.heartbeatIntervalMs = clamped
+      qchatSession?.heartbeatIntervalMs = clamped
+    }
+  }
+
+  private fun handleLoginError(code: Int): Boolean {
+    if (code == 417 && nimClientType == 1) {
+      nimClientType = 2
+      Log.w("NimCommonlink", "[NIM/QChat] 登录返回 417（同端冲突），自动切换 clientType=2 重试")
+      return true
+    }
+    if (code == 403 && nimClientType == 2) {
+      nimClientType = 1
+      Log.w("NimCommonlink", "[NIM/QChat] 登录返回 403，回退 clientType=1 重试")
+      return true
+    }
+    return false
+  }
+
+  fun nudgeReconnect(resetBackoff: Boolean = false) {
+    if (stopped || destroyed) return
+    val nim: NimCommonlinkSession?
+    val qchat: NimCommonlinkSession?
+    val boot: Thread?
+    val link: Thread?
+    var needRestartBoot = false
+    var needRestartLink = false
+    synchronized(stateLock) {
+      nim = nimSession
+      qchat = qchatSession
+      boot = bootThread
+      link = qchatLinkThread
+      if (nim == null && (boot == null || !boot.isAlive)) {
+        needRestartBoot = true
+      } else if (nim != null && nim.connected && qchat == null && (link == null || !link.isAlive)) {
+        needRestartLink = true
+      }
+    }
+    if (nim == null) {
+      if (resetBackoff) resetBootBackoff = true
+      if (needRestartBoot) {
+        synchronized(stateLock) {
+          if (!stopped && !destroyed && nimSession == null && (bootThread == null || !bootThread!!.isAlive)) {
+            val t = Thread({ bootstrap() }, "nim-qchat-boot").also { it.isDaemon = true }
+            bootThread = t
+            t.start()
+          }
+        }
+      } else {
+        try { boot?.interrupt() } catch (_: Throwable) {}
+      }
+      return
+    }
+    if (!nim.connected) {
+      nim.nudgeReconnect(resetBackoff)
+    } else if (qchat == null) {
+      if (resetBackoff) resetQChatLinkBackoff = true
+      if (needRestartLink) {
+        startQChat()
+      } else {
+        try { link?.interrupt() } catch (_: Throwable) {}
+      }
+    } else {
+      qchat.nudgeReconnect(resetBackoff)
+    }
+  }
 
   private fun post(block: () -> Unit) {
     // destroy() 之后 session 线程可能还会补发 disconnected/error，必须丢弃，避免覆盖新一轮连接状态。
@@ -98,67 +176,99 @@ class NimQChatClient(
       if (!stopped) return
       stopped = false
       destroyed = false
+      resetBootBackoff = false
+      resetQChatLinkBackoff = false
+      val t = Thread({ bootstrap() }, "nim-qchat-boot").also { it.isDaemon = true }
+      bootThread = t
+      t.start()
     }
-
-    Thread({ bootstrap() }, "nim-qchat-boot").also { it.isDaemon = true; it.start() }
   }
 
   private fun bootstrap() {
-    try {
-      post { listener.onStatus("connecting", null) }
-      val address = requestNimAddress()
-      val sessionBox = arrayOfNulls<NimCommonlinkSession>(1)
-      val session = NimCommonlinkSession(
-        host = address.first,
-        port = address.second,
-        loginPacket = makeNimLoginPacket(deviceId),
-        loginServiceId = NIM_LOGIN_SERVICE_ID,
-        loginCommandId = NIM_LOGIN_COMMAND_ID,
-        tag = "NIM",
-        onConnected = {
-          val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
-          if (active) {
-            post { listener.onNimStatus("connected", null) }
-            startQChat()
-          }
-        },
-        onPacket = { packet ->
-          val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
-          if (active) handleNimPacket(packet)
-        },
-        onStatus = { state, detail ->
-          val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
-          if (active) {
-            post { listener.onNimStatus(state, detail) }
-            if (state == "error" || state == "reconnecting") post { listener.onStatus(state, detail) }
-          }
-        },
-      )
-      sessionBox[0] = session
-      val oldNim: NimCommonlinkSession?
-      synchronized(stateLock) {
+    var attempt = 0
+    while (!stopped && !destroyed) {
+      try {
+        post { listener.onStatus("connecting", null) }
+        val addresses = requestNimAddresses()
+        val primary = addresses[0]
+        val sessionBox = arrayOfNulls<NimCommonlinkSession>(1)
+        val session = NimCommonlinkSession(
+          host = primary.first,
+          port = primary.second,
+          loginPacket = makeNimLoginPacket(deviceId),
+          loginServiceId = NIM_LOGIN_SERVICE_ID,
+          loginCommandId = NIM_LOGIN_COMMAND_ID,
+          tag = "NIM",
+          onConnected = {
+            val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
+            if (active) {
+              post { listener.onNimStatus("connected", null) }
+              startQChat()
+            }
+          },
+          onPacket = { packet ->
+            val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
+            if (active) handleNimPacket(packet)
+          },
+          onStatus = { state, detail ->
+            val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
+            if (active) {
+              post { listener.onNimStatus(state, detail) }
+              if (state == "error" || state == "reconnecting") post { listener.onStatus(state, detail) }
+            }
+          },
+          endpoints = addresses,
+          loginPacketProvider = { makeNimLoginPacket(deviceId) },
+          onLoginError = { code -> handleLoginError(code) },
+        )
+        sessionBox[0] = session
+        session.heartbeatIntervalMs = heartbeatIntervalMs
+        val oldNim: NimCommonlinkSession?
+        synchronized(stateLock) {
+          if (stopped || destroyed) return
+          oldNim = nimSession
+          nimSession = session
+        }
+        if (oldNim != null && oldNim !== session) {
+          try { oldNim.destroy() } catch (_: Throwable) {}
+        }
+        session.connect()
+        return
+      } catch (t: Throwable) {
         if (stopped || destroyed) return
-        oldNim = nimSession
-        nimSession = session
-      }
-      if (oldNim != null && oldNim !== session) {
-        try { oldNim.destroy() } catch (_: Throwable) {}
-      }
-      session.connect()
-    } catch (t: Throwable) {
-      if (!stopped && !destroyed) {
-        post { listener.onStatus("error", t.message ?: t.javaClass.simpleName) }
+        val errMsg = t.message ?: t.javaClass.simpleName
+        post { listener.onStatus("error", errMsg) }
+        post { listener.onStatus("reconnecting", errMsg) }
+        val delay = min(30_000L, 1_500L * (1 shl min(attempt, 4)))
+        attempt += 1
+        try {
+          Thread.sleep(delay)
+        } catch (_: InterruptedException) {
+          if (stopped || destroyed) return
+          if (resetBootBackoff) {
+            resetBootBackoff = false
+            attempt = 0
+          }
+        }
       }
     }
   }
 
   private fun startQChat() {
     if (stopped || destroyed) return
-    val linkSeq = synchronized(stateLock) {
+    val linkSeq: Long
+    val prevLink: Thread?
+    val nextThread: Thread
+    synchronized(stateLock) {
+      if (stopped || destroyed) return
       qchatLinkSeq += 1
-      qchatLinkSeq
+      linkSeq = qchatLinkSeq
+      prevLink = qchatLinkThread
+      nextThread = Thread({ startQChatBlocking(linkSeq) }, "nim-qchat-link").also { it.isDaemon = true }
+      qchatLinkThread = nextThread
     }
-    Thread({ startQChatBlocking(linkSeq) }, "nim-qchat-link").also { it.isDaemon = true; it.start() }
+    try { prevLink?.interrupt() } catch (_: Throwable) {}
+    nextThread.start()
   }
 
   private fun isLatestLink(linkSeq: Long): Boolean {
@@ -166,125 +276,148 @@ class NimQChatClient(
   }
 
   private fun startQChatBlocking(linkSeq: Long) {
-    if (!isLatestLink(linkSeq)) return
-    try {
-      var addresses: List<String>? = null
-      var lastTransient: Throwable? = null
+    var retryRound = 0
+    while (isLatestLink(linkSeq)) {
+      try {
+        var addresses: List<String>? = null
+        var lastTransient: Throwable? = null
 
-      for (attempt in 0 until 4) {
-        if (!isLatestLink(linkSeq)) return
-
-        // 等待 nimSession 处于真实可写状态，避免刚过 2/2 握手或瞬断重连时立即炸出「云信连接尚未就绪」
-        var session = synchronized(stateLock) { nimSession }
-        var waitElapsedMs = 0L
-        while (isLatestLink(linkSeq) && session != null && !session.connected && waitElapsedMs < 2_000L) {
-          Thread.sleep(200L)
-          waitElapsedMs += 200L
-          session = synchronized(stateLock) { nimSession }
-        }
-        if (!isLatestLink(linkSeq)) return
-        if (session == null || !session.connected) {
-          lastTransient = IllegalStateException("云信连接尚未就绪")
-          break
-        }
-
-        try {
-          val response = session.request(24, 1, NimProtocol.encodeProperties(mapOf(1 to 0)), 15_000)
+        for (attempt in 0 until 4) {
           if (!isLatestLink(linkSeq)) return
-          addresses = decodeStringArray(response.body)
-          Log.i("NimCommonlink", "[QChat] 24/1 code=${response.resultCode} addrs=$addresses")
-          lastTransient = null
-          break
-        } catch (t: Throwable) {
+
+          // 等待 nimSession 处于真实可写状态，避免刚过 2/2 握手或瞬断重连时立即炸出「云信连接尚未就绪」
+          var session = synchronized(stateLock) { nimSession }
+          var waitElapsedMs = 0L
+          while (isLatestLink(linkSeq) && session != null && !session.connected && waitElapsedMs < 2_000L) {
+            Thread.sleep(200L)
+            waitElapsedMs += 200L
+            session = synchronized(stateLock) { nimSession }
+          }
           if (!isLatestLink(linkSeq)) return
-          if (isTransientNimError(t) && attempt < 3) {
-            lastTransient = t
-            Thread.sleep(350L * (attempt + 1))
-            continue
+          if (session == null || !session.connected) {
+            lastTransient = IllegalStateException("云信连接尚未就绪")
+            break
           }
-          throw t
-        }
-      }
 
-      if (addresses == null) {
-        val transient = lastTransient ?: IllegalStateException("云信连接尚未就绪")
-        val hasNim = synchronized(stateLock) { nimSession != null }
-        if (isLatestLink(linkSeq) && hasNim) {
-          // 保持重连状态，等 NimCommonlinkSession 自动重连后通过 onConnected 再次触发 startQChat
-          post { listener.onStatus("reconnecting", "QChat: ${transient.message ?: "等待云信主连接重连"}") }
-          return
-        }
-        throw transient
-      }
-
-      if (addresses.isEmpty()) throw IllegalStateException("云信没有返回 QChat 连接地址")
-      val parsedEndpoints = addresses.mapNotNull { runCatching { parseAddress(it) }.getOrNull() }
-      if (parsedEndpoints.isEmpty()) throw IllegalStateException("云信返回的 QChat 连接地址无效")
-      val (host, port) = parsedEndpoints[0]
-      val qchatBox = arrayOfNulls<NimCommonlinkSession>(1)
-      val qchat = NimCommonlinkSession(
-        host = host,
-        port = port,
-        loginPacket = makeQChatLoginPacket(deviceId),
-        loginServiceId = QCHAT_LOGIN_SERVICE_ID,
-        loginCommandId = QCHAT_LOGIN_COMMAND_ID,
-        tag = "QChat",
-        onConnected = {
-          val active = synchronized(stateLock) { !destroyed && !stopped && qchatSession === qchatBox[0] }
-          if (!active) return@NimCommonlinkSession
-          val sids = synchronized(subscribedServerIds) {
-            activeSubscribedServerIds.clear()
-            subscribedServerIds.toList()
+          try {
+            val response = session.request(24, 1, NimProtocol.encodeProperties(mapOf(1 to 0)), 15_000)
+            if (!isLatestLink(linkSeq)) return
+            if (response.resultCode != 200) {
+              throw IllegalStateException("获取 QChat 地址失败（${response.resultCode}）")
+            }
+            addresses = decodeStringArray(response.body)
+            Log.i("NimCommonlink", "[QChat] 24/1 code=${response.resultCode} addrs=$addresses")
+            lastTransient = null
+            break
+          } catch (t: Throwable) {
+            if (!isLatestLink(linkSeq)) return
+            if (isTransientNimError(t) && attempt < 3) {
+              lastTransient = t
+              Thread.sleep(350L * (attempt + 1))
+              continue
+            }
+            throw t
           }
-          if (sids.isNotEmpty() && !stopped) {
-            Thread({
-              try {
-                val activeQ = synchronized(stateLock) { qchatSession }
-                if (activeQ === qchatBox[0] && activeQ != null && activeQ.connected && !stopped) {
-                  sendSubscribe(activeQ, sids)
+        }
+
+        if (addresses == null) {
+          val transient = lastTransient ?: IllegalStateException("云信连接尚未就绪")
+          val nimStillConnected = synchronized(stateLock) { nimSession?.connected == true }
+          if (!nimStillConnected) {
+            // 等待 NimCommonlinkSession 自动重连后通过 onConnected 再次触发 startQChat
+            if (isLatestLink(linkSeq)) {
+              post { listener.onStatus("reconnecting", "QChat: ${transient.message ?: "等待云信主连接重连"}") }
+            }
+            return
+          }
+          throw transient
+        }
+
+        if (addresses.isEmpty()) throw IllegalStateException("云信没有返回 QChat 连接地址")
+        val parsedEndpoints = addresses.mapNotNull { runCatching { parseAddress(it) }.getOrNull() }
+        if (parsedEndpoints.isEmpty()) throw IllegalStateException("云信返回的 QChat 连接地址无效")
+        val (host, port) = parsedEndpoints[0]
+        val qchatBox = arrayOfNulls<NimCommonlinkSession>(1)
+        val qchat = NimCommonlinkSession(
+          host = host,
+          port = port,
+          loginPacket = makeQChatLoginPacket(deviceId),
+          loginServiceId = QCHAT_LOGIN_SERVICE_ID,
+          loginCommandId = QCHAT_LOGIN_COMMAND_ID,
+          tag = "QChat",
+          onConnected = {
+            val active = synchronized(stateLock) { !destroyed && !stopped && qchatSession === qchatBox[0] }
+            if (!active) return@NimCommonlinkSession
+            val sids = synchronized(subscribedServerIds) {
+              activeSubscribedServerIds.clear()
+              subscribedServerIds.toList()
+            }
+            if (sids.isNotEmpty() && !stopped) {
+              Thread({
+                try {
+                  val activeQ = synchronized(stateLock) { qchatSession }
+                  if (activeQ === qchatBox[0] && activeQ != null && activeQ.connected && !stopped) {
+                    sendSubscribe(activeQ, sids)
+                  }
+                } catch (_: Throwable) {
                 }
+              }, "nim-qchat-resub").also { it.isDaemon = true; it.start() }
+            }
+            post { listener.onStatus("connected", null) }
+          },
+          onPacket = { packet ->
+            val active = synchronized(stateLock) { !destroyed && !stopped && qchatSession === qchatBox[0] }
+            if (active && packet.serviceId == QCHAT_LOGIN_SERVICE_ID && packet.commandId == QCHAT_MSG_COMMAND_ID && packet.body.isNotEmpty()) {
+              try {
+                post { listener.onMessage(normalizeMessage(packet.body)) }
               } catch (_: Throwable) {
               }
-            }, "nim-qchat-resub").also { it.isDaemon = true; it.start() }
-          }
-          post { listener.onStatus("connected", null) }
-        },
-        onPacket = { packet ->
-          val active = synchronized(stateLock) { !destroyed && !stopped && qchatSession === qchatBox[0] }
-          if (active && packet.serviceId == QCHAT_LOGIN_SERVICE_ID && packet.commandId == QCHAT_MSG_COMMAND_ID && packet.body.isNotEmpty()) {
-            try {
-              post { listener.onMessage(normalizeMessage(packet.body)) }
-            } catch (_: Throwable) {
             }
-          }
-        },
-        onStatus = { state, detail ->
-          val active = synchronized(stateLock) { !destroyed && !stopped && qchatSession === qchatBox[0] }
-          if (active) post { listener.onStatus(state, detail) }
-        },
-        embedLoginInHandshake = false,
-        endpoints = parsedEndpoints,
-      )
-      qchatBox[0] = qchat
+          },
+          onStatus = { state, detail ->
+            val active = synchronized(stateLock) { !destroyed && !stopped && qchatSession === qchatBox[0] }
+            if (active) post { listener.onStatus(state, detail) }
+          },
+          embedLoginInHandshake = false,
+          endpoints = parsedEndpoints,
+          loginPacketProvider = { makeQChatLoginPacket(deviceId) },
+          onLoginError = { code -> handleLoginError(code) },
+        )
+        qchatBox[0] = qchat
+        qchat.heartbeatIntervalMs = heartbeatIntervalMs
 
-      val oldQChat: NimCommonlinkSession?
-      synchronized(stateLock) {
-        if (!isLatestLink(linkSeq)) return
-        oldQChat = qchatSession
-        qchatSession = qchat
-      }
-      if (oldQChat != null && oldQChat !== qchat) {
-        try { oldQChat.destroy() } catch (_: Throwable) {
+        val oldQChat: NimCommonlinkSession?
+        synchronized(stateLock) {
+          if (!isLatestLink(linkSeq)) return
+          oldQChat = qchatSession
+          qchatSession = qchat
         }
-      }
-      qchat.connect()
-    } catch (t: Throwable) {
-      if (isLatestLink(linkSeq)) {
-        val hasNim = synchronized(stateLock) { nimSession != null }
-        if (isTransientNimError(t) && hasNim) {
-          post { listener.onStatus("reconnecting", "QChat: ${t.message ?: t.javaClass.simpleName}") }
-        } else {
-          post { listener.onStatus("error", "QChat: ${t.message ?: t.javaClass.simpleName}") }
+        if (oldQChat != null && oldQChat !== qchat) {
+          try { oldQChat.destroy() } catch (_: Throwable) {
+          }
+        }
+        qchat.connect()
+        return
+      } catch (t: Throwable) {
+        if (!isLatestLink(linkSeq)) return
+        val errDetail = "QChat: ${t.message ?: t.javaClass.simpleName}"
+        val nimStillConnected = synchronized(stateLock) { nimSession?.connected == true }
+        if (!nimStillConnected) {
+          post { listener.onStatus("reconnecting", errDetail) }
+          return
+        }
+        post { listener.onStatus("error", errDetail) }
+        post { listener.onStatus("reconnecting", errDetail) }
+        val delay = min(30_000L, 2_000L * (1 shl min(retryRound, 4)))
+        retryRound += 1
+        try {
+          Thread.sleep(delay)
+        } catch (_: InterruptedException) {
+          if (!isLatestLink(linkSeq)) return
+          if (resetQChatLinkBackoff) {
+            resetQChatLinkBackoff = false
+            retryRound = 0
+          }
         }
       }
     }
@@ -443,6 +576,8 @@ class NimQChatClient(
   fun destroy() {
     val qchat: NimCommonlinkSession?
     val nim: NimCommonlinkSession?
+    val boot: Thread?
+    val link: Thread?
     val wasStopped: Boolean
     synchronized(stateLock) {
       wasStopped = stopped
@@ -450,9 +585,15 @@ class NimQChatClient(
       destroyed = true
       qchat = qchatSession
       nim = nimSession
+      boot = bootThread
+      link = qchatLinkThread
       qchatSession = null
       nimSession = null
+      bootThread = null
+      qchatLinkThread = null
     }
+    try { boot?.interrupt() } catch (_: Throwable) {}
+    try { link?.interrupt() } catch (_: Throwable) {}
     synchronized(subscribedServerIds) {
       subscribedServerIds.clear()
       activeSubscribedServerIds.clear()
@@ -502,7 +643,7 @@ class NimQChatClient(
     2, 2, 1,
     NimProtocol.encodeProperties(
       mapOf(
-        3 to 1,
+        3 to nimClientType,
         4 to NimProtocol.APP_VERSION_FIELD,
         6 to NimProtocol.ANDROID_SDK_VERSION,
         8 to 1,
@@ -526,7 +667,7 @@ class NimQChatClient(
         2 to account,
         3 to 0,
         4 to token,
-        6 to 1,
+        6 to nimClientType,
         8 to deviceId,
         9 to NimProtocol.ANDROID_SDK_VERSION,
         10 to 1,
@@ -538,7 +679,7 @@ class NimQChatClient(
     )
   )
 
-  private fun requestNimAddress(): Pair<String, Int> {
+  private fun requestNimAddresses(): List<Pair<String, Int>> {
     val url = URL("$lbsUrl?k=$appKey&id=$account&v=${NimProtocol.ANDROID_SDK_VERSION}&tp=1&dt=0")
     val connection = (url.openConnection() as HttpURLConnection).apply {
       connectTimeout = 15_000
@@ -550,13 +691,20 @@ class NimQChatClient(
     } finally {
       try { connection.disconnect() } catch (_: Throwable) {}
     }
-    val link = try {
-      JSONObject(text).optJSONObject("common")?.optJSONArray("link")?.optString(0) ?: ""
+    val parsed = mutableListOf<Pair<String, Int>>()
+    try {
+      val arr = JSONObject(text).optJSONObject("common")?.optJSONArray("link")
+      if (arr != null) {
+        for (i in 0 until arr.length()) {
+          val raw = arr.optString(i, "").trim()
+          if (raw.isEmpty()) continue
+          runCatching { parseAddress(raw) }.getOrNull()?.let { parsed.add(it) }
+        }
+      }
     } catch (_: Throwable) {
-      ""
     }
-    if (link.isEmpty()) throw IllegalStateException("云信没有返回 NIM 连接地址")
-    return parseAddress(link)
+    if (parsed.isEmpty()) throw IllegalStateException("云信没有返回 NIM 连接地址")
+    return parsed.distinct()
   }
 
   private fun parseAddress(value: String): Pair<String, Int> {

@@ -6,6 +6,7 @@ import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { DEFAULT_SETTINGS } from '../services/settings';
 import { fetchLatestUpdateManifest, UPDATE_DOWNLOAD_PAGE } from '../utils/appUpdate';
+import { parseAnnouncementSeenStorage } from '../utils/announcement';
 import {
   UpdateCache,
   evaluateUpdateFromCache,
@@ -132,16 +133,22 @@ function clearToastFailsafeTimer() {
   }
 }
 
+export interface ToastAction {
+  label: string;
+  onPress: () => void;
+}
+
 interface UiState {
   tabBarHiddenByRoute: { Media: boolean; Rooms: boolean };
   toastMessage: string;
   toastTone: 'success' | 'error' | 'info' | null;
+  toastAction: ToastAction | null;
   toastId: number;
 
   screenBackdrop: { uri: string; scrim: string } | null;
   pmUnread: number;
   setTabBarHidden: (hidden: boolean, route: 'Media' | 'Rooms') => void;
-  showToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
+  showToast: (message: string, tone?: 'success' | 'error' | 'info', action?: ToastAction) => void;
   hideToast: (expectedId?: number) => void;
   setScreenBackdrop: (v: { uri: string; scrim: string } | null) => void;
   setPmUnread: (count: number) => void;
@@ -151,6 +158,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   tabBarHiddenByRoute: { Media: false, Rooms: false },
   toastMessage: '',
   toastTone: null,
+  toastAction: null,
   toastId: 0,
   screenBackdrop: null,
   pmUnread: 0,
@@ -160,21 +168,28 @@ export const useUiStore = create<UiState>((set, get) => ({
         ? state
         : { tabBarHiddenByRoute: { ...state.tabBarHiddenByRoute, [route]: hidden } },
     ),
-  showToast: (message, tone) => {
+  showToast: (message, tone, action) => {
     clearToastFailsafeTimer();
     const text = String(message || '').trim();
     if (!text) {
-      set({ toastMessage: '', toastTone: null });
+      set({ toastMessage: '', toastTone: null, toastAction: null });
       return;
     }
     const nextId = get().toastId + 1;
-    set({ toastMessage: text, toastTone: tone ?? null, toastId: nextId });
+    const validAction =
+      action && action.label && typeof action.onPress === 'function' ? action : null;
+    set({
+      toastMessage: text,
+      toastTone: tone ?? null,
+      toastAction: validAction,
+      toastId: nextId,
+    });
     toastFailsafeTimer = setTimeout(
       () => {
         toastFailsafeTimer = null;
         get().hideToast(nextId);
       },
-      toastDurationMs(text) + 600,
+      toastDurationMs(text) + (validAction ? 1400 : 600),
     );
     if (typeof (toastFailsafeTimer as any)?.unref === 'function') {
       (toastFailsafeTimer as any).unref();
@@ -183,7 +198,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   hideToast: (expectedId) => {
     if (expectedId !== undefined && get().toastId !== expectedId) return;
     clearToastFailsafeTimer();
-    set({ toastMessage: '', toastTone: null });
+    set({ toastMessage: '', toastTone: null, toastAction: null });
   },
   setScreenBackdrop: (v) =>
     set((state) => {
@@ -203,31 +218,62 @@ const ANNOUNCEMENT_SEEN_KEY = 'yaya_announcement_seen';
 
 interface AnnouncementState {
   seenIds: string[];
+  seenCounts: Record<string, number>;
   lastFetched: number;
   hydrated: boolean;
   markSeen: (id: string) => void;
+  recordShow: (key: string) => void;
   setLastFetched: (ts: number) => void;
+}
+
+function persistAnnouncementSeen(seenIds: string[], seenCounts: Record<string, number>) {
+  AsyncStorage.setItem(
+    ANNOUNCEMENT_SEEN_KEY,
+    JSON.stringify({ version: 2, seenIds, seenCounts }),
+  ).catch(() => {});
 }
 
 export const useAnnouncementStore = create<AnnouncementState>((set) => ({
   seenIds: [],
+  seenCounts: {},
   lastFetched: 0,
   hydrated: false,
   markSeen: (id) =>
     set((state) => {
-      if (state.seenIds.includes(id)) return state;
-      const next = [...state.seenIds, id];
-      AsyncStorage.setItem(ANNOUNCEMENT_SEEN_KEY, JSON.stringify(next)).catch(() => {});
-      return { seenIds: next };
+      const key = String(id || '').trim();
+      if (!key) return state;
+      const alreadySeen = state.seenIds.includes(key) && (state.seenCounts[key] || 0) >= 1;
+      if (alreadySeen) return state;
+      const nextIds = state.seenIds.includes(key) ? state.seenIds : [...state.seenIds, key];
+      const nextCounts = {
+        ...state.seenCounts,
+        [key]: Math.max(state.seenCounts[key] || 0, 1),
+      };
+      persistAnnouncementSeen(nextIds, nextCounts);
+      return { seenIds: nextIds, seenCounts: nextCounts };
+    }),
+  recordShow: (key) =>
+    set((state) => {
+      const cleanKey = String(key || '').trim();
+      if (!cleanKey) return state;
+      const nextIds = state.seenIds.includes(cleanKey)
+        ? state.seenIds
+        : [...state.seenIds, cleanKey];
+      const nextCounts = {
+        ...state.seenCounts,
+        [cleanKey]: Math.max(state.seenCounts[cleanKey] || 0, 0) + 1,
+      };
+      persistAnnouncementSeen(nextIds, nextCounts);
+      return { seenIds: nextIds, seenCounts: nextCounts };
     }),
   setLastFetched: (ts) => set({ lastFetched: ts }),
 }));
 
 AsyncStorage.getItem(ANNOUNCEMENT_SEEN_KEY)
   .then((raw) => {
-    const ids: string[] = raw ? JSON.parse(raw) : [];
-    if (Array.isArray(ids) && ids.length) {
-      useAnnouncementStore.setState({ seenIds: ids });
+    const { seenIds, seenCounts } = parseAnnouncementSeenStorage(raw);
+    if (seenIds.length || Object.keys(seenCounts).length) {
+      useAnnouncementStore.setState({ seenIds, seenCounts });
     }
   })
   .catch(() => {})

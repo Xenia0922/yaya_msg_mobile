@@ -2,6 +2,7 @@ import { normalizeUrl, pickText, unwrapList } from '../../utils/data';
 import { formatTimestamp } from '../../utils/format';
 import { translate } from '../../i18n';
 import type { VODItem } from '../../types';
+import type { MediaDateRange } from '../../utils/mediaCalendar';
 import pocketApi from '../../api/pocket48';
 import { logInfo } from '../../utils/runtimeLog';
 
@@ -140,6 +141,34 @@ export function dateDayStartMs(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
+function isDateObject(value: Date | MediaDateRange): value is Date {
+  return (
+    value instanceof Date ||
+    (typeof (value as any)?.getTime === 'function' && !('start' in (value as any)))
+  );
+}
+
+export function matchesMediaDateFilter(
+  startTime: unknown,
+  dateFilter: Date | MediaDateRange | null,
+): boolean {
+  if (!dateFilter) return true;
+  const ms = mediaStartTimeMs(startTime);
+  if (!ms) return false;
+  const startDate = isDateObject(dateFilter) ? dateFilter : dateFilter.start;
+  const endDate = isDateObject(dateFilter) ? dateFilter : dateFilter.end;
+  const startMs = dateDayStartMs(startDate);
+  const endMs = dateDayStartMs(endDate);
+  const rangeStart = Math.min(startMs, endMs);
+  const rangeEndDate = new Date(Math.max(startMs, endMs));
+  const rangeEndExclusive = new Date(
+    rangeEndDate.getFullYear(),
+    rangeEndDate.getMonth(),
+    rangeEndDate.getDate() + 1,
+  ).getTime();
+  return ms >= rangeStart && ms < rangeEndExclusive;
+}
+
 export function normalizeMediaMemberName(value: string): string {
   return String(value || '')
     .trim()
@@ -188,7 +217,7 @@ export function shouldAutoPaginateMedia(params: {
   hasMore: boolean;
   loading: boolean;
   search: string;
-  dateFilter: Date | null;
+  dateFilter: Date | MediaDateRange | null;
   selectedMember: boolean;
   groupId: number;
   followReadyForCursor: boolean;
@@ -211,10 +240,13 @@ export function shouldAutoPaginateMedia(params: {
   } = params;
   if (loading || !hasMore || tab !== 'vod') return false;
   if (scannedPages >= maxPages) return false;
+  if (groupId === -1 && !selectedMember && !followReadyForCursor) return false;
 
   if (dateFilter) {
     if (!items.length) return true;
-    const targetDayStart = dateDayStartMs(dateFilter);
+    const startDate = isDateObject(dateFilter) ? dateFilter : dateFilter.start;
+    const endDate = isDateObject(dateFilter) ? dateFilter : dateFilter.end;
+    const targetDayStart = Math.min(dateDayStartMs(startDate), dateDayStartMs(endDate));
     let oldestMs = Infinity;
     for (const item of items) {
       const ms = mediaStartTimeMs(item?.startTime ?? item?.ctime);
@@ -364,50 +396,59 @@ export function normalizeLiveList(res: any): VODItem[] {
     'data',
   ]);
 
-  return source.map((raw: any, index: number) => ({
-    ...raw,
-    liveId: String(pickText(raw, ['liveId', 'id', 'live_id', 'roomId'], String(index))),
-    title: pickText(
-      raw,
-      ['title', 'liveTitle', 'liveRoomTitle', 'roomName', 'subject'],
-      translate('无标题'),
-    ),
-    liveRoomTitle: pickText(raw, ['liveRoomTitle', 'title', 'liveTitle']),
-    nickname: pickText(raw, [
-      'nickname',
-      'nickName',
-      'userInfo.nickname',
-      'userInfo.nickName',
-      'ownerName',
-    ]),
-    startTime:
+  return source.map((raw: any, index: number) => {
+    const startTime =
       raw.startTime ||
       raw.stime ||
       raw.start_time ||
       raw.ctime ||
       raw.liveStartTime ||
-      raw.beginTime,
-    endTime: raw.endTime || raw.etime || raw.end_time || raw.liveEndTime,
-    liveCover: normalizeUrl(
-      pickText(raw, [
-        'liveCover',
-        'coverPath',
-        'cover',
-        'coverUrl',
-        'picPath',
-        'picturePath',
-        'imageUrl',
-        'poster',
-        'thumb',
-        'userInfo.avatar',
-      ]),
-    ),
-    coverPath: normalizeUrl(pickText(raw, ['coverPath', 'cover', 'coverUrl'])),
-    playUrl: pickPlayableUrl(raw),
-    playPath: normalizeUrl(pickText(raw, ['playPath', 'playUrl', 'url'])),
-    liveType: Number(pickText(raw, ['liveType', 'type', 'mediaType'], '1')),
-    screenDirection: Number(pickText(raw, ['screenDirection', 'orientation'], '0')),
-  })) as VODItem[];
+      raw.beginTime;
+    const title = pickText(raw, ['title', 'liveTitle', 'liveRoomTitle', 'roomName', 'subject'], '');
+    const nickname = pickText(raw, [
+      'nickname',
+      'nickName',
+      'userInfo.nickname',
+      'userInfo.nickName',
+      'ownerName',
+    ]);
+    const ownerKey = pickText(raw, ['userId', 'ownerId', 'memberId', 'userInfo.userId'], nickname);
+    const rawPlayPath = normalizeUrl(
+      pickText(raw, ['playStreamPath', 'playPath', 'playUrl', 'url'], ''),
+    );
+    const fallbackLiveId =
+      [String(startTime || ''), ownerKey, title, rawPlayPath].filter(Boolean).join(':') ||
+      `row-${index}`;
+
+    return {
+      ...raw,
+      liveId: String(pickText(raw, ['liveId', 'id', 'live_id', 'roomId'], fallbackLiveId)),
+      title: title || translate('无标题'),
+      liveRoomTitle: pickText(raw, ['liveRoomTitle', 'title', 'liveTitle']),
+      nickname,
+      startTime,
+      endTime: raw.endTime || raw.etime || raw.end_time || raw.liveEndTime,
+      liveCover: normalizeUrl(
+        pickText(raw, [
+          'liveCover',
+          'coverPath',
+          'cover',
+          'coverUrl',
+          'picPath',
+          'picturePath',
+          'imageUrl',
+          'poster',
+          'thumb',
+          'userInfo.avatar',
+        ]),
+      ),
+      coverPath: normalizeUrl(pickText(raw, ['coverPath', 'cover', 'coverUrl'])),
+      playUrl: pickPlayableUrl(raw),
+      playPath: normalizeUrl(pickText(raw, ['playPath', 'playUrl', 'url'])),
+      liveType: Number(pickText(raw, ['liveType', 'type', 'mediaType'], '1')),
+      screenDirection: Number(pickText(raw, ['screenDirection', 'orientation'], '0')),
+    };
+  }) as VODItem[];
 }
 
 export async function findLiveItemInLists(liveId: string, record: boolean) {

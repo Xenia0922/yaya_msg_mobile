@@ -288,7 +288,12 @@ export default function HomeScreen() {
   const account = usePocketAccountSummary(token);
 
   const { width: winW } = useWindowDimensions();
-  const quickCellW = (winW - spacing.md * 2 - 24) / 4;
+  const stableWinWRef = useRef(winW >= 300 ? winW : 360);
+  if (winW >= 300) {
+    stableWinWRef.current = winW;
+  }
+  const effectiveWinW = winW >= 300 ? winW : stableWinWRef.current;
+  const quickCellW = (effectiveWinW - spacing.md * 2 - 24) / 4;
 
   const [lives, setLives] = useState<LiveCardItem[]>([]);
   const [livesOk, setLivesOk] = useState(false);
@@ -1339,7 +1344,12 @@ export default function HomeScreen() {
               onPress={() => handleNav({ title: '', desc: '', route: 'LoginScreen', icon: '' })}
               pressedScale={0.98}
             >
-              <GlassCard strong padding={14} radius={20} style={{ borderColor: palette.danger }}>
+              <GlassCard
+                strong
+                padding={14}
+                radius={20}
+                style={{ borderColor: palette.tintBorder }}
+              >
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <View style={[styles.loginBadge, { backgroundColor: palette.tintSoft }]}>
                     <MaterialCommunityIcons name="key-variant" color={palette.tint} size={20} />
@@ -1401,8 +1411,6 @@ export default function HomeScreen() {
                   key={mod.key}
                   quick={quick}
                   quickCellW={quickCellW}
-                  pmUnread={pmUnread}
-                  showPmBadge={settings.yaya_pm_unread_badge !== false}
                   onPressItem={handleNav}
                 />
               );

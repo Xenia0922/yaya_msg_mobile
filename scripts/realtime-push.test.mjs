@@ -1,0 +1,866 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import ts from 'typescript';
+
+const require = createRequire(import.meta.url);
+
+function compileTs(relPath) {
+  const source = fs.readFileSync(path.resolve(relPath), 'utf8');
+  return ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  }).outputText;
+}
+
+function runModule(code, extraRequire = {}) {
+  const mod = { exports: {} };
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => {
+      if (id in extraRequire) return extraRequire[id];
+      return require(id);
+    },
+    console,
+    Date,
+    Number,
+    String,
+    Array,
+    Set,
+    Map,
+    Math,
+    Object,
+    Boolean,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
+  vm.runInNewContext(code, sandbox);
+  return /** @type {any} */ (mod.exports);
+}
+
+const roomGroupsMod = runModule(compileTs('src/services/roomGroups.ts'), {
+  '@react-native-async-storage/async-storage': {
+    getItem: async () => null,
+    setItem: async () => {},
+  },
+  zustand: {
+    create: (fn) => {
+      let state = {};
+      const set = (patch) => {
+        state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+      };
+      const get = () => state;
+      state = fn(set, get);
+      const hook = () => state;
+      hook.getState = () => state;
+      return hook;
+    },
+  },
+});
+
+const realtimePushMod = runModule(compileTs('src/services/realtimePush.ts'), {
+  '../api/pocketHeaders': { resolveBoundPocketDeviceId: async () => 'dev-123' },
+  '../native/PushNotify': {
+    isPushNotifyAvailable: false,
+    configureAndSyncPush: async () => null,
+    getPushStatus: async () => null,
+    setPushForegroundContext: () => {},
+    setPushPendingFlipsState: () => {},
+    stopPushService: async () => true,
+    stopPushServiceAndClear: async () => true,
+  },
+  '../store': {
+    useMemberStore: { getState: () => ({ members: [] }) },
+    useSettingsStore: { getState: () => ({ settings: {}, setSettings: () => {} }) },
+  },
+  '../utils/notifications': {
+    ensureNotificationPermission: async () => true,
+  },
+  '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
+  './flipCache': { readFlipCache: async () => null },
+  './pocketNim/credentials': {
+    loadNimCredentials: async () => null,
+    peekNimCredentials: () => null,
+  },
+  './pocketNim/types': { NIM_APP_KEY: 'test-app-key' },
+  './roomGroups': roomGroupsMod,
+  './settings': {
+    saveSettings: async () => {},
+  },
+});
+
+const {
+  normalizeFlipPollIntervalSec,
+  countPendingFlips,
+  resolveWatchedPushRooms,
+  resolveMemberRoomPushScope,
+  buildRealtimePushConfigPayload,
+  getMemberPushWatchState,
+} = realtimePushMod;
+
+// 1. normalizeFlipPollIntervalSec clamping & defaults
+assert.equal(normalizeFlipPollIntervalSec(60), 60);
+assert.equal(normalizeFlipPollIntervalSec(120), 120);
+assert.equal(normalizeFlipPollIntervalSec(300), 300);
+assert.equal(normalizeFlipPollIntervalSec(undefined), 120);
+assert.equal(normalizeFlipPollIntervalSec(0), 120);
+assert.equal(normalizeFlipPollIntervalSec(45), 60);
+assert.equal(normalizeFlipPollIntervalSec(100), 120);
+assert.equal(normalizeFlipPollIntervalSec(999), 300);
+assert.equal(normalizeFlipPollIntervalSec('invalid'), 120);
+
+// 2. countPendingFlips
+assert.equal(countPendingFlips([]), 0);
+assert.equal(
+  countPendingFlips([
+    { status: 1, answerTime: 0 },
+    { status: '1', answerTime: undefined },
+    { status: 1, answerTime: 1700000000000 },
+    { status: 2, answerTime: 0 },
+    null,
+  ]),
+  2,
+);
+
+// 3. resolveWatchedPushRooms: direct + group expansion + dedupe + invalid serverId filtering
+const members = [
+  {
+    id: 'm1',
+    userId: 'u1',
+    serverId: '10001',
+    channelId: '',
+    yklzId: '30001',
+    ownerName: '甲',
+    accId: '',
+  },
+  {
+    id: 'm1-dup',
+    userId: 'u1',
+    serverId: '10001',
+    channelId: '20001',
+    yklzId: '30001',
+    ownerName: '甲',
+    accId: 'acc-1',
+  },
+  {
+    id: 'm2',
+    userId: 'u2',
+    memberId: 'mem2',
+    serverId: '10002',
+    channelId: '20002',
+    yklzId: '30002',
+    ownerName: '乙',
+    accId: 'acc-2',
+  },
+  {
+    id: 'm3-bad-empty',
+    serverId: '',
+    channelId: '20003',
+    ownerName: '丙',
+  },
+  {
+    id: 'm4-bad-zero',
+    serverId: '0',
+    channelId: '20004',
+    ownerName: '丁',
+  },
+  {
+    id: 'm5-bad-alpha',
+    serverId: 'abc123',
+    channelId: '20005',
+    ownerName: '戊',
+  },
+  {
+    id: 'm6-unselected',
+    serverId: '10006',
+    channelId: '20006',
+    ownerName: '己',
+  },
+];
+
+const groups = [
+  { id: 'grp_257', memberIds: ['u2', 'm3-bad-empty'] },
+  { id: 'grp_other', memberIds: ['m6-unselected'] },
+];
+
+const rooms = resolveWatchedPushRooms(
+  members,
+  groups,
+  ['m1', 'm1-dup', 'm4-bad-zero', 'm5-bad-alpha'],
+  ['grp_257'],
+);
+
+assert.equal(rooms.length, 2, 'should contain deduplicated 10001 and group-expanded 10002');
+
+const r1 = rooms.find((r) => r.serverId === '10001');
+assert.ok(r1);
+assert.equal(r1.channelId, '20001', 'dedupe should prefer non-empty channelId');
+assert.equal(r1.smallChannelId, '30001', 'should populate smallChannelId from yklzId');
+assert.equal(r1.notifyBigRoom, true, 'notifyBigRoom should default to true');
+assert.equal(r1.notifySmallRoom, true, 'notifySmallRoom should default to true');
+assert.equal(r1.memberId, 'm1', 'dedupe should keep first non-empty canonical memberId');
+assert.equal(r1.memberName, '甲');
+assert.equal(r1.ownerId, 'u1');
+assert.equal(r1.ownerAccId, 'acc-1', 'dedupe should prefer non-empty ownerAccId');
+
+const r2 = rooms.find((r) => r.serverId === '10002');
+assert.ok(r2);
+assert.equal(r2.channelId, '20002');
+assert.equal(r2.smallChannelId, '30002');
+assert.equal(r2.notifyBigRoom, true);
+assert.equal(r2.notifySmallRoom, true);
+assert.equal(r2.memberId, 'm2');
+assert.equal(r2.memberName, '乙');
+assert.equal(r2.ownerId, 'u2');
+assert.equal(r2.ownerAccId, 'acc-2');
+
+// Per-member big/small room scopes
+const scopedRooms = resolveWatchedPushRooms(members, groups, ['m1', 'm6-unselected'], ['grp_257'], {
+  m1: { big: true, small: false },
+  mem2: { big: false, small: true }, // alias match
+  'm6-unselected': { big: false, small: false }, // both off -> skipped
+});
+assert.equal(scopedRooms.length, 2, 'member with both big and small off should be skipped');
+const sr1 = scopedRooms.find((r) => r.serverId === '10001');
+assert.equal(sr1.notifyBigRoom, true);
+assert.equal(sr1.notifySmallRoom, false);
+const sr2 = scopedRooms.find((r) => r.serverId === '10002');
+assert.equal(sr2.notifyBigRoom, false);
+assert.equal(sr2.notifySmallRoom, true);
+const defaultScope = resolveMemberRoomPushScope(members[0], undefined);
+assert.equal(defaultScope.notifyBigRoom, true);
+assert.equal(defaultScope.notifySmallRoom, true);
+
+// getMemberPushWatchState
+const wsDirect = getMemberPushWatchState(
+  members[0],
+  {
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_room: true,
+    yaya_realtime_push_room_ids: ['m1'],
+    yaya_realtime_push_group_ids: [],
+  },
+  groups,
+);
+assert.equal(wsDirect.directlySelected, true);
+assert.equal(wsDirect.coveredByGroupName, '');
+assert.equal(wsDirect.isWatched, true);
+assert.equal(wsDirect.isActive, true);
+
+const wsGroup = getMemberPushWatchState(
+  members[2],
+  {
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_room: false,
+    yaya_realtime_push_room_ids: [],
+    yaya_realtime_push_group_ids: ['grp_257'],
+  },
+  [{ id: 'grp_257', name: '主力组', memberIds: ['u2'] }],
+);
+assert.equal(wsGroup.directlySelected, false);
+assert.equal(wsGroup.coveredByGroupName, '主力组');
+assert.equal(wsGroup.isWatched, true);
+assert.equal(wsGroup.isActive, false);
+
+// Canonical matching when group stores alias memberId
+const aliasRooms = resolveWatchedPushRooms(members, groups, ['mem2'], []);
+assert.equal(aliasRooms.length, 1);
+assert.equal(aliasRooms[0].serverId, '10002');
+
+// Empty selection yields empty array
+assert.equal(resolveWatchedPushRooms(members, groups, [], []).length, 0);
+
+// 4. buildRealtimePushConfigPayload defaults and clamping
+const defaultPayload = buildRealtimePushConfigPayload({
+  settings: { yaya_realtime_push_enabled: true },
+  watchedRooms: rooms,
+  pendingFlipCount: 3,
+  nimAppKey: ' appkey ',
+  nimAccount: ' acc ',
+  nimToken: ' tok ',
+  pocketToken: ' ptok ',
+  pocketDeviceId: ' dev ',
+});
+
+assert.equal(defaultPayload.enabled, true);
+assert.equal(defaultPayload.flipNotifyEnabled, true);
+assert.equal(defaultPayload.pmNotifyEnabled, true);
+assert.equal(defaultPayload.flipPollOnlyWhenPending, true);
+assert.equal(defaultPayload.flipPollIntervalSec, 120);
+assert.equal(defaultPayload.roomNotifyEnabled, false);
+assert.equal(defaultPayload.includeGuestIdols, false);
+assert.equal(Object.prototype.hasOwnProperty.call(defaultPayload, 'includeSmallRoom'), false);
+assert.equal(defaultPayload.bootAutostart, false);
+assert.equal(defaultPayload.quietHoursEnabled, false);
+assert.equal(defaultPayload.quietStartHour, 0);
+assert.equal(defaultPayload.quietEndHour, 8);
+assert.equal(defaultPayload.hasPendingFlips, true);
+assert.equal(defaultPayload.pendingFlipCount, 3);
+assert.equal(defaultPayload.pocketClientProfile, 'pocket48');
+assert.equal(defaultPayload.nimAppKey, 'appkey');
+assert.equal(defaultPayload.nimAccount, 'acc');
+assert.equal(defaultPayload.nimToken, 'tok');
+assert.equal(defaultPayload.pocketToken, 'ptok');
+assert.equal(defaultPayload.pocketDeviceId, 'dev');
+assert.equal(defaultPayload.selfAccountId, 'acc');
+assert.equal(defaultPayload.selfUserId, '');
+assert.equal(defaultPayload.watchedRooms.length, 2);
+
+const clampedPayload = buildRealtimePushConfigPayload({
+  settings: {
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_flip: false,
+    yaya_realtime_push_flip_interval_sec: 10,
+    yaya_realtime_push_flip_pending_only: false,
+    yaya_realtime_push_room: true,
+    yaya_realtime_push_include_guest_idols: true,
+    yaya_realtime_push_boot_autostart: true,
+    yaya_realtime_push_quiet_hours: true,
+    p48ClientProfile: 'seine48',
+  },
+  watchedRooms: [],
+  pendingFlipCount: -5,
+  nimAppKey: 'k',
+  nimAccount: 'a',
+  nimToken: 't',
+  pocketToken: 'p',
+  pocketDeviceId: 'd',
+  selfUserId: '987654',
+});
+
+assert.equal(clampedPayload.flipNotifyEnabled, false);
+assert.equal(clampedPayload.pmNotifyEnabled, true);
+assert.equal(clampedPayload.flipPollIntervalSec, 60);
+assert.equal(clampedPayload.flipPollOnlyWhenPending, false);
+assert.equal(clampedPayload.roomNotifyEnabled, true);
+assert.equal(clampedPayload.includeGuestIdols, true);
+assert.equal(clampedPayload.bootAutostart, true);
+assert.equal(clampedPayload.quietHoursEnabled, true);
+assert.equal(clampedPayload.hasPendingFlips, false);
+assert.equal(clampedPayload.pendingFlipCount, 0);
+assert.equal(clampedPayload.pocketClientProfile, 'seine48');
+assert.equal(clampedPayload.selfUserId, '987654');
+
+const pmOnlyPayload = buildRealtimePushConfigPayload({
+  settings: {
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_flip: false,
+    yaya_realtime_push_pm: true,
+    yaya_realtime_push_room: false,
+  },
+  watchedRooms: [],
+  pendingFlipCount: 0,
+  nimAppKey: 'k',
+  nimAccount: 'a',
+  nimToken: 't',
+  pocketToken: 'p',
+  pocketDeviceId: 'd',
+});
+assert.equal(pmOnlyPayload.enabled, true, 'PM-only should keep enabled=true');
+assert.equal(pmOnlyPayload.pmNotifyEnabled, true);
+assert.equal(pmOnlyPayload.flipNotifyEnabled, false);
+assert.equal(pmOnlyPayload.roomNotifyEnabled, false);
+
+const allOffPayload = buildRealtimePushConfigPayload({
+  settings: {
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_flip: false,
+    yaya_realtime_push_pm: false,
+    yaya_realtime_push_room: false,
+  },
+  watchedRooms: [],
+  pendingFlipCount: 0,
+  nimAppKey: 'k',
+  nimAccount: 'a',
+  nimToken: 't',
+  pocketToken: 'p',
+  pocketDeviceId: 'd',
+});
+assert.equal(allOffPayload.enabled, false, 'all sub-features off should disable payload');
+assert.equal(allOffPayload.pmNotifyEnabled, false);
+
+// 4b. syncRealtimePushService starts on PM-only and stops when all features are off
+let mockSettings = {
+  p48Token: 'tok-pm',
+  yaya_realtime_push_enabled: true,
+  yaya_realtime_push_flip: false,
+  yaya_realtime_push_pm: true,
+  yaya_realtime_push_room: false,
+};
+const configureCalls = [];
+let stopCalls = 0;
+const syncPushMod = runModule(compileTs('src/services/realtimePush.ts'), {
+  '../api/pocketHeaders': { resolveBoundPocketDeviceId: async () => 'dev-123' },
+  '../native/PushNotify': {
+    isPushNotifyAvailable: true,
+    configureAndSyncPush: async (payload) => {
+      configureCalls.push(payload);
+      return {
+        running: true,
+        qchatConnected: false,
+        nimConnected: false,
+        lastFlipCheckAt: 0,
+        lastFlipError: '',
+        pendingFlipCount: 0,
+        watchedRoomCount: 0,
+        enabled: payload.enabled,
+      };
+    },
+    getPushStatus: async () => null,
+    setPushForegroundContext: () => {},
+    setPushPendingFlipsState: () => {},
+    stopPushService: async () => {
+      stopCalls += 1;
+      return true;
+    },
+    stopPushServiceAndClear: async () => {
+      stopCalls += 1;
+      return true;
+    },
+  },
+  '../store': {
+    useMemberStore: { getState: () => ({ members: [] }) },
+    useSettingsStore: { getState: () => ({ settings: mockSettings, setSettings: () => {} }) },
+  },
+  '../utils/notifications': {
+    ensureNotificationPermission: async () => true,
+  },
+  '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
+  './flipCache': { readFlipCache: async () => null },
+  './pocketNim/credentials': {
+    loadNimCredentials: async () => null,
+    peekNimCredentials: () => null,
+  },
+  './pocketNim/types': { NIM_APP_KEY: 'test-app-key' },
+  './roomGroups': roomGroupsMod,
+  './settings': {
+    saveSettings: async () => {},
+  },
+});
+
+await syncPushMod.syncRealtimePushService();
+assert.equal(configureCalls.length, 1, 'PM-only should start push service');
+assert.equal(stopCalls, 0);
+assert.equal(configureCalls[0].enabled, true);
+assert.equal(configureCalls[0].pmNotifyEnabled, true);
+assert.equal(configureCalls[0].flipNotifyEnabled, false);
+assert.equal(configureCalls[0].roomNotifyEnabled, false);
+
+mockSettings = {
+  ...mockSettings,
+  yaya_realtime_push_pm: false,
+};
+await syncPushMod.syncRealtimePushService();
+assert.equal(configureCalls.length, 1, 'all features off should not configure/start service');
+assert.equal(stopCalls, 1, 'all features off should stop push service');
+
+// 4c. Mid-await master switch off / token change guard + scheduleRealtimePushSync + resume stop reconciliation
+{
+  let s = {
+    p48Token: 'tok-A',
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_flip: true,
+    yaya_realtime_push_pm: true,
+    yaya_realtime_push_room: false,
+  };
+  let savedPatches = [];
+  let conf = [];
+  let stops = 0;
+  let stopClears = 0;
+  let pendingStates = [];
+  let nativeStatus = {
+    running: false,
+    enabled: false,
+    qchatConnected: false,
+    nimConnected: false,
+    lastFlipCheckAt: 0,
+    lastFlipError: '',
+    pendingFlipCount: 0,
+    watchedRoomCount: 0,
+  };
+  let onCredLoad = null;
+  const mod = runModule(compileTs('src/services/realtimePush.ts'), {
+    '../api/pocketHeaders': { resolveBoundPocketDeviceId: async () => 'dev-1' },
+    '../native/PushNotify': {
+      isPushNotifyAvailable: true,
+      configureAndSyncPush: async (p) => {
+        conf.push(p);
+        return { ...nativeStatus, running: true, enabled: p.enabled };
+      },
+      getPushStatus: async () => nativeStatus,
+      setPushForegroundContext: () => {},
+      setPushPendingFlipsState: (has, cnt) => pendingStates.push({ has, cnt }),
+      stopPushService: async () => {
+        stops += 1;
+        return true;
+      },
+      stopPushServiceAndClear: async () => {
+        stopClears += 1;
+        return true;
+      },
+    },
+    '../store': {
+      useMemberStore: { getState: () => ({ members: [] }) },
+      useSettingsStore: {
+        getState: () => ({
+          settings: s,
+          setSettings: (patch) => {
+            s = { ...s, ...patch };
+          },
+        }),
+      },
+    },
+    '../utils/notifications': { ensureNotificationPermission: async () => true },
+    '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
+    './flipCache': { readFlipCache: async () => null },
+    './pocketNim/credentials': {
+      loadNimCredentials: async () => {
+        if (onCredLoad) onCredLoad();
+        return null;
+      },
+      peekNimCredentials: () => null,
+    },
+    './pocketNim/types': { NIM_APP_KEY: 'test-app-key' },
+    './roomGroups': roomGroupsMod,
+    './settings': {
+      saveSettings: async (patch) => {
+        savedPatches.push(patch);
+      },
+    },
+  });
+
+  // Turning off master switch mid-await must stop service instead of configuring stale enabled=true
+  onCredLoad = () => {
+    s = { ...s, yaya_realtime_push_enabled: false };
+  };
+  await mod.syncRealtimePushService();
+  assert.equal(conf.length, 0, 'mid-await master off must not configure service');
+  assert.equal(stops, 1, 'mid-await master off must stop service');
+
+  // Switching token mid-await must abort stale configure
+  s = { ...s, p48Token: 'tok-A', yaya_realtime_push_enabled: true };
+  onCredLoad = () => {
+    s = { ...s, p48Token: 'tok-B' };
+  };
+  await mod.syncRealtimePushService();
+  assert.equal(conf.length, 0, 'mid-await token switch must not configure stale token');
+  onCredLoad = null;
+
+  // Flip snapshot guard rejects wrong token and reset clears state
+  mod.notifyRealtimePushFlipSnapshot([{ status: 1, answerTime: 0 }], 'tok-WRONG');
+  assert.equal(pendingStates.length, 0, 'flip snapshot with mismatched token must be ignored');
+  mod.notifyRealtimePushFlipSnapshot([{ status: 1, answerTime: 0 }], 'tok-B');
+  assert.equal(pendingStates.length, 1);
+  assert.equal(pendingStates[0].has, true);
+  assert.equal(pendingStates[0].cnt, 1);
+  mod.resetRealtimePushFlipSnapshot();
+  assert.equal(pendingStates[1].has, false);
+  assert.equal(pendingStates[1].cnt, 0);
+
+  // scheduleRealtimePushSync runs even when master switch is OFF so native service stops
+  s = { ...s, yaya_realtime_push_enabled: false };
+  const stopsBeforeSchedule = stops;
+  mod.scheduleRealtimePushSync(0);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(stops, stopsBeforeSchedule + 1, 'scheduleRealtimePushSync must stop when disabled');
+
+  // syncRealtimePushOnResume respects explicit stop from notification (running=false, enabled=false)
+  s = { ...s, p48Token: 'tok-B', yaya_realtime_push_enabled: true };
+  nativeStatus = { ...nativeStatus, running: false, enabled: false };
+  const res = await mod.syncRealtimePushOnResume(true);
+  assert.equal(res, 'reconciled_stopped');
+  assert.equal(s.yaya_realtime_push_enabled, false, 'should sync JS master switch to false');
+  assert.equal(savedPatches.length, 1);
+  assert.deepEqual({ ...savedPatches[0] }, { yaya_realtime_push_enabled: false });
+  assert.equal(conf.length, 0, 'must not silently restart service after notification stop');
+
+  // stoppedByNotification=true must reconcile even when wasSyncedForCurrentToken is false (mid-session enable)
+  s = { ...s, p48Token: 'tok-B', yaya_realtime_push_enabled: true };
+  nativeStatus = { ...nativeStatus, running: false, enabled: false, stoppedByNotification: true };
+  const resMidSession = await mod.syncRealtimePushOnResume(false);
+  assert.equal(resMidSession, 'reconciled_stopped');
+  assert.equal(s.yaya_realtime_push_enabled, false);
+  assert.equal(savedPatches.length, 2);
+
+  // Logout (empty p48Token) must call stopPushServiceAndClear instead of stopPushService
+  s = { ...s, p48Token: '', yaya_realtime_push_enabled: true };
+  const stopsBeforeLogout = stops;
+  await mod.syncRealtimePushService();
+  assert.equal(stopClears, 1, 'logout must wipe native credentials via stopPushServiceAndClear');
+  assert.equal(stops, stopsBeforeLogout, 'logout should not fall back to plain stopPushService');
+}
+
+// 5. GlobalFeed spool ingest: preserves small room channelId (yklzId), dedupes, formats real names
+const feedMembers = [
+  {
+    id: '101',
+    userId: '101',
+    memberId: '101',
+    serverId: '5001',
+    channelId: '6001',
+    yklzId: '7001',
+    ownerName: 'SNH48-测试甲',
+    avatar: 'https://example.com/a.jpg',
+    team: 'SII',
+    groupName: 'SNH48',
+  },
+];
+const globalFeedMod = runModule(compileTs('src/services/globalRoomFeed.ts'), {
+  '../native/PocketNimChatroom': {
+    chatroomConnectChannelAuto: async () => {},
+    chatroomDisconnectChannel: () => {},
+    chatroomFetchChannelHistory: async () => [],
+    isPocketNimChatroomAvailable: () => false,
+    onChatroomChannelMessage: () => () => {},
+    onChatroomChannelStatus: () => () => {},
+  },
+  './pocketNim/credentials': { loadNimCredentials: async () => null },
+  './pocketNim/session': {
+    getNimSessionEpoch: () => 0,
+    subscribeNimSession: () => () => {},
+  },
+  '../store': {
+    useMemberStore: { getState: () => ({ members: feedMembers }) },
+  },
+  '../utils/runtimeLog': { logInfo: () => {}, logWarn: () => {} },
+});
+
+const realtimeSeen = [];
+const offRt = globalFeedMod.onGlobalFeedRealtimeItem((item) => realtimeSeen.push(item));
+
+const ingested1 = globalFeedMod.ingestExternalGlobalFeedItems(
+  [
+    {
+      uuid: 'spool-small-1',
+      serverId: '5001',
+      channelId: '7001',
+      ownerId: '101',
+      starName: 'SNH48-测试甲',
+      msg: '小房间测试消息',
+      msgType: 0,
+      time: 1700000005000,
+    },
+    {
+      uuid: 'spool-big-1',
+      serverId: '5001',
+      channelId: '6001',
+      ownerId: '101',
+      starName: 'SNH48-测试甲',
+      msg: '大房间测试消息',
+      msgType: 0,
+      time: 1700000004000,
+    },
+  ],
+  { emitRealtime: true },
+);
+
+assert.equal(ingested1.length, 2);
+const smallItem = ingested1.find((it) => it.id === 'spool-small-1');
+assert.ok(smallItem);
+assert.equal(smallItem.channelId, '7001', 'must preserve small room yklzId instead of member.channelId');
+assert.equal(smallItem.memberName, '测试甲', 'should strip group prefix for real member name');
+assert.equal(smallItem.memberId, '101');
+assert.equal(smallItem.avatar, 'https://example.com/a.jpg');
+
+// Dedupe check: re-ingesting same uuid must not duplicate or re-emit realtime
+const ingested2 = globalFeedMod.ingestExternalGlobalFeedItems(
+  [
+    {
+      uuid: 'spool-small-1',
+      serverId: '5001',
+      channelId: '7001',
+      ownerId: '101',
+      starName: 'SNH48-测试甲',
+      msg: '小房间测试消息',
+      msgType: 0,
+      time: 1700000005000,
+    },
+  ],
+  { emitRealtime: true },
+);
+assert.equal(ingested2.length, 1);
+assert.equal(globalFeedMod.getGlobalFeedSnapshot().items.length, 2, 'should dedupe by uuid');
+assert.equal(realtimeSeen.length, 2, 'duplicate uuid must not trigger realtime listener again');
+offRt();
+
+// 6. Verify PushNotify TS bridge & Android Kotlin contract (if sibling edit landed)
+const pushNotifySrc = fs.readFileSync(path.resolve('src/native/PushNotify.ts'), 'utf8');
+assert.match(pushNotifySrc, /export const PUSH_CHANNEL_PM = 'yaya_push_pm';/);
+assert.match(pushNotifySrc, /stopServiceAndClear\?\(\): Promise<boolean>;/);
+assert.match(pushNotifySrc, /export async function stopPushServiceAndClear\b/);
+assert.match(pushNotifySrc, /pmNotifyEnabled: boolean;/);
+assert.match(pushNotifySrc, /target: 'flip' \| 'room' \| 'pm' \| 'settings';/);
+assert.match(pushNotifySrc, /targetUserId\?: string;/);
+assert.match(pushNotifySrc, /targetName\?: string;/);
+assert.match(pushNotifySrc, /pmChannelImportance\?: number;/);
+assert.match(pushNotifySrc, /keepAliveGuarded\?: boolean;/);
+assert.match(pushNotifySrc, /lastPmCheckAt\?: number;/);
+assert.match(pushNotifySrc, /lastPmError\?: string;/);
+assert.match(pushNotifySrc, /unreadPmCount\?: number;/);
+assert.match(pushNotifySrc, /lastReviveAt\?: number;/);
+assert.match(pushNotifySrc, /pmChecked\?: boolean;/);
+assert.match(pushNotifySrc, /pmError\?: string;/);
+assert.match(pushNotifySrc, /export interface NativeGlobalFeedSpoolItem\b/);
+assert.match(pushNotifySrc, /export async function drainGlobalFeedSpool\b/);
+assert.match(pushNotifySrc, /export function onPushGlobalFeedItem\b/);
+assert.match(pushNotifySrc, /YayaPushGlobalFeedItem/);
+
+const pushModuleKtPath = path.resolve(
+  'android/app/src/main/java/com/yayamsg/push/PushNotifyModule.kt',
+);
+const pushServiceKtPath = path.resolve(
+  'android/app/src/main/java/com/yayamsg/push/PushKeepAliveService.kt',
+);
+if (fs.existsSync(pushModuleKtPath) && fs.existsSync(pushServiceKtPath)) {
+  const pushKtCombined =
+    fs.readFileSync(pushModuleKtPath, 'utf8') + '\n' + fs.readFileSync(pushServiceKtPath, 'utf8');
+  if (pushKtCombined.includes('drainGlobalFeedSpool')) {
+    assert.ok(
+      pushKtCombined.includes('YayaPushGlobalFeedItem'),
+      'Kotlin push bridge should emit YayaPushGlobalFeedItem alongside drainGlobalFeedSpool',
+    );
+  }
+}
+
+// 7. Verify resolveFollowedRoomTargets keeps small room yklzId and records newly discovered small rooms
+const updatedRoomIds = [];
+const autoCacheMod = runModule(compileTs('src/services/followedRoomAutoCache.ts'), {
+  '../native/PushNotify': {
+    drainGlobalFeedSpool: async () => [],
+    getPushStatus: async () => null,
+    isPushNotifyAvailable: false,
+    onPushGlobalFeedItem: () => () => {},
+  },
+  '../store': {
+    useMemberStore: {
+      getState: () => ({
+        members: [
+          {
+            id: '201',
+            userId: '201',
+            serverId: '8001',
+            channelId: '9001',
+            yklzId: '',
+            ownerName: 'SNH48-测试乙',
+          },
+        ],
+        updateMemberRoomIds: (bigCid, patch) => updatedRoomIds.push({ bigCid, patch }),
+      }),
+      subscribe: () => () => {},
+    },
+    useSettingsStore: {
+      getState: () => ({ settings: { p48Token: 'tok', yaya_room_cache_limit_mb: 50 } }),
+      subscribe: () => () => {},
+    },
+  },
+  './followedIds': { readFollowedIdsCache: async () => ({ ids: [], cached: false }) },
+  './globalFeedRoomCacher': {
+    clearGlobalFeedRoomCacheQueue: () => {},
+    enqueueGlobalFeedRoomCache: () => {},
+  },
+  './globalRoomFeed': {
+    ingestExternalGlobalFeedItems: () => [],
+    syncGlobalFeedHistorySnapshotOnce: async () => [],
+  },
+  './pocketSharedData': {
+    peekFollowedIdsShared: () => new Set(),
+    subscribeFollowedIds: () => () => {},
+  },
+});
+
+const targets = autoCacheMod.resolveFollowedRoomTargets(
+  [
+    { memberId: '201', serverId: '8001', channelId: '9999', time: 200 },
+    { memberId: '201', serverId: '8001', channelId: '9001', time: 100 },
+  ],
+  {
+    followedIds: new Set(['201']),
+    maxChannels: 10,
+  },
+);
+assert.equal(targets.length, 2);
+assert.equal(targets[0].channelId, '9999', 'newest small room channelId must be preserved');
+assert.equal(targets[1].channelId, '9001', 'big room channelId must also be included');
+assert.equal(updatedRoomIds.length, 1);
+assert.equal(updatedRoomIds[0].bigCid, '9001');
+assert.equal(updatedRoomIds[0].patch.yklzId, '9999');
+
+// 7. Historical flip recency & baseline guard contract in FlipReplyPoller.kt
+const pollerKt = fs.readFileSync(
+  new URL('../android/app/src/main/java/com/yk1z/yayamsg/push/FlipReplyPoller.kt', import.meta.url),
+  'utf8',
+);
+assert.match(pollerKt, /MAX_FLIP_NOTIFY_AGE_MS/);
+assert.match(pollerKt, /isStaleHistoricalFlip/);
+assert.match(pollerKt, /getFlipBaselineSeededAt/);
+assert.match(pollerKt, /getKnownPendingFlipIds/);
+
+// 8. Optional Kotlin contract checks for PM poller & revive guards (when present)
+const pushKtDir = new URL('../android/app/src/main/java/com/yk1z/yayamsg/push/', import.meta.url);
+const pmPollerPath = new URL('PrivateMessagePoller.kt', pushKtDir);
+if (fs.existsSync(pmPollerPath)) {
+  const pmPollerKt = fs.readFileSync(pmPollerPath, 'utf8');
+  assert.match(pmPollerKt, /class PrivateMessagePoller|object PrivateMessagePoller/);
+}
+const reviveReceiverPath = new URL('PushReviveReceiver.kt', pushKtDir);
+if (fs.existsSync(reviveReceiverPath)) {
+  const reviveReceiverKt = fs.readFileSync(reviveReceiverPath, 'utf8');
+  assert.match(reviveReceiverKt, /class PushReviveReceiver/);
+}
+const reviveJobPath = new URL('PushReviveJobService.kt', pushKtDir);
+if (fs.existsSync(reviveJobPath)) {
+  const reviveJobKt = fs.readFileSync(reviveJobPath, 'utf8');
+  assert.match(reviveJobKt, /class PushReviveJobService/);
+}
+
+// 9. QChat visit-channel retry, 417 fallback & diagnostics contract
+const nimKtDir = new URL('../android/app/src/main/java/com/yk1z/yayamsg/nim/', import.meta.url);
+const qchatClientKt = fs.readFileSync(new URL('NimQChatClient.kt', nimKtDir), 'utf8');
+assert.match(qchatClientKt, /handleLoginError/);
+assert.match(qchatClientKt, /code == 417/);
+assert.match(qchatClientKt, /requestNimAddresses/);
+assert.match(qchatClientKt, /qchatLinkThread/);
+const qchatHubKt = fs.readFileSync(new URL('NimQChatHub.kt', nimKtDir), 'utf8');
+assert.match(qchatHubKt, /existingToSub\.nudgeReconnect\(resetBackoff = true\)/);
+const pushModuleKt = fs.readFileSync(new URL('PushNotifyModule.kt', pushKtDir), 'utf8');
+assert.match(pushModuleKt, /putString\("qchatState"/);
+assert.match(pushModuleKt, /fun reconnectChannels/);
+
+// 10. Flip pending discovery & status=5 regression checks
+assert.equal(
+  countPendingFlips([
+    { status: 1, answerTime: 0 },
+    { status: 5, answerTime: 0 },
+    { status: 2, answerTime: 1700000000000 },
+  ]),
+  2,
+  'status 1 and 5 without answerTime should both count as pending flips',
+);
+const unknownPendingPayload = buildRealtimePushConfigPayload({
+  settings: { yaya_realtime_push_enabled: true, yaya_realtime_push_flip: true },
+  watchedRooms: [],
+  pendingFlipCount: undefined,
+  nimAppKey: 'k',
+  nimAccount: 'a',
+  nimToken: 't',
+  pocketToken: 'pt',
+  pocketDeviceId: 'd',
+});
+assert.equal(
+  'hasPendingFlips' in unknownPendingPayload,
+  false,
+  'unknown JS pending count must not overwrite native verified pending state with false',
+);
+assert.match(pollerKt, /IDLE_DISCOVERY_INTERVAL_MS/);
+assert.match(pollerKt, /status == 1 \|\| status == 5/);
+
+console.log('✅ realtime-push.test.mjs passed');

@@ -34,4 +34,9 @@ class ContinuousCornerViewManager : ViewGroupManager<ContinuousCornerView>() {
   fun setClipOutline(view: ContinuousCornerView, enabled: Boolean) {
     view.setClipOutline(enabled)
   }
+
+  @ReactProp(name = "smoothCurve", defaultBoolean = false)
+  fun setSmoothCurve(view: ContinuousCornerView, enabled: Boolean) {
+    view.setSmoothCurve(enabled)
+  }
 }

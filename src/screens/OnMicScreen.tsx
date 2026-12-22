@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NetworkImage } from '../components/NetworkImage';
 import {
-  ActivityIndicator,
   AppState,
   RefreshControl,
   StyleSheet,
@@ -712,29 +711,6 @@ export default function OnMicScreen() {
     () => visibleEntries.some((e) => e.bigVoice && e.smallVoice),
     [visibleEntries],
   );
-  const scanBar = scanning ? (
-    <GlassSurface
-      radius={22}
-      role="card"
-      frostedOnly
-      style={[styles.scanBar, { backgroundColor: 'transparent', borderColor: palette.hairline }]}
-    >
-      <ActivityIndicator size="small" color={palette.tint} style={{ marginRight: 8 }} />
-      <Text style={[styles.scanBarText, { color: palette.labelSecondary }]} numberOfLines={1}>
-        {scanTotal > 0
-          ? t('正在检测成员上麦状态 {done}/{total}...', {
-              done: Math.min(scanDone, scanTotal),
-              total: progressTotal,
-            })
-          : progressTotal > 0
-            ? t('正在扫描全部成员上麦状态 {done}/{total}...', {
-                done: 0,
-                total: progressTotal,
-              })
-            : t('加载中')}
-      </Text>
-    </GlassSurface>
-  ) : null;
 
   return (
     <View style={[styles.container, { backgroundColor: 'transparent' }]}>
@@ -789,7 +765,6 @@ export default function OnMicScreen() {
           </TouchableOpacity>
         </GlassSurface>
       ) : null}
-      {entries.length === 0 ? scanBar : null}
 
       {entries.length > 0 ? (
         <View style={styles.summaryWrap}>
@@ -798,7 +773,18 @@ export default function OnMicScreen() {
               <Text style={[styles.summaryText, { color: palette.labelSecondary }]}>
                 {t('当前 {n} 位在麦', { n: entries.length })}
               </Text>
-              {freshnessLabel ? (
+              {scanning ? (
+                <Text
+                  style={[styles.freshText, { color: palette.tint }]}
+                  numberOfLines={1}
+                >
+                  {scanTotal > 0
+                    ? ` · ${Math.min(scanDone, scanTotal)}/${progressTotal}`
+                    : progressTotal > 0
+                      ? ` · 0/${progressTotal}`
+                      : ` · ${t('加载中')}`}
+                </Text>
+              ) : freshnessLabel ? (
                 <Text
                   style={[styles.freshText, { color: palette.labelTertiary }]}
                   numberOfLines={1}
@@ -850,7 +836,6 @@ export default function OnMicScreen() {
           data={visibleEntries}
           keyExtractor={(item) => item.memberId}
           renderItem={renderItem}
-          ListHeaderComponent={scanBar}
           ListEmptyComponent={
             filter === 'followed' ? (
               <EmptyState

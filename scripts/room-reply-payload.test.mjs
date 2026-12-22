@@ -629,6 +629,217 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     mediaUtilsMod.classifyMedia(cachedBrokenVideo.bodys.url, 'TEXT', '', cachedBrokenVideo.bodys),
     'video',
   );
+
+  // 旧版 TEXT(type=0) 塞入 JSON REPLY 的消息必须正常解包，绝不泄漏原始 JSON
+  const legacyTextReply = {
+    msgType: 'TEXT',
+    bodys: {
+      text: replyBody,
+      messageType: 'TEXT',
+    },
+  };
+  const legacyShown = dataMod.messageText(legacyTextReply);
+  assert.ok(
+    !legacyShown.includes('"replyInfo"'),
+    `旧版 TEXT 回复不应泄漏 JSON，实际=${legacyShown}`,
+  );
+  assert.ok(legacyShown.includes('超孝子佳霞'), `旧版 TEXT 回复应保留正文，实际=${legacyShown}`);
+
+  // 嵌套 JSON replyText 递归解包
+  const nestedReplyBody = JSON.stringify({
+    messageType: 'REPLY',
+    replyInfo: {
+      replyMessageId: 'm2',
+      replyName: 'A',
+      replyText: replyBody,
+      text: '二次回复内容',
+    },
+  });
+  assert.equal(dataMod.humanizeRawMessageText(nestedReplyBody), '二次回复内容');
+
+  // SHARE_POSTS + <a href="vote://..."> 投票链接：绝不误判为直播，且剥离原始 HTML <a> 标签
+  const sharePostItem = {
+    msgType: 'SHARE_POSTS',
+    bodys: {
+      shareType: 'SHARE_POSTS',
+      jumpPath: 'post/detail?id=767484092250656768',
+      shareTitle: '动态',
+      shareDesc: '<a href="vote://767484092250656768">【投票】最佳公演舞台评选</a>',
+    },
+  };
+  assert.equal(
+    mediaUtilsMod.extractLiveIdFromText(sharePostItem.bodys),
+    '',
+    'SHARE_POSTS 不应提取出 liveId',
+  );
+  assert.equal(
+    mediaUtilsMod.extractLiveIdFromText('post/detail?id=767484092250656768'),
+    '',
+    'post/detail?id= 不应匹配为 liveId',
+  );
+  assert.equal(
+    mediaUtilsMod.extractLiveIdFromText('<a href="vote://767484092250656768">投票</a>'),
+    '',
+    'vote:// 不应匹配为 liveId',
+  );
+  assert.equal(
+    mediaUtilsMod.extractLiveIdFromText(
+      'https://h5.48.cn/2019appshare/memberLiveShare/index.html?id=123456789',
+    ),
+    '123456789',
+    '真实直播分享链接仍应提取出 liveId',
+  );
+  assert.equal(
+    mediaUtilsMod.extractLiveIdFromText('https://h5.48.cn/live/987654321'),
+    '987654321',
+    '/live/{id} 仍应提取出 liveId',
+  );
+  const sharePostShown = dataMod.messageText(sharePostItem);
+  assert.ok(!sharePostShown.includes('<a '), `不应泄漏原始 HTML 标签，实际=${sharePostShown}`);
+  assert.ok(
+    sharePostShown.includes('【投票】最佳公演舞台评选'),
+    `应保留投票锚点可读文案，实际=${sharePostShown}`,
+  );
+
+  // 普通聊天含 "live"/"video" + 外部 http URL 不应被误判为 live/video 媒体卡
+  assert.equal(
+    mediaUtilsMod.classifyMedia(
+      'https://example.com/article/123',
+      'TEXT',
+      'check this live news',
+      {},
+    ),
+    'link',
+  );
+  assert.equal(
+    mediaUtilsMod.classifyMedia('https://example.com/page', 'TEXT', 'watch my video later', {}),
+    'link',
+  );
+}
+
+// sendRoomTextMessage：回复走 qchatSendCustom(type=100) + 官方 ReplyAttachment 结构；普通文本走 qchatSend
+{
+  const sendCalls = [];
+  const customCalls = [];
+  const qchatSrc = readFileSync(
+    new URL('../src/services/pocketNim/qchat.ts', import.meta.url),
+    'utf8',
+  );
+  const qchatCode = ts.transpileModule(qchatSrc, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const qchatMod = { exports: {} };
+  vm.runInNewContext(qchatCode, {
+    module: qchatMod,
+    exports: qchatMod.exports,
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Promise,
+    require: (id) => {
+      if (id.includes('PocketNimQChat')) {
+        return {
+          isPocketNimQChatAvailable: () => true,
+          qchatConnect: async () => true,
+          qchatDisconnect: () => {},
+          qchatSend: async (...args) => {
+            sendCalls.push(args);
+            return 'cid-text';
+          },
+          qchatSendCustom: async (...args) => {
+            customCalls.push(args);
+            return 'cid-custom';
+          },
+          qchatStatus: async () => ({
+            state: 'connected',
+            connected: true,
+            nimState: 'connected',
+            nimConnected: true,
+          }),
+          qchatSubscribe: async () => true,
+          qchatSubscribeBatch: async () => true,
+          onQChatMessage: () => () => {},
+          onQChatStatus: () => () => {},
+          onQChatNimStatus: () => () => {},
+          onQChatCustomNotification: () => () => {},
+        };
+      }
+      if (id.includes('credentials')) {
+        const creds = {
+          appKey: 'appkey',
+          accid: '10001',
+          token: 'tok',
+          userId: 10001,
+          nickName: '测试用户',
+          avatar: '',
+        };
+        return {
+          loadNimCredentials: async () => creds,
+          peekNimCredentials: () => creds,
+          loadSelfProfile: async () => ({
+            userId: 10001,
+            nickName: '测试用户',
+            avatar: '',
+            roleId: 1,
+          }),
+        };
+      }
+      if (id.includes('pocket48')) {
+        return { default: { getUserInfo: async () => ({}), deleteTeamMsg: async () => ({}) } };
+      }
+      if (id.includes('store')) {
+        return {
+          useSettingsStore: {
+            getState: () => ({
+              settings: { p48Token: 'tok', userInfo: { userId: 10001, nickname: '测试用户' } },
+            }),
+          },
+        };
+      }
+      if (id.includes('types')) {
+        return { NimModule: { QCHAT: 'QCHAT', SESSION: 'SESSION' } };
+      }
+      if (id.includes('identityFeatures')) {
+        return { ALLOW_VIP_STICKERS: false };
+      }
+      if (id.includes('runtimeLog')) {
+        return { logInfo: () => {}, logWarn: () => {}, logError: () => {} };
+      }
+      if (id.includes('json')) return jsonMod.exports;
+      return {};
+    },
+  });
+
+  const { sendRoomTextMessage } = qchatMod.exports;
+  await sendRoomTextMessage({ serverId: '111', channelId: '222' }, '普通发言');
+  assert.equal(sendCalls.length, 1, '普通发言应走 qchatSend');
+  assert.equal(customCalls.length, 0);
+
+  await sendRoomTextMessage({ serverId: '111', channelId: '222' }, '回复正文', {
+    replyMessageId: 'msg-999',
+    replyName: '成员A',
+    replyText: '原消息',
+  });
+  assert.equal(sendCalls.length, 1, '回复消息不应走 qchatSend(type=0)');
+  assert.equal(customCalls.length, 1, '回复消息应走 qchatSendCustom(type=100)');
+  const parsedAttach = JSON.parse(customCalls[0][2]);
+  assert.equal(parsedAttach.messageType, 'REPLY');
+  assert.deepEqual(parsedAttach.replyInfo, {
+    replyMessageId: 'msg-999',
+    replyName: '成员A',
+    replyText: '原消息',
+    text: '回复正文',
+  });
+  assert.equal(
+    'userId' in parsedAttach.replyInfo,
+    false,
+    '官方 ReplyAttachment 不应硬编码 userId: 0',
+  );
 }
 
 console.log('房间 REPLY / GIFTREPLY 与 DELETE 控制消息过滤测试通过');

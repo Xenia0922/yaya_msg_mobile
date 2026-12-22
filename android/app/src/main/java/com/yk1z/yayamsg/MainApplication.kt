@@ -57,6 +57,8 @@ class MainApplication : Application(), ReactApplication {
 
       add(LocalReminderPackage())
 
+      add(com.yk1z.yayamsg.push.PushNotifyPackage())
+
       add(MediaTrimPackage())
 
       add(ContinuousCornerPackage())

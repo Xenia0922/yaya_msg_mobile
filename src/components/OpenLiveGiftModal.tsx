@@ -1221,6 +1221,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 4,
     borderRadius: 12,
+    borderCurve: 'continuous',
   },
   bagBadge: {
     position: 'absolute',
@@ -1229,6 +1230,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 1,
     borderRadius: 6,
+    borderCurve: 'continuous',
   },
   bagBadgeText: {
     fontSize: 9.5,
@@ -1239,6 +1241,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 8,
+    borderCurve: 'continuous',
     marginBottom: 5,
   },
   giftImgLandscape: {

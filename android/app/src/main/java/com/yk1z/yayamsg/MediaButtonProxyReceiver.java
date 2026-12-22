@@ -43,12 +43,23 @@ public class MediaButtonProxyReceiver extends BroadcastReceiver {
     }
 
     if (cmd != null && YayaExoService.serviceAlive) {
+      if ("stop".equals(cmd)) {
+        RadioServiceModule.emitControl(context, "stop");
+        try {
+          context.stopService(new Intent(context, YayaExoService.class));
+        } catch (Throwable ignored) {}
+        return;
+      }
       Intent svc = new Intent(context, YayaExoService.class).putExtra("cmd", cmd);
       try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          context.startForegroundService(svc);
-        } else {
-          context.startService(svc);
+        context.startService(svc);
+      } catch (IllegalStateException bgRestricted) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            && ("resume".equals(cmd) || "play_pause".equals(cmd) || "next".equals(cmd) || "prev".equals(cmd))) {
+          try {
+            svc.putExtra("_fg", true);
+            context.startForegroundService(svc);
+          } catch (Throwable ignored) {}
         }
       } catch (Throwable ignored) {}
     }

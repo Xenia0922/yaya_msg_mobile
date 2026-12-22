@@ -7,18 +7,33 @@ export type RootStackParamList = {
   RechargeScreen: undefined;
   FlipScreen: { mode?: 'view' | 'send' } | undefined;
 
-  ProfileScreen: { memberId?: string; member?: Member; nonce?: number } | undefined;
+  ProfileScreen:
+    | {
+        memberId?: string;
+        memberUserId?: string;
+        memberName?: string;
+        memberAvatar?: string;
+        member?: Member;
+        nonce?: number;
+      }
+    | undefined;
   PhotosScreen: undefined;
   RoomRadioScreen:
     { member?: Member; initialMode?: 'big' | 'small'; streamUrl?: string } | undefined;
   OpenLiveScreen: undefined;
   OnMicScreen: undefined;
   NetfaceScreen: { ticketId?: string } | undefined;
-  PrivateMessagesScreen: { targetUserId?: string; targetName?: string } | undefined;
+  PrivateMessagesScreen:
+    | { targetUserId?: string; targetName?: string; nonce?: number }
+    | undefined;
   BilibiliLiveScreen: { roomId?: string; roomName?: string } | undefined;
   MusicLibraryScreen: undefined;
   DownloadScreen: { playDownloadId?: string; playNonce?: number } | undefined;
   UsagePreferences: undefined;
+  RealtimeNotifyScreen: undefined;
+  AutoTasksScreen: undefined;
+  StorageCacheScreen: undefined;
+  VoiceAsrSettingsScreen: undefined;
   AboutScreen: undefined;
   DisclaimerScreen: undefined;
   DatabaseScreen: undefined;
@@ -35,6 +50,7 @@ export type RootStackParamList = {
   PresenceProbeScreen: undefined;
   GlobalFeedScreen: undefined;
   AccountCenterScreen: undefined;
+  SocialRelationsScreen: { initialTab?: 'following' | 'followers' } | undefined;
 };
 
 export type TabParamList = {

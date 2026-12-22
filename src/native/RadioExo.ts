@@ -194,7 +194,7 @@ export function exoSetCacheLimitMb(mb: number): void {
   const mod = getModule();
   if (Platform.OS !== 'android' || !mod?.setMusicCacheLimitMb) return;
   try {
-    mod.setMusicCacheLimitMb(Math.max(100, Math.min(1024, Math.round(mb))));
+    mod.setMusicCacheLimitMb(Math.max(100, Math.min(2048, Math.round(mb))));
   } catch {}
 }
 

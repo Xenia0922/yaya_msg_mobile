@@ -241,11 +241,20 @@ export class LiveChatroom {
     this.nativeUnsubs.push(
       onChatroomStatus((status) => {
         if (this.disposed) return;
-        if (status.state === 'connected') this.setStatus('connected');
-        else if (status.state === 'connecting') this.setStatus('connecting');
-        else if (status.state === 'reconnecting') this.setStatus('reconnecting');
-        else if (status.state === 'disconnected') this.setStatus('closed');
-        else if (status.state === 'error') this.setStatus('error', status.detail);
+        if (status.state === 'connected') {
+          this.clearTimer();
+          this.setStatus('connected');
+        } else if (status.state === 'connecting') {
+          this.setStatus('connecting');
+        } else if (status.state === 'reconnecting') {
+          this.setStatus('reconnecting');
+        } else if (status.state === 'disconnected') {
+          this.clearTimer();
+          this.setStatus('closed');
+        } else if (status.state === 'error') {
+          this.clearTimer();
+          this.setStatus('error', status.detail);
+        }
       }),
     );
     this.nativeUnsubs.push(
@@ -298,21 +307,38 @@ export class LiveChatroom {
       msgBatch = [];
       offNativeMessage();
     });
+    // 原生通道连接看门狗：10 秒内未能连上主动断开并报超时，交给上层自动重连
+    this.clearTimer();
+    this.connectTimer = setTimeout(() => {
+      if (this.disposed || this.status === 'connected') return;
+      // eslint-disable-next-line no-console
+      console.log('[nim] native chatroom connect timeout (10s), disconnecting');
+      try {
+        chatroomDisconnect();
+      } catch {}
+      this.setStatus('error', '弹幕连接超时');
+    }, 10000);
     try {
       // eslint-disable-next-line no-console
       console.log('[nim] native chatroom connecting');
       await chatroomConnect(NIM_APP_KEY, credentials.accid, credentials.token, roomId);
 
       if (this.disposed) {
+        this.clearTimer();
         try {
           chatroomDisconnect();
         } catch {}
         return;
       }
+      this.clearTimer();
+      if (this.status !== 'connected') {
+        this.setStatus('connected');
+      }
       // eslint-disable-next-line no-console
       console.log('[nim] native chatroom CONNECTED');
     } catch (error: any) {
       if (this.disposed) return;
+      this.clearTimer();
       const detail = String(error?.message || error);
       // eslint-disable-next-line no-console
       console.log('[nim] native chatroom FAILED:', detail);

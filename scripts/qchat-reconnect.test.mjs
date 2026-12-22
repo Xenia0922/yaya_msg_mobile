@@ -280,7 +280,7 @@ function loadQChatWithMock() {
     off();
   }
 
-  // 6. 原生模块静态守卫：listener 必须绑定 owner client，防止旧 NimQChatClient.destroy() 误杀新 connectPromise
+  // 6. 原生模块静态守卫：listener 必须绑定 generation/owner client，防止旧 NimQChatClient.destroy() 误杀新 connectPromise
   {
     const moduleKt = readFileSync(
       path.resolve(
@@ -289,9 +289,14 @@ function loadQChatWithMock() {
       ),
       'utf8',
     );
+    const hubKt = readFileSync(
+      path.resolve(rootDir, 'android/app/src/main/java/com/yk1z/yayamsg/nim/NimQChatHub.kt'),
+      'utf8',
+    );
     assert.match(moduleKt, /private inner class ClientListener/);
-    assert.match(moduleKt, /currentOwner !== client/);
+    assert.match(moduleKt, /generation != sessionGeneration/);
     assert.match(moduleKt, /isQChatConnected\(\)/);
+    assert.match(hubKt, /currentOwner !== client/);
     const clientKt = readFileSync(
       path.resolve(rootDir, 'android/app/src/main/java/com/yk1z/yayamsg/nim/NimQChatClient.kt'),
       'utf8',

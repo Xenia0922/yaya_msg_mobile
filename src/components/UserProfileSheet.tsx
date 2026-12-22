@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NetworkImage } from './NetworkImage';
@@ -399,14 +399,6 @@ export function UserProfileSheet({
               </ScalePressable>
             </View>
 
-            {card?.loading ? (
-              <View style={styles.status}>
-                <ActivityIndicator color={p.tint} />
-                <Text style={[styles.tip, { color: p.labelSecondary }]}>
-                  {t('正在加载用户资料…')}
-                </Text>
-              </View>
-            ) : null}
             {card?.error ? (
               <View style={[styles.notice, { backgroundColor: p.fill2 }]}>
                 <Text style={[styles.tip, { color: p.labelSecondary }]}>{card.error}</Text>
@@ -442,8 +434,8 @@ export function UserProfileSheet({
                 <Text
                   style={[styles.btnText, { color: card?.following ? p.labelSecondary : p.onTint }]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.85}
+                  ellipsizeMode="tail"
+                  maxFontSizeMultiplier={1.15}
                 >
                   {card?.mutual ? t('互相关注') : card?.following ? t('已关注') : t('关注')}
                 </Text>
@@ -459,8 +451,8 @@ export function UserProfileSheet({
                 <Text
                   style={[styles.btnText, { color: p.tint }]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.85}
+                  ellipsizeMode="tail"
+                  maxFontSizeMultiplier={1.15}
                 >
                   {t('私信')}
                 </Text>
@@ -487,8 +479,8 @@ export function UserProfileSheet({
                   <Text
                     style={[styles.btnText, { color: p.label }]}
                     numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.85}
+                    ellipsizeMode="tail"
+                    maxFontSizeMultiplier={1.15}
                   >
                     {t('成员档案')}
                   </Text>
@@ -530,7 +522,6 @@ const styles = StyleSheet.create({
   },
   name: { fontSize: 17, fontFamily: fontFamily.system, fontWeight: '800' },
   meta: { fontSize: 12, marginTop: 3 },
-  status: { alignItems: 'center', paddingVertical: 14, gap: 8 },
   notice: { marginTop: 12, padding: 10, borderRadius: 12, borderCurve: 'continuous' },
   tip: { fontSize: 12, fontFamily: fontFamily.system, lineHeight: 18 },
   actions: {

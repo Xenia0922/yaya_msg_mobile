@@ -2,11 +2,39 @@ import Foundation
 import React
 
 @objc(PocketNimQChat)
-final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
+final class PocketNimQChatModule: RCTEventEmitter {
+  private final class ClientListenerProxy: NimQChatClientListener {
+    private weak var owner: PocketNimQChatModule?
+    private let generation: UInt64
+
+    init(owner: PocketNimQChatModule, generation: UInt64) {
+      self.owner = owner
+      self.generation = generation
+    }
+
+    func onQChatStatus(state: String, detail: String?) {
+      owner?.handleQChatStatus(generation: generation, state: state, detail: detail)
+    }
+
+    func onQChatMessage(_ message: NimQChatMessage) {
+      owner?.handleQChatMessage(generation: generation, message)
+    }
+
+    func onQChatCustomNotification(_ notification: NimCustomNotification) {
+      owner?.handleQChatCustomNotification(generation: generation, notification)
+    }
+
+    func onQChatNimStatus(state: String, detail: String?) {
+      owner?.handleQChatNimStatus(generation: generation, state: state, detail: detail)
+    }
+  }
+
   private let stateLock = NSLock()
   private let rpcQueue = DispatchQueue(label: "com.yk1z.yayamsg.nim.qchat.rpc", qos: .userInitiated, attributes: .concurrent)
   private var hasListeners = false
   private var client: NimQChatClient?
+  private var clientListenerProxy: ClientListenerProxy?
+  private var clientGeneration: UInt64 = 0
   private var connectResolve: RCTPromiseResolveBlock?
   private var connectReject: RCTPromiseRejectBlock?
   private var lastQChatState = "idle"
@@ -58,8 +86,19 @@ final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
       msg.contains("EOF")
   }
 
-  func onQChatStatus(state: String, detail: String?) {
+  private func isCurrentGeneration(_ generation: UInt64) -> Bool {
     stateLock.lock()
+    let ok = client != nil && clientGeneration == generation
+    stateLock.unlock()
+    return ok
+  }
+
+  private func handleQChatStatus(generation: UInt64, state: String, detail: String?) {
+    stateLock.lock()
+    guard client != nil && clientGeneration == generation else {
+      stateLock.unlock()
+      return
+    }
     let prev = lastQChatState
     var normalized = state
     if state == "error" && connectResolve != nil && transientErrorCount < 2 && isTransientDisconnectDuringConnect(detail) {
@@ -95,8 +134,12 @@ final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
     }
   }
 
-  func onQChatNimStatus(state: String, detail: String?) {
+  private func handleQChatNimStatus(generation: UInt64, state: String, detail: String?) {
     stateLock.lock()
+    guard client != nil && clientGeneration == generation else {
+      stateLock.unlock()
+      return
+    }
     let prev = lastNimState
     lastNimState = state
     let shouldEmit = !(state == "disconnected" && prev == "disconnected")
@@ -106,7 +149,8 @@ final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
     }
   }
 
-  func onQChatCustomNotification(_ notification: NimCustomNotification) {
+  private func handleQChatCustomNotification(generation: UInt64, _ notification: NimCustomNotification) {
+    guard isCurrentGeneration(generation) else { return }
     emit("PocketNimQChat:customNotification", [
       "type": notification.type,
       "fromAccount": notification.fromAccount,
@@ -117,7 +161,8 @@ final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
     ])
   }
 
-  func onQChatMessage(_ message: NimQChatMessage) {
+  private func handleQChatMessage(generation: UInt64, _ message: NimQChatMessage) {
+    guard isCurrentGeneration(generation) else { return }
     let msgType: String
     switch message.type {
     case 0: msgType = "text"
@@ -164,7 +209,10 @@ final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
     stateLock.lock()
     let oldClient = client
     let oldReject = connectReject
-    let next = NimQChatClient(appKey: appKey, account: account, token: token, listener: self)
+    clientGeneration &+= 1
+    let proxy = ClientListenerProxy(owner: self, generation: clientGeneration)
+    let next = NimQChatClient(appKey: appKey, account: account, token: token, listener: proxy)
+    clientListenerProxy = proxy
     client = next
     connectResolve = resolve
     connectReject = reject
@@ -331,6 +379,8 @@ final class PocketNimQChatModule: RCTEventEmitter, NimQChatClientListener {
     lastQChatState = "disconnected"
     lastNimState = "disconnected"
     let oldClient = client
+    clientGeneration &+= 1
+    clientListenerProxy = nil
     client = nil
     let oldReject = connectReject
     connectResolve = nil

@@ -257,6 +257,21 @@ export function pickPlayableUrls(raw: unknown, preferLive = false): string[] {
 }
 
 export function extractLiveIdFromText(value: unknown): string {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const shareType = String(rec.shareType || '').toUpperCase();
+    const msgType = String(rec.msgType || rec.messageType || '').toUpperCase();
+    const jumpPath = String(rec.jumpPath || '').toLowerCase();
+    if (
+      shareType === 'SHARE_POSTS' ||
+      msgType === 'SHARE_POSTS' ||
+      jumpPath.startsWith('post/') ||
+      jumpPath.startsWith('vote/') ||
+      jumpPath.startsWith('vote://')
+    ) {
+      return '';
+    }
+  }
   const raw = typeof value === 'string' ? value : JSON.stringify(value || '');
   let decoded = raw;
   try {
@@ -264,10 +279,12 @@ export function extractLiveIdFromText(value: unknown): string {
   } catch {}
   const text = `${raw} ${decoded}`;
   return String(
-    text.match(/[?&](?:liveId|liveid|live_id)=([0-9]+)/i)?.[1] ||
-      text.match(/[?&](?:id|live)=([0-9]{5,})/i)?.[1] ||
+    text.match(/[?&](?:liveId|liveid|live_id|live)=([0-9]+)/i)?.[1] ||
       text.match(/(?:liveId|liveid|live_id)["'\s:=]+([0-9]+)/i)?.[1] ||
       text.match(/\/(?:live|playback|record|replay)\/([0-9]+)/i)?.[1] ||
+      text.match(
+        /(?:live|playback|record|replay|liveshare|memberliveshare|roomlive)(?:\/[a-z0-9._-]+)*\?(?:[^&#\s"'<>]*&)?id=([0-9]{5,})/i,
+      )?.[1] ||
       '',
   );
 }
@@ -338,13 +355,43 @@ export function classifyMedia(
   if (w > 0 && h > 0 && dur > 0) return 'video';
   if (dur > 0 && !(w > 0)) return 'audio';
 
-  const lower = `${url} ${msgType} ${text}`.toLowerCase();
-  if (lower.includes('live') || lower.includes('playback') || lower.includes('replay'))
+  const urlAndType = `${url} ${msgType}`.toLowerCase();
+  if (
+    urlAndType.includes('live') ||
+    urlAndType.includes('playback') ||
+    urlAndType.includes('replay')
+  )
     return 'live';
-  if (lower.includes('voice') || lower.includes('audio')) return 'audio';
-  if (lower.includes('record') && !lower.includes('voice') && !lower.includes('audio'))
+  if (urlAndType.includes('voice') || urlAndType.includes('audio')) return 'audio';
+  if (
+    urlAndType.includes('record') &&
+    !urlAndType.includes('voice') &&
+    !urlAndType.includes('audio')
+  )
     return 'live';
-  if (lower.includes('video')) return 'video';
+  if (urlAndType.includes('video')) return 'video';
+
+  if (!upperType && text) {
+    const isMediaHost =
+      !url || /(?:^https?:\/\/[^/]*\.48\.cn\/|\byunxinsvr\.com\/|playstream|stream)/i.test(url);
+    if (isMediaHost) {
+      const textLower = text.toLowerCase();
+      if (
+        textLower.includes('live') ||
+        textLower.includes('playback') ||
+        textLower.includes('replay')
+      )
+        return 'live';
+      if (textLower.includes('voice') || textLower.includes('audio')) return 'audio';
+      if (
+        textLower.includes('record') &&
+        !textLower.includes('voice') &&
+        !textLower.includes('audio')
+      )
+        return 'live';
+      if (textLower.includes('video')) return 'video';
+    }
+  }
   return 'link';
 }
 

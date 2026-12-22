@@ -25,6 +25,10 @@ const {
   MIN_CALENDAR_YEAR,
   normalizeCalendarDate,
   calendarDayKey,
+  normalizeDateRange,
+  isSingleDayRange,
+  formatMediaDateRange,
+  isDateInRange,
   isFutureCalendarMonth,
   clampCalendarMonth,
   getSelectableYears,
@@ -99,5 +103,28 @@ assert.equal(calendarDayKey(daysAgoCalendarDate(1, refToday)), '2026-11-26');
 assert.equal(calendarDayKey(daysAgoCalendarDate(7, refToday)), '2026-11-20');
 assert.equal(calendarDayKey(daysAgoCalendarDate(2, new Date(2026, 2, 1))), '2026-2-27');
 assert.equal(normalizeCalendarDate(refToday).getHours(), 0);
+
+// 5. Date range helpers
+const d1 = new Date(2026, 10, 25, 22, 10, 0);
+const d2 = new Date(2026, 10, 27, 8, 5, 0);
+const dPrevYear = new Date(2025, 11, 30, 12, 0, 0);
+
+const single = normalizeDateRange(d1);
+assert.equal(isSingleDayRange(single), true);
+assert.equal(formatMediaDateRange(single), '2026-11-25');
+assert.equal(isDateInRange(new Date(2026, 10, 25, 23, 59, 59), single), true);
+assert.equal(isDateInRange(new Date(2026, 10, 26, 0, 0, 0), single), false);
+
+const reversed = normalizeDateRange(d2, d1);
+assert.equal(isSingleDayRange(reversed), false);
+assert.equal(calendarDayKey(reversed.start), '2026-11-25');
+assert.equal(calendarDayKey(reversed.end), '2026-11-27');
+assert.equal(formatMediaDateRange(reversed), '11-25 ~ 11-27');
+assert.equal(isDateInRange(new Date(2026, 10, 26, 12, 0, 0), reversed), true);
+assert.equal(isDateInRange(new Date(2026, 10, 24, 23, 59, 59), reversed), false);
+assert.equal(isDateInRange(new Date(2026, 10, 28, 0, 0, 0), reversed), false);
+
+const crossYear = normalizeDateRange(dPrevYear, d2);
+assert.equal(formatMediaDateRange(crossYear), '2025-12-30 ~ 2026-11-27');
 
 console.log('录播日历网格与年月跳转测试通过');

@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  InteractionManager,
   KeyboardAvoidingView,
+  Linking,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -11,10 +14,11 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Clipboard from '@react-native-clipboard/clipboard';
 import { useNavigation } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { showDialog } from '../components/AppDialog';
-import { useUiStore } from '../store';
+import { useSettingsStore, useUiStore } from '../store';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { Button } from '../components/Button';
@@ -27,23 +31,62 @@ import pocketApi from '../api/pocket48';
 import { errorMessage, unwrapList } from '../utils/data';
 import {
   canSelectInvoiceOrder,
+  extractNextInvoiceCursor,
   formatInvoiceCents,
   formatInvoiceCompanyName,
+  formatInvoiceMonthLabel,
+  getCurrentYearMonth,
+  getInvoiceHistoryMonths,
+  normalizeInvoiceRecords,
+  orderCompanyKey,
+  parseInvoiceFeeCents,
   resolveInvoiceOrderConfig,
+  resolveOrderInvoiceStatus,
+  resolveRecordCompanyName,
+  shiftInvoiceYearMonth,
   sumSelectedInvoiceCents,
   validateInvoiceOrderSelection,
   type InvoiceCompanyConfig,
+  type InvoiceRecord,
 } from '../utils/invoice';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { useDockInset } from '../hooks/useDockInset';
+import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 
-const SAVED_PROFILE_KEY = 'yaya_invoice_saved_profile_v1';
+const SAVED_PROFILE_KEY_PREFIX = 'yaya_invoice_saved_profile_v1';
+const AUTO_PAGINATE_MAX_PAGES = 50;
+const AUTO_RECORD_MAX_PAGES = 10;
+const HISTORY_MONTHS_COUNT = 12;
+const MIN_YEAR = 2020;
+const SUBMIT_REFRESH_DELAY_MS = 800;
 
-type InvoiceStep = 'orders' | 'form';
+type InvoiceStep = 'orders' | 'records' | 'form';
 type OrderStatusFilter = 'all' | 'selectable' | 'pending' | 'issued';
+type RecordStatusFilter = 'all' | 'pending' | 'success' | 'failed';
+type MonthMode = 'recent' | 'month' | 'all';
+
+const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const BASIC_PHONE_RE = /^\+?[\d\s-]{6,20}$/;
+
+function hashAccountKey(raw: string): string {
+  const input = String(raw || '').trim();
+  if (!input) return '';
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function getScopedProfileKey(token: string): string {
+  const scope = hashAccountKey(token);
+  return scope ? `${SAVED_PROFILE_KEY_PREFIX}_${scope}` : '';
+}
 
 interface OrderItem {
   dataId: string;
@@ -90,16 +133,77 @@ function normalizeConfigs(raw: any): InvoiceCompanyConfig[] {
     }));
 }
 
+function mapRawOrders(rawList: unknown): OrderItem[] {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const mapped: OrderItem[] = [];
+  for (const item of list as any[]) {
+    const dataId = String(item?.dataId || item?.id || '').trim();
+    if (!dataId) continue;
+    mapped.push({
+      dataId,
+      goodsName: String(item.goodsName || item.name || item.summary || ''),
+      summary: String(item.summary || ''),
+      totalFee: String(item.totalFee || item.fee || '0'),
+      tradeTime: String(item.tradeTime || item.time || ''),
+      tradeTimeLong: String(item.tradeTimeLong || ''),
+      invoiceStatus: Number(item.invoiceStatus ?? item.status ?? 0),
+      invoiceNo: String(item.invoiceNo || '').trim(),
+      companyId: Number(item.companyId || 0),
+      selected: false,
+    });
+  }
+  return mapped;
+}
+
+function mergeOrderItems(prev: OrderItem[], incoming: OrderItem[]): OrderItem[] {
+  const byId = new Map<string, OrderItem>();
+  for (const item of prev) {
+    if (!item.dataId) continue;
+    byId.set(item.dataId, item);
+  }
+  for (const item of incoming) {
+    if (!item.dataId) continue;
+    const prevItem = byId.get(item.dataId);
+    byId.set(
+      item.dataId,
+      prevItem ? { ...item, selected: prevItem.selected && canSelectInvoiceOrder(item) } : item,
+    );
+  }
+  return Array.from(byId.values());
+}
+
+function mergeInvoiceRecords(prev: InvoiceRecord[], incoming: InvoiceRecord[]): InvoiceRecord[] {
+  const byKey = new Map<string, InvoiceRecord>();
+  for (const r of prev) {
+    const k = r.invoiceNo || r.invoiceId;
+    if (k) byKey.set(k, r);
+  }
+  for (const r of incoming) {
+    const k = r.invoiceNo || r.invoiceId;
+    if (k) byKey.set(k, r);
+  }
+  return Array.from(byKey.values());
+}
+
 export default function InvoiceScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(20, false, 'InvoiceScreen');
   const showToast = useUiStore((state) => state.showToast);
-  const statusLabels = useMemo(() => [t('可开票'), t('申请中'), t('已开票')], [t]);
+  const token = useSettingsStore((state) => state.settings.p48Token);
+  const profileKey = useMemo(() => getScopedProfileKey(token), [token]);
+
+  const currentYearMonth = useMemo(() => getCurrentYearMonth(), []);
+  const currentYear = Number(currentYearMonth.slice(0, 4));
+  const currentMonth = Number(currentYearMonth.slice(5, 7));
 
   const [step, setStep] = useState<InvoiceStep>('orders');
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>('selectable');
+  const [monthMode, setMonthMode] = useState<MonthMode>('recent');
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentYearMonth);
+  const [monthPickerOpen, setMonthPickerOpen] = useState(false);
+  const [pickerYear, setPickerYear] = useState<number>(currentYear);
   const [searchQuery, setSearchQuery] = useState('');
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [configs, setConfigs] = useState<InvoiceCompanyConfig[]>([]);
@@ -107,7 +211,18 @@ export default function InvoiceScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [progressText, setProgressText] = useState('');
   const [error, setError] = useState('');
+
+  const [records, setRecords] = useState<InvoiceRecord[]>([]);
+  const [recordsNextCursor, setRecordsNextCursor] = useState('');
+  const [recordsLoading, setRecordsLoading] = useState(false);
+  const [recordsRefreshing, setRecordsRefreshing] = useState(false);
+  const [recordsLoadingMore, setRecordsLoadingMore] = useState(false);
+  const [recordsError, setRecordsError] = useState('');
+  const [recordSearchQuery, setRecordSearchQuery] = useState('');
+  const [recordStatusFilter, setRecordStatusFilter] = useState<RecordStatusFilter>('all');
+  const [activeRecord, setActiveRecord] = useState<InvoiceRecord | null>(null);
 
   const [buyerType, setBuyerType] = useState(0);
   const [buyerName, setBuyerName] = useState('');
@@ -121,23 +236,116 @@ export default function InvoiceScreen() {
   const [formError, setFormError] = useState('');
   const [invalidField, setInvalidField] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
+  const recordsSeqRef = useRef(0);
+  const tokenEpochRef = useRef(0);
   const nextTimeRef = useRef('');
-  nextTimeRef.current = nextTime;
+  const recordsCursorRef = useRef('');
+  const loadingMoreRef = useRef(false);
+  const recordsLoadingMoreRef = useRef(false);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const formKeyboardHeight = useKeyboardHeight(step === 'form');
+  const activeQueryMonth =
+    monthMode === 'recent' ? '' : monthMode === 'all' ? 'ALL' : selectedMonth;
+  const activeQueryMonthRef = useRef(activeQueryMonth);
+  activeQueryMonthRef.current = activeQueryMonth;
+
+  useFocusedBackHandler(() => {
+    if (activeRecord) {
+      setActiveRecord(null);
+      return true;
+    }
+    if (monthPickerOpen) {
+      setMonthPickerOpen(false);
+      return true;
+    }
+    if (step === 'form' || step === 'records') {
+      setStep('orders');
+      return true;
+    }
+    return false;
+  });
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      fetchSeqRef.current += 1;
+      recordsSeqRef.current += 1;
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const resetProfileFields = useCallback(() => {
+    setBuyerType(0);
+    setBuyerName('');
+    setBuyerTaxNo('');
+    setBuyerAddress('');
+    setBuyerPhone('');
+    setBuyerBankName('');
+    setBuyerBankAccount('');
+    setNotifyEmail('');
+    setNotifyMobile('');
+    setFormError('');
+    setInvalidField('');
+  }, []);
+
+  // 按账号隔离加载保存的开票抬头，切账号立即清空旧数据防止泄露
+  useEffect(() => {
     let active = true;
-    void AsyncStorage.getItem(SAVED_PROFILE_KEY)
+    fetchSeqRef.current += 1;
+    recordsSeqRef.current += 1;
+    tokenEpochRef.current += 1;
+    if (refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+    loadingMoreRef.current = false;
+    recordsLoadingMoreRef.current = false;
+    resetProfileFields();
+    setOrders([]);
+    setConfigs([]);
+    setRecords([]);
+    setRecordsNextCursor('');
+    recordsCursorRef.current = '';
+    setRecordsError('');
+    setActiveRecord(null);
+    setMonthPickerOpen(false);
+    setNextTime('');
+    nextTimeRef.current = '';
+    setError('');
+    setProgressText('');
+    setSearchQuery('');
+    setRecordSearchQuery('');
+    setStatusFilter('selectable');
+    setRecordStatusFilter('all');
+    setLoading(Boolean(token));
+    setRefreshing(false);
+    setLoadingMore(false);
+    setRecordsLoading(false);
+    setRecordsRefreshing(false);
+    setRecordsLoadingMore(false);
+    setSubmitting(false);
+    setStep('orders');
+
+    if (!profileKey) return;
+    void AsyncStorage.getItem(profileKey)
       .then((raw) => {
-        if (!active || !raw) return;
+        if (!active || !mountedRef.current || !raw) return;
         let saved: any = null;
         try {
           saved = JSON.parse(raw);
         } catch {
-          void AsyncStorage.removeItem(SAVED_PROFILE_KEY).catch(() => {});
+          void AsyncStorage.removeItem(profileKey).catch(() => {});
           return;
         }
         if (!saved || typeof saved !== 'object') {
-          void AsyncStorage.removeItem(SAVED_PROFILE_KEY).catch(() => {});
+          void AsyncStorage.removeItem(profileKey).catch(() => {});
           return;
         }
         if (saved.buyerType === 0 || saved.buyerType === 1) setBuyerType(saved.buyerType);
@@ -154,20 +362,56 @@ export default function InvoiceScreen() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [profileKey, resetProfileFields, token]);
+
+  const recordByNo = useMemo(() => {
+    const map = new Map<string, InvoiceRecord>();
+    for (const r of records) {
+      if (r.invoiceNo) map.set(r.invoiceNo, r);
+    }
+    return map;
+  }, [records]);
 
   const canInvoice = useMemo(() => orders.filter((o) => canSelectInvoiceOrder(o)).length, [orders]);
   const visibleOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return orders.filter((o) => {
-      if (statusFilter === 'selectable' && !canSelectInvoiceOrder(o)) return false;
-      if (statusFilter === 'pending' && (o.invoiceNo || o.invoiceStatus !== 1)) return false;
-      if (statusFilter === 'issued' && !o.invoiceNo && o.invoiceStatus !== 2) return false;
+      const resolved = resolveOrderInvoiceStatus(o, recordByNo);
+      if (statusFilter === 'selectable' && resolved.bucket !== 'selectable') return false;
+      if (statusFilter === 'pending' && resolved.bucket !== 'pending') return false;
+      if (
+        statusFilter === 'issued' &&
+        resolved.bucket !== 'issued' &&
+        resolved.bucket !== 'failed'
+      ) {
+        return false;
+      }
       if (!q) return true;
-      const hay = `${o.goodsName} ${o.summary} ${o.tradeTime} ${o.totalFee}`.toLowerCase();
+      const companyName = formatInvoiceCompanyName(o, configs, t('主体'));
+      const hay =
+        `${o.goodsName} ${o.summary} ${o.tradeTime} ${o.totalFee} ${o.invoiceNo} ${companyName} ${resolved.label}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [orders, statusFilter, searchQuery]);
+  }, [configs, orders, recordByNo, searchQuery, statusFilter, t]);
+
+  const visibleRecords = useMemo(() => {
+    const q = recordSearchQuery.trim().toLowerCase();
+    return records.filter((r) => {
+      if (recordStatusFilter === 'pending' && r.statusKind !== 'pending') return false;
+      if (recordStatusFilter === 'success' && r.statusKind !== 'success') return false;
+      if (recordStatusFilter === 'failed' && r.statusKind !== 'failed') return false;
+      if (!q) return true;
+      const company = resolveRecordCompanyName(r, orders, configs, t('主体'));
+      const hay =
+        `${r.invoiceNo} ${r.buyerName} ${r.totalFee} ${r.applyTime} ${r.invoiceStatus} ${company} ${r.failReason}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [configs, orders, recordSearchQuery, recordStatusFilter, records, t]);
+
+  const activeRecordOrders = useMemo(() => {
+    if (!activeRecord?.invoiceNo) return [];
+    return orders.filter((o) => o.invoiceNo === activeRecord.invoiceNo);
+  }, [activeRecord, orders]);
 
   const selectedOrders = useMemo(
     () => orders.filter((o) => o.selected && canSelectInvoiceOrder(o)),
@@ -178,70 +422,238 @@ export default function InvoiceScreen() {
     () => formatInvoiceCents(sumSelectedInvoiceCents(selectedOrders)),
     [selectedOrders],
   );
+  const selectedCompanyKey = useMemo(() => {
+    if (!selectedOrders.length) return '';
+    return orderCompanyKey(selectedOrders[0], configs);
+  }, [selectedOrders, configs]);
   const selectedCompanyName = useMemo(() => {
     if (!selectedOrders.length) return '';
     return formatInvoiceCompanyName(selectedOrders[0], configs, t('主体'));
   }, [selectedOrders, configs, t]);
 
-  const fetchOrders = useCallback(
-    async (reset = true, isPull = false) => {
-      if (reset) {
-        if (isPull) setRefreshing(true);
-        else setLoading(true);
-        setError('');
-      } else {
-        setLoadingMore(true);
+  const fetchMonthPages = useCallback(
+    async (
+      yearMonth: string,
+      initialCursor: string,
+      seq: number,
+      onProgress?: (page: number) => void,
+    ): Promise<{ items: OrderItem[]; remainingCursor: string; cancelled: boolean }> => {
+      let cursor = String(initialCursor || '0');
+      let page = 0;
+      const seenCursors = new Set<string>();
+      const collected: OrderItem[] = [];
+
+      while (cursor && !seenCursors.has(cursor) && page < AUTO_PAGINATE_MAX_PAGES) {
+        if (!mountedRef.current || seq !== fetchSeqRef.current) {
+          return { items: collected, remainingCursor: '', cancelled: true };
+        }
+        page += 1;
+        seenCursors.add(cursor);
+        onProgress?.(page);
+
+        const orderRes = await pocketApi.getInvoiceOrderList(cursor, yearMonth);
+        if (!mountedRef.current || seq !== fetchSeqRef.current) {
+          return { items: collected, remainingCursor: '', cancelled: true };
+        }
+
+        const data = orderRes?.content || orderRes?.data || {};
+        const list = unwrapList(data?.orderList || data?.list || data?.data || data);
+        const mapped = mapRawOrders(list);
+        collected.push(...mapped);
+
+        if (mapped.length > 0) {
+          setOrders((prev) => mergeOrderItems(prev, mapped));
+        }
+
+        const nextCursor = String(data?.nextTime || '').trim();
+        if (!nextCursor || nextCursor === cursor || mapped.length === 0) {
+          cursor = '';
+        } else {
+          cursor = nextCursor;
+        }
       }
+
+      return { items: collected, remainingCursor: cursor, cancelled: false };
+    },
+    [],
+  );
+
+  const fetchOrders = useCallback(
+    async (reset = true, isPull = false, targetOverride?: string) => {
+      const targetMonth =
+        targetOverride !== undefined ? targetOverride : activeQueryMonthRef.current;
+
+      if (!reset) {
+        if (loadingMoreRef.current) return;
+        const resumeCursor = nextTimeRef.current;
+        if (!resumeCursor || targetMonth === 'ALL') return;
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+        const seq = fetchSeqRef.current;
+        try {
+          const result = await fetchMonthPages(targetMonth, resumeCursor, seq, (page) => {
+            if (mountedRef.current && seq === fetchSeqRef.current) {
+              setProgressText(t('正在加载第 {page} 页…', { page }));
+            }
+          });
+          if (!result.cancelled && mountedRef.current && seq === fetchSeqRef.current) {
+            nextTimeRef.current = result.remainingCursor;
+            setNextTime(result.remainingCursor);
+            setProgressText('');
+          }
+        } catch (e: any) {
+          if (mountedRef.current && seq === fetchSeqRef.current) {
+            setProgressText('');
+            showToast(errorMessage(e));
+          }
+        } finally {
+          if (seq === fetchSeqRef.current) {
+            loadingMoreRef.current = false;
+            if (mountedRef.current) setLoadingMore(false);
+          }
+        }
+        return;
+      }
+
+      const seq = ++fetchSeqRef.current;
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+      nextTimeRef.current = '';
+      setNextTime('');
+      setError('');
+      setOrders([]);
+      setProgressText('');
+
+      if (isPull) setRefreshing(true);
+      else setLoading(true);
+
       try {
-        const cursor = reset ? '0' : nextTimeRef.current || '0';
-        const [configRes, orderRes] = await Promise.all([
-          reset ? pocketApi.getInvoiceConfig().catch(() => null) : Promise.resolve(null),
-          pocketApi.getInvoiceOrderList(cursor),
-        ]);
+        const configRes = await pocketApi.getInvoiceConfig().catch(() => null);
+        if (!mountedRef.current || seq !== fetchSeqRef.current) return;
         if (configRes) {
           const parsedConfigs = normalizeConfigs(configRes);
           if (parsedConfigs.length) setConfigs(parsedConfigs);
         }
-        const data = orderRes?.content || orderRes?.data || {};
-        const list = unwrapList(data?.orderList || data?.list || data?.data || data);
-        const nextCursor = String(data?.nextTime || '').trim();
-        const mapped: OrderItem[] = (Array.isArray(list) ? list : []).map((item: any) => ({
-          dataId: String(item.dataId || item.id || ''),
-          goodsName: String(item.goodsName || item.name || item.summary || ''),
-          summary: String(item.summary || ''),
-          totalFee: String(item.totalFee || item.fee || '0'),
-          tradeTime: String(item.tradeTime || item.time || ''),
-          tradeTimeLong: String(item.tradeTimeLong || ''),
-          invoiceStatus: Number(item.invoiceStatus ?? item.status ?? 0),
-          invoiceNo: String(item.invoiceNo || ''),
-          companyId: Number(item.companyId || 0),
-          selected: false,
-        }));
-        setOrders((prev) => {
-          if (reset) return mapped;
-          const byId = new Map(prev.map((o) => [o.dataId, o]));
-          for (const item of mapped) {
-            if (!item.dataId) continue;
-            const prevItem = byId.get(item.dataId);
-            byId.set(
-              item.dataId,
-              prevItem
-                ? { ...item, selected: prevItem.selected && canSelectInvoiceOrder(item) }
-                : item,
+
+        if (targetMonth === 'ALL') {
+          const months = getInvoiceHistoryMonths(HISTORY_MONTHS_COUNT);
+          for (let i = 0; i < months.length; i += 1) {
+            if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+            const ym = months[i];
+            setProgressText(
+              t('正在加载 {current}/{total}（{month}）…', {
+                current: i + 1,
+                total: months.length,
+                month: ym,
+              }),
             );
+            const res = await fetchMonthPages(ym, '0', seq);
+            if (res.cancelled) return;
           }
-          return Array.from(byId.values());
-        });
-        setNextTime(!nextCursor || nextCursor === cursor || mapped.length === 0 ? '' : nextCursor);
+          if (mountedRef.current && seq === fetchSeqRef.current) {
+            nextTimeRef.current = '';
+            setNextTime('');
+            setProgressText('');
+          }
+        } else {
+          const res = await fetchMonthPages(targetMonth, '0', seq, (page) => {
+            if (mountedRef.current && seq === fetchSeqRef.current) {
+              setProgressText(page > 1 ? t('正在加载第 {page} 页…', { page }) : '');
+            }
+          });
+          if (res.cancelled) return;
+          if (mountedRef.current && seq === fetchSeqRef.current) {
+            nextTimeRef.current = res.remainingCursor;
+            setNextTime(res.remainingCursor);
+            setProgressText('');
+          }
+        }
       } catch (e: any) {
-        if (reset) setError(errorMessage(e));
-        else showToast(errorMessage(e));
+        if (mountedRef.current && seq === fetchSeqRef.current) {
+          setProgressText('');
+          setError(errorMessage(e));
+        }
       } finally {
-        if (reset) {
+        if (seq === fetchSeqRef.current && mountedRef.current) {
           setLoading(false);
           setRefreshing(false);
-        } else {
-          setLoadingMore(false);
+        }
+      }
+    },
+    [fetchMonthPages, showToast, t],
+  );
+
+  const fetchInvoiceRecords = useCallback(
+    async (reset = true, isPull = false) => {
+      if (!reset) {
+        if (recordsLoadingMoreRef.current) return;
+        const resume = recordsCursorRef.current;
+        if (!resume) return;
+        recordsLoadingMoreRef.current = true;
+        setRecordsLoadingMore(true);
+        const seq = recordsSeqRef.current;
+        try {
+          const res = await pocketApi.getInvoiceRecordList(resume);
+          if (!mountedRef.current || seq !== recordsSeqRef.current) return;
+          const mapped = normalizeInvoiceRecords(res);
+          if (mapped.length) setRecords((prev) => mergeInvoiceRecords(prev, mapped));
+          const nextCursor = extractNextInvoiceCursor(res, resume, mapped);
+          recordsCursorRef.current = nextCursor;
+          setRecordsNextCursor(nextCursor);
+        } catch (e: any) {
+          if (mountedRef.current && seq === recordsSeqRef.current) {
+            showToast(errorMessage(e));
+          }
+        } finally {
+          if (seq === recordsSeqRef.current) {
+            recordsLoadingMoreRef.current = false;
+            if (mountedRef.current) setRecordsLoadingMore(false);
+          }
+        }
+        return;
+      }
+
+      const seq = ++recordsSeqRef.current;
+      recordsLoadingMoreRef.current = false;
+      setRecordsLoadingMore(false);
+      recordsCursorRef.current = '';
+      setRecordsNextCursor('');
+      setRecordsError('');
+      if (isPull) setRecordsRefreshing(true);
+      else setRecordsLoading(true);
+
+      try {
+        let cursor = '0';
+        const seenCursors = new Set<string>();
+        let acc: InvoiceRecord[] = [];
+        for (let page = 0; page < AUTO_RECORD_MAX_PAGES; page += 1) {
+          if (!mountedRef.current || seq !== recordsSeqRef.current) return;
+          if (!cursor || seenCursors.has(cursor)) {
+            cursor = '';
+            break;
+          }
+          seenCursors.add(cursor);
+          const res = await pocketApi.getInvoiceRecordList(cursor);
+          if (!mountedRef.current || seq !== recordsSeqRef.current) return;
+          const mapped = normalizeInvoiceRecords(res);
+          acc = mergeInvoiceRecords(acc, mapped);
+          setRecords(acc);
+          const nextCursor = extractNextInvoiceCursor(res, cursor, mapped);
+          cursor = nextCursor;
+          if (!cursor) break;
+        }
+        if (mountedRef.current && seq === recordsSeqRef.current) {
+          recordsCursorRef.current = cursor;
+          setRecordsNextCursor(cursor);
+        }
+      } catch (e: any) {
+        if (mountedRef.current && seq === recordsSeqRef.current) {
+          setRecordsError(errorMessage(e));
+        }
+      } finally {
+        if (seq === recordsSeqRef.current && mountedRef.current) {
+          setRecordsLoading(false);
+          setRecordsRefreshing(false);
         }
       }
     },
@@ -249,8 +661,55 @@ export default function InvoiceScreen() {
   );
 
   useEffect(() => {
-    void fetchOrders(true);
-  }, [fetchOrders]);
+    if (!token) {
+      fetchSeqRef.current += 1;
+      recordsSeqRef.current += 1;
+      setLoading(false);
+      setRefreshing(false);
+      setLoadingMore(false);
+      setRecordsLoading(false);
+      setRecordsRefreshing(false);
+      setRecordsLoadingMore(false);
+      return;
+    }
+    const task = InteractionManager.runAfterInteractions(() => {
+      void fetchOrders(true, false, activeQueryMonth);
+    });
+    return () => task.cancel();
+  }, [activeQueryMonth, fetchOrders, token]);
+
+  useEffect(() => {
+    if (!token) return;
+    const task = InteractionManager.runAfterInteractions(() => {
+      void fetchInvoiceRecords(true, false);
+    });
+    return () => task.cancel();
+  }, [fetchInvoiceRecords, token]);
+
+  const handleMonthModeChange = useCallback(
+    (nextMode: MonthMode) => {
+      if (nextMode === monthMode) return;
+      if (nextMode === 'month') {
+        const fallbackYm = selectedMonth || currentYearMonth;
+        setSelectedMonth(fallbackYm);
+      }
+      setMonthMode(nextMode);
+    },
+    [currentYearMonth, monthMode, selectedMonth],
+  );
+
+  const shiftSelectedMonth = useCallback((delta: number) => {
+    setSelectedMonth((prev) => shiftInvoiceYearMonth(prev, delta));
+  }, []);
+
+  const canShiftPrev = useMemo(
+    () => shiftInvoiceYearMonth(selectedMonth, -1) !== selectedMonth,
+    [selectedMonth],
+  );
+  const canShiftNext = useMemo(
+    () => shiftInvoiceYearMonth(selectedMonth, 1) !== selectedMonth,
+    [selectedMonth],
+  );
 
   const toggleOrder = useCallback(
     (dataId: string) => {
@@ -284,6 +743,43 @@ export default function InvoiceScreen() {
     setOrders((prev) => prev.map((o) => (o.selected ? { ...o, selected: false } : o)));
   }, []);
 
+  const copyInvoiceNo = useCallback(
+    (invoiceNo: string) => {
+      const cleaned = invoiceNo.trim();
+      if (!cleaned) return;
+      Clipboard.setString(cleaned);
+      showToast(t('已复制发票号'));
+    },
+    [showToast, t],
+  );
+
+  const openPdfUrl = useCallback(
+    async (rawUrl: string) => {
+      const url = String(rawUrl || '').trim();
+      if (!url) {
+        showToast(t('暂无电子发票下载链接'));
+        return;
+      }
+      try {
+        await Linking.openURL(url);
+      } catch {
+        Clipboard.setString(url);
+        showToast(t('无法直接打开，已复制发票链接'));
+      }
+    },
+    [showToast, t],
+  );
+
+  const copyPdfUrl = useCallback(
+    (rawUrl: string) => {
+      const url = String(rawUrl || '').trim();
+      if (!url) return;
+      Clipboard.setString(url);
+      showToast(t('已复制电子发票链接'));
+    },
+    [showToast, t],
+  );
+
   const clearFieldError = (field: string) => {
     if (invalidField === field) {
       setInvalidField('');
@@ -292,6 +788,7 @@ export default function InvoiceScreen() {
   };
 
   const handleSubmit = async () => {
+    if (submitting) return;
     setFormError('');
     setInvalidField('');
     if (!selectedOrders.length) {
@@ -300,13 +797,25 @@ export default function InvoiceScreen() {
       showToast(t('请选择要开票的订单'));
       return;
     }
-    const baseCompany = formatInvoiceCompanyName(selectedOrders[0], configs, t('主体'));
-    if (
-      selectedOrders.some((o) => formatInvoiceCompanyName(o, configs, t('主体')) !== baseCompany)
-    ) {
+
+    const baseKey = orderCompanyKey(selectedOrders[0], configs);
+    if (selectedOrders.some((o) => orderCompanyKey(o, configs) !== baseKey)) {
       setFormError(t('订单开具公司不一致，无法合并开票'));
       return;
     }
+    const baseCfg = resolveInvoiceOrderConfig(selectedOrders[0], configs);
+    const maxFee = Number(baseCfg?.maxFee) || 0;
+    if (maxFee > 0) {
+      const totalCents = selectedOrders.reduce(
+        (acc, o) => acc + parseInvoiceFeeCents(o.totalFee),
+        0,
+      );
+      if (totalCents > Math.round(maxFee * 100)) {
+        setFormError(t('单张发票最大可开票金额 ¥{maxFee}', { maxFee }));
+        return;
+      }
+    }
+
     if (!buyerName.trim()) {
       setInvalidField('buyerName');
       setFormError(t('请填写发票抬头'));
@@ -330,16 +839,35 @@ export default function InvoiceScreen() {
         return;
       }
     }
-    if (!notifyEmail.trim()) {
+    const email = notifyEmail.trim();
+    if (!email) {
       setInvalidField('notifyEmail');
       setFormError(t('请填写接收邮箱'));
       return;
     }
-    if (!notifyMobile.trim()) {
+    if (!BASIC_EMAIL_RE.test(email)) {
+      setInvalidField('notifyEmail');
+      setFormError(t('请填写正确的接收邮箱'));
+      return;
+    }
+    const mobile = notifyMobile.trim();
+    if (!mobile) {
       setInvalidField('notifyMobile');
       setFormError(t('请填写手机号'));
       return;
     }
+    const digitsOnly = mobile.replace(/\D/g, '');
+    if (!BASIC_PHONE_RE.test(mobile) || digitsOnly.length < 7) {
+      setInvalidField('notifyMobile');
+      setFormError(t('请填写正确的手机号'));
+      return;
+    }
+
+    const submittedIds = selectedOrders.map((o) => o.dataId);
+    const submittedIdSet = new Set(submittedIds);
+    const reqToken = useSettingsStore.getState().settings.p48Token;
+    const startEpoch = tokenEpochRef.current;
+
     setSubmitting(true);
     try {
       const payload = {
@@ -350,39 +878,92 @@ export default function InvoiceScreen() {
         buyerPhone: buyerPhone.trim(),
         buyerBankName: buyerBankName.trim(),
         buyerBankAccount: buyerBankAccount.trim(),
-        notifyEmail: notifyEmail.trim(),
-        notifyMobile: notifyMobile.trim(),
+        notifyEmail: email,
+        notifyMobile: mobile,
       };
-      void AsyncStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(payload)).catch(() => {});
       await pocketApi.applyElectronicInvoice({
         ...payload,
-        orderDataId: selectedOrders.map((o) => o.dataId),
+        orderDataId: submittedIds,
       });
+      if (profileKey) {
+        void AsyncStorage.setItem(profileKey, JSON.stringify(payload)).catch(() => {});
+      }
+      if (
+        !mountedRef.current ||
+        tokenEpochRef.current !== startEpoch ||
+        useSettingsStore.getState().settings.p48Token !== reqToken
+      ) {
+        return;
+      }
+      // 乐观标记为申请中，避免后端落库前重复提交
+      setOrders((prev) =>
+        prev.map((o) =>
+          submittedIdSet.has(o.dataId) ? { ...o, invoiceStatus: 1, selected: false } : o,
+        ),
+      );
       showToast(t('开票申请已提交'));
-      setStep('orders');
-      void fetchOrders(true);
+      setStep('records');
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        if (
+          mountedRef.current &&
+          tokenEpochRef.current === startEpoch &&
+          useSettingsStore.getState().settings.p48Token === reqToken
+        ) {
+          void fetchOrders(true);
+          void fetchInvoiceRecords(true);
+        }
+      }, SUBMIT_REFRESH_DELAY_MS);
     } catch (e: any) {
-      showDialog(t('提交失败'), errorMessage(e));
+      if (
+        mountedRef.current &&
+        tokenEpochRef.current === startEpoch &&
+        useSettingsStore.getState().settings.p48Token === reqToken
+      ) {
+        showDialog(t('提交失败'), errorMessage(e));
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current && tokenEpochRef.current === startEpoch) {
+        setSubmitting(false);
+      }
     }
   };
 
   const renderOrder = useCallback(
     ({ item }: { item: OrderItem }) => {
       const selectable = canSelectInvoiceOrder(item);
+      const itemCompanyKey = orderCompanyKey(item, configs);
       const companyName = formatInvoiceCompanyName(item, configs, t('主体'));
       const incompatibleCompany =
-        selectable &&
-        !item.selected &&
-        Boolean(selectedCompanyName) &&
-        companyName !== selectedCompanyName;
+        selectable && !item.selected && selectedCount > 0 && itemCompanyKey !== selectedCompanyKey;
       const disabled = !selectable;
       const selected = item.selected;
-      const statusLabel = item.invoiceNo
-        ? t('已开票')
-        : statusLabels[item.invoiceStatus] || t('未知');
-      const statusColor = selectable ? palette.success : palette.labelTertiary;
+      const resolvedStatus = resolveOrderInvoiceStatus(item, recordByNo);
+      const statusLabel =
+        resolvedStatus.bucket === 'selectable'
+          ? t('可开票')
+          : resolvedStatus.bucket === 'issued'
+            ? t('已开票')
+            : resolvedStatus.bucket === 'pending' && resolvedStatus.label === '申请中'
+              ? t('申请中')
+              : resolvedStatus.label;
+      const statusColor =
+        resolvedStatus.bucket === 'selectable'
+          ? palette.success
+          : resolvedStatus.bucket === 'pending'
+            ? palette.warning
+            : resolvedStatus.bucket === 'failed'
+              ? palette.danger
+              : palette.labelTertiary;
+      const statusBg =
+        resolvedStatus.bucket === 'selectable'
+          ? palette.successSoft
+          : resolvedStatus.bucket === 'pending'
+            ? palette.warningSoft
+            : resolvedStatus.bucket === 'failed'
+              ? palette.dangerSoft
+              : palette.fill2;
       const cfg = resolveInvoiceOrderConfig(item, configs);
       const metaText = [
         item.summary && item.summary !== item.goodsName ? item.summary : '',
@@ -392,85 +973,240 @@ export default function InvoiceScreen() {
         .filter(Boolean)
         .join(' · ');
 
+      const cardContent = (
+        <GlassSurface
+          radius={22}
+          role="card"
+          frostedOnly
+          style={[
+            styles.orderCard,
+            {
+              backgroundColor: 'transparent',
+              borderColor: selected ? palette.tint : palette.innerStroke,
+              borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
+            },
+            (disabled || incompatibleCompany) && styles.cardDisabled,
+          ]}
+        >
+          <View
+            style={[
+              styles.checkbox,
+              {
+                borderColor: selected
+                  ? palette.tint
+                  : disabled
+                    ? palette.hairline
+                    : palette.labelTertiary,
+                backgroundColor: selected ? palette.tint : 'transparent',
+              },
+            ]}
+          >
+            {selected ? (
+              <MaterialCommunityIcons name="check" size={14} color={palette.onTint} />
+            ) : null}
+          </View>
+
+          <View style={styles.orderInfo}>
+            <Text style={[styles.orderName, { color: palette.label }]} numberOfLines={2}>
+              {item.goodsName}
+            </Text>
+            <Text style={[styles.orderMeta, { color: palette.labelSecondary }]} numberOfLines={2}>
+              {metaText}
+            </Text>
+            {item.invoiceNo ? (
+              <Pressable
+                onPress={() => {
+                  const matched = recordByNo.get(item.invoiceNo);
+                  if (matched) setActiveRecord(matched);
+                  else copyInvoiceNo(item.invoiceNo);
+                }}
+                onLongPress={() => copyInvoiceNo(item.invoiceNo)}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={t('复制发票号')}
+                style={[styles.invoiceNoBadge, { backgroundColor: palette.fill2 }]}
+              >
+                <MaterialCommunityIcons
+                  name={recordByNo.has(item.invoiceNo) ? 'file-document-outline' : 'content-copy'}
+                  size={11}
+                  color={recordByNo.has(item.invoiceNo) ? palette.tint : palette.labelSecondary}
+                />
+                <Text
+                  style={[
+                    styles.invoiceNoText,
+                    { color: recordByNo.has(item.invoiceNo) ? palette.tint : palette.labelSecondary },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {item.invoiceNo}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          <View style={styles.orderRightCol}>
+            <Text style={[styles.orderAmount, { color: selected ? palette.tint : palette.label }]}>
+              ¥{item.totalFee}
+            </Text>
+            <View
+              style={[
+                styles.statusPill,
+                {
+                  backgroundColor: statusBg,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusPillText,
+                  {
+                    color: statusColor,
+                    opacity: resolvedStatus.bucket === 'issued' ? 0.78 : 1,
+                  },
+                ]}
+              >
+                {statusLabel}
+              </Text>
+            </View>
+          </View>
+        </GlassSurface>
+      );
+
+      if (disabled) {
+        return <View>{cardContent}</View>;
+      }
+
       return (
         <ScalePressable
-          pressedScale={disabled ? 1 : 0.985}
-          disabled={disabled}
-          onPress={!disabled ? () => toggleOrder(item.dataId) : undefined}
+          pressedScale={0.985}
+          onPress={() => toggleOrder(item.dataId)}
           accessibilityRole="checkbox"
           accessibilityLabel={`${item.goodsName} ¥${item.totalFee} ${statusLabel}`}
-          accessibilityState={{ checked: selected, disabled }}
+          accessibilityState={{ checked: selected, disabled: false }}
         >
+          {cardContent}
+        </ScalePressable>
+      );
+    },
+    [
+      configs,
+      copyInvoiceNo,
+      palette,
+      recordByNo,
+      selectedCompanyKey,
+      selectedCount,
+      t,
+      toggleOrder,
+    ],
+  );
+
+  const renderRecord = useCallback(
+    ({ item }: { item: InvoiceRecord }) => {
+      const companyName = resolveRecordCompanyName(item, orders, configs, t('主体'));
+      const statusColor =
+        item.statusKind === 'success'
+          ? palette.success
+          : item.statusKind === 'pending'
+            ? palette.warning
+            : item.statusKind === 'failed'
+              ? palette.danger
+              : palette.labelSecondary;
+      const statusBg =
+        item.statusKind === 'success'
+          ? palette.successSoft
+          : item.statusKind === 'pending'
+            ? palette.warningSoft
+            : item.statusKind === 'failed'
+              ? palette.dangerSoft
+              : palette.fill2;
+
+      return (
+        <ScalePressable pressedScale={0.985} onPress={() => setActiveRecord(item)}>
           <GlassSurface
             radius={22}
             role="card"
             frostedOnly
             style={[
-              styles.orderCard,
-              {
-                backgroundColor: 'transparent',
-                borderColor: selected ? palette.tint : palette.innerStroke,
-                borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
-              },
-              (disabled || incompatibleCompany) && styles.cardDisabled,
+              styles.recordCard,
+              { backgroundColor: 'transparent', borderColor: palette.innerStroke },
             ]}
           >
-            <View
-              style={[
-                styles.checkbox,
-                {
-                  borderColor: selected
-                    ? palette.tint
-                    : disabled
-                      ? palette.hairline
-                      : palette.labelTertiary,
-                  backgroundColor: selected ? palette.tint : 'transparent',
-                },
-              ]}
-            >
-              {selected ? (
-                <MaterialCommunityIcons name="check" size={14} color={palette.onTint} />
-              ) : null}
-            </View>
-
-            <View style={styles.orderInfo}>
-              <Text style={[styles.orderName, { color: palette.label }]} numberOfLines={2}>
-                {item.goodsName}
-              </Text>
-              <Text style={[styles.orderMeta, { color: palette.labelSecondary }]} numberOfLines={2}>
-                {metaText}
-              </Text>
-            </View>
-
-            <View style={styles.orderRightCol}>
-              <Text
-                style={[styles.orderAmount, { color: selected ? palette.tint : palette.label }]}
-              >
-                ¥{item.totalFee}
-              </Text>
-              <View
-                style={[
-                  styles.statusPill,
-                  {
-                    backgroundColor: selectable ? palette.successSoft : palette.fill2,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.statusPillText,
-                    { color: statusColor, opacity: !selectable ? 0.72 : 1 },
-                  ]}
-                >
-                  {statusLabel}
+            <View style={styles.recordTopRow}>
+              <Text style={[styles.recordAmount, { color: palette.label }]}>¥{item.totalFee}</Text>
+              <View style={[styles.statusPill, { backgroundColor: statusBg }]}>
+                <Text style={[styles.statusPillText, { color: statusColor }]}>
+                  {item.invoiceStatus}
                 </Text>
               </View>
+            </View>
+
+            {item.buyerName ? (
+              <Text style={[styles.recordTitle, { color: palette.label }]} numberOfLines={1}>
+                {item.buyerName}
+              </Text>
+            ) : null}
+
+            <Text style={[styles.orderMeta, { color: palette.labelSecondary }]} numberOfLines={2}>
+              {[item.applyTime, companyName].filter(Boolean).join(' · ') || '-'}
+            </Text>
+
+            {item.failReason ? (
+              <Text style={[styles.recordFailText, { color: palette.danger }]} numberOfLines={2}>
+                {item.failReason}
+              </Text>
+            ) : null}
+
+            <View style={styles.recordBottomRow}>
+              {item.invoiceNo ? (
+                <Pressable
+                  onPress={() => copyInvoiceNo(item.invoiceNo)}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 8 }}
+                  style={[styles.invoiceNoBadge, { backgroundColor: palette.fill2, marginTop: 0 }]}
+                >
+                  <MaterialCommunityIcons
+                    name="content-copy"
+                    size={11}
+                    color={palette.labelSecondary}
+                  />
+                  <Text
+                    style={[styles.invoiceNoText, { color: palette.labelSecondary }]}
+                    numberOfLines={1}
+                  >
+                    {item.invoiceNo}
+                  </Text>
+                </Pressable>
+              ) : (
+                <View />
+              )}
+
+              {item.invoicePdfUrl ? (
+                <Pressable
+                  onPress={() => void openPdfUrl(item.invoicePdfUrl)}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  style={[styles.pdfChip, { backgroundColor: palette.tintSoft }]}
+                >
+                  <MaterialCommunityIcons
+                    name="file-pdf-box"
+                    size={13}
+                    color={palette.tint}
+                  />
+                  <Text style={[styles.pdfChipText, { color: palette.tint }]}>
+                    {t('查看电子发票')}
+                  </Text>
+                </Pressable>
+              ) : (
+                <MaterialCommunityIcons
+                  name="chevron-right"
+                  size={18}
+                  color={palette.labelTertiary}
+                />
+              )}
             </View>
           </GlassSurface>
         </ScalePressable>
       );
     },
-    [configs, palette, selectedCompanyName, statusLabels, t, toggleOrder],
+    [configs, copyInvoiceNo, openPdfUrl, orders, palette, t],
   );
 
   const inputStyle = (field: string) => [
@@ -482,6 +1218,16 @@ export default function InvoiceScreen() {
     },
   ];
 
+  const openMonthPicker = () => {
+    const parsedYear = Number(selectedMonth.slice(0, 4));
+    setPickerYear(
+      Number.isFinite(parsedYear) && parsedYear >= MIN_YEAR && parsedYear <= currentYear
+        ? parsedYear
+        : currentYear,
+    );
+    setMonthPickerOpen(true);
+  };
+
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -490,12 +1236,20 @@ export default function InvoiceScreen() {
       <View style={styles.container}>
         <ScreenHeader
           title={t('电子发票')}
+          frostedOnly
           onBack={() => navigation.goBack()}
           right={
             <HeaderAction
               label={t('刷新')}
-              loading={refreshing}
-              onPress={() => void fetchOrders(true, true)}
+              loading={step === 'records' ? recordsRefreshing : refreshing}
+              onPress={() => {
+                if (step === 'records') {
+                  void fetchInvoiceRecords(true, true);
+                } else {
+                  void fetchOrders(true, true);
+                  void fetchInvoiceRecords(true, false);
+                }
+              }}
             />
           }
         />
@@ -506,7 +1260,17 @@ export default function InvoiceScreen() {
             height={36}
             frostedOnly
             options={[
-              { key: 'orders', label: t('可开票订单 ({count})', { count: canInvoice }) },
+              {
+                key: 'orders',
+                label: canInvoice > 0 ? t('订单 ({count})', { count: canInvoice }) : t('订单'),
+              },
+              {
+                key: 'records',
+                label:
+                  records.length > 0
+                    ? t('开票记录 ({count})', { count: records.length })
+                    : t('开票记录'),
+              },
               { key: 'form', label: t('开票信息') },
             ]}
             value={step}
@@ -517,6 +1281,80 @@ export default function InvoiceScreen() {
         {step === 'orders' ? (
           <>
             <View style={styles.filterBlock}>
+              <GlassSegmented
+                role="chip"
+                height={32}
+                frostedOnly
+                options={[
+                  { key: 'recent', label: t('最近一月') },
+                  { key: 'month', label: t('按月查看') },
+                  { key: 'all', label: t('全部历史') },
+                ]}
+                value={monthMode}
+                onChange={(k) => handleMonthModeChange(k as MonthMode)}
+              />
+
+              {monthMode === 'month' ? (
+                <View style={styles.monthStepper}>
+                  <Pressable
+                    onPress={() => shiftSelectedMonth(-1)}
+                    disabled={!canShiftPrev}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('上个月')}
+                    style={[
+                      styles.monthArrowBtn,
+                      {
+                        backgroundColor: palette.fill2,
+                        opacity: canShiftPrev ? 1 : 0.35,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons name="chevron-left" size={18} color={palette.label} />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={openMonthPicker}
+                    accessibilityRole="button"
+                    accessibilityLabel={formatInvoiceMonthLabel(selectedMonth)}
+                    style={[
+                      styles.monthCenterPill,
+                      {
+                        backgroundColor: palette.tintSoft,
+                        borderColor: palette.tintBorder,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="calendar-month-outline"
+                      size={14}
+                      color={palette.tint}
+                    />
+                    <Text style={[styles.monthCenterText, { color: palette.tint }]}>
+                      {formatInvoiceMonthLabel(selectedMonth)}
+                    </Text>
+                    <MaterialCommunityIcons name="chevron-down" size={14} color={palette.tint} />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => shiftSelectedMonth(1)}
+                    disabled={!canShiftNext}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('下个月')}
+                    style={[
+                      styles.monthArrowBtn,
+                      {
+                        backgroundColor: palette.fill2,
+                        opacity: canShiftNext ? 1 : 0.35,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons name="chevron-right" size={18} color={palette.label} />
+                  </Pressable>
+                </View>
+              ) : null}
+
               <SearchBar
                 value={searchQuery}
                 onChangeText={setSearchQuery}
@@ -535,6 +1373,18 @@ export default function InvoiceScreen() {
                 value={statusFilter}
                 onChange={(k) => setStatusFilter(k as OrderStatusFilter)}
               />
+
+              <View style={styles.metaNoteRow}>
+                <Text
+                  style={[styles.metaNoteText, { color: palette.labelTertiary }]}
+                  numberOfLines={2}
+                >
+                  {progressText ||
+                    `${t('共 {count} 笔订单', { count: orders.length })} · ${t(
+                      '仅支持合并同一开票主体订单，受单张发票最高金额限制',
+                    )}`}
+                </Text>
+              </View>
             </View>
 
             {loading && orders.length === 0 ? (
@@ -563,7 +1413,7 @@ export default function InvoiceScreen() {
                 }
                 ListEmptyComponent={
                   <EmptyState
-                    icon="receipt-outline"
+                    icon="receipt"
                     title={statusFilter === 'selectable' ? t('暂无可开票订单') : t('暂无订单')}
                   />
                 }
@@ -653,9 +1503,98 @@ export default function InvoiceScreen() {
               </View>
             ) : null}
           </>
+        ) : step === 'records' ? (
+          <>
+            <View style={styles.filterBlock}>
+              <SearchBar
+                value={recordSearchQuery}
+                onChangeText={setRecordSearchQuery}
+                placeholder={t('搜索抬头、单号、主体或金额')}
+              />
+              <GlassSegmented
+                role="chip"
+                height={32}
+                frostedOnly
+                options={[
+                  { key: 'all', label: t('全部') },
+                  { key: 'pending', label: t('开票中') },
+                  { key: 'success', label: t('开票成功') },
+                  { key: 'failed', label: t('失败') },
+                ]}
+                value={recordStatusFilter}
+                onChange={(k) => setRecordStatusFilter(k as RecordStatusFilter)}
+              />
+              <View style={styles.metaNoteRow}>
+                <Text
+                  style={[styles.metaNoteText, { color: palette.labelTertiary }]}
+                  numberOfLines={2}
+                >
+                  {t('共 {count} 条开票记录 · 点击查看详情或下载电子发票', {
+                    count: records.length,
+                  })}
+                </Text>
+              </View>
+            </View>
+
+            {recordsLoading && records.length === 0 ? (
+              <InvoiceSkeletonList />
+            ) : recordsError && records.length === 0 ? (
+              <ErrorState
+                title={t('加载失败')}
+                hint={recordsError}
+                onAction={() => void fetchInvoiceRecords(true)}
+              />
+            ) : (
+              <PerfFlatList
+                data={visibleRecords}
+                keyExtractor={(item, idx) => item.invoiceNo || item.invoiceId || `${idx}`}
+                renderItem={renderRecord}
+                contentContainerStyle={[
+                  styles.listContent,
+                  { paddingBottom: bottomInset + 16 },
+                ]}
+                refreshControl={
+                  <RefreshControl
+                    refreshing={recordsRefreshing}
+                    onRefresh={() => void fetchInvoiceRecords(true, true)}
+                    tintColor={palette.tint}
+                  />
+                }
+                ListEmptyComponent={
+                  <EmptyState
+                    icon="receipt"
+                    title={t('暂无开票记录')}
+                    hint={t('含上海丝芭、重庆美踏等所有主体的电子发票申请记录')}
+                  />
+                }
+                ListFooterComponent={
+                  recordsNextCursor ? (
+                    <Button
+                      title={recordsLoadingMore ? t('加载中...') : t('加载更多记录')}
+                      onPress={() => void fetchInvoiceRecords(false)}
+                      disabled={recordsLoadingMore}
+                      loading={recordsLoadingMore}
+                      variant="tinted"
+                      size="sm"
+                      fullWidth
+                      style={styles.loadMoreBtn}
+                    />
+                  ) : null
+                }
+              />
+            )}
+          </>
         ) : (
           <ScrollView
-            contentContainerStyle={[styles.scroll, { paddingBottom: bottomInset }]}
+            contentContainerStyle={[
+              styles.scroll,
+              {
+                paddingBottom:
+                  Platform.OS === 'android' && formKeyboardHeight > 0
+                    ? formKeyboardHeight + 24
+                    : bottomInset,
+              },
+            ]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
           >
@@ -723,7 +1662,11 @@ export default function InvoiceScreen() {
                     { key: '1', label: t('企业') },
                   ]}
                   value={String(buyerType)}
-                  onChange={(k) => setBuyerType(Number(k) === 1 ? 1 : 0)}
+                  onChange={(k) => {
+                    setBuyerType(Number(k) === 1 ? 1 : 0);
+                    setInvalidField('');
+                    setFormError('');
+                  }}
                 />
               </View>
 
@@ -893,6 +1836,314 @@ export default function InvoiceScreen() {
             </GlassSurface>
           </ScrollView>
         )}
+
+        {activeRecord ? (
+          <Modal
+            visible
+            transparent
+            animationType="fade"
+            onRequestClose={() => setActiveRecord(null)}
+          >
+          <Pressable style={styles.modalBackdrop} onPress={() => setActiveRecord(null)}>
+            <Pressable onPress={(e) => e.stopPropagation()} style={styles.detailModalOuter}>
+              <GlassSurface
+                radius={22}
+                role="card"
+                frostedOnly
+                style={[styles.modalCard, { borderColor: palette.innerStroke }]}
+              >
+                {activeRecord ? (
+                  <ScrollView
+                    showsVerticalScrollIndicator={false}
+                    style={styles.detailScroll}
+                  >
+                    <View style={styles.detailHeader}>
+                      <Text style={[styles.detailHeading, { color: palette.label }]}>
+                        {t('开票详情')}
+                      </Text>
+                      <Pressable
+                        onPress={() => setActiveRecord(null)}
+                        hitSlop={10}
+                        accessibilityRole="button"
+                      >
+                        <MaterialCommunityIcons
+                          name="close"
+                          size={20}
+                          color={palette.labelSecondary}
+                        />
+                      </Pressable>
+                    </View>
+
+                    <View style={[styles.detailList, { borderColor: palette.hairline }]}>
+                      <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                        <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                          {t('开票金额')}
+                        </Text>
+                        <Text style={[styles.detailAmountVal, { color: palette.tint }]}>
+                          ¥{activeRecord.totalFee}
+                        </Text>
+                      </View>
+                      <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                        <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                          {t('开票状态')}
+                        </Text>
+                        <Text style={[styles.detailVal, { color: palette.label }]}>
+                          {activeRecord.invoiceStatus}
+                        </Text>
+                      </View>
+                      {activeRecord.buyerName ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('发票抬头')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.buyerName}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {activeRecord.buyerTaxNo ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('纳税人识别号')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.buyerTaxNo}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {resolveRecordCompanyName(activeRecord, orders, configs, t('主体')) ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('开票主体')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {resolveRecordCompanyName(activeRecord, orders, configs, t('主体'))}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {activeRecord.applyTime ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('申请时间')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.applyTime}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {activeRecord.successTime ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('开票时间')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.successTime}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {activeRecord.invoiceNo ? (
+                        <Pressable
+                          onPress={() => copyInvoiceNo(activeRecord.invoiceNo)}
+                          style={[styles.detailRow, { borderBottomColor: palette.hairline }]}
+                        >
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('开票单号')}
+                          </Text>
+                          <View style={styles.detailCopyVal}>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.invoiceNo}
+                            </Text>
+                            <MaterialCommunityIcons
+                              name="content-copy"
+                              size={13}
+                              color={palette.tint}
+                            />
+                          </View>
+                        </Pressable>
+                      ) : null}
+                      {activeRecord.notifyEmail ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('接收邮箱')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.notifyEmail}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {activeRecord.notifyMobile ? (
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('手机号')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.notifyMobile}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {activeRecord.failReason || activeRecord.statusKind === 'failed' ? (
+                        <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                          <Text style={[styles.detailKey, { color: palette.danger }]}>
+                            {t('备注说明')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.danger }]}>
+                            {activeRecord.failReason ||
+                              t('服务端未返回失败原因（可能为开票主体通道异常，关联订单暂被锁定，请联系口袋48客服处理）')}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    {activeRecordOrders.length > 0 ? (
+                      <View style={styles.linkedOrdersWrap}>
+                        <Text style={[styles.linkedOrdersTitle, { color: palette.labelSecondary }]}>
+                          {t('关联订单 ({count})', { count: activeRecordOrders.length })}
+                        </Text>
+                        {activeRecordOrders.map((o) => (
+                          <View
+                            key={o.dataId}
+                            style={[styles.linkedOrderRow, { backgroundColor: palette.fill2 }]}
+                          >
+                            <Text
+                              style={[styles.linkedOrderName, { color: palette.label }]}
+                              numberOfLines={1}
+                            >
+                              {o.goodsName} · {o.tradeTime}
+                            </Text>
+                            <Text style={[styles.linkedOrderFee, { color: palette.label }]}>
+                              ¥{o.totalFee}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+
+                    {activeRecord.invoicePdfUrl ? (
+                      <View style={styles.detailActionCol}>
+                        <Button
+                          title={t('查看 / 下载电子发票 (PDF)')}
+                          onPress={() => void openPdfUrl(activeRecord.invoicePdfUrl)}
+                          variant="filled"
+                          size="md"
+                          fullWidth
+                        />
+                        <Button
+                          title={t('复制电子发票链接')}
+                          onPress={() => copyPdfUrl(activeRecord.invoicePdfUrl)}
+                          variant="tinted"
+                          size="sm"
+                          fullWidth
+                        />
+                      </View>
+                    ) : activeRecord.invoiceNo ? (
+                      <View style={styles.detailActionCol}>
+                        <Button
+                          title={t('复制发票号')}
+                          onPress={() => copyInvoiceNo(activeRecord.invoiceNo)}
+                          variant="tinted"
+                          size="sm"
+                          fullWidth
+                        />
+                      </View>
+                    ) : null}
+                  </ScrollView>
+                ) : null}
+              </GlassSurface>
+            </Pressable>
+          </Pressable>
+        </Modal>
+        ) : null}
+
+        {monthPickerOpen ? (
+          <Modal
+            visible
+            transparent
+            animationType="fade"
+            onRequestClose={() => setMonthPickerOpen(false)}
+          >
+          <Pressable style={styles.modalBackdrop} onPress={() => setMonthPickerOpen(false)}>
+            <Pressable onPress={(e) => e.stopPropagation()} style={styles.modalCardOuter}>
+              <GlassSurface
+                radius={22}
+                role="card"
+                frostedOnly
+                style={[styles.modalCard, { borderColor: palette.innerStroke }]}
+              >
+                <View style={styles.modalYearRow}>
+                  <Pressable
+                    onPress={() => setPickerYear((y) => Math.max(MIN_YEAR, y - 1))}
+                    disabled={pickerYear <= MIN_YEAR}
+                    hitSlop={8}
+                    style={[
+                      styles.monthArrowBtn,
+                      {
+                        backgroundColor: palette.fill2,
+                        opacity: pickerYear <= MIN_YEAR ? 0.35 : 1,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons name="chevron-left" size={18} color={palette.label} />
+                  </Pressable>
+                  <Text style={[styles.modalYearText, { color: palette.label }]}>
+                    {`${pickerYear}年`}
+                  </Text>
+                  <Pressable
+                    onPress={() => setPickerYear((y) => Math.min(currentYear, y + 1))}
+                    disabled={pickerYear >= currentYear}
+                    hitSlop={8}
+                    style={[
+                      styles.monthArrowBtn,
+                      {
+                        backgroundColor: palette.fill2,
+                        opacity: pickerYear >= currentYear ? 0.35 : 1,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons name="chevron-right" size={18} color={palette.label} />
+                  </Pressable>
+                </View>
+
+                <View style={styles.monthGrid}>
+                  {Array.from({ length: 12 }, (_, idx) => {
+                    const m = idx + 1;
+                    const ym = `${pickerYear}-${String(m).padStart(2, '0')}`;
+                    const isFuture =
+                      pickerYear > currentYear || (pickerYear === currentYear && m > currentMonth);
+                    const isActive = ym === selectedMonth;
+                    return (
+                      <Pressable
+                        key={ym}
+                        disabled={isFuture}
+                        onPress={() => {
+                          setSelectedMonth(ym);
+                          setMonthMode('month');
+                          setMonthPickerOpen(false);
+                        }}
+                        style={[
+                          styles.monthGridItem,
+                          {
+                            backgroundColor: isActive ? palette.tint : palette.fill2,
+                            opacity: isFuture ? 0.35 : 1,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.monthGridText,
+                            { color: isActive ? palette.onTint : palette.label },
+                          ]}
+                        >
+                          {`${m}月`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </GlassSurface>
+            </Pressable>
+          </Pressable>
+        </Modal>
+        ) : null}
       </View>
     </KeyboardAvoidingView>
   );
@@ -902,6 +2153,46 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   stepBarWrap: { paddingHorizontal: 16, marginBottom: 8 },
   filterBlock: { paddingHorizontal: 16, gap: 8, marginBottom: 8 },
+  monthStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  monthArrowBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  monthCenterPill: {
+    flex: 1,
+    minHeight: 32,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: radiiAlias.chip,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+  },
+  monthCenterText: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  metaNoteRow: {
+    paddingHorizontal: 2,
+  },
+  metaNoteText: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontFamily: fontFamily.system,
+  },
   listContent: { paddingHorizontal: 16, paddingTop: 2, gap: 8 },
   skeletonList: { paddingHorizontal: 16, gap: 8 },
   skeletonCard: { padding: 14 },
@@ -965,10 +2256,27 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     padding: 13,
   },
-  cardDisabled: { opacity: 0.55 },
+  cardDisabled: { opacity: 0.6 },
   orderInfo: { flex: 1, minWidth: 0 },
   orderName: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '600', lineHeight: 19 },
   orderMeta: { fontSize: 11.5, fontFamily: fontFamily.system, marginTop: 3, lineHeight: 16 },
+  invoiceNoBadge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: radiiAlias.chip,
+    borderCurve: 'continuous',
+  },
+  invoiceNoText: {
+    fontSize: 10.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
   orderRightCol: { alignItems: 'flex-end', gap: 5, flexShrink: 0 },
   orderAmount: {
     fontSize: 15,
@@ -1038,4 +2346,187 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   submitBtn: { marginTop: 18 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.42)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  modalCardOuter: {
+    width: '100%',
+    maxWidth: 320,
+  },
+  modalCard: {
+    padding: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  modalYearRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalYearText: {
+    fontSize: 16,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  monthGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  monthGridItem: {
+    width: '31%',
+    minHeight: 40,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  monthGridText: {
+    fontSize: 13.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  recordCard: {
+    borderRadius: radiiAlias.card,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 14,
+    gap: 5,
+  },
+  recordTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  recordAmount: {
+    fontSize: 17,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  recordTitle: {
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  recordFailText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    lineHeight: 16,
+  },
+  recordBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 4,
+  },
+  pdfChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radiiAlias.chip,
+    borderCurve: 'continuous',
+  },
+  pdfChipText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  detailModalOuter: {
+    width: '100%',
+    maxWidth: 380,
+    maxHeight: '82%',
+  },
+  detailScroll: {
+    maxHeight: 520,
+  },
+  detailHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  detailHeading: {
+    fontSize: 16,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+  },
+  detailList: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  detailKey: {
+    fontSize: 12.5,
+    fontFamily: fontFamily.system,
+    flexShrink: 0,
+  },
+  detailVal: {
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  detailAmountVal: {
+    fontSize: 16,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  detailCopyVal: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 1,
+  },
+  linkedOrdersWrap: {
+    marginTop: 12,
+    gap: 6,
+  },
+  linkedOrdersTitle: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  linkedOrderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+  },
+  linkedOrderName: {
+    flex: 1,
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+  },
+  linkedOrderFee: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  detailActionCol: {
+    marginTop: 14,
+    gap: 8,
+  },
 });

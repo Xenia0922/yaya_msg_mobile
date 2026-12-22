@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { toMs } from '../utils/format';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScalePressable } from '../components/Motion';
 import { NetworkImage } from '../components/NetworkImage';
 import ScreenHeader from '../components/ScreenHeader';
+import { HeaderAction } from '../components/HeaderAction';
 import { Button } from '../components/Button';
 import { Skeleton } from '../components/Skeleton';
 import { EmptyState } from '../components/StateViews';
 import ZoomImageModal from '../components/ZoomImageModal';
 import { Member } from '../types';
+import type { RootStackParamList } from '../navigation/types';
 import MemberPicker from '../components/MemberPicker';
 import { userCardFromUserRes } from '../components/UserProfileSheet';
 import pocketApi from '../api/pocket48';
@@ -176,36 +178,53 @@ export default function ProfileScreen() {
     }
   };
 
-  const route = useRoute<any>();
-  const members = useMemberStore((s) => s.members);
+  const route = useRoute<RouteProp<RootStackParamList, 'ProfileScreen'>>();
   const autoLoadedRef = useRef('');
-  const routeParams = route?.params || {};
-  const routeMemberId = String(routeParams.memberId || routeParams.member?.id || '').trim();
-  const routeNonce = Number(routeParams.nonce) || 0;
+  const routeParams = route?.params;
+  const routeMemberId = String(routeParams?.memberId || routeParams?.member?.id || '').trim();
+  const routeMemberUserId = String(
+    routeParams?.memberUserId || routeParams?.member?.userId || '',
+  ).trim();
+  const routeLookupId = routeMemberId || routeMemberUserId;
+  const routeMemberName = String(routeParams?.memberName || routeLookupId);
+  const routeMemberAvatar = String(routeParams?.memberAvatar || '');
+  const routeMember = routeParams?.member;
+  const routeNonce = Number(routeParams?.nonce) || 0;
+  const hasMembers = useMemberStore((s) => s.members.length > 0);
   useEffect(() => {
-    if (!routeMemberId) return;
-    const key = `${routeMemberId}:${routeNonce}`;
+    if (!routeLookupId) return;
+    const key = `${routeMemberId}:${routeMemberUserId}:${routeNonce}`;
     if (autoLoadedRef.current === key) return;
-    const found = (members as any[]).find((m) =>
-      [m?.id, m?.userId, m?.memberId].some((v) => String(v ?? '').trim() === routeMemberId),
+    const currentMembers = useMemberStore.getState().members;
+    const found = currentMembers.find((m) =>
+      [m?.id, m?.userId, (m as any)?.memberId].some((v) => {
+        const s = String(v ?? '').trim();
+        return Boolean(s) && (s === routeMemberId || s === routeMemberUserId);
+      }),
     );
+    if (!found && !routeMember && !hasMembers) return;
+    autoLoadedRef.current = key;
 
     const target = (found ||
-      routeParams.member || {
-        id: routeMemberId,
-        ownerName: String(routeParams.memberName || routeMemberId),
-        avatar: String(routeParams.memberAvatar || ''),
+      routeMember || {
+        id: routeMemberId || routeMemberUserId,
+        ...(routeMemberUserId ? { userId: routeMemberUserId } : null),
+        ownerName: routeMemberName,
+        avatar: routeMemberAvatar,
       }) as Member;
 
-    let active = true;
-    void loadProfile(target).then((ok) => {
-      if (active && ok) autoLoadedRef.current = key;
-    });
-    return () => {
-      active = false;
-    };
+    void loadProfile(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeMemberId, routeNonce, members]);
+  }, [
+    hasMembers,
+    routeLookupId,
+    routeMemberId,
+    routeMemberUserId,
+    routeMemberName,
+    routeMemberAvatar,
+    routeMember,
+    routeNonce,
+  ]);
 
   const starInfo = useMemo(
     () => archive.data?.starInfo || archive.data?.star || archive.data || {},
@@ -242,7 +261,20 @@ export default function ProfileScreen() {
       contentContainerStyle={{ paddingBottom: bottomInset }}
       keyboardShouldPersistTaps="handled"
     >
-      <ScreenHeader title={t('成员档案')} frostedOnly />
+      <ScreenHeader
+        title={t('成员档案')}
+        frostedOnly
+        right={
+          selectedMember ? (
+            <HeaderAction
+              icon="refresh"
+              label={t('刷新')}
+              loading={loading}
+              onPress={() => void loadProfile(selectedMember)}
+            />
+          ) : undefined
+        }
+      />
 
       <>
         <View style={styles.pickerWrap}>
@@ -373,6 +405,50 @@ export default function ProfileScreen() {
               <ScalePressable
                 pressedScale={0.96}
                 onPress={() =>
+                  navigation.navigate('Main', {
+                    screen: 'Rooms',
+                    params: {
+                      openMemberId: selectedMember.id || undefined,
+                      openServerId: selectedMember.serverId || undefined,
+                      openChannelId: selectedMember.channelId || undefined,
+                      openNonce: Date.now(),
+                    },
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={t('进房间')}
+                style={[
+                  styles.quickActionChip,
+                  { backgroundColor: palette.tintSoft, borderColor: palette.tintBorder },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="message-star-outline"
+                  size={14}
+                  color={palette.tint}
+                />
+                <Text style={[styles.quickActionText, { color: palette.tint }]} numberOfLines={1}>
+                  {t('进房间')}
+                </Text>
+              </ScalePressable>
+              <ScalePressable
+                pressedScale={0.96}
+                onPress={() => navigation.navigate('FlipScreen', { mode: 'send' })}
+                accessibilityRole="button"
+                accessibilityLabel={t('发翻牌')}
+                style={[
+                  styles.quickActionChip,
+                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                ]}
+              >
+                <MaterialCommunityIcons name="card-text-outline" size={14} color={palette.tint} />
+                <Text style={[styles.quickActionText, { color: palette.label }]} numberOfLines={1}>
+                  {t('发翻牌')}
+                </Text>
+              </ScalePressable>
+              <ScalePressable
+                pressedScale={0.96}
+                onPress={() =>
                   navigation.navigate('RoomAlbumScreen', {
                     member: selectedMember,
                     lockedMember: false,
@@ -420,6 +496,7 @@ export default function ProfileScreen() {
                     navigation.navigate('PrivateMessagesScreen', {
                       targetUserId: followState.uid,
                       targetName: name,
+                      nonce: Date.now(),
                     })
                   }
                   accessibilityRole="button"
@@ -684,7 +761,6 @@ export default function ProfileScreen() {
           </GlassSurface>
         ) : null}
       </>
-      {loading && selectedMember ? <ProfileSkeleton /> : null}
       <ZoomImageModal
         url={photoPreviewIdx >= 0 ? fullPhotos[photoPreviewIdx] || '' : ''}
         images={fullPhotos}
@@ -750,12 +826,14 @@ const styles = StyleSheet.create({
   followBtnText: { fontSize: 12.5, fontFamily: fontFamily.system, fontWeight: '700' },
   quickActionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     marginBottom: 10,
   },
   quickActionChip: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: '30%',
     minHeight: 38,
     flexDirection: 'row',
     alignItems: 'center',

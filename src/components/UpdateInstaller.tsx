@@ -12,6 +12,7 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useI18n } from '../i18n';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
+import { SquircleView } from './SquircleView';
 import { APP_VERSION } from '../constants';
 import {
   cancelApkDownload,
@@ -228,7 +229,9 @@ export default function UpdateInstaller({
       navigationBarTranslucent
     >
       <View style={styles.backdrop}>
-        <View
+        <SquircleView
+          radius={radiiAlias.card}
+          smoothCurve
           style={[
             styles.card,
             { backgroundColor: palette.surfaceElevated, borderColor: palette.hairline },
@@ -333,7 +336,7 @@ export default function UpdateInstaller({
               {t('安装包已交给系统，安装完成后重新打开应用即可')}
             </Text>
           ) : null}
-        </View>
+        </SquircleView>
       </View>
     </Modal>
   );

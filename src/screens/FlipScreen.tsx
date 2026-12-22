@@ -14,8 +14,9 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
-import PlayerScreen, { buildPocketHeaders } from '../player';
+import PlayerScreen, { buildPocketHeaders, usePlayerStore } from '../player';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import MemberPicker, { type MemberQuickSection } from '../components/MemberPicker';
@@ -29,6 +30,7 @@ import { EmptyState, ErrorState } from '../components/StateViews';
 import { LoginPrompt } from '../components/LoginPrompt';
 import { RootStackParamList } from '../navigation/types';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
+import { useVoicePlayerStore } from '../store/voicePlayerStore';
 import pocketApi from '../api/pocket48';
 import { Member } from '../types';
 import { errorMessage, normalizeUrl, pickText, unwrapList } from '../utils/data';
@@ -43,7 +45,10 @@ import {
   removeFlipDraft,
   type FlipDraftEntry,
 } from '../services/flipDrafts';
-import { syncFlipDeadlineReminders } from '../services/flipReminder';
+import {
+  notifyRealtimePushFlipSnapshot,
+  notifyRealtimePushFlipSubmitted,
+} from '../services/realtimePush';
 import { cancelAllLocalReminders } from '../native/LocalReminder';
 import {
   appendFlipPage,
@@ -241,7 +246,7 @@ function parseMedia(raw: any): { text: string; url: string; duration: number } {
     };
   }
   const str = String(raw);
-  if (/^https?:\/\//i.test(str.trim())) return { text: '', url: normalizeUrl(str), duration: 0 };
+  if (/^https?:\/\//i.test(str.trim())) return { text: '', url: flipMediaUrl(str), duration: 0 };
   try {
     const json = JSON.parse(str);
     return parseMedia(json);
@@ -257,6 +262,14 @@ function flipMediaUrl(value: any): string {
   if (/^https?:\/\//i.test(raw)) return raw.replace(/^http:\/\//i, 'https://');
   if (raw.startsWith('/mediasource/') || raw.startsWith('/imagesource/')) {
     return `https://source.48.cn${raw}`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || /[\s<>]/.test(raw)) return '';
+  if (
+    !raw.startsWith('/') &&
+    !/\.(mp3|m4a|aac|amr|wav|mp4|mov|m4v|3gp|m3u8|flv)(\?|$)/i.test(raw) &&
+    !/^(voice|record|video|audio|mediasource|imagesource)\//i.test(raw)
+  ) {
+    return '';
   }
   return `https://mp4.48.cn${raw.startsWith('/') ? '' : '/'}${raw}`;
 }
@@ -459,18 +472,40 @@ export default function FlipScreen() {
   const members = useMemberStore((state) => state.members);
   const p48Token = useSettingsStore((state) => state.settings.p48Token || '');
   const accountSummary = usePocketAccountSummary(p48Token);
-  const flipReminderEnabled = useSettingsStore(
-    (state) => state.settings.yaya_flip_deadline_reminder !== false,
-  );
   tokenRef.current = p48Token;
   const prevTokenRef = useRef(p48Token);
+  const loadedTokenRef = useRef('');
   const draftsRef = useRef<Record<string, FlipDraftEntry>>({});
   const [draftRestoredMemberId, setDraftRestoredMemberId] = useState('');
-  const reminderSigRef = useRef('');
   const insets = useSafeAreaInsets();
   const kbHeight = useKeyboardHeight(memberSheetOpen);
+  const { width: winWidth } = useWindowDimensions();
   const listBottomInset = useDockInset(24, false, 'FlipScreen');
-  const [playingAnswerUrl, setPlayingAnswerUrl] = useState('');
+  const [playingAnswerKey, setPlayingAnswerKey] = useState('');
+  const [playingVideoAspect, setPlayingVideoAspect] = useState<{
+    key: string;
+    w: number;
+    h: number;
+  } | null>(null);
+  const playingAnswerKeyRef = useRef('');
+  playingAnswerKeyRef.current = playingAnswerKey;
+  const openedInlineUrlRef = useRef('');
+  const stopInlineMedia = useCallback(() => {
+    if (playingAnswerKeyRef.current) {
+      const pst = usePlayerStore.getState();
+      if (
+        pst.fullscreen &&
+        openedInlineUrlRef.current &&
+        pst.source?.url === openedInlineUrlRef.current
+      ) {
+        pst.setFullscreen(false);
+      }
+      openedInlineUrlRef.current = '';
+      setPlayingAnswerKey('');
+      setPlayingVideoAspect(null);
+    }
+    useVoicePlayerStore.getState().stop();
+  }, []);
   const [operatingFlipId, setOperatingFlipId] = useState('');
   const operatingFlipIdRef = useRef('');
   const syncEntriesRef = useRef<SyncedFlipEntry[]>(
@@ -483,8 +518,15 @@ export default function FlipScreen() {
       mountedRef.current = false;
       loadingAllRef.current = false;
       pendingLoadAllRef.current.active = false;
+      stopInlineMedia();
     };
-  }, []);
+  }, [stopInlineMedia]);
+
+  useEffect(() => {
+    setPlayingAnswerKey((prev) => (prev ? '' : prev));
+    setPlayingVideoAspect(null);
+    openedInlineUrlRef.current = '';
+  }, [typeFilter, memberFilter]);
 
   useEffect(() => {
     let alive = true;
@@ -541,7 +583,8 @@ export default function FlipScreen() {
         if (
           !mountedRef.current ||
           loadingSeqRef.current !== seq ||
-          String(tokenRef.current || '').trim() !== startToken
+          String(tokenRef.current || '').trim() !== startToken ||
+          String(useSettingsStore.getState().settings.p48Token || '').trim() !== startToken
         ) {
           return false;
         }
@@ -565,6 +608,7 @@ export default function FlipScreen() {
               )
             : list.length;
           shouldAutoSyncRemaining = mode === 'view' && merged.hasMore && Boolean(startToken);
+          loadedTokenRef.current = startToken;
           setFlips(filteredItems);
           setHasMore(merged.hasMore);
           setStatus('');
@@ -593,6 +637,7 @@ export default function FlipScreen() {
           flipsRef.current = nextItems;
           hasMoreRef.current = nextHasMore;
           pageRef.current = nextPageCount;
+          loadedTokenRef.current = startToken;
           setFlips(nextItems);
           setHasMore(nextHasMore);
           if (startToken && nextItems.length > 0) {
@@ -605,7 +650,11 @@ export default function FlipScreen() {
         }
         return true;
       } catch (error) {
-        if (mountedRef.current && String(tokenRef.current || '').trim() === startToken) {
+        if (
+          mountedRef.current &&
+          String(tokenRef.current || '').trim() === startToken &&
+          String(useSettingsStore.getState().settings.p48Token || '').trim() === startToken
+        ) {
           setStatusError(true);
           setStatus(t('加载翻牌记录失败：{err}', { err: errorMessage(error) }));
         }
@@ -617,7 +666,11 @@ export default function FlipScreen() {
             setLoading(false);
             if (replace) setRefreshing(false);
           }
-          if (mountedRef.current && String(tokenRef.current || '').trim() === startToken) {
+          if (
+            mountedRef.current &&
+            String(tokenRef.current || '').trim() === startToken &&
+            String(useSettingsStore.getState().settings.p48Token || '').trim() === startToken
+          ) {
             const pending = pendingLoadAllRef.current;
             if (pending.active) {
               const silent = pending.silent;
@@ -650,6 +703,7 @@ export default function FlipScreen() {
       if (
         !mountedRef.current ||
         String(tokenRef.current || '').trim() !== startToken ||
+        String(useSettingsStore.getState().settings.p48Token || '').trim() !== startToken ||
         sendRecentSeqRef.current !== seq
       ) {
         return;
@@ -672,6 +726,7 @@ export default function FlipScreen() {
           if (
             !mountedRef.current ||
             String(tokenRef.current || '').trim() !== startToken ||
+            String(useSettingsStore.getState().settings.p48Token || '').trim() !== startToken ||
             sendRecentSeqRef.current !== seq
           ) {
             return;
@@ -691,6 +746,7 @@ export default function FlipScreen() {
       flipsRef.current = items;
       hasMoreRef.current = more;
       pageRef.current = pageCount;
+      loadedTokenRef.current = startToken;
       setFlips(items);
       setHasMore(more);
       if (items.length > 0) {
@@ -719,10 +775,15 @@ export default function FlipScreen() {
           void loadSendRecentFlips();
           void fetchFollowedIdsShared(trimmed).catch(() => {});
         }
-        return;
+        return () => {
+          stopInlineMedia();
+        };
       }
       void loadFlips(1, true);
-    }, [loadFlips, loadSendRecentFlips, mode]),
+      return () => {
+        stopInlineMedia();
+      };
+    }, [loadFlips, loadSendRecentFlips, mode, stopInlineMedia]),
   );
 
   useEffect(() => {
@@ -730,6 +791,7 @@ export default function FlipScreen() {
     const tokenChanged = prevTokenRef.current !== p48Token;
     if (tokenChanged) {
       prevTokenRef.current = p48Token;
+      loadedTokenRef.current = '';
       priceRequestRef.current += 1;
       // 保留各账号按 tokenHash 隔离的本地翻牌持久化缓存，仅重置当前页面内存状态，避免切号后丢失缓存。
       // 使换号前仍在途的请求失效，旧请求不得再清 loading 锁
@@ -760,12 +822,15 @@ export default function FlipScreen() {
       setCost('');
       setStatus('');
       setStatusError(false);
-      setPlayingAnswerUrl('');
+      setPlayingAnswerKey('');
+      setPlayingVideoAspect(null);
+      openedInlineUrlRef.current = '';
       operatingFlipIdRef.current = '';
       syncEntriesRef.current = peekFlipSyncEntries(trimmed);
       setOperatingFlipId('');
     }
     if (!trimmed) {
+      loadedTokenRef.current = '';
       cacheHydrateRef.current = null;
       syncEntriesRef.current = [];
       setLocalRecentTargets([]);
@@ -778,6 +843,7 @@ export default function FlipScreen() {
       const filtered = filterSyncedFlips(flipsRef.current, entries);
       if (filtered !== flipsRef.current) {
         flipsRef.current = filtered;
+        loadedTokenRef.current = trimmed;
         setFlips(filtered);
         if (filtered.length > 0) {
           void writeFlipCache(trimmed, {
@@ -822,6 +888,7 @@ export default function FlipScreen() {
           hasMoreRef.current = cached.hasMore;
           pageRef.current = Math.max(1, cached.pageCount);
           nextOffsetRef.current = Math.min(filteredItems.length, pageRef.current * FLIP_PAGE_SIZE);
+          loadedTokenRef.current = trimmed;
           setFlips(filteredItems);
           setHasMore(cached.hasMore);
         }
@@ -840,8 +907,7 @@ export default function FlipScreen() {
     if (!trimmed) {
       draftsRef.current = {};
       setDraftRestoredMemberId('');
-      reminderSigRef.current = '';
-      void cancelAllLocalReminders();
+      void cancelAllLocalReminders().catch(() => {});
       return;
     }
     let alive = true;
@@ -886,24 +952,25 @@ export default function FlipScreen() {
   ]);
 
   useEffect(() => {
-    const trimmed = String(p48Token || '').trim();
-    if (!trimmed) return;
-    const pendingSig = flips
-      .filter((f) => Number(f.status) === 1 && !(Number(f.answerTime) > 0))
-      .map((f) => `${f.questionId || ''}:${f.qtime || f.createTime || ''}`)
-      .slice(0, 25)
-      .join('|');
-    const sig = `${trimmed.slice(-8)}|${flipReminderEnabled ? '1' : '0'}|${pendingSig}`;
-    if (sig === reminderSigRef.current) return;
-    reminderSigRef.current = sig;
-    void syncFlipDeadlineReminders(flips, flipReminderEnabled);
-  }, [flips, flipReminderEnabled, p48Token]);
+    void cancelAllLocalReminders().catch(() => {});
+  }, []);
 
   useEffect(() => {
-    if (mode !== 'send') return;
+    const trimmed = String(p48Token || '').trim();
+    if (!trimmed) return;
+    if (prevTokenRef.current !== p48Token || loadedTokenRef.current !== trimmed) return;
+    notifyRealtimePushFlipSnapshot(flips);
+  }, [flips, p48Token]);
+
+  useEffect(() => {
+    const trimmed = String(p48Token || '').trim();
+    if (mode !== 'send' || !trimmed) return;
+    let alive = true;
     pocketApi
       .getUserMoney()
       .then((res) => {
+        if (!alive || String(useSettingsStore.getState().settings.p48Token || '').trim() !== trimmed)
+          return;
         const money =
           res?.content?.moneyTotal ??
           res?.data?.moneyTotal ??
@@ -913,7 +980,10 @@ export default function FlipScreen() {
         if (money !== '') setBalance(String(money));
       })
       .catch(() => {});
-  }, [mode]);
+    return () => {
+      alive = false;
+    };
+  }, [mode, p48Token]);
 
   useEffect(() => {
     if (!selectedPrice) {
@@ -1000,6 +1070,7 @@ export default function FlipScreen() {
         cost: finalCost,
         answerType,
       });
+      notifyRealtimePushFlipSubmitted();
       setContent('');
       setDraftRestoredMemberId('');
       if (submitToken) {
@@ -1321,6 +1392,7 @@ export default function FlipScreen() {
           if (
             !mountedRef.current ||
             tokenRef.current !== startToken ||
+            String(useSettingsStore.getState().settings.p48Token || '').trim() !== trimmedToken ||
             !loadingAllRef.current ||
             loadingSeqRef.current !== seq
           )
@@ -1329,6 +1401,7 @@ export default function FlipScreen() {
           if (
             !mountedRef.current ||
             tokenRef.current !== startToken ||
+            String(useSettingsStore.getState().settings.p48Token || '').trim() !== trimmedToken ||
             !loadingAllRef.current ||
             loadingSeqRef.current !== seq
           )
@@ -1367,6 +1440,7 @@ export default function FlipScreen() {
             syncEntriesRef.current,
           );
           flipsRef.current = syncedVisible;
+          loadedTokenRef.current = trimmedToken;
           setFlips(syncedVisible);
           beginLimit += list.length;
           nextOffsetRef.current = beginLimit;
@@ -1420,7 +1494,7 @@ export default function FlipScreen() {
   const closeFunReport = useCallback(() => setFunReportOpen(false), []);
 
   const confirmOperateFlip = useCallback(
-    (flipItem: any, answerMediaUrl = '') => {
+    (flipItem: any, answerMediaKey = '') => {
       const qid = collectDirectFlipIds(flipItem)[0] || '';
       if (!qid) {
         showToast(t('该翻牌缺少服务器标识，暂不支持操作'));
@@ -1466,9 +1540,14 @@ export default function FlipScreen() {
                 flipsRef.current = nextItems;
                 nextOffsetRef.current = Math.max(0, nextOffsetRef.current - 1);
                 pageRef.current = Math.max(1, Math.floor(nextItems.length / FLIP_PAGE_SIZE) || 1);
+                loadedTokenRef.current = runToken;
                 setFlips(nextItems);
-                if (answerMediaUrl) {
-                  setPlayingAnswerUrl((prev) => (prev === answerMediaUrl ? '' : answerMediaUrl));
+                if (answerMediaKey) {
+                  setPlayingAnswerKey((prev) => (prev === answerMediaKey ? '' : prev));
+                  setPlayingVideoAspect((prev) => (prev?.key === answerMediaKey ? null : prev));
+                  if (playingAnswerKeyRef.current === answerMediaKey) {
+                    openedInlineUrlRef.current = '';
+                  }
                 }
                 if (nextItems.length > 0) {
                   void writeFlipCache(runToken, {
@@ -1657,55 +1736,32 @@ export default function FlipScreen() {
               [
                 {
                   key: 'text',
-                  type: 1 as const,
                   label: t('文字'),
                   count: flipStatsView.typeStats.text,
                   color: palette.tint,
                 },
                 {
                   key: 'audio',
-                  type: 2 as const,
                   label: t('语音'),
                   count: flipStatsView.typeStats.audio,
                   color: '#8B7CF6',
                 },
                 {
                   key: 'video',
-                  type: 3 as const,
                   label: t('视频'),
                   count: flipStatsView.typeStats.video,
                   color: palette.success,
                 },
               ] as const
-            ).map((item) => {
-              const selected = typeFilter === item.type;
-              return (
-                <ScalePressable
-                  key={item.key}
-                  pressedScale={0.95}
-                  onPress={() => setTypeFilter((prev) => (prev === item.type ? 0 : item.type))}
-                  style={[styles.distLegendItem, selected && { backgroundColor: palette.tintSoft }]}
-                >
-                  <View style={[styles.distDot, { backgroundColor: item.color }]} />
-                  <Text
-                    style={[
-                      styles.distLegendLabel,
-                      { color: selected ? palette.tint : palette.labelSecondary },
-                    ]}
-                  >
-                    {item.label}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.distLegendCount,
-                      { color: selected ? palette.tint : palette.label },
-                    ]}
-                  >
-                    {item.count}
-                  </Text>
-                </ScalePressable>
-              );
-            })}
+            ).map((item) => (
+              <View key={item.key} style={styles.distLegendItem}>
+                <View style={[styles.distDot, { backgroundColor: item.color }]} />
+                <Text style={[styles.distLegendLabel, { color: palette.labelSecondary }]}>
+                  {item.label}
+                </Text>
+                <Text style={[styles.distLegendCount, { color: palette.label }]}>{item.count}</Text>
+              </View>
+            ))}
           </View>
         </View>
 
@@ -2247,10 +2303,19 @@ export default function FlipScreen() {
       <ScreenHeader
         title={t('翻牌统计')}
         right={
-          <HeaderAction
-            label={t('发送翻牌')}
-            onPress={() => navigation.push('FlipScreen', { mode: 'send' })}
-          />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {Platform.OS === 'android' ? (
+              <HeaderAction
+                icon="bell-outline"
+                label={t('实时提醒')}
+                onPress={() => navigation.navigate('RealtimeNotifyScreen')}
+              />
+            ) : null}
+            <HeaderAction
+              label={t('发送翻牌')}
+              onPress={() => navigation.push('FlipScreen', { mode: 'send' })}
+            />
+          </View>
         }
       />
       {status ? (
@@ -2300,6 +2365,23 @@ export default function FlipScreen() {
             const answer = parsed.text;
             const answerUrl = parsed.url;
             const flipAnswerType = Number(flip.answerType);
+            const answerKey = answerUrl ? `${item.key}:${answerUrl}` : '';
+            const isPlayingThisCard = Boolean(answerKey && playingAnswerKey === answerKey);
+            const isAudioAnswer = flipAnswerType === 2;
+            const isRefundedFlip = Number(flip.status) === 3 || Number(flip.status) === 4;
+            const cardInnerW = Math.max(240, winWidth - 60);
+            const inlineVideoHeight =
+              !isAudioAnswer &&
+              playingVideoAspect?.key === answerKey &&
+              playingVideoAspect.w > 0 &&
+              playingVideoAspect.h > 0
+                ? Math.round(
+                    Math.min(
+                      440,
+                      Math.max(240, cardInnerW * (playingVideoAspect.h / playingVideoAspect.w)),
+                    ),
+                  )
+                : 340;
             const ansDur = parsed.duration;
             const qTime = toMs(flip.qtime || flip.createTime || 0);
             const aTime = toMs(flip.answerTime || 0);
@@ -2444,8 +2526,9 @@ export default function FlipScreen() {
                         style={[
                           styles.statusBadge,
                           {
-                            backgroundColor:
-                              Number(flip.status) === 3 ? 'rgba(255,59,48,0.12)' : palette.fill3,
+                            backgroundColor: isRefundedFlip
+                              ? 'rgba(255,59,48,0.12)'
+                              : palette.fill3,
                           },
                         ]}
                       >
@@ -2453,8 +2536,7 @@ export default function FlipScreen() {
                           style={[
                             styles.statusBadgeText,
                             {
-                              color:
-                                Number(flip.status) === 3 ? palette.danger : palette.labelSecondary,
+                              color: isRefundedFlip ? palette.danger : palette.labelSecondary,
                             },
                           ]}
                         >
@@ -2469,7 +2551,37 @@ export default function FlipScreen() {
                 </View>
 
                 <View style={styles.cardMemberRow}>
-                  <View style={styles.cardMemberLeft}>
+                  <Pressable
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={cardMemberName}
+                    onPress={() => {
+                      const rawMid = extractFlipMemberId(flip);
+                      const short = cardMemberName.split('-').pop() || cardMemberName;
+                      const matched =
+                        (rawMid
+                          ? members.find(
+                              (m) =>
+                                String(m.id || '') === rawMid ||
+                                String(m.userId || '') === rawMid ||
+                                String(m.memberId || '') === rawMid,
+                            )
+                          : undefined) ||
+                        members.find(
+                          (m) =>
+                            m.ownerName === cardMemberName ||
+                            (m.ownerName.split('-').pop() || m.ownerName) === short,
+                        );
+                      const targetId = rawMid || matched?.id || '';
+                      if (!targetId && !matched) return;
+                      navigation.navigate('ProfileScreen', {
+                        memberId: targetId || undefined,
+                        member: matched,
+                        nonce: Date.now(),
+                      });
+                    }}
+                    style={({ pressed }) => [styles.cardMemberLeft, pressed && { opacity: 0.7 }]}
+                  >
                     {cardMemberAvatar ? (
                       <NetworkImage
                         source={{ uri: cardMemberAvatar }}
@@ -2504,7 +2616,7 @@ export default function FlipScreen() {
                         <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
                       </View>
                     ) : null}
-                  </View>
+                  </Pressable>
                   {(() => {
                     const qid = collectDirectFlipIds(flip)[0] || '';
                     const opMode = qid ? getFlipOperationMode(flip.status) : null;
@@ -2559,7 +2671,7 @@ export default function FlipScreen() {
                             disabled={Boolean(operatingFlipId)}
                             accessibilityRole="button"
                             accessibilityLabel={isWithdraw ? t('撤回') : t('删除')}
-                            onPress={() => confirmOperateFlip(flip, answerUrl)}
+                            onPress={() => confirmOperateFlip(flip, answerKey)}
                           >
                             {isOperatingThis ? (
                               <ActivityIndicator size="small" color={opColor} />
@@ -2588,9 +2700,30 @@ export default function FlipScreen() {
                       duration={ansDur}
                       fullWidth
                       asrScene="flip"
+                      onBeforePlay={() => {
+                        if (playingAnswerKeyRef.current) {
+                          const pst = usePlayerStore.getState();
+                          if (
+                            pst.fullscreen &&
+                            openedInlineUrlRef.current &&
+                            pst.source?.url === openedInlineUrlRef.current
+                          ) {
+                            pst.setFullscreen(false);
+                          }
+                          openedInlineUrlRef.current = '';
+                          setPlayingAnswerKey('');
+                          setPlayingVideoAspect(null);
+                        }
+                      }}
                       onFallbackPlay={() => {
+                        useVoicePlayerStore.getState().stop();
                         logFlipAnswer(flip);
-                        setPlayingAnswerUrl((prev) => (prev === answerUrl ? '' : answerUrl));
+                        setPlayingAnswerKey((prev) => {
+                          const next = prev === answerKey ? '' : answerKey;
+                          openedInlineUrlRef.current = next ? answerUrl : '';
+                          return next;
+                        });
+                        setPlayingVideoAspect(null);
                       }}
                       trailingAction={
                         <ScalePressable
@@ -2699,14 +2832,24 @@ export default function FlipScreen() {
                           <ScalePressable
                             style={[styles.answerPlayPill, { backgroundColor: palette.tintSoft }]}
                             onPress={() => {
-                              logFlipAnswer(flip);
-                              setPlayingAnswerUrl((prev) => (prev === answerUrl ? '' : answerUrl));
+                              const willPlay = playingAnswerKey !== answerKey;
+                              if (willPlay) {
+                                useVoicePlayerStore.getState().stop();
+                                logFlipAnswer(flip);
+                                openedInlineUrlRef.current = answerUrl;
+                                setPlayingVideoAspect(null);
+                                setPlayingAnswerKey(answerKey);
+                              } else {
+                                openedInlineUrlRef.current = '';
+                                setPlayingVideoAspect(null);
+                                setPlayingAnswerKey('');
+                              }
                             }}
                             pressedScale={0.95}
                             hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                           >
                             <MaterialCommunityIcons
-                              name={playingAnswerUrl === answerUrl ? 'chevron-up' : 'play'}
+                              name={isPlayingThisCard ? 'chevron-up' : 'play'}
                               size={16}
                               color={palette.tint}
                             />
@@ -2764,19 +2907,53 @@ export default function FlipScreen() {
                   </View>
                 ) : null}
 
-                {playingAnswerUrl === answerUrl && answerUrl ? (
-                  <View style={styles.answerMediaCard}>
+                {isPlayingThisCard && answerUrl ? (
+                  <View
+                    style={[
+                      styles.answerMediaCard,
+                      { height: isAudioAnswer ? 72 : inlineVideoHeight },
+                    ]}
+                  >
                     <PlayerScreen
+                      key={answerKey}
                       inline
                       source={{
-                        kind: flipAnswerType === 2 ? 'audio' : 'vod',
+                        kind: isAudioAnswer ? 'audio' : 'vod',
                         url: answerUrl,
                         headers: buildPocketHeaders(),
                       }}
                       meta={{ title: t('翻牌答案') }}
                       features={{ kernelSwitch: true, rate: true }}
-                      persistent
+                      onVideoSize={
+                        !isAudioAnswer
+                          ? (w, h) => {
+                              if (w > 0 && h > 0) {
+                                setPlayingVideoAspect((prev) =>
+                                  prev && prev.key === answerKey && prev.w === w && prev.h === h
+                                    ? prev
+                                    : { key: answerKey, w, h },
+                                );
+                              }
+                            }
+                          : undefined
+                      }
+                      onClose={() => {
+                        openedInlineUrlRef.current = '';
+                        setPlayingAnswerKey('');
+                        setPlayingVideoAspect(null);
+                      }}
                     />
+                    {!isAudioAnswer ? (
+                      <ScalePressable
+                        style={styles.answerFullscreenBtn}
+                        pressedScale={0.9}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel={t('全屏')}
+                        onPress={() => usePlayerStore.getState().setFullscreen(true)}
+                      >
+                        <MaterialCommunityIcons name="fullscreen" size={18} color="#fff" />
+                      </ScalePressable>
+                    ) : null}
                   </View>
                 ) : null}
 
@@ -2835,10 +3012,10 @@ export default function FlipScreen() {
                 {!hasAnswer ? (
                   <View style={[styles.qaPendingStrip, { backgroundColor: palette.fill3 }]}>
                     <MaterialCommunityIcons
-                      name={Number(flip.status) === 3 ? 'cash-refund' : 'timer-sand'}
+                      name={isRefundedFlip ? 'cash-refund' : 'timer-sand'}
                       size={14}
                       color={
-                        Number(flip.status) === 3
+                        isRefundedFlip
                           ? palette.danger
                           : Number(flip.status) === 1 || Number(flip.status) === 5
                             ? palette.tint
@@ -2849,12 +3026,11 @@ export default function FlipScreen() {
                       style={[
                         styles.qaPendingText,
                         {
-                          color:
-                            Number(flip.status) === 3
-                              ? palette.danger
-                              : Number(flip.status) === 1 || Number(flip.status) === 5
-                                ? palette.tint
-                                : palette.labelSecondary,
+                          color: isRefundedFlip
+                            ? palette.danger
+                            : Number(flip.status) === 1 || Number(flip.status) === 5
+                              ? palette.tint
+                              : palette.labelSecondary,
                         },
                       ]}
                     >
@@ -2898,7 +3074,7 @@ export default function FlipScreen() {
                     >
                       {remainingStr}
                     </Text>
-                  ) : Number(flip.status) === 3 ? (
+                  ) : isRefundedFlip ? (
                     <Text
                       style={[
                         styles.cardFooterText,
@@ -3634,7 +3810,25 @@ const styles = StyleSheet.create({
   },
   voiceFlipWrap: { gap: 6 },
   voiceFlipNote: { fontSize: 13.5, lineHeight: 20 },
-  answerMediaCard: { marginTop: 8 },
+  answerMediaCard: {
+    marginTop: 8,
+    width: '100%',
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+    backgroundColor: '#000',
+  },
+  answerFullscreenBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   qaPendingStrip: {
     marginTop: 8,
     flexDirection: 'row',

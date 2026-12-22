@@ -12,7 +12,17 @@ function loadParsing() {
   }).outputText;
   const module = { exports: {} };
   const imports = {
-    '../../utils/data': { normalizeUrl: (u) => u, pickText: () => '', unwrapList: () => [] },
+    '../../utils/data': {
+      normalizeUrl: (u) => u,
+      pickText: (obj, keys, fallback = '') => {
+        for (const k of keys) {
+          const val = k.split('.').reduce((acc, part) => acc?.[part], obj);
+          if (val !== undefined && val !== null && val !== '') return String(val);
+        }
+        return fallback;
+      },
+      unwrapList: (res) => res?.content?.liveList || [],
+    },
     '../../utils/format': { formatTimestamp: (v) => String(v || '') },
     '../../i18n': { translate: (k) => k },
     '../../api/pocket48': { __esModule: true, default: {} },
@@ -28,8 +38,14 @@ function loadParsing() {
   return module.exports;
 }
 
-const { mediaStartTimeMs, dateKeyOf, matchesSelectedMember, shouldAutoPaginateMedia } =
-  loadParsing();
+const {
+  mediaStartTimeMs,
+  dateKeyOf,
+  matchesMediaDateFilter,
+  matchesSelectedMember,
+  normalizeLiveList,
+  shouldAutoPaginateMedia,
+} = loadParsing();
 
 // 1. 时间解析与日期键
 const tsNov03 = new Date(2026, 10, 3, 21, 30, 0).getTime();
@@ -143,5 +159,88 @@ assert.equal(
   }),
   false,
 );
+
+// 4. 日期区间筛选匹配
+const range = {
+  start: new Date(2026, 10, 10, 0, 0, 0),
+  end: new Date(2026, 10, 12, 0, 0, 0),
+};
+assert.equal(matchesMediaDateFilter(new Date(2026, 10, 10, 0, 0, 0).getTime(), range), true);
+assert.equal(matchesMediaDateFilter(new Date(2026, 10, 11, 20, 0, 0).getTime(), range), true);
+assert.equal(matchesMediaDateFilter(new Date(2026, 10, 12, 23, 59, 59).getTime(), range), true);
+assert.equal(matchesMediaDateFilter(new Date(2026, 10, 13, 0, 0, 0).getTime(), range), false);
+assert.equal(matchesMediaDateFilter(new Date(2026, 10, 9, 23, 59, 59).getTime(), range), false);
+assert.equal(
+  matchesMediaDateFilter(nov12, { start: range.end, end: range.start }),
+  true,
+  '反向区间应兼容匹配',
+);
+assert.equal(matchesMediaDateFilter(nov12, targetDate), false);
+assert.equal(matchesMediaDateFilter(new Date(2026, 10, 10, 18, 0, 0).getTime(), targetDate), true);
+assert.equal(matchesMediaDateFilter(nov12, null), true);
+
+// 关注 Tab + 日期筛选且并发直查尚未完成时，不能提前走游标翻页
+assert.equal(
+  shouldAutoPaginateMedia({
+    tab: 'vod',
+    hasMore: true,
+    loading: false,
+    search: '',
+    dateFilter: range,
+    selectedMember: false,
+    groupId: -1,
+    followReadyForCursor: false,
+    items: [],
+    scannedPages: 0,
+    maxPages: 60,
+  }),
+  false,
+  '关注 Tab 并发直查完成前不得触发游标翻页',
+);
+
+// 区间自动翻页应以区间起始日期判断
+assert.equal(
+  shouldAutoPaginateMedia({
+    tab: 'vod',
+    hasMore: true,
+    loading: false,
+    search: '',
+    dateFilter: range,
+    selectedMember: false,
+    groupId: 0,
+    followReadyForCursor: false,
+    items: [{ startTime: nov15 }, { startTime: nov12 }],
+    scannedPages: 1,
+    maxPages: 30,
+  }),
+  true,
+);
+assert.equal(
+  shouldAutoPaginateMedia({
+    tab: 'vod',
+    hasMore: true,
+    loading: false,
+    search: '',
+    dateFilter: range,
+    selectedMember: false,
+    groupId: 0,
+    followReadyForCursor: false,
+    items: [{ startTime: nov15 }, { startTime: nov08 }],
+    scannedPages: 1,
+    maxPages: 30,
+  }),
+  false,
+);
+
+// 5. normalizeLiveList 缺少 liveId 时使用确定性兜底 key，避免翻页碰撞
+const page1 = normalizeLiveList({
+  content: { liveList: [{ startTime: 1700000000000, title: '第一页录播', nickname: '成员A' }] },
+});
+const page2 = normalizeLiveList({
+  content: { liveList: [{ startTime: 1699900000000, title: '第二页录播', nickname: '成员B' }] },
+});
+assert.notEqual(page1[0].liveId, '0');
+assert.notEqual(page2[0].liveId, '0');
+assert.notEqual(page1[0].liveId, page2[0].liveId);
 
 console.log('录播成员筛选与日期组合分页逻辑测试通过');

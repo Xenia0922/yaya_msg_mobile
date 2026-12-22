@@ -2,7 +2,7 @@
   "expo": {
     "name": "牙牙消息",
     "slug": "yaya-msg-mobile",
-    "version": "2.13.1",
+    "version": "2.14",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
     },
     "ios": {
       "bundleIdentifier": "com.yk1z.yayamsg",
-      "buildNumber": "3000025",
+      "buildNumber": "3000028",
       "supportsTablet": true,
       "infoPlist": {
         "CFBundleDevelopmentRegion": "zh_CN",
@@ -26,6 +26,7 @@
           "Feather.ttf"
         ],
         "UIBackgroundModes": ["audio"],
+        "LSApplicationQueriesSchemes": ["alipays", "alipay", "weixin", "weixinULAPI"],
         "UIFileSharingEnabled": true,
         "LSSupportsOpeningDocumentsInPlace": true,
         "NSSpeechRecognitionUsageDescription": "用于使用系统语音引擎将房间与翻牌语音转为文字",
@@ -74,7 +75,7 @@
       },
       "edgeToEdgeEnabled": true,
       "package": "com.yk1z.yayamsg",
-      "versionCode": 3000025,
+      "versionCode": 3000028,
       "usesCleartextTraffic": false,
       "permissions": [
         "INTERNET",

@@ -4,6 +4,9 @@ import * as Sharing from 'expo-sharing';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { useSettingsStore } from '../store';
 import type { AppSettings } from '../types';
+import { normalizePocketToken } from '../utils/pocketToken';
+import { scheduleRealtimePushSync } from './realtimePush';
+import { resetAccountSession } from './sessionReset';
 import { loadSettings, saveSettings } from './settings';
 import { useRoomGroupsStore, type RoomGroup } from './roomGroups';
 import { useStarredMessagesStore, type StarredMessage } from './starredMessages';
@@ -19,7 +22,13 @@ const forge = require('node-forge');
 const PINNED_CONVS_KEY = 'yaya_pinned_convs';
 const PBKDF2_ITERATIONS = 60000;
 const MAX_BACKUP_TRANSCRIPTS = 500;
-const SECRET_KEYS = ['p48Token', 'bilibiliCookie', 'meet48Auth', 'yaya_asr_cloud_api_key'] as const;
+const SECRET_KEYS = [
+  'p48Token',
+  'p48DeviceId',
+  'bilibiliCookie',
+  'meet48Auth',
+  'yaya_asr_cloud_api_key',
+] as const;
 
 export interface EncryptedSecretsEnvelope {
   alg: 'PBKDF2-SHA256+AES-256-GCM';
@@ -261,6 +270,7 @@ export async function restoreAppBackup(
   delete nextPartialSettings.customBackgroundFile;
   delete nextPartialSettings.customBackgroundUpdatedAt;
 
+  const prevToken = normalizePocketToken(useSettingsStore.getState().settings.p48Token);
   const mergedPatch: Partial<AppSettings> = {
     ...nextPartialSettings,
     ...(restoredSecrets ? unlockedSecrets : {}),
@@ -268,6 +278,11 @@ export async function restoreAppBackup(
   await saveSettings(mergedPatch);
   const updated = await loadSettings();
   useSettingsStore.getState().setSettings(updated);
+  const nextToken = normalizePocketToken(updated.p48Token);
+  if (prevToken !== nextToken) {
+    resetAccountSession('备份恢复切号', { stopMusic: true });
+    scheduleRealtimePushSync(0);
+  }
 
   if (Array.isArray(backup.pinnedConvs)) {
     const cleanPinned = Array.from(

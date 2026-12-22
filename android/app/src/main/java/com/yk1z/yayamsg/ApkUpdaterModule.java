@@ -29,14 +29,36 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class ApkUpdaterModule extends ReactContextBaseJavaModule {
   private static final String NAME = "ApkUpdater";
   private static final String EVENT = "ApkUpdaterProgress";
 
+  private static final class DownloadTask {
+    final AtomicBoolean cancelled = new AtomicBoolean(false);
+    final AtomicReference<HttpURLConnection> connection = new AtomicReference<>(null);
+
+    void cancel() {
+      cancelled.set(true);
+      HttpURLConnection conn = connection.getAndSet(null);
+      if (conn != null) {
+        Thread t = new Thread(() -> {
+          try {
+            conn.disconnect();
+          } catch (Throwable ignored) {
+          }
+        }, "apk-updater-cancel");
+        t.setDaemon(true);
+        t.start();
+      }
+    }
+  }
+
   private final ExecutorService io = Executors.newSingleThreadExecutor();
-  private final AtomicBoolean cancelled = new AtomicBoolean(false);
+  private final AtomicReference<DownloadTask> activeDownload = new AtomicReference<>(null);
 
   public ApkUpdaterModule(ReactApplicationContext reactContext) {
     super(reactContext);
@@ -90,14 +112,26 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
     }
   }
 
+  @Override
+  public void invalidate() {
+    cancelDownload();
+    try {
+      io.shutdownNow();
+    } catch (Throwable ignored) {
+    }
+    super.invalidate();
+  }
+
   @ReactMethod
   public void cancelDownload() {
-    cancelled.set(true);
+    DownloadTask prev = activeDownload.getAndSet(null);
+    if (prev != null) {
+      prev.cancel();
+    }
   }
 
   @ReactMethod
   public void download(String url, String fallbackUrl, String fileName, Promise promise) {
-    cancelled.set(false);
     ReactApplicationContext ctx = getReactApplicationContext();
     File dir = new File(ctx.getCacheDir(), "updates");
     if (!dir.exists() && !dir.mkdirs()) {
@@ -110,96 +144,135 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
       return;
     }
     final File out = new File(dir, safeName);
+    final DownloadTask task = new DownloadTask();
+    DownloadTask prev = activeDownload.getAndSet(task);
+    if (prev != null) {
+      prev.cancel();
+    }
+    final File tempOut = new File(dir, safeName + ".tmp." + System.nanoTime());
 
-    io.execute(() -> {
-      try {
-        if (out.exists()) {
-
-          out.delete();
-        }
-        boolean ok = false;
-        Exception last = null;
+    try {
+      io.execute(() -> {
+        boolean promoted = false;
         try {
-          ok = downloadToFile(url, out);
-        } catch (Exception e) {
-          last = e;
-        }
-        if (!ok && fallbackUrl != null && !fallbackUrl.isEmpty()) {
+          boolean ok = false;
+          Exception last = null;
           try {
-            ok = downloadToFile(fallbackUrl, out);
-            last = null;
+            ok = downloadToFile(url, tempOut, task);
           } catch (Exception e) {
             last = e;
           }
-        }
-        if (cancelled.get()) {
-          if (out.exists()) out.delete();
-          promise.reject("ECANCEL", "已取消下载");
-          return;
-        }
-        if (!ok) {
-          throw last != null ? last : new Exception("下载失败");
-        }
+          if (!ok && !task.cancelled.get() && fallbackUrl != null && !fallbackUrl.isEmpty()) {
+            try {
+              ok = downloadToFile(fallbackUrl, tempOut, task);
+              last = null;
+            } catch (Exception e) {
+              last = e;
+            }
+          }
+          if (task.cancelled.get()) {
+            promise.reject("ECANCEL", "已取消下载");
+            return;
+          }
+          if (!ok) {
+            throw last != null ? last : new Exception("下载失败");
+          }
 
-        PackageManager pm = ctx.getPackageManager();
-        PackageInfo info = pm.getPackageArchiveInfo(out.getAbsolutePath(), 0);
-        if (info == null || !ctx.getPackageName().equals(info.packageName)) {
-          if (out.exists()) out.delete();
-          promise.reject("EBADAPK", "安装包校验失败（不是本应用的安装包）");
-          return;
-        }
+          PackageManager pm = ctx.getPackageManager();
+          PackageInfo info = pm.getPackageArchiveInfo(tempOut.getAbsolutePath(), 0);
+          if (info == null || !ctx.getPackageName().equals(info.packageName)) {
+            promise.reject("EBADAPK", "安装包校验失败（不是本应用的安装包）");
+            return;
+          }
 
-        if (isDowngradeApk(pm, ctx.getPackageName(), info)) {
-          if (out.exists()) out.delete();
-          promise.reject("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
-          return;
-        }
+          if (isDowngradeApk(pm, ctx.getPackageName(), info)) {
+            promise.reject("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
+            return;
+          }
 
-        if (!verifyApkSigner(ctx, out)) {
+          if (!verifyApkSigner(ctx, tempOut)) {
+            promise.reject("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
+            return;
+          }
+          if (task.cancelled.get() || activeDownload.get() != task) {
+            promise.reject("ECANCEL", "已取消下载");
+            return;
+          }
           if (out.exists()) out.delete();
-          promise.reject("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
-          return;
+          if (!tempOut.renameTo(out)) {
+            throw new Exception("保存安装包失败");
+          }
+          promoted = true;
+          promise.resolve(out.getAbsolutePath());
+        } catch (Exception e) {
+          if (task.cancelled.get()) {
+            promise.reject("ECANCEL", "已取消下载");
+          } else {
+            promise.reject("EDOWNLOAD", e.getMessage() != null ? e.getMessage() : "下载失败");
+          }
+        } finally {
+          activeDownload.compareAndSet(task, null);
+          if (!promoted) {
+            try {
+              if (tempOut.exists()) tempOut.delete();
+            } catch (Throwable ignored) {
+            }
+          }
         }
-        promise.resolve(out.getAbsolutePath());
-      } catch (Exception e) {
-        try {
-          if (out.exists()) out.delete();
-        } catch (Throwable ignored) {
-        }
-        promise.reject("EDOWNLOAD", e.getMessage() != null ? e.getMessage() : "下载失败");
-      }
-    });
+      });
+    } catch (RejectedExecutionException re) {
+      activeDownload.compareAndSet(task, null);
+      promise.reject("ECANCEL", "更新器已销毁");
+    }
   }
 
   @ReactMethod
   public void installFile(String path, Promise promise) {
+    if (path == null || path.trim().isEmpty()) {
+      promise.reject("EINVAL", "安装包路径无效");
+      return;
+    }
+    final ReactApplicationContext ctx = getReactApplicationContext();
     try {
-      File f = new File(path);
-      if (!f.exists()) {
-        promise.reject("ENOENT", "安装包不存在");
-        return;
-      }
+      io.execute(() -> {
+        try {
+          File updatesDir = new File(ctx.getCacheDir(), "updates");
+          String updatesPrefix = updatesDir.getCanonicalPath() + File.separator;
+          File f = new File(path);
+          String targetCanonical = f.getCanonicalPath();
+          if (!targetCanonical.startsWith(updatesPrefix)) {
+            promise.reject("EACCESS", "仅允许安装更新缓存目录内的安装包");
+            return;
+          }
+          if (!f.exists() || !f.isFile()) {
+            promise.reject("ENOENT", "安装包不存在");
+            return;
+          }
 
-      PackageManager pm = getReactApplicationContext().getPackageManager();
-      PackageInfo info = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0);
-      if (info == null || !getReactApplicationContext().getPackageName().equals(info.packageName)) {
-        promise.reject("EBADAPK", "安装包校验失败（不是本应用的安装包）");
-        return;
-      }
-      if (isDowngradeApk(pm, getReactApplicationContext().getPackageName(), info)) {
-        promise.reject("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
-        return;
-      }
-      if (!verifyApkSigner(getReactApplicationContext(), f)) {
-        promise.reject("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
-        return;
-      }
-      install(getReactApplicationContext(), f);
-      promise.resolve(true);
-    } catch (InstallPermissionException pe) {
-      promise.reject("NEED_PERMISSION", "需要「安装未知应用」权限");
-    } catch (Exception e) {
-      promise.reject("EINSTALL", e.getMessage() != null ? e.getMessage() : "无法启动安装器");
+          PackageManager pm = ctx.getPackageManager();
+          PackageInfo info = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0);
+          if (info == null || !ctx.getPackageName().equals(info.packageName)) {
+            promise.reject("EBADAPK", "安装包校验失败（不是本应用的安装包）");
+            return;
+          }
+          if (isDowngradeApk(pm, ctx.getPackageName(), info)) {
+            promise.reject("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
+            return;
+          }
+          if (!verifyApkSigner(ctx, f)) {
+            promise.reject("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
+            return;
+          }
+          install(ctx, f);
+          promise.resolve(true);
+        } catch (InstallPermissionException pe) {
+          promise.reject("NEED_PERMISSION", "需要「安装未知应用」权限");
+        } catch (Exception e) {
+          promise.reject("EINSTALL", e.getMessage() != null ? e.getMessage() : "无法启动安装器");
+        }
+      });
+    } catch (RejectedExecutionException re) {
+      promise.reject("EINSTALL", "更新器已销毁");
     }
   }
 
@@ -305,18 +378,23 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
     }
   }
 
-  private boolean downloadToFile(String url, File out) throws Exception {
+  private boolean downloadToFile(String url, File out, DownloadTask task) throws Exception {
     HttpURLConnection conn = null;
     InputStream in = null;
     FileOutputStream fos = null;
     try {
       String current = url;
       for (int hop = 0; hop < 5; hop++) {
+        if (task.cancelled.get()) throw new Exception("已取消下载");
         URL parsed = new URL(current);
         if (!"https".equalsIgnoreCase(parsed.getProtocol())) {
           throw new Exception("更新下载仅允许 HTTPS 协议");
         }
         conn = (HttpURLConnection) parsed.openConnection();
+        task.connection.set(conn);
+        if (task.cancelled.get()) {
+          throw new Exception("已取消下载");
+        }
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(20000);
         conn.setReadTimeout(60000);
@@ -326,6 +404,7 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
         int code = conn.getResponseCode();
         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
           String loc = conn.getHeaderField("Location");
+          task.connection.compareAndSet(conn, null);
           conn.disconnect();
           conn = null;
           if (loc == null || loc.isEmpty()) throw new Exception("重定向地址缺失");
@@ -345,7 +424,7 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
       long lastEmit = 0;
       int n;
       while ((n = in.read(buf)) > 0) {
-        if (cancelled.get()) throw new Exception("已取消下载");
+        if (task.cancelled.get()) throw new Exception("已取消下载");
         fos.write(buf, 0, n);
         received += n;
         long now = System.currentTimeMillis();
@@ -358,6 +437,7 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
       emitProgress(received, total > 0 ? total : received);
       return received > 0;
     } finally {
+      if (conn != null) task.connection.compareAndSet(conn, null);
       if (fos != null) try { fos.close(); } catch (Throwable ignored) {}
       if (in != null) try { in.close(); } catch (Throwable ignored) {}
       if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}

@@ -12,6 +12,38 @@ import {
 } from '../services/pocketNim/codec';
 
 const MAX_ITEMS = 300;
+const RESOLVE_TIMEOUT_MS = 10_000;
+const CONNECT_STALL_TIMEOUT_MS = 12_000;
+const RECONNECT_BACKOFF_MS = [3000, 5000, 8000, 12000, 15000] as const;
+const MAX_AUTO_RETRIES = 12;
+let localMsgSeq = 0;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    promise
+      .then((value) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
 
 export interface UseLiveBarrageOptions {
   liveId?: string;
@@ -75,12 +107,22 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
   const chatroomRef = useRef<LiveChatroom | null>(null);
   const seqRef = useRef(0);
   const roomKeyRef = useRef('');
+  const autoRetryCountRef = useRef(0);
+  const permanentErrorRef = useRef(false);
 
-  const lastLocalRef = useRef<{ nick: string; text: string; ts: number; consumed: boolean } | null>(
-    null,
-  );
+  const lastLocalRef = useRef<{
+    nick: string;
+    userId: string;
+    text: string;
+    ts: number;
+    consumed: boolean;
+  } | null>(null);
 
-  const retry = useCallback(() => setRetryToken((n) => n + 1), []);
+  const retry = useCallback(() => {
+    autoRetryCountRef.current = 0;
+    permanentErrorRef.current = false;
+    setRetryToken((n) => n + 1);
+  }, []);
   const clear = useCallback(() => setItems([]), []);
 
   useEffect(() => {
@@ -88,6 +130,8 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     const roomKey = enabled && id ? `${module}:${id}` : '';
     if (roomKeyRef.current !== roomKey) {
       roomKeyRef.current = roomKey;
+      autoRetryCountRef.current = 0;
+      permanentErrorRef.current = false;
       lastLocalRef.current = null;
       transitionIdsRef.current.clear();
       pkStateRef.current = { active: false, users: [] };
@@ -113,8 +157,8 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
 
     (async () => {
       const [credentials, chatroom] = await Promise.all([
-        loadNimCredentials(),
-        pocketApi.getLiveChatroom(id).catch(() => null),
+        withTimeout(loadNimCredentials(), RESOLVE_TIMEOUT_MS, null),
+        withTimeout(pocketApi.getLiveChatroom(id), RESOLVE_TIMEOUT_MS, null),
       ]);
       if (cancelled || seqRef.current !== seq) return;
       if (chatroom) {
@@ -149,13 +193,14 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
         !!credentials,
       );
       if (!credentials) {
+        permanentErrorRef.current = true;
         setStatus('error');
         setError('未取到云信登录凭证，请先登录口袋48账号');
         return;
       }
       if (!chatroom?.roomId) {
         setStatus('error');
-        setError('该直播未返回聊天室房间号（可能已结束或为回放）');
+        setError('未获取到聊天室房间号，正在重试…');
         return;
       }
 
@@ -200,12 +245,18 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
           });
 
           const lastLocal = lastLocalRef.current;
+          const canMatchLocal = Boolean(lastLocal && (lastLocal.userId || lastLocal.nick));
           const deduped =
-            lastLocal && !lastLocal.consumed && Date.now() - lastLocal.ts < 60000
+            lastLocal && canMatchLocal && !lastLocal.consumed && Date.now() - lastLocal.ts < 60000
               ? chatItems.filter((it) => {
+                  const userMatch =
+                    Boolean(lastLocal.userId) &&
+                    Boolean(it.userId) &&
+                    String(it.userId) === lastLocal.userId;
+                  const nickMatch = Boolean(lastLocal.nick) && it.nick === lastLocal.nick;
                   if (
                     it.text === lastLocal.text &&
-                    (!lastLocal.nick || it.nick === lastLocal.nick)
+                    (userMatch || ((!lastLocal.userId || !it.userId) && nickMatch))
                   ) {
                     lastLocal.consumed = true;
                     return false;
@@ -227,6 +278,11 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
         },
         onStatus: (next, detail) => {
           if (cancelled || seqRef.current !== seq) return;
+          if (next === 'connected') {
+            autoRetryCountRef.current = 0;
+            permanentErrorRef.current = false;
+            setError('');
+          }
           setStatus(next);
           if (next === 'error' && detail) setError(detail);
         },
@@ -243,15 +299,52 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     };
   }, [liveId, enabled, module, retryToken, sessionEpoch]);
 
+  // 自动超时看门狗与指数退避重连：防止长期卡死在「弹幕连接中」或断线后不再恢复
+  useEffect(() => {
+    const id = String(liveId || '');
+    if (!enabled || !id || liveEnded || permanentErrorRef.current) return undefined;
+    if (status === 'connected' || status === 'idle') return undefined;
+    if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
+      permanentErrorRef.current = true;
+      setStatus('error');
+      setError('弹幕连接已超时，请点击重连');
+      return undefined;
+    }
+
+    const isStuckConnecting =
+      status === 'resolving' || status === 'connecting' || status === 'reconnecting';
+    const delayMs = isStuckConnecting
+      ? CONNECT_STALL_TIMEOUT_MS
+      : RECONNECT_BACKOFF_MS[Math.min(autoRetryCountRef.current, RECONNECT_BACKOFF_MS.length - 1)];
+
+    const timer = setTimeout(() => {
+      if (permanentErrorRef.current) return;
+      autoRetryCountRef.current += 1;
+      if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
+        permanentErrorRef.current = true;
+        setStatus('error');
+        setError('弹幕连接已超时，请点击重连');
+        return;
+      }
+      setRetryToken((n) => n + 1);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [enabled, liveEnded, liveId, retryToken, status]);
+
   const send = useCallback(async (text: string) => {
     const instance = chatroomRef.current;
     if (!instance) throw new Error('弹幕通道尚未就绪');
     const seq = seqRef.current;
     const content = String(text || '').trim();
 
-    const pending = { nick: '', text: content, ts: Date.now(), consumed: false };
+    const pending = { nick: '', userId: '', text: content, ts: Date.now(), consumed: false };
     lastLocalRef.current = pending;
     const profilePromise = loadSelfProfile().catch(() => null);
+    void profilePromise.then((self) => {
+      if (!self || pending.consumed) return;
+      pending.nick = self.nickName || '';
+      pending.userId = self.userId ? String(self.userId) : '';
+    });
     try {
       await instance.send(content);
     } catch (err) {
@@ -261,11 +354,14 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
 
     const self = await profilePromise;
     if (seqRef.current !== seq || chatroomRef.current !== instance) return;
-    if (!pending.consumed) pending.nick = self?.nickName || '';
+    if (!pending.consumed) {
+      pending.nick = self?.nickName || '';
+      pending.userId = self?.userId ? String(self.userId) : '';
+    }
     setItems((prev) =>
       [
         {
-          id: `local-${Date.now()}`,
+          id: `local-${Date.now()}-${++localMsgSeq}`,
           kind: 'text' as const,
           messageType: 'BARRAGE_NORMAL',
           text: content,

@@ -256,7 +256,11 @@ export function messagePayload(item: any): any {
           inner.revokeInfo ||
           inner.recallInfo)
       ) {
-        return { ...body, ...inner };
+        return {
+          ...body,
+          ...inner,
+          ...(inner.replyInfo?.text && !inner.text ? { text: String(inner.replyInfo.text) } : {}),
+        };
       }
     }
     if (typeof body.attachment === 'string' && body.attachment.trim().startsWith('{')) {
@@ -384,19 +388,29 @@ export function extractDeletedMessageIds(item: any): string[] {
   return out;
 }
 
-export function humanizeRawMessageText(raw: string): string {
+function stripPocketAnchors(value: string): string {
+  if (!value || !/<a\b/i.test(value)) return value;
+  return value.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, '$1');
+}
+
+export function humanizeRawMessageText(raw: string, depth = 0): string {
   const text = String(raw || '').trim();
-  if (!text.startsWith('{')) return text;
+  if (!text) return '';
+  if (!text.startsWith('{') || depth > 3) {
+    return sanitizeText(stripPocketAnchors(text));
+  }
   try {
     const body = JSON.parse(text);
     const info = body?.replyInfo || body?.giftReplyInfo;
-    if (!info) return text;
+    if (!info || typeof info !== 'object') return text;
     const own = String(info.text || '').trim();
-    const quoted = String(info.replyText || '').trim();
+    const quotedRaw = String(info.replyText || '').trim();
+    const quoted = quotedRaw ? humanizeRawMessageText(quotedRaw, depth + 1) : '';
     const name = String(info.replyName || '').trim();
-    return sanitizeText(own || (name ? `回复 ${name}：${quoted}` : quoted) || text);
+    const resolved = own || (name ? `回复 ${name}：${quoted}` : quoted) || text;
+    return sanitizeText(stripPocketAnchors(resolved));
   } catch {
-    return text;
+    return sanitizeText(stripPocketAnchors(text));
   }
 }
 
@@ -450,26 +464,6 @@ function messageTextRaw(item: any): string {
     return replaceEmojiText(lastPreview);
   }
 
-  if (type === 'TEXT') {
-    if (body && typeof body === 'object') {
-      const b = body as Record<string, any>;
-      const t = b.text || b.bodys || b.body || b.msgContent || b.content;
-      if (t) return replaceEmojiText(String(t));
-    }
-
-    const raw =
-      item?.bodys ?? item?.body ?? item?.msgContent ?? item?.content ?? item?.message ?? '';
-    if (typeof raw === 'string' && raw.trim() && !raw.startsWith('{') && !raw.startsWith('[')) {
-      return replaceEmojiText(raw);
-    }
-    if (typeof raw === 'number') return replaceEmojiText(String(raw));
-    if (typeof raw === 'object') {
-      const r = raw as Record<string, any>;
-      const t2 = r.text || r.bodys || r.body || r.msgContent || r.content;
-      if (t2) return replaceEmojiText(String(t2));
-    }
-  }
-
   const giftReplyInfo = (body?.giftReplyInfo ||
     (body?.bodys as any)?.giftReplyInfo ||
     {}) as Record<string, any>;
@@ -481,7 +475,8 @@ function messageTextRaw(item: any): string {
 
   const hasGiftPayload = Boolean(giftInfo || body?.giftName || body?.giftId || body?.giftNum);
   const isGift = type.includes('GIFT') || (hasGiftPayload && !type.includes('LIVE'));
-  const isGiftReplyType = type.includes('GIFT') && (type.includes('REPLY') || !!giftReplyInfo);
+  const isGiftReplyType =
+    type.includes('GIFT') && (type.includes('REPLY') || Object.keys(giftReplyInfo).length > 0);
 
   const replyInfo =
     body?.replyInfo ||
@@ -491,11 +486,48 @@ function messageTextRaw(item: any): string {
   const isReply = type.includes('REPLY') || !!replyInfo;
   if (isReply && !isGiftReplyType) {
     const rName = replyInfo?.replyName || '';
-    const replyText =
+    const rawReplyText =
       replyInfo?.text || pickText(body, ['text', 'body.text', 'content', 'replyContent']);
+    const replyText = rawReplyText ? humanizeRawMessageText(String(rawReplyText)) : '';
     if (rName && replyText) return `回复 ${rName}：${replyText}`;
     if (replyText) return replyText;
     if (rName) return `回复 ${rName}`;
+  }
+
+  if (type === 'TEXT') {
+    if (body && typeof body === 'object') {
+      const b = body as Record<string, any>;
+      const t = b.text || b.bodys || b.body || b.msgContent || b.content;
+      if (t) return replaceEmojiText(humanizeRawMessageText(String(t)));
+    }
+
+    const raw =
+      item?.bodys ?? item?.body ?? item?.msgContent ?? item?.content ?? item?.message ?? '';
+    if (typeof raw === 'string' && raw.trim() && !raw.startsWith('{') && !raw.startsWith('[')) {
+      return replaceEmojiText(raw);
+    }
+    if (typeof raw === 'number') return replaceEmojiText(String(raw));
+    if (typeof raw === 'object') {
+      const r = raw as Record<string, any>;
+      const t2 = r.text || r.bodys || r.body || r.msgContent || r.content;
+      if (t2) return replaceEmojiText(humanizeRawMessageText(String(t2)));
+    }
+  }
+
+  const shareTitle = pickText(body, ['shareTitle', 'shareInfo.shareTitle']);
+  const shareDesc = pickText(body, ['shareDesc', 'shareInfo.shareDesc']);
+  const isSharePosts =
+    type === 'SHARE_POSTS' ||
+    String(body?.shareType || '').toUpperCase() === 'SHARE_POSTS' ||
+    Boolean(shareTitle || shareDesc);
+  if (isSharePosts) {
+    const cleanTitle = stripPocketAnchors(shareTitle).trim();
+    const cleanDesc = stripPocketAnchors(shareDesc).trim();
+    if (cleanTitle && cleanDesc && cleanTitle !== cleanDesc) {
+      return replaceEmojiText(`${cleanTitle}\n${cleanDesc}`);
+    }
+    if (cleanDesc) return replaceEmojiText(cleanDesc);
+    if (cleanTitle) return replaceEmojiText(cleanTitle);
   }
 
   if (isGift) {
@@ -578,7 +610,7 @@ function messageTextRaw(item: any): string {
 }
 
 export function messageText(item: any): string {
-  return sanitizeText(messageTextRaw(item));
+  return sanitizeText(stripPocketAnchors(messageTextRaw(item)));
 }
 
 export function messagePreviewText(item: any): string {

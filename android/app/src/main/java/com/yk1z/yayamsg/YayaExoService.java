@@ -53,6 +53,7 @@ public class YayaExoService extends Service {
   public static final String ACTION_REASSERT = "yaya.exo.reassert";
   public static final String ACTION_SET_HINTS = "yaya.exo.set_hints";
   public static final String ACTION_UPDATE_ART = "yaya.exo.update_art";
+  public static final String ACTION_DISMISS = "yaya.exo.dismiss";
 
   public static volatile boolean serviceAlive = false;
   private static volatile YayaExoService runningInstance;
@@ -61,6 +62,7 @@ public class YayaExoService extends Service {
   private static final String CHANNEL_ID = "yaya_radio_v3";
   private static final int NOTIFICATION_ID = 2024;
   private static final int ART_MAX_DIM = 512;
+  private static final long PAUSE_IDLE_TIMEOUT_MS = 10 * 60 * 1000L;
   private static final Handler h = new Handler(Looper.getMainLooper());
 
   private final Map<String, String> currentHeaders = new HashMap<>();
@@ -140,6 +142,17 @@ public class YayaExoService extends Service {
       return trackId + "|" + queueIndex;
     }
   }
+
+  private final Runnable pauseIdleRunnable = () -> {
+    if (exo != null && isPlaying()) return;
+    Log.i("YayaExo", "Pause idle timeout reached (10m); releasing MediaSession and stopping service");
+    RadioServiceModule.emitControl(getApplicationContext(), "stop");
+    if (exo != null) {
+      try { exo.stop(); exo.clearMediaItems(); } catch (Throwable ignored) {}
+    }
+    musicActuallyPlaying = false;
+    stopServiceCleanly();
+  };
 
   private final Runnable progressPoller = new Runnable() {
     @Override
@@ -807,8 +820,34 @@ public class YayaExoService extends Service {
   public int onStartCommand(Intent intent, int flags, int startId) {
     if (intent == null) return START_NOT_STICKY;
 
+    String action = intent.getAction();
+    String quickCmd = intent.getStringExtra("cmd");
+    boolean startedViaFgs = intent.getBooleanExtra("_fg", false);
+    if (ACTION_DISMISS.equals(action) && !startedViaFgs) {
+      RadioServiceModule.emitControl(getApplicationContext(), "stop");
+      if (exo != null) {
+        try { exo.stop(); exo.clearMediaItems(); } catch (Throwable ignored) {}
+      }
+      musicActuallyPlaying = false;
+      stopServiceCleanly();
+      return START_NOT_STICKY;
+    }
+    if (action == null && "stop".equals(quickCmd) && !startedViaFgs) {
+      if (exo != null) {
+        try { exo.stop(); exo.clearMediaItems(); } catch (Throwable ignored) {}
+      }
+      musicActuallyPlaying = false;
+      stopServiceCleanly();
+      return START_NOT_STICKY;
+    }
+
     ensureChannel();
-    if (!isForegroundStarted || exo == null) {
+    boolean wantsFgNow = startedViaFgs
+        || ACTION_PLAY_QUEUE.equals(action)
+        || "play".equals(quickCmd)
+        || "resume".equals(quickCmd)
+        || "play_pause".equals(quickCmd);
+    if (wantsFgNow && (!isForegroundStarted || exo == null)) {
       try {
         Notification fg = exo != null && !title.isEmpty() ? buildNotification() : minimalFg();
         if (fg == null) fg = minimalFg();
@@ -816,10 +855,29 @@ public class YayaExoService extends Service {
           ServiceCompat.startForeground(this, NOTIFICATION_ID, fg, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
           isForegroundStarted = true;
         }
-      } catch (Throwable ignored) {}
+      } catch (Throwable t) {
+        Log.e("YayaExo", "startForeground failed", t);
+        serviceAlive = false;
+        isForegroundStarted = false;
+        stopSelf();
+        return START_NOT_STICKY;
+      }
+      if (!isForegroundStarted) {
+        Log.w("YayaExo", "startForeground skipped because notification was null");
+        serviceAlive = false;
+        stopSelf();
+        return START_NOT_STICKY;
+      }
     }
-
-    String action = intent.getAction();
+    if (ACTION_DISMISS.equals(action)) {
+      RadioServiceModule.emitControl(getApplicationContext(), "stop");
+      if (exo != null) {
+        try { exo.stop(); exo.clearMediaItems(); } catch (Throwable ignored) {}
+      }
+      musicActuallyPlaying = false;
+      stopServiceCleanly();
+      return START_NOT_STICKY;
+    }
     if (ACTION_PLAY_QUEUE.equals(action)) {
       try {
         String hJson = intent.getStringExtra("headers");
@@ -1336,15 +1394,37 @@ public class YayaExoService extends Service {
     String sig = title + "|" + artist + "|" + album + "|" + playing + "|" + fav + "|" + artGeneration;
     if (!force && sig.equals(lastNotifySig)) return;
     lastNotifySig = sig;
+    if (playing) {
+      h.removeCallbacks(pauseIdleRunnable);
+    } else {
+      h.removeCallbacks(pauseIdleRunnable);
+      h.postDelayed(pauseIdleRunnable, PAUSE_IDLE_TIMEOUT_MS);
+    }
     try {
       Notification n = buildNotification();
       if (n == null) return;
       NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
       if (nm != null) {
-        if (!isForegroundStarted) {
-          ServiceCompat.startForeground(this, NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-          isForegroundStarted = true;
+        if (playing) {
+          if (!isForegroundStarted) {
+            try {
+              ServiceCompat.startForeground(this, NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+              isForegroundStarted = true;
+            } catch (Throwable fgErr) {
+              Log.w("YayaExo", "startForeground failed in updateNotification; falling back to notify", fgErr);
+              isForegroundStarted = false;
+              nm.notify(NOTIFICATION_ID, n);
+            }
+          } else {
+            nm.notify(NOTIFICATION_ID, n);
+          }
         } else {
+          if (isForegroundStarted) {
+            try {
+              ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
+            } catch (Throwable ignored) {}
+            isForegroundStarted = false;
+          }
           nm.notify(NOTIFICATION_ID, n);
         }
       }
@@ -1386,6 +1466,7 @@ public class YayaExoService extends Service {
           .setOngoing(playing)
           .setOnlyAlertOnce(true)
           .setContentIntent(cachedContentPi)
+          .setDeleteIntent(dismissPi())
           .addAction(makeAction(fav ? R.drawable.ic_heart : R.drawable.ic_heart_outline, fav ? "已收藏" : "收藏", "favorite"))
           .addAction(makeAction(R.drawable.ic_skip_previous, "上一首", "prev"))
           .addAction(makeAction(playing ? R.drawable.ic_pause : R.drawable.ic_play_arrow, playing ? "暂停" : "播放", "play_pause"))
@@ -1400,14 +1481,26 @@ public class YayaExoService extends Service {
     }
   }
 
+  private PendingIntent dismissPi() {
+    Intent i = new Intent(this, YayaExoService.class)
+        .setAction(ACTION_DISMISS)
+        .putExtra("cmd", "stop");
+    return PendingIntent.getService(this, 35, i,
+        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+  }
+
   private PendingIntent cmdPi(String cmd) {
     Intent i = new Intent(this, YayaExoService.class).putExtra("cmd", cmd);
+    boolean playing = isPlaying();
+    boolean needsFg = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        && ("play".equals(cmd) || "resume".equals(cmd) || ("play_pause".equals(cmd) && !playing));
     int rc = "prev".equals(cmd) ? 30
-        : "play_pause".equals(cmd) ? 31
+        : "play_pause".equals(cmd) ? (needsFg ? 41 : 31)
         : "next".equals(cmd) ? 32
         : "favorite".equals(cmd) ? 33
         : 34;
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    if (needsFg) {
+      i.putExtra("_fg", true);
       return PendingIntent.getForegroundService(this, rc, i,
           PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
@@ -1422,6 +1515,7 @@ public class YayaExoService extends Service {
 
   @Override
   public void onDestroy() {
+    h.removeCallbacks(pauseIdleRunnable);
     serviceAlive = false;
     if (runningInstance == this) runningInstance = null;
     musicActuallyPlaying = false;
@@ -1431,6 +1525,10 @@ public class YayaExoService extends Service {
     try { artLoader.shutdownNow(); } catch (Throwable ignored) {}
     try {
       ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+    } catch (Throwable ignored) {}
+    try {
+      NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+      if (nm != null) nm.cancel(NOTIFICATION_ID);
     } catch (Throwable ignored) {}
     destroySession();
     clearArt();

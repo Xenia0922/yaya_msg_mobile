@@ -5,6 +5,7 @@ export interface ContinuousCornerNativeProps extends ViewProps {
   strokeWidthDp?: number;
   strokeColor?: string;
   clipOutline?: boolean;
+  smoothCurve?: boolean;
 }
 
 export const NativeContinuousCornerView =

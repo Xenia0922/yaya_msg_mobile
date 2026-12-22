@@ -122,11 +122,17 @@ export function isMediaPlaceholderText(value: string): boolean {
   const trimmed = String(value || '').trim();
   if (!trimmed) return true;
   return (
-    /^\[(语音|视频|图片|媒体|链接|翻牌提问|翻牌回复)消息?\]$/.test(trimmed) ||
+    /^[\[【]?(语音|视频|图片|媒体|链接|翻牌提问|翻牌回复)消息?[\]】]?$/.test(trimmed) ||
     trimmed === '[空消息]' ||
+    trimmed === '空消息' ||
     trimmed === translate('[语音消息]') ||
     trimmed === translate('[视频消息]') ||
     trimmed === translate('[图片消息]') ||
+    trimmed === translate('语音消息') ||
+    trimmed === translate('视频消息') ||
+    trimmed === translate('图片消息') ||
+    trimmed === translate('媒体消息') ||
+    trimmed === translate('链接消息') ||
     trimmed === translate('[空消息]')
   );
 }

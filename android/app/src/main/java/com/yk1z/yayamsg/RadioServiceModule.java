@@ -39,7 +39,7 @@ public class RadioServiceModule extends ReactContextBaseJavaModule {
 
   public static void emitControlWithValue(Context context, String action, double value) {
     ReactApplicationContext reactContext = contextRef == null ? null : contextRef.get();
-    if (reactContext == null || !reactContext.hasActiveCatalystInstance()) return;
+    if (reactContext == null || !reactContext.hasActiveReactInstance()) return;
     try {
       WritableMap payload = Arguments.createMap();
       payload.putString("action", action);
@@ -96,15 +96,16 @@ public class RadioServiceModule extends ReactContextBaseJavaModule {
     intent.putExtra("isPlaying", isPlaying);
     intent.putExtra("position", position);
     intent.putExtra("duration", duration);
-    startServiceSafely(context, intent, true);
+    startServiceSafely(context, intent, isPlaying);
   }
 
   @ReactMethod
   public void updateLyric(String text) {
+    if (!RadioForegroundService.serviceAlive) return;
     ReactApplicationContext context = getReactApplicationContext();
     Intent intent = new Intent(context, RadioForegroundService.class);
     intent.putExtra("lyric", text == null ? "" : text);
-    startServiceSafely(context, intent, true);
+    startServiceSafely(context, intent, false);
   }
 
   @ReactMethod
@@ -112,15 +113,25 @@ public class RadioServiceModule extends ReactContextBaseJavaModule {
     updateMedia(title, "", false, 0, 0);
   }
 
-  private static void startServiceSafely(ReactApplicationContext context, Intent intent, boolean foreground) {
+  private static void startServiceSafely(ReactApplicationContext context, Intent intent, boolean needsForegroundStart) {
     try {
-      if (foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      if (!RadioForegroundService.serviceAlive && needsForegroundStart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        intent.putExtra("_fg", true);
         context.startForegroundService(intent);
       } else {
-        context.startService(intent);
+        try {
+          context.startService(intent);
+        } catch (IllegalStateException bgRestricted) {
+          if (needsForegroundStart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent.putExtra("_fg", true);
+            context.startForegroundService(intent);
+          } else {
+            throw bgRestricted;
+          }
+        }
       }
     } catch (Throwable t) {
-      android.util.Log.w("RadioServiceModule", "start service failed foreground=" + foreground, t);
+      android.util.Log.w("RadioServiceModule", "start service failed foreground=" + needsForegroundStart, t);
     }
   }
 

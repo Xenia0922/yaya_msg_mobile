@@ -10,12 +10,57 @@ export interface CalendarCell {
   key: string;
 }
 
+export interface MediaDateRange {
+  start: Date;
+  end: Date;
+}
+
 export function normalizeCalendarDate(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
 export function calendarDayKey(d: Date): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+export function normalizeDateRange(a: Date, b?: Date | null): MediaDateRange {
+  const na = normalizeCalendarDate(a);
+  if (!b) return { start: na, end: na };
+  const nb = normalizeCalendarDate(b);
+  return na.getTime() <= nb.getTime() ? { start: na, end: nb } : { start: nb, end: na };
+}
+
+export function isSingleDayRange(range: MediaDateRange): boolean {
+  return calendarDayKey(range.start) === calendarDayKey(range.end);
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatFullCalendarDate(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatMonthDayCalendarDate(d: Date): string {
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function formatMediaDateRange(range: MediaDateRange): string {
+  const norm = normalizeDateRange(range.start, range.end);
+  if (isSingleDayRange(norm)) {
+    return formatFullCalendarDate(norm.start);
+  }
+  if (norm.start.getFullYear() === norm.end.getFullYear()) {
+    return `${formatMonthDayCalendarDate(norm.start)} ~ ${formatMonthDayCalendarDate(norm.end)}`;
+  }
+  return `${formatFullCalendarDate(norm.start)} ~ ${formatFullCalendarDate(norm.end)}`;
+}
+
+export function isDateInRange(d: Date, range: MediaDateRange): boolean {
+  const norm = normalizeDateRange(range.start, range.end);
+  const t = normalizeCalendarDate(d).getTime();
+  return t >= norm.start.getTime() && t <= norm.end.getTime();
 }
 
 export function isFutureCalendarMonth(

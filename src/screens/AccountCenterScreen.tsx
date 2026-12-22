@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  InteractionManager,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -20,8 +20,10 @@ import { NetworkImage } from '../components/NetworkImage';
 import { EmptyState } from '../components/StateViews';
 import { Button } from '../components/Button';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
+import RoomShareCleanupModal from '../components/RoomShareCleanupModal';
 import { useSettingsStore, useUiStore } from '../store';
-import { usePalette, fontFamily, radii, spacing } from '../theme';
+import { saveSettings } from '../services/settings';
+import { usePalette, fontFamily, radii, spacing, getPageBackground } from '../theme';
 import { translate, useI18n } from '../i18n';
 import pocketApi from '../api/pocket48';
 import {
@@ -52,12 +54,44 @@ type BadgeFilter = 'unlocked' | 'level' | 'achievement';
 
 const PAGE_SIZE = 20;
 const ACH_PAGE_STEP = 36;
+const ACCOUNT_CACHE_TTL_MS = 60_000;
+
+interface AccountCenterSnapshot {
+  token: string;
+  at: number;
+  expState: ExpState | null;
+  expLogs: ExpLogEntry[];
+  expNext: string | null;
+  moneyBalance: MoneyBalanceState | null;
+  supportBalance: number | null;
+}
+
+let accountCenterCache: AccountCenterSnapshot | null = null;
+const area48LastRunByToken = new Map<string, Area48LastRun>();
+
+export function clearAccountCenterCache(): void {
+  accountCenterCache = null;
+  area48LastRunByToken.clear();
+}
+
+function readAccountCache(token: string): AccountCenterSnapshot | null {
+  if (!token || !accountCenterCache || accountCenterCache.token !== token) return null;
+  if (Date.now() - accountCenterCache.at > ACCOUNT_CACHE_TTL_MS) return null;
+  return accountCenterCache;
+}
 
 export default function AccountCenterScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
   const { t } = useI18n();
   const p48Token = useSettingsStore((s) => s.settings.p48Token);
+  const autoArea48Enabled = useSettingsStore((s) =>
+    Boolean(s.settings.yaya_auto_area48_experience_enabled),
+  );
+  const autoArea48LastDate = useSettingsStore(
+    (s) => s.settings.yaya_auto_area48_experience_last_date,
+  );
+  const setSettings = useSettingsStore((s) => s.setSettings);
   const showToast = useUiStore((s) => s.showToast);
 
   const [tab, setTab] = useState<CenterTab>('exp');
@@ -68,17 +102,22 @@ export default function AccountCenterScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [tabError, setTabError] = useState<string>('');
 
-  const [expState, setExpState] = useState<ExpState | null>(null);
-  const [expLogs, setExpLogs] = useState<ExpLogEntry[]>([]);
-  const [expNext, setExpNext] = useState<string | null>(null);
+  const initialSnap = useMemo(() => readAccountCache(p48Token), [p48Token]);
+  const [expState, setExpState] = useState<ExpState | null>(() => initialSnap?.expState ?? null);
+  const [expLogs, setExpLogs] = useState<ExpLogEntry[]>(() => initialSnap?.expLogs ?? []);
+  const [expNext, setExpNext] = useState<string | null>(() => initialSnap?.expNext ?? null);
   const [expLoadingMore, setExpLoadingMore] = useState(false);
 
-  const [moneyBalance, setMoneyBalance] = useState<MoneyBalanceState | null>(null);
+  const [moneyBalance, setMoneyBalance] = useState<MoneyBalanceState | null>(
+    () => initialSnap?.moneyBalance ?? null,
+  );
   const [moneyLogs, setMoneyLogs] = useState<LedgerEntry[]>([]);
   const [moneyNext, setMoneyNext] = useState<string | null>(null);
   const [moneyLoadingMore, setMoneyLoadingMore] = useState(false);
 
-  const [supportBalance, setSupportBalance] = useState<number | null>(null);
+  const [supportBalance, setSupportBalance] = useState<number | null>(
+    () => initialSnap?.supportBalance ?? null,
+  );
   const [supportLogs, setSupportLogs] = useState<LedgerEntry[]>([]);
   const [supportNext, setSupportNext] = useState<string | null>(null);
   const [supportLoadingMore, setSupportLoadingMore] = useState(false);
@@ -91,86 +130,183 @@ export default function AccountCenterScreen() {
   const [savingPrivacyType, setSavingPrivacyType] = useState<string | null>(null);
   const [area48AutoRunning, setArea48AutoRunning] = useState(false);
   const [area48AutoText, setArea48AutoText] = useState('');
-  const [area48LastRun, setArea48LastRun] = useState<Area48LastRun | null>(null);
+  const [area48LastRun, setArea48LastRun] = useState<{ token: string; run: Area48LastRun } | null>(
+    () => {
+      if (!p48Token) return null;
+      const run = area48LastRunByToken.get(p48Token);
+      return run ? { token: p48Token, run } : null;
+    },
+  );
+  const [shareCleanupOpen, setShareCleanupOpen] = useState(false);
+  const initialArea48HydratedRef = useRef(false);
 
   const reqSeqRef = useRef(0);
+  const tokenEpochRef = useRef(0);
   const summaryLoadedTokenRef = useRef('');
   const loadedTabsRef = useRef<Set<CenterTab>>(new Set());
   const scrollRef = useRef<ScrollView>(null);
+  const expRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    let alive = true;
-    void loadArea48LastRun().then((lastRun) => {
-      if (alive) setArea48LastRun(lastRun);
-    });
     return () => {
-      alive = false;
+      if (expRefreshTimerRef.current) {
+        clearTimeout(expRefreshTimerRef.current);
+        expRefreshTimerRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
+    if (!p48Token || initialArea48HydratedRef.current) return;
+    initialArea48HydratedRef.current = true;
+    const cachedRun = area48LastRunByToken.get(p48Token);
+    if (cachedRun) {
+      setArea48LastRun({ token: p48Token, run: cachedRun });
+      return;
+    }
+    const reqToken = p48Token;
+    const startEpoch = tokenEpochRef.current;
+    let alive = true;
+    void loadArea48LastRun().then((lastRun) => {
+      if (
+        !alive ||
+        !lastRun ||
+        tokenEpochRef.current !== startEpoch ||
+        useSettingsStore.getState().settings.p48Token !== reqToken
+      ) {
+        return;
+      }
+      area48LastRunByToken.set(reqToken, lastRun);
+      setArea48LastRun({ token: reqToken, run: lastRun });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [p48Token]);
+
+  const prevTokenRef = useRef(p48Token);
+  useEffect(() => {
+    if (prevTokenRef.current === p48Token) return;
+    prevTokenRef.current = p48Token;
+    accountCenterCache = null;
     reqSeqRef.current += 1;
+    tokenEpochRef.current += 1;
     summaryLoadedTokenRef.current = '';
     loadedTabsRef.current.clear();
+    if (expRefreshTimerRef.current) {
+      clearTimeout(expRefreshTimerRef.current);
+      expRefreshTimerRef.current = null;
+    }
     setExpState(null);
     setExpLogs([]);
     setExpNext(null);
+    setExpLoadingMore(false);
     setMoneyBalance(null);
     setMoneyLogs([]);
     setMoneyNext(null);
+    setMoneyLoadingMore(false);
     setSupportBalance(null);
     setSupportLogs([]);
     setSupportNext(null);
+    setSupportLoadingMore(false);
     setBadgeWall(null);
     setSelectedBadge(null);
     setSavingBadgeId(null);
     setPrivacyList([]);
     setSavingPrivacyType(null);
+    setArea48AutoRunning(false);
+    setArea48AutoText('');
+    const nextLastRun = p48Token ? area48LastRunByToken.get(p48Token) : undefined;
+    setArea48LastRun(nextLastRun && p48Token ? { token: p48Token, run: nextLastRun } : null);
     setTabError('');
     setLoading(false);
     setRefreshing(false);
     setAchVisibleCount(ACH_PAGE_STEP);
   }, [p48Token]);
 
-  const loadSummaryStrip = useCallback(async (seq: number, token: string) => {
-    const [expRes, moneyRes, supportRes] = await Promise.allSettled([
-      pocketApi.getUserExp(),
-      pocketApi.getUserMoney(),
-      pocketApi.getUserSupportLog('0', 1),
-    ]);
-    if (seq !== reqSeqRef.current) return;
-    let anyFulfilled = false;
-    if (expRes.status === 'fulfilled') {
-      anyFulfilled = true;
-      setExpState(parseExpPayload(expRes.value));
-    }
-    if (moneyRes.status === 'fulfilled') {
-      anyFulfilled = true;
-      setMoneyBalance(parseMoneyBalancePayload(moneyRes.value));
-    }
-    if (supportRes.status === 'fulfilled') {
-      anyFulfilled = true;
-      const parsed = parseSupportLogPayload(supportRes.value, '0', true, 1);
-      if (parsed.balance !== null) setSupportBalance(parsed.balance);
-    }
-    if (anyFulfilled) {
-      summaryLoadedTokenRef.current = token;
-    }
-  }, []);
+  const loadSummaryStrip = useCallback(
+    async (seq: number, token: string, epoch?: number, skipExp = false) => {
+      const [expRes, moneyRes, supportRes] = await Promise.allSettled([
+        skipExp ? Promise.resolve(null) : pocketApi.getUserExp(),
+        pocketApi.getUserMoney(),
+        pocketApi.getUserSupportLog('0', 1),
+      ]);
+      if (epoch !== undefined ? epoch !== tokenEpochRef.current : seq !== reqSeqRef.current) return;
+      let anyFulfilled = false;
+      let nextExp: ExpState | null | undefined;
+      let nextMoney: MoneyBalanceState | null | undefined;
+      let nextSupport: number | null | undefined;
+      if (!skipExp && expRes.status === 'fulfilled' && expRes.value) {
+        anyFulfilled = true;
+        nextExp = parseExpPayload(expRes.value);
+        setExpState(nextExp);
+      }
+      if (moneyRes.status === 'fulfilled') {
+        anyFulfilled = true;
+        nextMoney = parseMoneyBalancePayload(moneyRes.value);
+        setMoneyBalance(nextMoney);
+      }
+      if (supportRes.status === 'fulfilled') {
+        anyFulfilled = true;
+        const parsed = parseSupportLogPayload(supportRes.value, '0', true, 1);
+        if (parsed.balance !== null) {
+          nextSupport = parsed.balance;
+          setSupportBalance(nextSupport);
+        }
+      }
+      if (anyFulfilled) {
+        summaryLoadedTokenRef.current = token;
+        accountCenterCache = {
+          token,
+          at: Date.now(),
+          expState: nextExp !== undefined ? nextExp : (accountCenterCache?.expState ?? null),
+          expLogs: accountCenterCache?.token === token ? accountCenterCache.expLogs : [],
+          expNext: accountCenterCache?.token === token ? accountCenterCache.expNext : null,
+          moneyBalance:
+            nextMoney !== undefined ? nextMoney : (accountCenterCache?.moneyBalance ?? null),
+          supportBalance:
+            nextSupport !== undefined ? nextSupport : (accountCenterCache?.supportBalance ?? null),
+        };
+      }
+    },
+    [],
+  );
 
-  const loadExpSection = useCallback(async (seq: number) => {
+  const loadExpSection = useCallback(async (seq: number, epoch?: number) => {
     const [expRes, logRes] = await Promise.allSettled([
       pocketApi.getUserExp(),
       pocketApi.getUserExpLog('0', PAGE_SIZE),
     ]);
-    if (seq !== reqSeqRef.current) return;
+    if (epoch !== undefined ? epoch !== tokenEpochRef.current : seq !== reqSeqRef.current) return;
+    let nextExp: ExpState | null | undefined;
+    let nextLogs: ExpLogEntry[] | undefined;
+    let nextCursor: string | null | undefined;
     if (expRes.status === 'fulfilled') {
-      setExpState(parseExpPayload(expRes.value));
+      nextExp = parseExpPayload(expRes.value);
+      setExpState(nextExp);
     }
     if (logRes.status === 'fulfilled') {
       const parsed = parseExpLogPayload(logRes.value, '0', PAGE_SIZE);
+      nextLogs = parsed.entries;
+      nextCursor = parsed.nextCursor;
       setExpLogs(parsed.entries);
       setExpNext(parsed.nextCursor);
+    }
+    if (nextExp !== undefined || nextLogs !== undefined) {
+      const curToken = useSettingsStore.getState().settings.p48Token;
+      if (curToken) {
+        accountCenterCache = {
+          token: curToken,
+          at: Date.now(),
+          expState: nextExp !== undefined ? nextExp : (accountCenterCache?.expState ?? null),
+          expLogs: nextLogs !== undefined ? nextLogs : (accountCenterCache?.expLogs ?? []),
+          expNext: nextCursor !== undefined ? nextCursor : (accountCenterCache?.expNext ?? null),
+          moneyBalance:
+            accountCenterCache?.token === curToken ? accountCenterCache.moneyBalance : null,
+          supportBalance:
+            accountCenterCache?.token === curToken ? accountCenterCache.supportBalance : null,
+        };
+      }
     }
     if (expRes.status === 'rejected' && logRes.status === 'rejected') {
       throw expRes.reason || logRes.reason;
@@ -264,7 +400,7 @@ export default function AccountCenterScreen() {
       try {
         const tasks: Array<Promise<unknown>> = [];
         if (needSummary) {
-          tasks.push(loadSummaryStrip(seq, p48Token));
+          tasks.push(loadSummaryStrip(seq, p48Token, undefined, needTab && targetTab === 'exp'));
         }
         if (needTab) {
           if (targetTab === 'exp') {
@@ -307,7 +443,10 @@ export default function AccountCenterScreen() {
 
   useEffect(() => {
     if (!p48Token) return;
-    void loadTabData(tab, false);
+    const task = InteractionManager.runAfterInteractions(() => {
+      void loadTabData(tab, false);
+    });
+    return () => task.cancel();
   }, [loadTabData, p48Token, tab]);
 
   const handleLoadMoreExp = useCallback(async () => {
@@ -328,7 +467,7 @@ export default function AccountCenterScreen() {
         showToast(e?.message || translate('加载更多失败'), 'error');
       }
     } finally {
-      setExpLoadingMore(false);
+      if (seq === reqSeqRef.current) setExpLoadingMore(false);
     }
   }, [expLoadingMore, expNext, showToast]);
 
@@ -343,7 +482,7 @@ export default function AccountCenterScreen() {
         showToast(e?.message || translate('加载更多失败'), 'error');
       }
     } finally {
-      setMoneyLoadingMore(false);
+      if (seq === reqSeqRef.current) setMoneyLoadingMore(false);
     }
   }, [loadMoneyLogs, moneyLoadingMore, moneyNext, showToast]);
 
@@ -358,27 +497,50 @@ export default function AccountCenterScreen() {
         showToast(e?.message || translate('加载更多失败'), 'error');
       }
     } finally {
-      setSupportLoadingMore(false);
+      if (seq === reqSeqRef.current) setSupportLoadingMore(false);
     }
   }, [loadSupportLogs, showToast, supportLoadingMore, supportNext]);
 
   const handleToggleBadgeShow = useCallback(
     async (badge: BadgeEntry) => {
       if (!badge.unlocked || savingBadgeId) return;
+      const reqToken = useSettingsStore.getState().settings.p48Token;
+      if (!reqToken) return;
+      const startEpoch = tokenEpochRef.current;
+      const seq = reqSeqRef.current;
       setSavingBadgeId(badge.id);
       try {
         if (badge.isShown) {
           await pocketApi.hideUserBadge(badge.id);
+          if (
+            tokenEpochRef.current !== startEpoch ||
+            useSettingsStore.getState().settings.p48Token !== reqToken
+          ) {
+            return;
+          }
           showToast(translate('已取消徽章展示'), 'success');
         } else {
           await pocketApi.showUserBadge(badge.id);
+          if (
+            tokenEpochRef.current !== startEpoch ||
+            useSettingsStore.getState().settings.p48Token !== reqToken
+          ) {
+            return;
+          }
           showToast(translate('已设为展示徽章'), 'success');
         }
-        await loadBadgesSection(reqSeqRef.current);
+        await loadBadgesSection(seq);
       } catch (e: any) {
-        showToast(e?.message || translate('更新徽章展示失败'), 'error');
+        if (
+          tokenEpochRef.current === startEpoch &&
+          useSettingsStore.getState().settings.p48Token === reqToken
+        ) {
+          showToast(e?.message || translate('更新徽章展示失败'), 'error');
+        }
       } finally {
-        setSavingBadgeId(null);
+        if (tokenEpochRef.current === startEpoch) {
+          setSavingBadgeId(null);
+        }
       }
     },
     [loadBadgesSection, savingBadgeId, showToast],
@@ -387,33 +549,77 @@ export default function AccountCenterScreen() {
   const handleTogglePrivacy = useCallback(
     async (entry: PrivacyEntry, nextValue: boolean) => {
       if (savingPrivacyType) return;
+      const reqToken = useSettingsStore.getState().settings.p48Token;
+      if (!reqToken) return;
+      const startEpoch = tokenEpochRef.current;
       setSavingPrivacyType(entry.type);
       setPrivacyList((prev) =>
         prev.map((item) => (item.type === entry.type ? { ...item, value: nextValue } : item)),
       );
       try {
         await pocketApi.setPrivacy(entry.type, nextValue);
+        if (
+          tokenEpochRef.current !== startEpoch ||
+          useSettingsStore.getState().settings.p48Token !== reqToken
+        ) {
+          return;
+        }
         showToast(translate('隐私设置已更新'), 'success');
       } catch (e: any) {
-        setPrivacyList((prev) =>
-          prev.map((item) => (item.type === entry.type ? { ...item, value: entry.value } : item)),
-        );
-        showToast(e?.message || translate('更新隐私设置失败'), 'error');
+        if (
+          tokenEpochRef.current === startEpoch &&
+          useSettingsStore.getState().settings.p48Token === reqToken
+        ) {
+          setPrivacyList((prev) =>
+            prev.map((item) => (item.type === entry.type ? { ...item, value: entry.value } : item)),
+          );
+          showToast(e?.message || translate('更新隐私设置失败'), 'error');
+        }
       } finally {
-        setSavingPrivacyType(null);
+        if (tokenEpochRef.current === startEpoch) {
+          setSavingPrivacyType(null);
+        }
       }
     },
     [savingPrivacyType, showToast],
   );
 
+  const handleToggleAutoArea48 = useCallback(
+    async (next: boolean) => {
+      const prev = Boolean(
+        useSettingsStore.getState().settings.yaya_auto_area48_experience_enabled,
+      );
+      setSettings({ yaya_auto_area48_experience_enabled: next });
+      try {
+        await saveSettings({ yaya_auto_area48_experience_enabled: next });
+        showToast(t('设置已保存'));
+      } catch (e: any) {
+        if (Boolean(useSettingsStore.getState().settings.yaya_auto_area48_experience_enabled) === next) {
+          setSettings({ yaya_auto_area48_experience_enabled: prev });
+        }
+        showToast(t('保存失败：{msg}', { msg: e?.message || String(e) }), 'error');
+      }
+    },
+    [setSettings, showToast, t],
+  );
+
   const handleArea48Auto = useCallback(async () => {
     if (area48AutoRunning) return;
+    const reqToken = useSettingsStore.getState().settings.p48Token;
+    if (!reqToken) return;
+    const startEpoch = tokenEpochRef.current;
     setArea48AutoRunning(true);
-    setArea48AutoText(t('正在自动转赞评…'));
+    setArea48AutoText(t('正在自动赞评…'));
     try {
       const result = await runArea48ExperienceAutomation({
         maxPosts: 1,
         onProgress: (progress) => {
+          if (
+            tokenEpochRef.current !== startEpoch ||
+            useSettingsStore.getState().settings.p48Token !== reqToken
+          ) {
+            return;
+          }
           if (progress.phase === 'post') {
             setArea48AutoText(
               t('正在处理第 {index}/{total} 帖…', {
@@ -424,32 +630,62 @@ export default function AccountCenterScreen() {
           }
         },
       });
+      if (
+        tokenEpochRef.current !== startEpoch ||
+        useSettingsStore.getState().settings.p48Token !== reqToken
+      ) {
+        return;
+      }
       if (!result.attempted) {
         setArea48AutoText(t('今天没有可处理的社区帖子'));
         showToast(t('今天没有可处理的社区帖子'), 'info');
       } else {
         if (result.items.length) {
-          setArea48LastRun({ at: Date.now(), items: result.items });
+          const runRecord: Area48LastRun = { at: Date.now(), items: result.items };
+          area48LastRunByToken.set(reqToken, runRecord);
+          setArea48LastRun({ token: reqToken, run: runRecord });
         }
-        const text = t('已处理 {n} 帖：点赞 {likes} · 评论 {comments} · 分享 {shares}', {
+        const text = t('已处理 {n} 帖：点赞 {likes} · 评论 {comments}', {
           n: result.attempted,
           likes: result.likes,
           comments: result.comments,
-          shares: result.shares,
         });
-        const failNote = result.failures ? `，${t('失败 {n}', { n: result.failures })}` : '';
+        const failDetail = result.lastError ? `（${result.lastError}）` : '';
+        const failNote = result.failures
+          ? `，${t('失败 {n}', { n: result.failures })}${failDetail}`
+          : '';
         setArea48AutoText(text + failNote);
-        showToast(text + failNote, 'success');
-        void loadExpSection(reqSeqRef.current);
+        showToast(text + failNote, result.failures ? 'info' : 'success');
+        void loadExpSection(reqSeqRef.current, startEpoch).catch(() => {});
+        void loadSummaryStrip(reqSeqRef.current, reqToken, startEpoch).catch(() => {});
+        if (expRefreshTimerRef.current) clearTimeout(expRefreshTimerRef.current);
+        expRefreshTimerRef.current = setTimeout(() => {
+          expRefreshTimerRef.current = null;
+          if (
+            tokenEpochRef.current !== startEpoch ||
+            useSettingsStore.getState().settings.p48Token !== reqToken
+          ) {
+            return;
+          }
+          void loadExpSection(reqSeqRef.current, startEpoch).catch(() => {});
+          void loadSummaryStrip(reqSeqRef.current, reqToken, startEpoch).catch(() => {});
+        }, 1800);
       }
     } catch (e: any) {
-      const text = e?.message || t('自动转赞评失败');
-      setArea48AutoText(text);
-      showToast(text, 'error');
+      if (
+        tokenEpochRef.current === startEpoch &&
+        useSettingsStore.getState().settings.p48Token === reqToken
+      ) {
+        const text = e?.message || t('自动赞评失败');
+        setArea48AutoText(text);
+        showToast(text, 'error');
+      }
     } finally {
-      setArea48AutoRunning(false);
+      if (tokenEpochRef.current === startEpoch) {
+        setArea48AutoRunning(false);
+      }
     }
-  }, [area48AutoRunning, loadExpSection, showToast, t]);
+  }, [area48AutoRunning, loadExpSection, loadSummaryStrip, showToast, t]);
 
   const tabOptions = useMemo(
     () => [
@@ -508,16 +744,17 @@ export default function AccountCenterScreen() {
   const activeLoadingMore = ledgerKind === 'money' ? moneyLoadingMore : supportLoadingMore;
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
       <ScreenHeader
         title={t('成长与资产中心')}
+        frostedOnly
         right={
           p48Token ? (
             <HeaderAction
               icon="refresh"
               label={t('刷新')}
               onPress={() => void loadTabData(tab, true)}
-              loading={refreshing}
+              loading={refreshing || loading}
             />
           ) : undefined
         }
@@ -574,6 +811,17 @@ export default function AccountCenterScreen() {
                 <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
                   {moneyBalance ? moneyBalance.total : '--'}
                 </Text>
+                <Pressable
+                  onPress={() => navigation.navigate('RechargeScreen')}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('去充值')}
+                  style={[styles.rechargePill, { backgroundColor: palette.tintSoft }]}
+                >
+                  <Text style={[styles.rechargePillText, { color: palette.tint }]}>
+                    {t('去充值')}
+                  </Text>
+                </Pressable>
               </GlassSurface>
               <GlassSurface radius={18} role="card" frostedOnly style={styles.summaryTile}>
                 <Text
@@ -617,12 +865,6 @@ export default function AccountCenterScreen() {
                   <Text style={[styles.retryChipText, { color: palette.tint }]}>{t('重试')}</Text>
                 </Pressable>
               </GlassSurface>
-            ) : null}
-
-            {loading && !refreshing ? (
-              <View style={styles.loadingBox}>
-                <ActivityIndicator color={palette.tint} />
-              </View>
             ) : null}
 
             {tab === 'exp' ? (
@@ -758,21 +1000,45 @@ export default function AccountCenterScreen() {
 
                 <SectionTitle title={t('经验任务助手')} />
                 <GlassSurface radius={22} role="card" frostedOnly style={styles.autoCard}>
-                  <Text style={[styles.autoTitle, { color: palette.label }]}>
-                    {t('自动为社区最新帖子点赞、评论和分享，获取成长经验')}
-                  </Text>
+                  <View style={styles.autoToggleRow}>
+                    <View style={styles.autoToggleText}>
+                      <Text style={[styles.autoTitle, { color: palette.label }]}>
+                        {t('自动赞评')}
+                      </Text>
+                      <Text style={[styles.autoNote, { color: palette.labelSecondary }]}>
+                        {autoArea48Enabled
+                          ? t('上次运行：{date}', {
+                              date: autoArea48LastDate || t('尚未执行'),
+                            })
+                          : t('启动时自动为社区最新帖子点赞与评论，每天一次')}
+                      </Text>
+                    </View>
+                    <GlassToggle
+                      value={autoArea48Enabled}
+                      onValueChange={(next) => void handleToggleAutoArea48(next)}
+                      accessibilityLabel={t('自动赞评')}
+                    />
+                  </View>
+                  <View style={[styles.autoDivider, { backgroundColor: palette.separator }]} />
                   <Text style={[styles.autoNote, { color: palette.labelSecondary }]}>
                     {area48AutoText || t('一次最多处理 1 条新帖，操作间隔约 1.2 秒')}
                   </Text>
                   <Button
-                    title={area48AutoRunning ? t('正在自动转赞评…') : t('一键转赞评')}
+                    title={area48AutoRunning ? t('正在自动赞评…') : t('一键赞评')}
                     variant="tinted"
                     loading={area48AutoRunning}
                     onPress={() => void handleArea48Auto()}
                   />
-                  {area48LastRun?.items?.length ? (
+                  <Button
+                    title={t('清理房间转发消息')}
+                    variant="tinted"
+                    onPress={() => setShareCleanupOpen(true)}
+                  />
+                  {area48LastRun &&
+                  area48LastRun.token === p48Token &&
+                  area48LastRun.run.items.length ? (
                     <View style={styles.lastRunBox}>
-                      {area48LastRun.items.map((item) => (
+                      {area48LastRun.run.items.map((item) => (
                         <Text
                           key={item.postId}
                           style={[styles.autoNote, { color: palette.labelTertiary }]}
@@ -799,36 +1065,15 @@ export default function AccountCenterScreen() {
                   frostedOnly
                 />
 
-                {ledgerKind === 'support' && supportBalance !== null ? (
-                  <GlassSurface radius={18} role="card" frostedOnly style={styles.balanceBanner}>
-                    <Text style={[styles.balanceLabel, { color: palette.labelSecondary }]}>
-                      {t('当前鸡翅余额')}
-                    </Text>
-                    <Text style={[styles.balanceValue, { color: palette.tint }]}>
-                      {supportBalance}
-                    </Text>
-                  </GlassSurface>
-                ) : null}
-
                 {ledgerKind === 'money' && moneyBalance ? (
-                  <GlassSurface radius={18} role="card" frostedOnly style={styles.moneyBalanceCard}>
-                    <View style={styles.moneyBalanceTop}>
-                      <Text style={[styles.balanceLabel, { color: palette.labelSecondary }]}>
-                        {t('鸡腿总余额')}
-                      </Text>
-                      <Text style={[styles.balanceValue, { color: palette.tint }]}>
-                        {moneyBalance.total}
-                      </Text>
-                    </View>
-                    <View style={styles.moneyBalanceSubRow}>
-                      <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
-                        {t('充值鸡腿')} {moneyBalance.pay}
-                      </Text>
-                      <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
-                        {t('赠送鸡腿')} {moneyBalance.free}
-                      </Text>
-                    </View>
-                  </GlassSurface>
+                  <View style={styles.moneyBreakdownRow}>
+                    <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                      {t('充值鸡腿')} {moneyBalance.pay}
+                    </Text>
+                    <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                      {t('赠送鸡腿')} {moneyBalance.free}
+                    </Text>
+                  </View>
                 ) : null}
 
                 {activeLogs.length ? (
@@ -883,7 +1128,7 @@ export default function AccountCenterScreen() {
                   </GlassSurface>
                 ) : !loading ? (
                   <EmptyState
-                    icon="receipt-text-outline"
+                    icon="receipt"
                     title={t('暂无账单记录')}
                     style={styles.emptyBox}
                   />
@@ -1130,6 +1375,13 @@ export default function AccountCenterScreen() {
 
         <ListBottomSpacer base={28} hasDock={false} />
       </ScrollView>
+
+      {shareCleanupOpen ? (
+        <RoomShareCleanupModal
+          visible
+          onClose={() => setShareCleanupOpen(false)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1154,6 +1406,18 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontVariant: ['tabular-nums'],
   },
+  rechargePill: {
+    marginTop: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 2.5,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+  },
+  rechargePillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    fontFamily: fontFamily.system,
+  },
   segmented: { marginBottom: 14 },
   errorBanner: {
     flexDirection: 'row',
@@ -1171,7 +1435,6 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
   retryChipText: { fontSize: 12, fontWeight: '700', fontFamily: fontFamily.system },
-  loadingBox: { paddingVertical: 18, alignItems: 'center' },
   sectionStack: { gap: 12 },
   loginCard: {
     padding: 24,
@@ -1264,20 +1527,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
   },
-  moneyBalanceCard: {
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    gap: 6,
-  },
-  moneyBalanceTop: {
+  moneyBreakdownRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  moneyBalanceSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    paddingHorizontal: 6,
     gap: 8,
   },
   balanceLabel: { fontSize: 13, fontWeight: '600', fontFamily: fontFamily.system },
@@ -1372,7 +1626,15 @@ const styles = StyleSheet.create({
   privacyBody: { flex: 1, gap: 2 },
   privacyName: { fontSize: 15, fontWeight: '600', fontFamily: fontFamily.system },
   privacySub: { fontSize: 12, fontFamily: fontFamily.system },
-  autoCard: { padding: 14, gap: 8 },
+  autoCard: { padding: 14, gap: 10 },
+  autoToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  autoToggleText: { flex: 1, gap: 2 },
+  autoDivider: { height: StyleSheet.hairlineWidth },
   autoTitle: { fontSize: 14, fontWeight: '600', fontFamily: fontFamily.system },
   autoNote: { fontSize: 12, lineHeight: 17, fontFamily: fontFamily.system },
   lastRunBox: { gap: 2 },

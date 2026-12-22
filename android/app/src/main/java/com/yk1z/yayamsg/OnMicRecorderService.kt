@@ -445,38 +445,42 @@ class OnMicRecorderService : Service() {
     }
   }
 
+  private fun releaseForegroundAndWakeLock() {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+      } else {
+        @Suppress("DEPRECATION")
+        stopForeground(true)
+      }
+    } catch (_: Throwable) {
+    }
+    try {
+      (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+    } catch (_: Throwable) {
+    }
+    if (wakeLock?.isHeld == true) {
+      try {
+        wakeLock?.release()
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
   override fun onDestroy() {
     val runner = synchronized(controlLock) {
       val current = activeRunner
       activeRunner = null
       current
     }
-    try {
-      // Request asynchronous cancellation (cancels HTTP / closes RTMP input / interrupts worker)
-      // without blocking the main thread for post-stop audio finalization I/O.
-      runner?.requestStop("service_destroyed")
-    } finally {
-      try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-          stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-          @Suppress("DEPRECATION")
-          stopForeground(true)
-        }
-      } catch (_: Throwable) {
-      }
-      try {
-        (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
-      } catch (_: Throwable) {
-      }
-      if (wakeLock?.isHeld == true) {
-        try {
-          wakeLock?.release()
-        } catch (_: Throwable) {
-        }
-      }
-      super.onDestroy()
+    if (runner != null && !runner.isFinished()) {
+      runner.markDeferServiceCleanup()
+      runner.requestStop("service_destroyed")
     }
+    // Never block the main thread waiting on IO/remux or skip releasing foreground/WakeLock.
+    // The worker thread finalizes .m4a parts asynchronously on its own thread.
+    releaseForegroundAndWakeLock()
+    super.onDestroy()
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -499,6 +503,20 @@ class OnMicRecorderService : Service() {
     private val latestUrl = AtomicReference(initialUrl)
     private val activeHttpCall = AtomicReference<Call?>(null)
     private val activeRtmpInput = AtomicReference<RtmpInputStream?>(null)
+    private val finishedLatch = CountDownLatch(1)
+    private val deferServiceCleanup = AtomicBoolean(false)
+
+    fun isFinished(): Boolean = finishedLatch.count == 0L
+
+    fun markDeferServiceCleanup() {
+      deferServiceCleanup.set(true)
+    }
+
+    fun awaitFinish(timeoutMs: Long): Boolean = try {
+      finishedLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      false
+    }
 
     @Volatile
     private var refreshLatch: CountDownLatch? = null
@@ -663,27 +681,20 @@ class OnMicRecorderService : Service() {
             }
 
             if (lower.startsWith("rtmp://") || lower.startsWith("rtmps://")) {
+              if (stopRequested.get()) break
               val dataSource = RtmpDataSource()
-              try {
-                dataSource.open(DataSpec(Uri.parse(url)))
-              } catch (openError: Throwable) {
-                try {
-                  dataSource.close()
-                } catch (_: Throwable) {
-                }
-                throw openError
-              }
               val rtmpInput = RtmpInputStream(dataSource, stopRequested)
-              // Publish the live input before reading so requestStop() can close it from the
-              // caller thread and unblock the native RtmpClient.read().
+              // Publish before blocking open() so requestStop() can close/interrupt a stuck
+              // RTMP handshake or native RtmpClient.read().
               activeRtmpInput.set(rtmpInput)
               try {
-                if (!stopRequested.get()) {
-                  streamReader(rtmpInput)
-                }
+                if (stopRequested.get()) break
+                dataSource.open(DataSpec(Uri.parse(url)))
+                if (stopRequested.get()) break
+                streamReader(rtmpInput)
               } finally {
                 activeRtmpInput.compareAndSet(rtmpInput, null)
-                // Idempotent: requestStop() may already have closed it to interrupt read().
+                // Idempotent: requestStop() may already have closed it to interrupt open()/read().
                 rtmpInput.closeQuietly()
               }
             } else {
@@ -867,12 +878,17 @@ class OnMicRecorderService : Service() {
               } catch (_: Throwable) {
               }
               try {
+                (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+              } catch (_: Throwable) {
+              }
+              try {
                 stopSelf()
               } catch (_: Throwable) {
               }
             }
           }
           workerThread = null
+          finishedLatch.countDown()
         }
       }
     }

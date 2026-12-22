@@ -218,8 +218,8 @@ export default function NetfaceCallView({
             <Text
               style={styles.ctrlLabel}
               numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.15}
             >
               {session.muted ? t('已静音') : t('麦克风')}
             </Text>
@@ -244,8 +244,8 @@ export default function NetfaceCallView({
             <Text
               style={styles.ctrlLabel}
               numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.15}
             >
               {session.camera ? t('摄像头') : t('已关')}
             </Text>
@@ -262,8 +262,8 @@ export default function NetfaceCallView({
             <Text
               style={styles.ctrlLabel}
               numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.15}
             >
               {frontCamera ? t('前置') : t('后置')}
             </Text>
@@ -288,8 +288,8 @@ export default function NetfaceCallView({
             <Text
               style={styles.ctrlLabel}
               numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.15}
             >
               {audioRoute === 'bluetooth'
                 ? t('蓝牙')
@@ -312,8 +312,8 @@ export default function NetfaceCallView({
             <Text
               style={styles.ctrlLabel}
               numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.15}
             >
               {fitMode === 'fill' ? t('铺满') : t('完整')}
             </Text>

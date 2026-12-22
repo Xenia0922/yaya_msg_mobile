@@ -16,7 +16,8 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
   private val rpcExecutor = Executors.newFixedThreadPool(2) { runnable ->
     Thread(runnable, "nim-qchat-rpc").also { it.isDaemon = true }
   }
-  @Volatile private var client: NimQChatClient? = null
+  @Volatile private var activeListener: ClientListener? = null
+  @Volatile private var sessionGeneration: Long = 0L
   @Volatile private var connectPromise: Promise? = null
   @Volatile private var lastQChatState: String = "idle"
   @Volatile private var lastNimState: String = "idle"
@@ -43,17 +44,13 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
       msg.contains("EOF")
   }
 
-  private inner class ClientListener : NimQChatClient.Listener {
-    @Volatile var owner: NimQChatClient? = null
-
+  private inner class ClientListener(val generation: Long) : NimQChatClient.Listener {
     override fun onStatus(state: String, detail: String?) {
-      val currentOwner = owner ?: return
       val pendingPromise: Promise?
       val shouldEmit: Boolean
       var normalizedState = state
       synchronized(stateLock) {
-        // 旧客户端在 destroy() 后异步排进主线程的回调一律丢弃，绝不误杀新一轮 connectPromise。
-        if (currentOwner !== client) return
+        if (generation != sessionGeneration || activeListener !== this) return
         val previousState = lastQChatState
         if (
           state == "error" &&
@@ -61,7 +58,6 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
             transientErrorCount < 2 &&
             isTransientDisconnectDuringConnect(detail)
         ) {
-          // 建连过程中短暂抖动会被底层 runLoop 自动重连，最多容忍两次，不提前按错误踢爆正在等待的 connectPromise。
           transientErrorCount += 1
           normalizedState = "reconnecting"
         }
@@ -81,7 +77,6 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
           pendingPromise?.reject("E_CONNECT", detail ?: "成员房间连接失败")
         }
         "disconnected" -> {
-          // 连接过程中真实断开也必须 reject，否则 JS 的 connect() 会永久 pending。
           pendingPromise?.reject("E_CONNECT", detail ?: "成员房间连接已断开")
         }
         else -> {}
@@ -94,10 +89,9 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun onNimStatus(state: String, detail: String?) {
-      val currentOwner = owner ?: return
       val shouldEmit: Boolean
       synchronized(stateLock) {
-        if (currentOwner !== client) return
+        if (generation != sessionGeneration || activeListener !== this) return
         val previousState = lastNimState
         lastNimState = state
         shouldEmit = !(state == "disconnected" && previousState == "disconnected")
@@ -110,8 +104,9 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun onCustomNotification(notification: NimCustomNotification) {
-      val currentOwner = owner ?: return
-      if (currentOwner !== client) return
+      synchronized(stateLock) {
+        if (generation != sessionGeneration || activeListener !== this) return
+      }
       emit("PocketNimQChat:customNotification", Arguments.createMap().apply {
         putInt("type", notification.type)
         putString("fromAccount", notification.fromAccount)
@@ -123,8 +118,9 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun onMessage(message: NimQChatMessage) {
-      val currentOwner = owner ?: return
-      if (currentOwner !== client) return
+      synchronized(stateLock) {
+        if (generation != sessionGeneration || activeListener !== this) return
+      }
       val msgType = when (message.type) {
         0 -> "text"
         1 -> "IMAGE"
@@ -161,24 +157,25 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
         promise.reject("E_PARAM", "缺少 appKey/account/token")
         return
       }
-      val oldClient: NimQChatClient?
+      val oldListener: ClientListener?
       val oldPromise: Promise?
-      val next: NimQChatClient
+      val nextListener: ClientListener
       synchronized(stateLock) {
-        oldClient = client
+        oldListener = activeListener
         oldPromise = connectPromise
-        val nextListener = ClientListener()
-        next = NimQChatClient(appKey, account, token, nextListener)
-        nextListener.owner = next
-        client = next
+        sessionGeneration += 1
+        nextListener = ClientListener(sessionGeneration)
+        activeListener = nextListener
         connectPromise = promise
         transientErrorCount = 0
         lastQChatState = "connecting"
         lastNimState = "connecting"
       }
-      oldClient?.destroy()
+      if (oldListener != null) {
+        NimQChatHub.removeListener(oldListener)
+      }
       oldPromise?.reject("E_CANCELLED", "已重连")
-      next.connect()
+      NimQChatHub.attachForeground(appKey, account, token, nextListener)
     } catch (t: Throwable) {
       val failed = synchronized(stateLock) {
         if (connectPromise === promise) {
@@ -194,14 +191,13 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun subscribe(serverId: String, promise: Promise) {
-    val active = synchronized(stateLock) { client }
-    if (active == null) {
+    if (synchronized(stateLock) { activeListener } == null && !NimQChatHub.hasClient()) {
       promise.resolve(false)
       return
     }
     Thread({
       try {
-        promise.resolve(active.subscribeServer(serverId))
+        promise.resolve(NimQChatHub.subscribe(serverId))
       } catch (_: Throwable) {
         promise.resolve(false)
       }
@@ -210,8 +206,7 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun subscribeBatch(serverIds: ReadableArray, promise: Promise) {
-    val active = synchronized(stateLock) { client }
-    if (active == null) {
+    if (synchronized(stateLock) { activeListener } == null && !NimQChatHub.hasClient()) {
       promise.resolve(false)
       return
     }
@@ -226,7 +221,7 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
     }
     Thread({
       try {
-        promise.resolve(active.subscribeServers(ids))
+        promise.resolve(NimQChatHub.subscribeBatch(ids))
       } catch (_: Throwable) {
         promise.resolve(false)
       }
@@ -235,15 +230,13 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun send(serverId: String, channelId: String, text: String, extJson: String, promise: Promise) {
-    val active = synchronized(stateLock) { client }
-    if (active == null) {
+    if (!NimQChatHub.hasClient()) {
       promise.reject("E_STATE", "成员房间尚未连接")
       return
     }
-
     Thread({
       try {
-        val msgIdClient = active.sendText(serverId, channelId, text, extJson)
+        val msgIdClient = NimQChatHub.sendText(serverId, channelId, text, extJson)
         promise.resolve(msgIdClient)
       } catch (t: Throwable) {
         promise.reject("E_SEND", t)
@@ -253,23 +246,24 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun sendCustom(serverId: String, channelId: String, attachment: String, extJson: String, promise: Promise) {
-    val active = synchronized(stateLock) { client }
-    if (active == null) { promise.reject("E_STATE", "成员房间尚未连接"); return }
+    if (!NimQChatHub.hasClient()) {
+      promise.reject("E_STATE", "成员房间尚未连接")
+      return
+    }
     Thread({
-      try { promise.resolve(active.sendCustom(serverId, channelId, attachment, extJson)) }
+      try { promise.resolve(NimQChatHub.sendCustom(serverId, channelId, attachment, extJson)) }
       catch (t: Throwable) { promise.reject("E_SEND", t) }
     }, "nim-qchat-sticker").also { it.isDaemon = true; it.start() }
   }
 
   @ReactMethod
   fun getRTCChannelOnlineMembers(serverId: String, channelId: String, promise: Promise) {
-    val active = synchronized(stateLock) { client }
-    if (active == null) {
+    if (!NimQChatHub.hasClient()) {
       promise.reject("E_STATE", "成员房间尚未连接")
       return
     }
     rpcExecutor.execute {
-      val result = runCatching { active.getRTCChannelOnlineMembers(serverId, channelId) }
+      val result = runCatching { NimQChatHub.getRTCChannelOnlineMembers(serverId, channelId) }
       result.onSuccess { members ->
         val arr = Arguments.createArray()
         for (m in members) {
@@ -295,19 +289,21 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun status(promise: Promise) {
-    val active: NimQChatClient?
+    val hasListener: Boolean
     val qchatStateCopy: String
     val nimStateCopy: String
     synchronized(stateLock) {
-      active = client
+      hasListener = activeListener != null
       qchatStateCopy = lastQChatState
       nimStateCopy = lastNimState
     }
-    val isQChatConnected = active?.isQChatConnected() == true
-    val isNimConnected = active?.isNimConnected() == true
+    val hasClient = NimQChatHub.hasClient()
+    val isQChatConnected = NimQChatHub.isQChatConnected()
+    val isNimConnected = NimQChatHub.isNimConnected()
+    val states = NimQChatHub.getStates()
     promise.resolve(Arguments.createMap().apply {
-      putString("state", if (active == null) "disconnected" else qchatStateCopy)
-      putString("nimState", if (active == null) "disconnected" else nimStateCopy)
+      putString("state", if (!hasListener || !hasClient) "disconnected" else qchatStateCopy.ifBlank { states.first })
+      putString("nimState", if (!hasListener || !hasClient) "disconnected" else nimStateCopy.ifBlank { states.second })
       putBoolean("connected", isQChatConnected)
       putBoolean("nimConnected", isNimConnected)
     })
@@ -337,17 +333,20 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
   }
 
   private fun disconnectInternal() {
-    val oldClient: NimQChatClient?
+    val oldListener: ClientListener?
     val oldPromise: Promise?
     synchronized(stateLock) {
+      sessionGeneration += 1
       lastQChatState = "disconnected"
       lastNimState = "disconnected"
-      oldClient = client
-      client = null
+      oldListener = activeListener
+      activeListener = null
       oldPromise = connectPromise
       connectPromise = null
     }
-    oldClient?.destroy()
+    if (oldListener != null) {
+      NimQChatHub.detachForeground(oldListener)
+    }
     oldPromise?.reject("E_CANCELLED", "已断开")
   }
 

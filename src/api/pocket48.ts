@@ -1010,6 +1010,52 @@ export const pocketApi = {
     );
   },
 
+  async getFollowingList(nextId: string | number = 0, limit = 30) {
+    const cursor = safeNumber(nextId || 0);
+    const size = Math.max(1, Math.min(100, Number(limit) || 30));
+    return tryPocketPost(
+      [
+        {
+          url: `${BASE}/user/api/v1/friendships/friends`,
+          payload: { limit: size, nextId: cursor },
+          modern: true,
+          label: 'friends modern',
+        },
+        {
+          url: `${BASE}/user/api/v1/friendships/friends`,
+          payload: { limit: size, nextId: cursor },
+          headers: createPocketAndroidHeaders(),
+          label: 'friends android',
+        },
+      ],
+      '获取关注列表失败',
+      { perAttemptTimeout: 10000, deadlineMs: 18000 },
+    );
+  },
+
+  async getFollowersList(nextId: string | number = 0, limit = 30) {
+    const cursor = safeNumber(nextId || 0);
+    const size = Math.max(1, Math.min(100, Number(limit) || 30));
+    return tryPocketPost(
+      [
+        {
+          url: `${BASE}/user/api/v1/friendships/followers`,
+          payload: { limit: size, nextId: cursor },
+          modern: true,
+          label: 'followers modern',
+        },
+        {
+          url: `${BASE}/user/api/v1/friendships/followers`,
+          payload: { limit: size, nextId: cursor },
+          headers: createPocketAndroidHeaders(),
+          label: 'followers android',
+        },
+      ],
+      '获取粉丝列表失败',
+      { perAttemptTimeout: 10000, deadlineMs: 18000 },
+    );
+  },
+
   async getLastMessages(serverIdList: number[]) {
     return pocketPost(
       `${BASE}/im/api/v1/team/classic/last/message/get`,
@@ -1108,6 +1154,60 @@ export const pocketApi = {
       perAttemptTimeout: 8000,
       deadlineMs: 24000,
     });
+  },
+
+  /**
+   * 严格仅请求 /im/api/v1/team/message/list/all（包含粉丝与本人消息），绝不静默降级到 /homeowner。
+   * 用于转发消息排查与拉黑（403）房间识别。
+   */
+  async getRoomAllMessagesStrict(params: {
+    channelId: string;
+    serverId: string;
+    nextTime?: number;
+    limit?: number;
+  }) {
+    const channelId = String(params.channelId || '').trim();
+    const originalServerId = String(params.serverId || '').trim();
+    if (!channelId || channelId === '0') throw new Error('missing channelId');
+    const resolvedServerId =
+      originalServerId && originalServerId !== '0'
+        ? originalServerId
+        : await resolveServerId(channelId);
+    if (!resolvedServerId || resolvedServerId === '0') throw new Error('missing serverId');
+    rememberServerId(channelId, resolvedServerId);
+
+    const url = `${BASE}/im/api/v1/team/message/list/all`;
+    const limit = params.limit || 100;
+    const next = params.nextTime || 0;
+    return tryPocketPost(
+      [
+        {
+          url,
+          payload: {
+            channelId: safeNumber(channelId),
+            serverId: safeNumber(resolvedServerId),
+            nextTime: next,
+            limit,
+          },
+          label: `all-strict num ch=${channelId} srv=${resolvedServerId}`,
+        },
+        {
+          url,
+          payload: {
+            channelId: String(channelId),
+            serverId: String(resolvedServerId),
+            nextTime: next,
+            limit,
+          },
+          label: `all-strict str ch=${channelId} srv=${resolvedServerId}`,
+        },
+      ],
+      'get room all messages failed',
+      {
+        perAttemptTimeout: 8000,
+        deadlineMs: 16000,
+      },
+    );
   },
 
   async getLatestRoomMessage(params: {
@@ -2529,30 +2629,40 @@ export const pocketApi = {
   },
 
   async getInvoiceConfig() {
-    return pocketPost(
-      `${BASE}/invoice/api/v1/invoice/config`,
-      {},
-      {
-        headers: createInvoiceHeaders(requireToken(), { tokenHeader: true }),
-        fallback: '获取开票配置失败',
-      },
-    );
+    const res = await requestJson<ApiEnvelope>(`${BASE}/invoice/api/v1/invoice/config`, {
+      method: 'POST',
+      body: {},
+      headers: createInvoiceHeaders(requireToken(), { tokenHeader: true }),
+    });
+    return assertPocketOk(res, '获取开票配置失败');
   },
 
   async getInvoiceOrderList(nextTime = '', yearMonth = '') {
     const token = requireToken();
-    return pocketPost(
-      `${BASE}/invoice/api/v1/order/list`,
-      {
+    const res = await requestJson<ApiEnvelope>(`${BASE}/invoice/api/v1/order/list`, {
+      method: 'POST',
+      body: {
         nextTime: String(nextTime || '0'),
         token,
         yearMonth: String(yearMonth || ''),
       },
-      {
-        headers: createInvoiceHeaders(),
-        fallback: '获取可开票订单失败',
+      headers: createInvoiceHeaders(),
+    });
+    return assertPocketOk(res, '获取可开票订单失败');
+  },
+
+  /** 官方已申请电子发票记录列表：POST /invoice/api/v1/invoice/list */
+  async getInvoiceRecordList(nextInvoiceId = '0') {
+    const token = requireToken();
+    const res = await requestJson<ApiEnvelope>(`${BASE}/invoice/api/v1/invoice/list`, {
+      method: 'POST',
+      body: {
+        nextInvoiceId: String(nextInvoiceId || '0'),
+        token,
       },
-    );
+      headers: createInvoiceHeaders(),
+    });
+    return assertPocketOk(res, '获取开票记录失败');
   },
 
   async applyElectronicInvoice(params: {
@@ -2587,10 +2697,12 @@ export const pocketApi = {
         buyerTaxNo: String(params.buyerTaxNo || '').trim(),
       });
     }
-    return pocketPost(`${BASE}/invoice/api/v1/invoice/apply/electronic`, payload, {
+    const res = await requestJson<ApiEnvelope>(`${BASE}/invoice/api/v1/invoice/apply/electronic`, {
+      method: 'POST',
+      body: payload,
       headers: createInvoiceHeaders(),
-      fallback: '提交开票申请失败',
     });
+    return assertPocketOk(res, '提交开票申请失败');
   },
 
   async getMeet48LiveList(params: { next?: number; record?: boolean } = {}) {
@@ -2891,33 +3003,12 @@ export const pocketApi = {
   },
 
   /**
-   * 社区帖子分享到群聊（官方转发链路第一步）：
-   * POST /im/api/v1/team/msg/send/share/msg，成功后再调 shareArea48Post 才有经验。
+   * @deprecated 已永久停用：历史上该接口会把社区帖子以 SHARE_POSTS 卡片形式发送到成员房间，
+   * 曾造成用户被成员误解/拉黑的事故。现已彻底移除，任何调用都会直接抛错，绝不再向房间发任何内容。
+   * 如需清理历史误发的转发卡片，请使用「成长与资产中心 → 清理房间转发消息」或 tools/share-cleanup-desktop.mjs。
    */
-  async sendArea48ShareMessage(
-    postId: string,
-    target: { channelId: string; serverId: string },
-    extra?: { shareDesc?: string; sharePic?: string; shareTitle?: string },
-  ) {
-    return pocketPost(
-      `${BASE}/im/api/v1/team/msg/send/share/msg`,
-      {
-        jumpPath: `post/detail?id=${String(postId)}`,
-        jumpType: 'APP_PAGE',
-        shareDesc: String(extra?.shareDesc || '').slice(0, 200),
-        sharePic: String(extra?.sharePic || ''),
-        shareTitle: String(extra?.shareTitle || '动态'),
-        shareType: 'SHARE_POSTS',
-        targetUserId: String(target.serverId),
-        teamLogo: '',
-        liveUserName: '',
-        playUrl: '',
-        targetRoomId: String(target.channelId),
-      },
-      {
-        fallback: '分享到群聊失败',
-      },
-    );
+  async sendArea48ShareMessage(..._args: unknown[]): Promise<never> {
+    throw new Error('转发到房间功能已永久停用（防止误发与被拉黑）');
   },
 
   /** 社区帖子点赞列表：POST /praise/api/v1/area48/data/praiselist */

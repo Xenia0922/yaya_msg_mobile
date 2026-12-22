@@ -9,9 +9,13 @@ import {
   calendarDayKey,
   clampCalendarMonth,
   daysAgoCalendarDate,
+  formatMediaDateRange,
   getSelectableYears,
   isFutureCalendarMonth,
+  isSingleDayRange,
   normalizeCalendarDate,
+  normalizeDateRange,
+  type MediaDateRange,
 } from '../utils/mediaCalendar';
 
 const MONTH_ROWS = [
@@ -20,38 +24,54 @@ const MONTH_ROWS = [
   [8, 9, 10, 11],
 ];
 
+export interface MediaCalendarSheetProps {
+  visible: boolean;
+  initial?: Date | null;
+  initialRange?: MediaDateRange | null;
+  onSelect?: (_date: Date) => void;
+  onSelectRange?: (_range: MediaDateRange) => void;
+  onClear?: () => void;
+  onClose: () => void;
+}
+
 export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
   visible,
   initial,
+  initialRange,
   onSelect,
+  onSelectRange,
   onClear,
   onClose,
-}: {
-  visible: boolean;
-  initial: Date | null;
-  onSelect: (_date: Date) => void;
-  onClear?: () => void;
-  onClose: () => void;
-}) {
+}: MediaCalendarSheetProps) {
   const palette = usePalette();
   const { t } = useI18n();
+  const effectiveInitial = useMemo<MediaDateRange | null>(() => {
+    if (initialRange) return normalizeDateRange(initialRange.start, initialRange.end);
+    if (initial) return normalizeDateRange(initial, initial);
+    return null;
+  }, [initialRange, initial]);
+
   const [view, setView] = useState<{ year: number; month: number }>(() => {
     const now = new Date();
-    const base = initial || now;
+    const base = effectiveInitial?.end || effectiveInitial?.start || now;
     return clampCalendarMonth(base.getFullYear(), base.getMonth(), now);
   });
   const [pickerMode, setPickerMode] = useState<'day' | 'ym'>('day');
   const [pickerYear, setPickerYear] = useState<number>(() => view.year);
+  const [draftStart, setDraftStart] = useState<Date | null>(() => effectiveInitial?.start ?? null);
+  const [draftEnd, setDraftEnd] = useState<Date | null>(() => effectiveInitial?.end ?? null);
 
   useEffect(() => {
     if (!visible) return;
     const now = new Date();
-    const base = initial || now;
+    const base = effectiveInitial?.end || effectiveInitial?.start || now;
     const clamped = clampCalendarMonth(base.getFullYear(), base.getMonth(), now);
     setView(clamped);
     setPickerYear(clamped.year);
     setPickerMode('day');
-  }, [visible, initial]);
+    setDraftStart(effectiveInitial?.start ?? null);
+    setDraftEnd(effectiveInitial?.end ?? null);
+  }, [visible, effectiveInitial]);
 
   const today = new Date();
   const todayYear = today.getFullYear();
@@ -72,21 +92,88 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
 
   const year = view.year;
   const month = view.month;
-  const selectedKey = initial ? calendarDayKey(initial) : '';
   const isAtMinMonth = year <= MIN_CALENDAR_YEAR && month <= 0;
   const isAtMinYear = year <= MIN_CALENDAR_YEAR;
   const isAtCurrentMonth = year === todayYear && month === todayMonth;
   const isAtMaxYear = year >= todayYear;
   const isYm = pickerMode === 'ym';
 
-  const yesterday = daysAgoCalendarDate(1, today);
-  const twoDaysAgo = daysAgoCalendarDate(2, today);
-  const sevenDaysAgo = daysAgoCalendarDate(7, today);
-  const quickOptions = [
-    { label: t('昨天'), date: yesterday, key: calendarDayKey(yesterday) },
-    { label: t('前天'), date: twoDaysAgo, key: calendarDayKey(twoDaysAgo) },
-    { label: t('7天前'), date: sevenDaysAgo, key: calendarDayKey(sevenDaysAgo) },
+  const commitRange = (range: MediaDateRange) => {
+    const normalized = normalizeDateRange(range.start, range.end);
+    if (onSelectRange) {
+      onSelectRange(normalized);
+    } else if (onSelect) {
+      onSelect(normalized.start);
+    }
+    onClose();
+  };
+
+  const todayMid = normalizeCalendarDate(today);
+  const yesterday = daysAgoCalendarDate(1, todayMid);
+  const quickOptions: { label: string; range: MediaDateRange; key: string }[] = [
+    {
+      label: t('今天'),
+      range: normalizeDateRange(todayMid, todayMid),
+      key: 'today',
+    },
+    {
+      label: t('昨天'),
+      range: normalizeDateRange(yesterday, yesterday),
+      key: 'yesterday',
+    },
+    {
+      label: t('近3天'),
+      range: normalizeDateRange(daysAgoCalendarDate(2, todayMid), todayMid),
+      key: '3d',
+    },
+    {
+      label: t('近7天'),
+      range: normalizeDateRange(daysAgoCalendarDate(6, todayMid), todayMid),
+      key: '7d',
+    },
+    {
+      label: t('近30天'),
+      range: normalizeDateRange(daysAgoCalendarDate(29, todayMid), todayMid),
+      key: '30d',
+    },
   ];
+
+  const draftRange: MediaDateRange | null = draftStart
+    ? normalizeDateRange(draftStart, draftEnd ?? draftStart)
+    : null;
+  const activeStartMs = draftStart ? normalizeCalendarDate(draftStart).getTime() : 0;
+  const activeEndMs = draftEnd ? normalizeCalendarDate(draftEnd).getTime() : activeStartMs;
+  const hasMultiDayBand = Boolean(draftStart && draftEnd && activeStartMs < activeEndMs);
+  const rangeKeyOf = (range: MediaDateRange) =>
+    `${calendarDayKey(range.start)}~${calendarDayKey(range.end)}`;
+  const activeRangeKey =
+    draftStart && draftEnd ? rangeKeyOf({ start: draftStart, end: draftEnd }) : '';
+
+  const hintText = !draftStart
+    ? t('点击日期选单日，再点一天选区间')
+    : !draftEnd
+      ? t('已选 {date}，再点一天选区间或点确定查单日', {
+          date: formatMediaDateRange({ start: draftStart, end: draftStart }),
+        })
+      : isSingleDayRange(draftRange!)
+        ? t('已选 {date}', { date: formatMediaDateRange(draftRange!) })
+        : t('区间：{range}', { range: formatMediaDateRange(draftRange!) });
+
+  const handleDayPress = (cellDate: Date) => {
+    const normalized = normalizeCalendarDate(cellDate);
+    if (!draftStart || draftEnd) {
+      setDraftStart(normalized);
+      setDraftEnd(null);
+      return;
+    }
+    if (calendarDayKey(normalized) === calendarDayKey(draftStart)) {
+      commitRange({ start: normalized, end: normalized });
+      return;
+    }
+    const sorted = normalizeDateRange(draftStart, normalized);
+    setDraftStart(sorted.start);
+    setDraftEnd(sorted.end);
+  };
 
   return (
     <Modal
@@ -210,7 +297,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
 
           <View style={styles.quickRow}>
             {quickOptions.map((opt) => {
-              const active = Boolean(selectedKey && selectedKey === opt.key);
+              const active = Boolean(activeRangeKey && activeRangeKey === rangeKeyOf(opt.range));
               return (
                 <TouchableOpacity
                   key={opt.key}
@@ -221,7 +308,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                       borderColor: active ? palette.tint : palette.hairline,
                     },
                   ]}
-                  onPress={() => onSelect(opt.date)}
+                  onPress={() => commitRange(opt.range)}
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityLabel={opt.label}
@@ -238,9 +325,21 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                 </TouchableOpacity>
               );
             })}
+          </View>
+
+          <View style={styles.hintRow}>
+            <Text
+              style={[
+                styles.hintText,
+                { color: draftStart && !draftEnd ? palette.tint : palette.labelTertiary },
+              ]}
+              numberOfLines={1}
+            >
+              {hintText}
+            </Text>
             <TouchableOpacity
               style={[
-                styles.quickChip,
+                styles.jumpMonthBtn,
                 isAtCurrentMonth && !isYm && styles.quickChipSubtle,
                 {
                   backgroundColor: palette.fill2,
@@ -382,43 +481,67 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                 {rows.map((row, rIdx) => (
                   <View key={rIdx} style={styles.gridRow}>
                     {row.map((cell) => {
-                      const isSelected = Boolean(selectedKey && cell.key === selectedKey);
+                      const cellMs = new Date(cell.year, cell.month, cell.day).getTime();
+                      const isStartCap = Boolean(draftStart && cellMs === activeStartMs);
+                      const isEndCap = Boolean(draftStart && draftEnd && cellMs === activeEndMs);
+                      const isCap = isStartCap || isEndCap;
+                      const isInBetween =
+                        hasMultiDayBand && cellMs > activeStartMs && cellMs < activeEndMs;
                       const isToday = cell.isToday;
                       return (
                         <TouchableOpacity
                           key={cell.key}
                           disabled={cell.isFuture}
                           style={styles.dayCell}
-                          onPress={() => onSelect(new Date(cell.year, cell.month, cell.day))}
+                          onPress={() => handleDayPress(new Date(cell.year, cell.month, cell.day))}
                           activeOpacity={0.7}
                           accessibilityRole="button"
                           accessibilityLabel={cell.key}
                         >
+                          {hasMultiDayBand && (isInBetween || isStartCap || isEndCap) ? (
+                            <View
+                              pointerEvents="none"
+                              style={[
+                                styles.rangeBand,
+                                isStartCap && !isEndCap && styles.rangeBandRight,
+                                isEndCap && !isStartCap && styles.rangeBandLeft,
+                                { backgroundColor: palette.tintSoft },
+                              ]}
+                            />
+                          ) : null}
                           <View
                             style={[
                               styles.dayCircle,
-                              isSelected
+                              isCap
                                 ? { backgroundColor: palette.tint }
-                                : isToday
-                                  ? { backgroundColor: palette.tintSoft }
-                                  : null,
+                                : isInBetween
+                                  ? null
+                                  : isToday
+                                    ? { backgroundColor: palette.tintSoft }
+                                    : null,
                             ]}
                           >
                             <Text
                               style={[
                                 styles.dayText,
                                 {
-                                  color: isSelected
+                                  color: isCap
                                     ? palette.onTint
-                                    : isToday
+                                    : isInBetween
                                       ? palette.tint
-                                      : cell.inMonth
-                                        ? palette.label
-                                        : palette.labelTertiary,
+                                      : isToday
+                                        ? palette.tint
+                                        : cell.inMonth
+                                          ? palette.label
+                                          : palette.labelTertiary,
                                 },
-                                !cell.inMonth && !isSelected && !isToday && styles.dayTextMuted,
+                                !cell.inMonth &&
+                                  !isCap &&
+                                  !isInBetween &&
+                                  !isToday &&
+                                  styles.dayTextMuted,
                                 cell.isFuture && styles.dayTextFuture,
-                                (isSelected || isToday) && styles.dayTextActive,
+                                (isCap || isToday || isInBetween) && styles.dayTextActive,
                               ]}
                             >
                               {cell.day}
@@ -445,7 +568,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
               </Text>
             </TouchableOpacity>
             <View style={styles.footerRight}>
-              {initial && onClear ? (
+              {effectiveInitial && onClear ? (
                 <TouchableOpacity
                   onPress={onClear}
                   style={[styles.clearBtn, { backgroundColor: palette.fill2 }]}
@@ -457,16 +580,21 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                 </TouchableOpacity>
               ) : null}
               <TouchableOpacity
+                disabled={!draftStart}
                 onPress={() => {
-                  onSelect(normalizeCalendarDate(new Date()));
-                  onClose();
+                  if (!draftStart) return;
+                  commitRange({ start: draftStart, end: draftEnd ?? draftStart });
                 }}
-                style={[styles.today, { backgroundColor: palette.tint }]}
+                style={[
+                  styles.today,
+                  { backgroundColor: palette.tint },
+                  !draftStart && styles.confirmBtnDisabled,
+                ]}
                 activeOpacity={0.85}
                 accessibilityRole="button"
-                accessibilityLabel={t('今天')}
+                accessibilityLabel={t('确定')}
               >
-                <Text style={[styles.todayText, { color: palette.onTint }]}>{t('今天')}</Text>
+                <Text style={[styles.todayText, { color: palette.onTint }]}>{t('确定')}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -533,8 +661,8 @@ const styles = StyleSheet.create({
     height: 30,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 10,
+    gap: 5,
+    marginBottom: 8,
   },
   quickChip: {
     flex: 1,
@@ -544,7 +672,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
   },
   quickChipSubtle: {
     opacity: 0.55,
@@ -553,6 +681,29 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+  },
+  hintRow: {
+    minHeight: 24,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+  },
+  hintText: {
+    flex: 1,
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '500',
+  },
+  jumpMonthBtn: {
+    height: 24,
+    borderRadius: radiiAlias.button,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
   },
   body: {
     minHeight: 278,
@@ -578,6 +729,20 @@ const styles = StyleSheet.create({
     height: 42,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  rangeBand: {
+    position: 'absolute',
+    top: 4,
+    bottom: 4,
+    left: 0,
+    right: 0,
+  },
+  rangeBandRight: {
+    left: '50%',
+  },
+  rangeBandLeft: {
+    right: '50%',
   },
   dayCircle: {
     width: 34,
@@ -667,6 +832,9 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     paddingHorizontal: 18,
     paddingVertical: 6,
+  },
+  confirmBtnDisabled: {
+    opacity: 0.4,
   },
   todayText: { fontSize: 14, fontWeight: '800' },
 });

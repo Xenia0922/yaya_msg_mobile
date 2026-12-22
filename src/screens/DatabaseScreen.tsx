@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { InteractionManager, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { InteractionManager, Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ScreenHeader from '../components/ScreenHeader';
@@ -7,6 +7,7 @@ import { HeaderAction } from '../components/HeaderAction';
 import { ErrorState } from '../components/StateViews';
 import { Skeleton } from '../components/Skeleton';
 import { useDockInset } from '../hooks/useDockInset';
+import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { useI18n } from '../i18n';
 import { usePalette, radii } from '../theme';
 
@@ -35,6 +36,16 @@ export default function DatabaseScreen() {
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [webReady, setWebReady] = useState(false);
+  const webRef = useRef<WebView | null>(null);
+  const canGoBackRef = useRef(false);
+
+  useFocusedBackHandler(() => {
+    if (canGoBackRef.current && webRef.current) {
+      webRef.current.goBack();
+      return true;
+    }
+    return false;
+  });
 
   useEffect(() => {
     const task = InteractionManager.runAfterInteractions(() => setWebReady(true));
@@ -42,16 +53,30 @@ export default function DatabaseScreen() {
   }, []);
 
   const handleRefresh = useCallback(() => {
+    canGoBackRef.current = false;
     setFailed(false);
     setLoading(true);
     setReloadKey((k) => k + 1);
+  }, []);
+
+  const handleOpenExternal = useCallback(() => {
+    void Linking.openURL(DB_URL).catch(() => {});
   }, []);
 
   return (
     <View style={styles.container}>
       <ScreenHeader
         title={t('数据库')}
-        right={<HeaderAction label={t('刷新')} loading={loading} onPress={handleRefresh} />}
+        right={
+          <View style={styles.headerActions}>
+            <HeaderAction
+              icon="open-in-new"
+              label={t('在浏览器中打开')}
+              onPress={handleOpenExternal}
+            />
+            <HeaderAction label={t('刷新')} loading={loading} onPress={handleRefresh} />
+          </View>
+        }
       />
       <View
         style={[
@@ -65,6 +90,7 @@ export default function DatabaseScreen() {
       >
         {webReady ? (
           <WebView
+            ref={webRef}
             key={reloadKey}
             source={{ uri: DB_URL }}
             style={[styles.web, { backgroundColor: palette.surface }]}
@@ -72,6 +98,9 @@ export default function DatabaseScreen() {
             domStorageEnabled
             originWhitelist={['https://*', 'http://*']}
             mixedContentMode="compatibility"
+            onNavigationStateChange={(navState) => {
+              canGoBackRef.current = Boolean(navState?.canGoBack);
+            }}
             onLoadStart={() => {
               setFailed(false);
               setLoading(true);
@@ -80,6 +109,7 @@ export default function DatabaseScreen() {
               setLoading(false);
             }}
             onError={() => {
+              canGoBackRef.current = false;
               setLoading(false);
               setFailed(true);
             }}
@@ -112,6 +142,7 @@ export default function DatabaseScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   body: {
     flex: 1,
     marginHorizontal: 12,

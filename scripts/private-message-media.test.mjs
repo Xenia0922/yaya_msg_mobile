@@ -335,4 +335,11 @@ assert.equal(
 );
 assert.equal(formatPrivateConversationPreview({ newestMessage: '晚安好梦～' }), '晚安好梦～');
 
+// 7. 纯图片消息占位文本（带括号与不带括号）均应识别为占位，避免在图片上方渲染「图片消息」
+assert.equal(parserMod.isMediaPlaceholderText('图片消息'), true);
+assert.equal(parserMod.isMediaPlaceholderText('[图片消息]'), true);
+assert.equal(parserMod.isMediaPlaceholderText('语音消息'), true);
+assert.equal(parserMod.isMediaPlaceholderText('视频消息'), true);
+assert.equal(parserMod.isMediaPlaceholderText('这张拍得好看'), false);
+
 console.log('私信媒体与私密翻牌解析（文字/语音/视频/封面/旧版兼容/提问/列表摘要）测试通过');

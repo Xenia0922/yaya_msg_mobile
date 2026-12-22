@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -88,8 +89,11 @@ import {
   saveRecentWatch,
   removeRecentWatch,
 } from '../utils/resumePosition';
+import { isBatteryOptimizationIgnored, requestBatteryWhitelist } from '../utils/batteryWhitelist';
 
 type CategoryKey = DownloadCategoryKey;
+
+const BATTERY_BANNER_DISMISSED_KEY = 'yaya_download_battery_banner_dismissed_v1';
 
 const DownloadVideoThumb = React.memo(function DownloadVideoThumb({
   sourceUri,
@@ -851,6 +855,54 @@ export default function DownloadScreen() {
   const userPickedCategoryRef = useRef(false);
   const [imgPreview, setImgPreview] = useState<DownloadItem | null>(null);
   const [savingGallery, setSavingGallery] = useState(false);
+  const [batteryWhitelisted, setBatteryWhitelisted] = useState(true);
+  const [batteryBannerDismissed, setBatteryBannerDismissed] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(BATTERY_BANNER_DISMISSED_KEY)
+      .then((val) => {
+        if (alive) setBatteryBannerDismissed(val === '1');
+      })
+      .catch(() => {
+        if (alive) setBatteryBannerDismissed(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const refreshBatteryWhitelist = useCallback(async () => {
+    if (Platform.OS !== 'android') return;
+    const ignored = await isBatteryOptimizationIgnored();
+    setBatteryWhitelisted(ignored);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    void refreshBatteryWhitelist();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshBatteryWhitelist();
+    });
+    return () => sub.remove();
+  }, [refreshBatteryWhitelist]);
+
+  const handleRequestBatteryWhitelist = useCallback(async () => {
+    const result = await requestBatteryWhitelist();
+    if (result === 'already_ignored') {
+      setBatteryWhitelisted(true);
+      showToast(t('已加入电池白名单'));
+    } else if (result === 'settings') {
+      showToast(t('请在电池或耗电管理中允许后台运行'));
+    } else if (result === 'unavailable') {
+      showToast(t('无法打开系统电池设置，请手动前往应用设置开启'));
+    }
+  }, [showToast, t]);
+
+  const handleDismissBatteryBanner = useCallback(() => {
+    setBatteryBannerDismissed(true);
+    void AsyncStorage.setItem(BATTERY_BANNER_DISMISSED_KEY, '1').catch(() => {});
+  }, []);
 
   const [playingTask, setPlayingTask] = useState<{
     item: DownloadItem;
@@ -1518,6 +1570,11 @@ export default function DownloadScreen() {
     );
   }, [activeCategory, items]);
 
+  const hasAnyActiveDownload = useMemo(
+    () => items.some((i) => i.status === 'downloading' || i.status === 'queued'),
+    [items],
+  );
+
   const totalCategoryBytes = useMemo(
     () =>
       filteredItems.reduce((sum, i) => {
@@ -1746,13 +1803,26 @@ export default function DownloadScreen() {
               ? [
                   {
                     key: 'redownload',
-                    icon: 'refresh',
+                    icon: 'download-outline',
                     label: t('重新下载'),
                     onPress: () => {
                       const targetTask = playingTask.item;
-                      closePlayer();
-                      void clearResumePosition(targetTask.liveId || targetTask.id);
-                      void retryTask(targetTask);
+                      showDialog(
+                        t('重新下载'),
+                        t('将清除当前播放进度并重新下载该文件，确定继续吗？'),
+                        [
+                          { text: t('取消'), style: 'cancel' },
+                          {
+                            text: t('重新下载'),
+                            style: 'destructive',
+                            onPress: () => {
+                              closePlayer();
+                              void clearResumePosition(targetTask.liveId || targetTask.id);
+                              void retryTask(targetTask);
+                            },
+                          },
+                        ],
+                      );
                     },
                   },
                 ]
@@ -1793,7 +1863,11 @@ export default function DownloadScreen() {
           onClose={() => setDanmakuProfile(null)}
           onOpenChat={({ id, name }) => {
             setDanmakuProfile(null);
-            navigation.navigate('PrivateMessagesScreen', { targetUserId: id, targetName: name });
+            navigation.navigate('PrivateMessagesScreen', {
+              targetUserId: id,
+              targetName: name,
+              nonce: Date.now(),
+            });
           }}
           onOpenMemberPage={({ memberId, name, avatar, member }) => {
             if (usePlayerStore.getState().fullscreen) {
@@ -1878,6 +1952,46 @@ export default function DownloadScreen() {
             </View>
           ) : null}
         </View>
+
+        {Platform.OS === 'android' &&
+        hasAnyActiveDownload &&
+        !batteryWhitelisted &&
+        !batteryBannerDismissed ? (
+          <View style={styles.batteryBannerWrap}>
+            <View
+              style={[
+                styles.crossNotice,
+                { backgroundColor: palette.warningSoft, borderColor: palette.innerStroke },
+              ]}
+            >
+              <ScalePressable
+                onPress={() => void handleRequestBatteryWhitelist()}
+                pressedScale={0.98}
+                style={styles.batteryBannerTap}
+                accessibilityRole="button"
+                accessibilityLabel={t('切后台易中断下载 · 点此加入电池白名单')}
+              >
+                <MaterialCommunityIcons
+                  name="battery-alert-variant-outline"
+                  size={15}
+                  color={palette.warning}
+                />
+                <Text style={[styles.crossNoticeText, { color: palette.label }]} numberOfLines={1}>
+                  {t('切后台易中断下载 · 点此加入电池白名单')}
+                </Text>
+              </ScalePressable>
+              <TouchableOpacity
+                onPress={handleDismissBatteryBanner}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
+                style={styles.batteryBannerClose}
+              >
+                <MaterialCommunityIcons name="close" size={15} color={palette.labelSecondary} />
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
 
         <PerfFlatList
           key={activeCategory === 'image' ? 'dl-grid-image' : 'dl-list-media'}
@@ -2127,6 +2241,14 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   crossNoticeText: { flex: 1, fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
+  batteryBannerWrap: { paddingHorizontal: 14, paddingBottom: 6 },
+  batteryBannerTap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  batteryBannerClose: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   summaryRow: {
     flexDirection: 'row',
     alignItems: 'center',

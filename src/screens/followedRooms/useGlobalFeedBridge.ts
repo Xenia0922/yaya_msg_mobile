@@ -139,28 +139,34 @@ export function useGlobalFeedBridge<T extends FollowedRoomPreviewEntry>({
 }: UseGlobalFeedBridgeOptions<T>): void {
   const route = useRoute<any>();
   const lastHandledOpenNonceRef = useRef<number>(0);
+  const hasMembers = useMemberStore((s) => s.members.length > 0);
 
   useEffect(() => {
     const params = route?.params as RoomDeepLinkParams | undefined;
     const nonce = Number(params?.openNonce || 0);
     if (!nonce || nonce === lastHandledOpenNonceRef.current) return;
-    lastHandledOpenNonceRef.current = nonce;
-    const target = resolveDeepLinkRoomTarget(params, useMemberStore.getState().members);
-    if (target) {
-      const targetMsg =
-        params?.openMsgId || params?.openMsgTime
-          ? { msgId: params.openMsgId, msgTime: params.openMsgTime }
-          : undefined;
-      void openRoomRef.current(
-        target.member,
-        target.mode,
-        undefined,
-        'enter',
-        Boolean(params?.returnToGlobalFeed),
-        targetMsg,
-      );
+    const currentMembers = useMemberStore.getState().members;
+    const target = resolveDeepLinkRoomTarget(params, currentMembers);
+    if (!target) {
+      if (hasMembers) {
+        lastHandledOpenNonceRef.current = nonce;
+      }
+      return;
     }
-  }, [openRoomRef, route?.params]);
+    lastHandledOpenNonceRef.current = nonce;
+    const targetMsg =
+      params?.openMsgId || params?.openMsgTime
+        ? { msgId: params.openMsgId, msgTime: params.openMsgTime }
+        : undefined;
+    void openRoomRef.current(
+      target.member,
+      target.mode,
+      undefined,
+      'enter',
+      Boolean(params?.returnToGlobalFeed),
+      targetMsg,
+    );
+  }, [hasMembers, openRoomRef, route?.params]);
 
   useEffect(() => {
     void hydrateOfficialBubbleCatalog();

@@ -335,6 +335,7 @@ export function PlayerScreen({
           animationType="fade"
           statusBarTranslucent
           navigationBarTranslucent
+          supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
           onRequestClose={() => usePlayerStore.getState().setFullscreen(false)}
         >
           <View style={styles.container}>{content}</View>

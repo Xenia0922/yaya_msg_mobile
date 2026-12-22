@@ -19,6 +19,7 @@ import { GlassSurface } from '../components/GlassSurface';
 import { GlassToggle } from '../components/GlassToggle';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { Button } from '../components/Button';
+import RuntimeLogViewer from '../components/RuntimeLogViewer';
 import UpdateInstaller from '../components/UpdateInstaller';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Clipboard from '@react-native-clipboard/clipboard';
@@ -114,6 +115,7 @@ export default function AboutScreen() {
   const [feedbackKind, setFeedbackKind] = useState<'bug' | 'idea'>('bug');
   const [donateVisible, setDonateVisible] = useState(false);
   const [privacyVisible, setPrivacyVisible] = useState(false);
+  const [logVisible, setLogVisible] = useState(false);
   const [hiddenSettingsVisible, setHiddenSettingsVisible] = useState(false);
   const logoTapCountRef = useRef(0);
   const logoTapAtRef = useRef(0);
@@ -306,6 +308,12 @@ export default function AboutScreen() {
             title={t('微博联系作者')}
             value="@仙欲喵"
             onPress={() => openExternalUrl(WEIBO_FEEDBACK_URL).catch(() => {})}
+          />
+          <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+          <Row
+            icon="text-box-search-outline"
+            title={t('运行日志')}
+            onPress={() => setLogVisible(true)}
           />
         </Section>
 
@@ -600,6 +608,8 @@ export default function AboutScreen() {
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
+
+      <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
 
       <UpdateInstaller
         visible={updateVisible}

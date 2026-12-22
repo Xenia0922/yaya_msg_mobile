@@ -15,6 +15,7 @@ const REQUIRED_MODULES: Array<{ name: string; purpose: string; optional?: boolea
   { name: 'HlsDownloader', purpose: 'HLS 录播下载与转封装', optional: true },
   { name: 'PocketGiftEffect', purpose: '礼物全屏特效（libpag）', optional: true },
   { name: 'NetfaceRtc', purpose: '云握手音视频引擎（ZEGO）', optional: true },
+  { name: 'PushNotify', purpose: '后台实时消息提醒服务', optional: true },
   { name: 'SecureVault', purpose: '凭据加密仓（缺失=凭据退回明文）' },
 ];
 
