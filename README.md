@@ -30,14 +30,23 @@
 ## 安装
 
 <p>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/GitHub%20Releases-下载%20v2.14-ff6f91?style=for-the-badge&logo=github&logoColor=white" alt="下载 GitHub Release" /></a>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/GitHub%20Releases-全部版本-ff6f91?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Releases" /></a>
   <a href="https://seine48.com/"><img src="https://img.shields.io/badge/官网直链-seine48.com-3DDC84?style=for-the-badge&logo=cloudflare&logoColor=white" alt="官网下载页" /></a>
   <a href="https://pan.quark.cn/s/5b103245218a"><img src="https://img.shields.io/badge/夸克网盘-备用分流-1677FF?style=for-the-badge" alt="夸克网盘" /></a>
 </p>
 
+**点击勋章直接下载 `v2.14`（GitHub Release）**：
+
+<p>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-v8a.apk"><img src="https://img.shields.io/badge/Android%20arm64--v8a-真机推荐%20%7C%2062.3%20MB-3DDC84?logo=android&logoColor=white" alt="下载 Android arm64-v8a" /></a>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-x64.apk"><img src="https://img.shields.io/badge/Android%20x86__64-模拟器专用%20%7C%2064.1%20MB-2E7D32?logo=android&logoColor=white" alt="下载 Android x86_64" /></a>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-universal.apk"><img src="https://img.shields.io/badge/Android%20Universal-全架构通用%20%7C%2096.2%20MB-1565C0?logo=android&logoColor=white" alt="下载 Android Universal" /></a>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-ios-unsigned.ipa"><img src="https://img.shields.io/badge/iOS%20未签名%20IPA-实验版自签%20%7C%2026.5%20MB-000000?logo=apple&logoColor=white" alt="下载 iOS 未签名 IPA" /></a>
+</p>
+
 Release 包说明：
 
-- **Android**（直接安装）：
+- **Android / HarmonyOS**（直接安装；鸿蒙 NEXT 经卓易通安装 `v8a`）：
   - `yaya-msg-mobile-v2.14-v8a.apk`：arm64 真机包（推荐）
   - `yaya-msg-mobile-v2.14-x64.apk`：x86_64 模拟器包
   - `yaya-msg-mobile-v2.14-universal.apk`：通用包（全 ABI，体积最大）
