@@ -29,31 +29,17 @@
 
 ## 安装
 
-<p>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/GitHub%20Releases-全部版本-ff6f91?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Releases" /></a>
-  <a href="https://seine48.com/"><img src="https://img.shields.io/badge/官网直链-seine48.com-3DDC84?style=for-the-badge&logo=cloudflare&logoColor=white" alt="官网下载页" /></a>
-  <a href="https://pan.quark.cn/s/5b103245218a"><img src="https://img.shields.io/badge/夸克网盘-备用分流-1677FF?style=for-the-badge" alt="夸克网盘" /></a>
-</p>
+根据你的操作系统选择对应安装包（点击勋章直接从 GitHub Release 下载 `v2.14`）：
 
-**点击勋章直接下载 `v2.14`（GitHub Release）**：
+| 操作系统 | 下载 |
+| :--- | :--- |
+| **Android** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-v8a.apk"><img src="https://img.shields.io/badge/APK-ARM64%20(真机推荐)-1f883d?logo=android&logoColor=3DDC84" height="24" alt="Android ARM64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-x64.apk"><img src="https://img.shields.io/badge/APK-x86__64%20(模拟器)-2da44e?logo=android&logoColor=3DDC84" height="24" alt="Android x86_64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-universal.apk"><img src="https://img.shields.io/badge/APK-Universal%20(通用包)-56d364?logo=android&logoColor=3DDC84" height="24" alt="Android Universal APK" /></a> |
+| **HarmonyOS** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-v8a.apk"><img src="https://img.shields.io/badge/APK-ARM64%20(鸿蒙%202%2F3%2F4%20·%20NEXT%20卓易通)-0A59F7?logo=harmonyos&logoColor=white" height="24" alt="HarmonyOS ARM64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-universal.apk"><img src="https://img.shields.io/badge/APK-Universal%20(通用包)-3b82f6?logo=harmonyos&logoColor=white" height="24" alt="HarmonyOS Universal APK" /></a> |
+| **iOS** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-ios-unsigned.ipa"><img src="https://img.shields.io/badge/IPA-未签名%20(实验版%20·%20需自签)-000000?logo=apple&logoColor=white" height="24" alt="iOS Unsigned IPA" /></a> |
 
-<p>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-v8a.apk"><img src="https://img.shields.io/badge/Android%20arm64--v8a-真机推荐%20%7C%2062.3%20MB-3DDC84?logo=android&logoColor=white" alt="下载 Android arm64-v8a" /></a>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-x64.apk"><img src="https://img.shields.io/badge/Android%20x86__64-模拟器专用%20%7C%2064.1%20MB-2E7D32?logo=android&logoColor=white" alt="下载 Android x86_64" /></a>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-universal.apk"><img src="https://img.shields.io/badge/Android%20Universal-全架构通用%20%7C%2096.2%20MB-1565C0?logo=android&logoColor=white" alt="下载 Android Universal" /></a>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-ios-unsigned.ipa"><img src="https://img.shields.io/badge/iOS%20未签名%20IPA-实验版自签%20%7C%2026.5%20MB-000000?logo=apple&logoColor=white" alt="下载 iOS 未签名 IPA" /></a>
-</p>
+其他下载渠道：[官网直链（seine48.com）](https://seine48.com/) · [夸克网盘](https://pan.quark.cn/s/5b103245218a) · [GitHub Releases 全部版本](https://github.com/Xenia0922/yaya_msg_mobile/releases)
 
-Release 包说明：
-
-- **Android / HarmonyOS**（直接安装；鸿蒙 NEXT 经卓易通安装 `v8a`）：
-  - `yaya-msg-mobile-v2.14-v8a.apk`：arm64 真机包（推荐）
-  - `yaya-msg-mobile-v2.14-x64.apk`：x86_64 模拟器包
-  - `yaya-msg-mobile-v2.14-universal.apk`：通用包（全 ABI，体积最大）
-- **iOS（实验性）**：
-  - `yaya-msg-mobile-v2.14-ios-unsigned.ipa`：未签名 `.ipa` 包，需自行使用 AltStore / SideStore / Sideloadly / TrollStore 或自签证书签名安装
-
-App 内「检查更新」会按设备 ABI 自动优先匹配 R2 对应架构包（缺失时自动回退通用包与 GitHub Release）。
+> iOS 实验版为未签名 `.ipa`，需自行使用 AltStore / SideStore / Sideloadly / TrollStore 或自签证书签名安装；App 内「检查更新」会按设备 ABI 自动优先匹配 R2 对应架构包（缺失时自动回退通用包与 GitHub Release）。
 
 ## 兼容
 
