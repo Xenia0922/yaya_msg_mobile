@@ -62,7 +62,7 @@ import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { fontFamily, getPageBackground, usePalette } from '../theme';
 import type { Member } from '../types';
 import { requestBatteryWhitelist } from '../utils/batteryWhitelist';
-import { memberSearchText } from '../utils/members';
+import { isRoomMember, memberSearchText } from '../utils/members';
 import { ensureNotificationPermission } from '../utils/notifications';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'RealtimeNotifyScreen'>;
@@ -715,6 +715,9 @@ export default function RealtimeNotifyScreen() {
         selectedRoomIdSet.size > 0 && entry.candidateIds.some((id) => selectedRoomIdSet.has(id));
       const coveredByGroup =
         groupCoveredIdSet.size > 0 && entry.candidateIds.some((id) => groupCoveredIdSet.has(id));
+
+      // 仅展示在团成员（已手动勾选的保留以便用户取消）
+      if (!selected && !isRoomMember(entry.member)) continue;
 
       if (kw) {
         if (!entry.searchText.includes(kw)) continue;
