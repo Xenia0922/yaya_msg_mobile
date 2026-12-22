@@ -7,9 +7,10 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-ff6f91" alt="license" /></a>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases"><img src="https://img.shields.io/badge/release-v2.14-ff6f91" alt="release" /></a>
-  <img src="https://img.shields.io/badge/platform-Android%20%7C%20HarmonyOS-3DDC84?logo=android&logoColor=white" alt="Android & HarmonyOS" />
-  <img src="https://img.shields.io/badge/platform-iOS%20(自签)-000000?logo=apple&logoColor=white" alt="iOS" />
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/download-v2.14-ff6f91?logo=github&logoColor=white" alt="下载 GitHub Release" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android" />
+  <img src="https://img.shields.io/badge/HarmonyOS-2%2F3%2F4%20%7C%20NEXT(卓易通)-0A59F7?logo=harmonyos&logoColor=white" alt="HarmonyOS" />
+  <img src="https://img.shields.io/badge/iOS-15.1%2B%20(自签)-000000?logo=apple&logoColor=white" alt="iOS" />
 </p>
 
 # 牙牙消息
@@ -28,9 +29,11 @@
 
 ## 安装
 
-- [下载页](https://seine48.com/)
-- [夸克网盘](https://pan.quark.cn/s/5b103245218a)
-- [GitHub Releases](https://github.com/Xenia0922/yaya_msg_mobile/releases)
+<p>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/GitHub%20Releases-下载%20v2.14-ff6f91?style=for-the-badge&logo=github&logoColor=white" alt="下载 GitHub Release" /></a>
+  <a href="https://seine48.com/"><img src="https://img.shields.io/badge/官网直链-seine48.com-3DDC84?style=for-the-badge&logo=cloudflare&logoColor=white" alt="官网下载页" /></a>
+  <a href="https://pan.quark.cn/s/5b103245218a"><img src="https://img.shields.io/badge/夸克网盘-备用分流-1677FF?style=for-the-badge" alt="夸克网盘" /></a>
+</p>
 
 Release 包说明：
 
@@ -45,8 +48,9 @@ App 内「检查更新」会按设备 ABI 自动优先匹配 R2 对应架构包�
 
 ## 兼容
 
-- Android：Android 8.0+ / 鸿蒙 2/3/4 / 鸿蒙 NEXT（卓易通实测可用，`minSdk 26`）
-- iOS：iOS 15.1+（未签名 IPA，需自行签名安装）
+- **Android**：Android 8.0+（`minSdk 26`）
+- **HarmonyOS**：鸿蒙 2 / 3 / 4 原生安装，鸿蒙 NEXT 经卓易通实测可用
+- **iOS**：iOS 15.1+（未签名 IPA，需自行签名安装）
 
 ## 文档与反馈
 

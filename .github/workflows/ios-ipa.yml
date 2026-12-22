@@ -2,9 +2,6 @@ name: Build iOS Unsigned IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - ios-build-test
 
 concurrency:
   group: ios-ipa-${{ github.ref }}
