@@ -10046,7 +10046,7 @@ export default function FollowedRoomsScreen() {
                       danmaku: isRoomLiveStream,
                       kernelSwitch: true,
                       resume: !roomPlayer.isLive,
-                      autoLandscape: isRoomLiveStream,
+                      autoLandscape: false,
                     }}
                     chromeHidden={inRoomSystemPip}
                     extraActions={[

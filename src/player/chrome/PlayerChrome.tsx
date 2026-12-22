@@ -84,6 +84,8 @@ interface Props {
   getCaptureViewTag?: () => number;
 
   onTrimAbLoop?: (startSec: number, endSec: number) => void;
+
+  dockedVideoBottom?: number;
 }
 
 const CONTROLS_HIDE_MS = 3500;
@@ -245,6 +247,7 @@ type PocketCommentFeedProps = {
   hideEnter: boolean;
   hideGift: boolean;
   feedHeight: DanmakuFeedHeight;
+  heightOverride?: number;
   fontSize: number;
   opacity: number;
   bottom: number;
@@ -260,6 +263,7 @@ const PocketCommentFeed = React.memo(
     hideEnter,
     hideGift,
     feedHeight,
+    heightOverride,
     fontSize,
     opacity,
     bottom,
@@ -357,7 +361,10 @@ const PocketCommentFeed = React.memo(
           inverted
           keyExtractor={pocketCommentKeyExtractor}
           renderItem={renderItem}
-          style={[styles.pocketHistoryList, { height: POCKET_FEED_HEIGHTS[feedHeight] ?? 160 }]}
+          style={[
+            styles.pocketHistoryList,
+            { height: heightOverride ?? (POCKET_FEED_HEIGHTS[feedHeight] ?? 160) },
+          ]}
           contentContainerStyle={styles.pocketHistoryContent}
           removeClippedSubviews={false}
           initialNumToRender={16}
@@ -386,6 +393,7 @@ const PocketCommentFeed = React.memo(
     prev.hideEnter === next.hideEnter &&
     prev.hideGift === next.hideGift &&
     prev.feedHeight === next.feedHeight &&
+    prev.heightOverride === next.heightOverride &&
     prev.fontSize === next.fontSize &&
     prev.opacity === next.opacity &&
     prev.bottom === next.bottom &&
@@ -406,6 +414,7 @@ export function PlayerChrome({
   barrageInput,
   getCaptureViewTag,
   onTrimAbLoop,
+  dockedVideoBottom,
 }: Props) {
   const { t } = useI18n();
   const palette = usePalette();
@@ -1443,24 +1452,56 @@ export function PlayerChrome({
           onVideoTap(x < screenW / 2 ? 'l' : 'r');
         }}
       />
-      {pocket && danmakuOn && danmakuEnabled && !cardMode && pocketComments.length ? (
-        <PocketCommentFeed
-          key={source.liveId || source.url}
-          comments={pocketComments}
-          hasCommentPress={Boolean(pocket.onCommentPress)}
-          onCommentPress={handlePocketCommentPress}
-          hideEnter={hideEnter}
-          hideGift={danmakuHideGift}
-          feedHeight={danmakuFeedHeight}
-          fontSize={danmakuFontSize}
-          opacity={danmakuOpacity}
-          left={Math.max(12, insets.left)}
-          right={Math.max(12, insets.right)}
-          bottom={
-            Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift
-          }
-        />
+      {dockedVideoBottom != null && !fullscreen && !cardMode ? (
+        <Animated.View
+          style={[
+            styles.dockedFsWrap,
+            {
+              opacity: controlsOpacity,
+              top: Math.max(insets.top + 60, dockedVideoBottom - 36),
+              right: Math.max(12, insets.right),
+            },
+          ]}
+          pointerEvents={controlsVisible ? 'box-none' : 'none'}
+        >
+          <TouchableOpacity
+            style={styles.dockedFsBtn}
+            onPress={toggleFullscreen}
+            activeOpacity={0.8}
+            accessibilityLabel={t('全屏')}
+          >
+            <MaterialCommunityIcons name="fullscreen" size={16} color="#fff" />
+            <Text allowFontScaling={false} style={styles.dockedFsText}>
+              {t('全屏')}
+            </Text>
+          </TouchableOpacity>
+        </Animated.View>
       ) : null}
+      {pocket && danmakuOn && danmakuEnabled && !cardMode && pocketComments.length ? (() => {
+        const pocketCommentBottom =
+          Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift;
+        const dockedCommentHeight =
+          dockedVideoBottom != null
+            ? Math.max(110, Math.round(screenH - dockedVideoBottom - pocketCommentBottom - 16))
+            : undefined;
+        return (
+          <PocketCommentFeed
+            key={source.liveId || source.url}
+            comments={pocketComments}
+            hasCommentPress={Boolean(pocket.onCommentPress)}
+            onCommentPress={handlePocketCommentPress}
+            hideEnter={hideEnter}
+            hideGift={danmakuHideGift}
+            feedHeight={danmakuFeedHeight}
+            heightOverride={dockedCommentHeight}
+            fontSize={danmakuFontSize}
+            opacity={danmakuOpacity}
+            left={Math.max(12, insets.left)}
+            right={Math.max(12, insets.right)}
+            bottom={pocketCommentBottom}
+          />
+        );
+      })() : null}
       {!cardMode ? (
         <View style={StyleSheet.absoluteFill} pointerEvents={controlsVisible ? 'box-none' : 'none'}>
           <Animated.View pointerEvents="none" style={{ opacity: controlsOpacity }}>
@@ -3232,6 +3273,27 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13,
     lineHeight: 19,
+    fontFamily: fontFamily.system,
+  },
+  dockedFsWrap: {
+    position: 'absolute',
+    zIndex: 12,
+  },
+  dockedFsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  dockedFsText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
     fontFamily: fontFamily.system,
   },
 });

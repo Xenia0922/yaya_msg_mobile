@@ -9,6 +9,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePlayerStore } from './store/playerStore';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import { PlayerCore } from './core/PlayerCore';
@@ -133,6 +134,7 @@ export function PlayerScreen({
 
   const rotateDeg = usePlayerStore((s) => s.rotateDeg);
   const win = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   useEffect(() => {
     const quarter = ((rotateDeg % 180) + 180) % 180 !== 0;
     if (detectedAspect && detectedAspect.w > 0 && detectedAspect.h > 0) {
@@ -160,7 +162,7 @@ export function PlayerScreen({
   useEffect(() => {
     if (!sourceUrl || !detectedLandscape) return;
     if (inline || source.kind === 'audio' || source.audioOnly || inPip) return;
-    if (features.autoLandscape === false) return;
+    if (features.autoLandscape !== true) return;
     if (autoLandscapeRef.current === sourceUrl) return;
     autoLandscapeRef.current = sourceUrl;
     const st = usePlayerStore.getState();
@@ -197,6 +199,27 @@ export function PlayerScreen({
   const stageW = stageLayout.width > 0 ? stageLayout.width : win.width;
   const stageH = stageLayout.height > 0 ? stageLayout.height : win.height;
   const rotatedBox = computeRotatedMediaBox(stageW, stageH, rotateDeg);
+  const portraitLandscapeBox =
+    !inline &&
+    !fullscreen &&
+    !inPip &&
+    source.kind !== 'audio' &&
+    !source.audioOnly &&
+    detectedLandscape &&
+    !rotatedBox.swapped &&
+    stageW > 0 &&
+    stageH > stageW
+      ? (() => {
+          const topOffset = Math.round(insets.top + (pocket ? 56 : 58));
+          const aspect =
+            detectedAspect && detectedAspect.w > 0 && detectedAspect.h > 0
+              ? detectedAspect.h / detectedAspect.w
+              : 9 / 16;
+          const availH = Math.max(120, stageH - topOffset);
+          const height = Math.max(120, Math.min(availH, Math.round(stageW * aspect)));
+          return { left: 0, top: topOffset, width: stageW, height };
+        })()
+      : null;
   const mediaTransform: any = [];
   if (mirrorMode === 'horizontal') mediaTransform.push({ scaleX: -1 });
   if (mirrorMode === 'vertical') mediaTransform.push({ scaleY: -1 });
@@ -210,7 +233,16 @@ export function PlayerScreen({
         top: rotatedBox.top,
         transform: mediaTransform,
       }
-    : [StyleSheet.absoluteFill, { transform: mediaTransform }];
+    : portraitLandscapeBox
+      ? {
+          position: 'absolute' as const,
+          left: portraitLandscapeBox.left,
+          top: portraitLandscapeBox.top,
+          width: portraitLandscapeBox.width,
+          height: portraitLandscapeBox.height,
+          transform: mediaTransform,
+        }
+      : [StyleSheet.absoluteFill, { transform: mediaTransform }];
 
   useEffect(() => {
     if (openedFor.current === sourceUrl) return;
@@ -320,6 +352,11 @@ export function PlayerScreen({
             barrageInput={barrageInput}
             getCaptureViewTag={getCaptureViewTag}
             onTrimAbLoop={onTrimAbLoop}
+            dockedVideoBottom={
+              portraitLandscapeBox
+                ? portraitLandscapeBox.top + portraitLandscapeBox.height
+                : undefined
+            }
           />
         )}
       </View>
