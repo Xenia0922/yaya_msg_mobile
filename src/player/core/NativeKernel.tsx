@@ -283,7 +283,7 @@ export const NativeKernel = forwardRef<NativeKernelHandle, Props>(function Nativ
       disableFocus={focusDisabled}
       rate={rate}
       volume={volume}
-      progressUpdateInterval={250}
+      progressUpdateInterval={rate > 1 ? Math.max(25, Math.round(100 / rate)) : 250}
       ignoreSilentSwitch="ignore"
       playInBackground
       playWhenInactive

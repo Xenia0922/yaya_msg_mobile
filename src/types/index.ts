@@ -510,9 +510,7 @@ export interface AppSettings {
 
   yaya_room_cache_limit_mb: number;
 
-  yaya_qchat_small_room_cache_enabled?: boolean;
-
-  yaya_qchat_small_room_cache_scope?: 'idol' | 'all';
+  yaya_small_room_question_enabled?: boolean;
 
   yaya_voice_autoplay_next: boolean;
 
@@ -541,6 +539,10 @@ export interface AppSettings {
   yaya_realtime_push_flip?: boolean;
 
   yaya_realtime_push_pm?: boolean;
+
+  yaya_realtime_push_live?: boolean;
+
+  yaya_realtime_push_live_scope?: 'followed' | 'watched' | 'all';
 
   yaya_realtime_push_flip_interval_sec?: number;
 

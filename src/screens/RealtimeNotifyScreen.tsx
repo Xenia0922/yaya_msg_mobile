@@ -17,12 +17,13 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { GlassSegmented } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassToggle } from '../components/GlassToggle';
-import { ScalePressable } from '../components/Motion';
+import { DynamicPill, PulseRingDot, ScalePressable, SpringDisclosure } from '../components/Motion';
 import ScreenHeader from '../components/ScreenHeader';
 import { useDockInset } from '../hooks/useDockInset';
 import { useI18n } from '../i18n';
 import {
   PUSH_CHANNEL_FLIP,
+  PUSH_CHANNEL_LIVE,
   PUSH_CHANNEL_PM,
   PUSH_CHANNEL_ROOM,
   getPushDiagnostics,
@@ -46,9 +47,11 @@ import {
 } from '../services/pocketSharedData';
 import {
   normalizeFlipPollIntervalSec,
+  normalizeLivePushScope,
   resolveMemberRoomPushScope,
   resolveWatchedPushRooms,
   syncRealtimePushService,
+  type LivePushScope,
   type MemberRoomPushScope,
 } from '../services/realtimePush';
 import {
@@ -191,6 +194,12 @@ const POLL_OPTIONS: Array<{ key: string; sec: 60 | 120 | 300; label: string }> =
   { key: '300', sec: 300, label: '5分钟' },
 ];
 
+const LIVE_SCOPE_OPTIONS: Array<{ key: LivePushScope; label: string }> = [
+  { key: 'followed', label: '全部关注' },
+  { key: 'watched', label: '已选成员' },
+  { key: 'all', label: '全团直播' },
+];
+
 export default function RealtimeNotifyScreen() {
   const navigation = useNavigation<NavProp>();
   const palette = usePalette();
@@ -218,15 +227,21 @@ export default function RealtimeNotifyScreen() {
   const isNativeReady = isAndroid && isPushNotifyAvailable;
   const masterEnabled = Boolean(settings.yaya_realtime_push_enabled);
   const [disclaimerExpanded, setDisclaimerExpanded] = useState(!masterEnabled);
+  const [isScreenFocused, setIsScreenFocused] = useState(true);
+  const [isAppActive, setIsAppActive] = useState(
+    () => !AppState.currentState || AppState.currentState === 'active',
+  );
   const autoRevivedRef = useRef(false);
   const flipEnabled = settings.yaya_realtime_push_flip !== false;
   const pmEnabled = settings.yaya_realtime_push_pm !== false;
+  const liveEnabled = Boolean(settings.yaya_realtime_push_live);
+  const liveScope = normalizeLivePushScope(settings.yaya_realtime_push_live_scope);
   const flipIntervalSec = normalizeFlipPollIntervalSec(
     settings.yaya_realtime_push_flip_interval_sec,
   );
   const flipPendingOnly = settings.yaya_realtime_push_flip_pending_only !== false;
   const roomEnabled = Boolean(settings.yaya_realtime_push_room);
-  const hasAnyFeature = flipEnabled || pmEnabled || roomEnabled;
+  const hasAnyFeature = flipEnabled || pmEnabled || roomEnabled || liveEnabled;
   const includeGuestIdols = Boolean(settings.yaya_realtime_push_include_guest_idols);
   const roomScopes = useMemo(
     () =>
@@ -288,7 +303,8 @@ export default function RealtimeNotifyScreen() {
         const hasAnyFeatureNow =
           curSettings.yaya_realtime_push_flip !== false ||
           curSettings.yaya_realtime_push_pm !== false ||
-          roomEnabledNow;
+          roomEnabledNow ||
+          Boolean(curSettings.yaya_realtime_push_live);
         if (enabledNow && next.stoppedByNotification === true && !next.running) {
           const patch = { yaya_realtime_push_enabled: false };
           useSettingsStore.getState().setSettings(patch);
@@ -365,14 +381,19 @@ export default function RealtimeNotifyScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setIsScreenFocused(true);
       autoRevivedRef.current = false;
       void refreshDiagnostics({ allowAutoRevive: true });
+      return () => {
+        setIsScreenFocused(false);
+      };
     }, [refreshDiagnostics]),
   );
 
   useEffect(() => {
     if (!isNativeReady) return undefined;
     const appSub = AppState.addEventListener('change', (state) => {
+      setIsAppActive(state === 'active');
       if (state === 'active') void refreshDiagnostics();
     });
     const statusSub = onPushStatus((nextStatus) => {
@@ -446,7 +467,7 @@ export default function RealtimeNotifyScreen() {
         next && !hasAnyFeature ? { silent: true } : undefined,
       );
       if (ok && next && !hasAnyFeature) {
-        showToast('总开关已开启，请勾选私信、翻牌或房间提醒');
+        showToast('总开关已开启，请勾选私信、翻牌、直播开播或房间提醒');
       }
     },
     [commitPatch, hasAnyFeature, isNativeReady, settings.p48Token, showToast],
@@ -581,13 +602,28 @@ export default function RealtimeNotifyScreen() {
     setCheckingFlip(true);
     try {
       const res = await triggerFlipCheckNow();
-      if (res.skipped) {
+      if (res.skipped && !res.liveChecked && !res.pmChecked) {
         showToast(res.error || '正在检查中，请稍候');
-      } else if (res.ok) {
-        const pmSummary = res.pmError
-          ? `私信异常：${res.pmError}`
-          : `未读私信 ${res.unreadPmCount ?? 0}`;
-        showToast(`检查完成 · 待回复翻牌 ${res.pendingCount} · ${pmSummary}`);
+      } else if (res.ok || res.liveChecked || res.pmChecked) {
+        const parts: string[] = [];
+        if (flipEnabled && !res.skipped) {
+          parts.push(
+            !res.ok && res.error ? `翻牌异常：${res.error}` : `待回复翻牌 ${res.pendingCount}`,
+          );
+        } else if (res.ok && !res.skipped && !res.liveChecked && !res.pmChecked) {
+          parts.push(`待回复翻牌 ${res.pendingCount}`);
+        }
+        if (res.pmChecked || res.pmError || (pmEnabled && res.pmChecked !== false && res.ok)) {
+          parts.push(
+            res.pmError ? `私信异常：${res.pmError}` : `未读私信 ${res.unreadPmCount ?? 0}`,
+          );
+        }
+        if (res.liveChecked) {
+          parts.push(
+            res.liveError ? `直播异常：${res.liveError}` : `在播 ${res.ongoingLiveCount ?? 0}`,
+          );
+        }
+        showToast(parts.length > 0 ? `检查完成 · ${parts.join(' · ')}` : '检查完成');
       } else {
         showToast(`检查失败：${res.error || '未知错误'}`);
       }
@@ -595,7 +631,7 @@ export default function RealtimeNotifyScreen() {
     } finally {
       setCheckingFlip(false);
     }
-  }, [checkingFlip, isNativeReady, refreshDiagnostics, showToast]);
+  }, [checkingFlip, flipEnabled, isNativeReady, pmEnabled, refreshDiagnostics, showToast]);
 
   const handleSendTest = useCallback(async () => {
     if (sendingTest || !isNativeReady) return;
@@ -769,13 +805,17 @@ export default function RealtimeNotifyScreen() {
   const lastPmCheckAt = Number(runtime?.lastPmCheckAt) || 0;
   const lastPmError = String(runtime?.lastPmError || '').trim();
   const unreadPmCount = runtime?.unreadPmCount;
+  const lastLiveCheckAt = Number(runtime?.lastLiveCheckAt) || 0;
+  const lastLiveError = String(runtime?.lastLiveError || '').trim();
+  const ongoingLiveCount = runtime?.ongoingLiveCount;
   const lastReviveAt = Number(runtime?.lastReviveAt) || 0;
   const keepAliveGuarded = Boolean(runtime?.keepAliveGuarded);
-  const latestCheckAt = Math.max(lastFlipCheckAt, lastPmCheckAt);
+  const latestCheckAt = Math.max(lastFlipCheckAt, lastPmCheckAt, lastLiveCheckAt);
   const notifReady = Boolean(diag && diag.notificationsEnabled && diag.postNotificationsGranted);
   const flipChannelReady = Boolean(diag && diag.flipChannelImportance >= 4);
   const roomChannelReady = Boolean(diag && diag.roomChannelImportance >= 4);
   const pmChannelReady = Boolean(diag && (diag.pmChannelImportance ?? 0) >= 4);
+  const liveChannelReady = Boolean(diag && (diag.liveChannelImportance ?? 0) >= 4);
   const batteryReady = Boolean(diag && diag.ignoringBatteryOptimizations);
   const brandLabel = diag?.brandLabel || '本机';
 
@@ -835,33 +875,39 @@ export default function RealtimeNotifyScreen() {
             />
           </TouchableOpacity>
           {disclaimerExpanded ? (
-            isAndroid ? (
-              <View style={styles.disclaimerList}>
-                <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                  • <Text style={[styles.boldText, { color: palette.label }]}>房间提醒</Text>
-                  ：只推所选成员本人发言（大/小房间默认全开，可单独关），耗电较低。
-                </Text>
-                <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                  •{' '}
-                  <Text style={[styles.boldText, { color: palette.label }]}>
-                    翻牌与私信提醒（较耗电）
+            <SpringDisclosure>
+              {isAndroid ? (
+                <View style={styles.disclaimerList}>
+                  <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
+                    • <Text style={[styles.boldText, { color: palette.label }]}>房间提醒</Text>
+                    ：只推所选成员本人发言（大/小房间默认全开，可单独关），耗电较低。
                   </Text>
-                  ：需在后台定时检查翻牌回复与新私信（含私密翻牌私信）；仅开启翻牌时建议保持「仅在有待回复翻牌时检查翻牌」。
-                </Text>
-                <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                  • <Text style={[styles.boldText, { color: palette.label }]}>免责声明</Text>
-                  ：受手机杀后台与网络波动影响，
-                  <Text style={[styles.boldText, { color: palette.label }]}>
-                    不保证 100% 必达，可能延迟或漏推
+                  <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
+                    • <Text style={[styles.boldText, { color: palette.label }]}>直播开播提醒</Text>
+                    ：按上方定时检查频率检测成员开播（视频或电台直播），点击通知直达直播间。
                   </Text>
-                  ，请勿用于重要事项，耗电与漏推风险需自行承担。
+                  <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
+                    •{' '}
+                    <Text style={[styles.boldText, { color: palette.label }]}>
+                      翻牌与私信提醒（较耗电）
+                    </Text>
+                    ：需在后台定时检查翻牌回复与新私信（含私密翻牌私信）；仅开启翻牌时建议保持「仅在有待回复翻牌时检查翻牌」。
+                  </Text>
+                  <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
+                    • <Text style={[styles.boldText, { color: palette.label }]}>免责声明</Text>
+                    ：受手机杀后台与网络波动影响，
+                    <Text style={[styles.boldText, { color: palette.label }]}>
+                      不保证 100% 必达，可能延迟或漏推
+                    </Text>
+                    ，请勿用于重要事项，耗电与漏推风险需自行承担。
+                  </Text>
+                </View>
+              ) : (
+                <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
+                  受苹果系统后台限制，切到后台后无法持续接收提醒，本功能目前仅支持 Android 手机。
                 </Text>
-              </View>
-            ) : (
-              <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                受苹果系统后台限制，切到后台后无法持续接收提醒，本功能目前仅支持 Android 手机。
-              </Text>
-            )
+              )}
+            </SpringDisclosure>
           ) : null}
         </GlassSurface>
 
@@ -883,7 +929,7 @@ export default function RealtimeNotifyScreen() {
             <Section title="总开关与运行状态" icon="bell-ring-outline">
               <ToggleRow
                 title="开启实时消息提醒（实验性）"
-                note="开启后将在后台持续接收私信、翻牌回复与成员发言提醒"
+                note="开启后将在后台持续接收私信、翻牌回复、直播开播与成员发言提醒"
                 value={masterEnabled}
                 disabled={syncing}
                 onValueChange={(v) => void handleToggleMaster(v)}
@@ -897,21 +943,27 @@ export default function RealtimeNotifyScreen() {
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <View style={styles.innerPad}>
-                <View style={styles.pillsRow}>
-                  <View
+                <DynamicPill style={styles.pillsRow}>
+                  <DynamicPill
                     style={[
                       styles.pill,
                       { backgroundColor: serviceRunning ? palette.successSoft : palette.fill2 },
                     ]}
                   >
-                    <View
-                      style={[
-                        styles.pillDot,
-                        {
-                          backgroundColor: serviceRunning ? palette.success : palette.labelTertiary,
-                        },
-                      ]}
-                    />
+                    {serviceRunning ? (
+                      <PulseRingDot
+                        color={palette.success}
+                        size={6}
+                        paused={!isScreenFocused || !isAppActive}
+                      />
+                    ) : (
+                      <View
+                        style={[
+                          styles.pillDot,
+                          { backgroundColor: palette.labelTertiary },
+                        ]}
+                      />
+                    )}
                     <Text
                       style={[
                         styles.pillText,
@@ -920,66 +972,20 @@ export default function RealtimeNotifyScreen() {
                     >
                       {serviceRunning ? '服务运行中' : '未运行'}
                     </Text>
-                  </View>
+                  </DynamicPill>
 
                   <TouchableOpacity
                     activeOpacity={globalFeedConnected ? 1 : 0.72}
                     disabled={globalFeedConnected}
                     onPress={() => void handleReconnectChannels()}
-                    style={[
-                      styles.pill,
-                      {
-                        backgroundColor: globalFeedConnected
-                          ? palette.successSoft
-                          : globalFeedConnecting
-                            ? palette.warningSoft
-                            : palette.fill2,
-                      },
-                    ]}
                   >
-                    <View
-                      style={[
-                        styles.pillDot,
-                        {
-                          backgroundColor: globalFeedConnected
-                            ? palette.success
-                            : globalFeedConnecting
-                              ? palette.warning
-                              : palette.labelTertiary,
-                        },
-                      ]}
-                    />
-                    <Text
-                      style={[
-                        styles.pillText,
-                        {
-                          color: globalFeedConnected
-                            ? palette.success
-                            : globalFeedConnecting
-                              ? palette.warning
-                              : palette.labelSecondary,
-                        },
-                      ]}
-                    >
-                      {globalFeedConnected
-                        ? '房间通道已连'
-                        : globalFeedConnecting
-                          ? '房间通道连接中'
-                          : '房间通道未连'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {includeGuestIdols ? (
-                    <TouchableOpacity
-                      activeOpacity={qchatConnected ? 1 : 0.72}
-                      disabled={qchatConnected}
-                      onPress={() => void handleReconnectChannels()}
+                    <DynamicPill
                       style={[
                         styles.pill,
                         {
-                          backgroundColor: qchatConnected
+                          backgroundColor: globalFeedConnected
                             ? palette.successSoft
-                            : qchatConnecting
+                            : globalFeedConnecting
                               ? palette.warningSoft
                               : palette.fill2,
                         },
@@ -989,9 +995,9 @@ export default function RealtimeNotifyScreen() {
                         style={[
                           styles.pillDot,
                           {
-                            backgroundColor: qchatConnected
+                            backgroundColor: globalFeedConnected
                               ? palette.success
-                              : qchatConnecting
+                              : globalFeedConnecting
                                 ? palette.warning
                                 : palette.labelTertiary,
                           },
@@ -1001,39 +1007,91 @@ export default function RealtimeNotifyScreen() {
                         style={[
                           styles.pillText,
                           {
-                            color: qchatConnected
+                            color: globalFeedConnected
                               ? palette.success
-                              : qchatConnecting
+                              : globalFeedConnecting
                                 ? palette.warning
                                 : palette.labelSecondary,
                           },
                         ]}
                       >
-                        {qchatConnected
-                          ? '串门通道已连'
-                          : qchatConnecting
-                            ? '串门通道连接中'
-                            : '串门通道未连'}
+                        {globalFeedConnected
+                          ? '房间通道已连'
+                          : globalFeedConnecting
+                            ? '房间通道连接中'
+                            : '房间通道未连'}
                       </Text>
+                    </DynamicPill>
+                  </TouchableOpacity>
+
+                  {includeGuestIdols ? (
+                    <TouchableOpacity
+                      activeOpacity={qchatConnected ? 1 : 0.72}
+                      disabled={qchatConnected}
+                      onPress={() => void handleReconnectChannels()}
+                    >
+                      <DynamicPill
+                        style={[
+                          styles.pill,
+                          {
+                            backgroundColor: qchatConnected
+                              ? palette.successSoft
+                              : qchatConnecting
+                                ? palette.warningSoft
+                                : palette.fill2,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.pillDot,
+                            {
+                              backgroundColor: qchatConnected
+                                ? palette.success
+                                : qchatConnecting
+                                  ? palette.warning
+                                  : palette.labelTertiary,
+                            },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.pillText,
+                            {
+                              color: qchatConnected
+                                ? palette.success
+                                : qchatConnecting
+                                  ? palette.warning
+                                  : palette.labelSecondary,
+                            },
+                          ]}
+                        >
+                          {qchatConnected
+                            ? '串门通道已连'
+                            : qchatConnecting
+                              ? '串门通道连接中'
+                              : '串门通道未连'}
+                        </Text>
+                      </DynamicPill>
                     </TouchableOpacity>
                   ) : null}
 
                   {keepAliveGuarded ? (
-                    <View style={[styles.pill, { backgroundColor: palette.successSoft }]}>
+                    <DynamicPill style={[styles.pill, { backgroundColor: palette.successSoft }]}>
                       <View style={[styles.pillDot, { backgroundColor: palette.success }]} />
                       <Text style={[styles.pillText, { color: palette.success }]}>
                         防杀双守护已开
                       </Text>
-                    </View>
+                    </DynamicPill>
                   ) : null}
 
-                  <View style={[styles.pill, { backgroundColor: palette.tintSoft }]}>
+                  <DynamicPill style={[styles.pill, { backgroundColor: palette.tintSoft }]}>
                     <MaterialCommunityIcons name="account-voice" size={12} color={palette.tint} />
                     <Text style={[styles.pillText, { color: palette.tint }]}>
                       监听 {runtime?.watchedRoomCount ?? resolvedWatchedRooms.length} 个房间
                     </Text>
-                  </View>
-                </View>
+                  </DynamicPill>
+                </DynamicPill>
 
                 <Text style={[styles.metaText, { color: palette.labelTertiary }]}>
                   上次检查：{formatCheckTime(latestCheckAt)}
@@ -1041,6 +1099,9 @@ export default function RealtimeNotifyScreen() {
                     ? ` · 待回复翻牌 ${runtime.pendingFlipCount}`
                     : ''}
                   {unreadPmCount != null ? ` · 未读私信 ${unreadPmCount}` : ''}
+                  {liveEnabled && ongoingLiveCount != null
+                    ? ` · 在播 ${ongoingLiveCount}`
+                    : ''}
                   {lastReviveAt > 0 ? ` · 上次唤醒 ${formatCheckTime(lastReviveAt)}` : ''}
                 </Text>
 
@@ -1100,6 +1161,19 @@ export default function RealtimeNotifyScreen() {
                     />
                     <Text style={[styles.errorText, { color: palette.danger }]}>
                       私信检查异常：{lastPmError}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {lastLiveError ? (
+                  <View style={[styles.errorBox, { backgroundColor: palette.dangerSoft }]}>
+                    <MaterialCommunityIcons
+                      name="alert-circle-outline"
+                      size={14}
+                      color={palette.danger}
+                    />
+                    <Text style={[styles.errorText, { color: palette.danger }]}>
+                      直播检查异常：{lastLiveError}
                     </Text>
                   </View>
                 ) : null}
@@ -1168,9 +1242,41 @@ export default function RealtimeNotifyScreen() {
                       <MaterialCommunityIcons name="refresh" size={15} color={palette.tint} />
                     )}
                     <Text style={[styles.actionBtnText, { color: palette.tint }]}>
-                      {checkingFlip ? '检查中…' : '立即检查私信与翻牌'}
+                      {checkingFlip ? '检查中…' : '立即检查私信、翻牌与直播'}
                     </Text>
                   </ScalePressable>
+                </View>
+              </Section>
+
+              <Section title="直播开播提醒" icon="video-outline">
+                <ToggleRow
+                  title="成员开播提醒"
+                  note="成员开启视频或电台直播时弹窗提醒，点击通知直达直播间"
+                  value={liveEnabled}
+                  onValueChange={(v) => void commitPatch({ yaya_realtime_push_live: v })}
+                />
+                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+                <View style={styles.innerPad}>
+                  <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>提醒范围</Text>
+                  <GlassSegmented
+                    options={LIVE_SCOPE_OPTIONS}
+                    value={liveScope}
+                    onChange={(k) => {
+                      const scope = normalizeLivePushScope(k);
+                      void commitPatch({ yaya_realtime_push_live_scope: scope });
+                    }}
+                    height={34}
+                    frostedOnly
+                  />
+                  <SpringDisclosure key={liveScope}>
+                    <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                      {liveScope === 'followed'
+                        ? `将提醒当前已关注的 ${followedIds.size} 位成员开播；检查频率与上方定时检查保持一致。`
+                        : liveScope === 'watched'
+                          ? `复用下方「成员房间发言提醒」已勾选的 ${resolvedWatchedRooms.length} 位成员（含自定义分组）；无需开启房间发言提醒也可单独生效。`
+                          : '全团任意成员开启直播均会弹窗提醒，晚间高峰时段通知可能较频繁。'}
+                    </Text>
+                  </SpringDisclosure>
                 </View>
               </Section>
 
@@ -1529,6 +1635,15 @@ export default function RealtimeNotifyScreen() {
                   readyLabel="已就绪"
                   pendingLabel="待开启"
                   onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_PM)}
+                />
+                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+                <CheckRow
+                  title="成员开播横幅弹窗"
+                  subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                  ready={liveChannelReady}
+                  readyLabel="已就绪"
+                  pendingLabel="待开启"
+                  onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_LIVE)}
                 />
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <CheckRow

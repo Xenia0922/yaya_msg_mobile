@@ -25,6 +25,7 @@ object PushOemHelper {
   const val CHANNEL_FLIP_REPLY = "yaya_push_flip_reply"
   const val CHANNEL_ROOM_MSG = "yaya_push_room_msg"
   const val CHANNEL_PM = "yaya_push_pm"
+  const val CHANNEL_LIVE = "yaya_push_live"
 
   const val TEST_NOTIFY_ID = 4199
 
@@ -81,10 +82,23 @@ object PushOemHelper {
       lockscreenVisibility = Notification.VISIBILITY_PUBLIC
     }
 
+    val live = NotificationChannel(
+      CHANNEL_LIVE,
+      "成员开播提醒",
+      NotificationManager.IMPORTANCE_HIGH,
+    ).apply {
+      description = "成员开启视频或电台直播时立即弹出提醒"
+      enableVibration(true)
+      enableLights(true)
+      setShowBadge(true)
+      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+    }
+
     manager.createNotificationChannel(keepalive)
     manager.createNotificationChannel(flipReply)
     manager.createNotificationChannel(roomMsg)
     manager.createNotificationChannel(pm)
+    manager.createNotificationChannel(live)
   }
 
   fun getBrandInfo(): Pair<String, String> {
@@ -306,6 +320,8 @@ object PushOemHelper {
 
   fun getPmChannelImportance(context: Context): Int = getChannelImportance(context, CHANNEL_PM)
 
+  fun getLiveChannelImportance(context: Context): Int = getChannelImportance(context, CHANNEL_LIVE)
+
   fun isPostNotificationsGranted(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       ContextCompat.checkSelfPermission(
@@ -343,6 +359,7 @@ object PushOemHelper {
       "flipChannelImportance" to getChannelImportance(context, CHANNEL_FLIP_REPLY),
       "roomChannelImportance" to getChannelImportance(context, CHANNEL_ROOM_MSG),
       "pmChannelImportance" to getPmChannelImportance(context),
+      "liveChannelImportance" to getLiveChannelImportance(context),
       "ignoringBatteryOptimizations" to isIgnoringBatteryOptimizations(context),
       "hasOemAutostartEntry" to hasResolvableIntent(context, buildAutostartCandidates(context)),
       "hasOemBatteryEntry" to hasResolvableIntent(context, buildBatteryCandidates(context)),

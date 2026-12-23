@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-ff6f91" alt="license" /></a>
-  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/download-v2.14-ff6f91?logo=github&logoColor=white" alt="下载 GitHub Release" /></a>
+  <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/latest"><img src="https://img.shields.io/badge/download-v2.14.1-ff6f91?logo=github&logoColor=white" alt="下载 GitHub Release" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/HarmonyOS-2%2F3%2F4%20%7C%20NEXT(卓易通)-0A59F7?logo=harmonyos&logoColor=white" alt="HarmonyOS" />
   <img src="https://img.shields.io/badge/iOS-15.1%2B%20(自签)-000000?logo=apple&logoColor=white" alt="iOS" />
@@ -17,7 +17,7 @@
 
 口袋48 第三方移动客户端（React Native），基于 [yk1z/yaya_msg](https://github.com/yk1z/yaya_msg) 二次开发。
 
-当前版本：**v2.14**
+当前版本：**v2.14.1**
 
 ## 功能
 
@@ -29,13 +29,13 @@
 
 ## 安装
 
-根据你的操作系统选择对应安装包（点击勋章直接从 GitHub Release 下载 `v2.14`）：
+根据你的操作系统选择对应安装包（点击勋章直接从 GitHub Release 下载 `v2.14.1`）：
 
 | 操作系统 | 下载 |
 | :--- | :--- |
-| **Android** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-v8a.apk"><img src="https://img.shields.io/badge/APK-ARM64%20(真机推荐)-1f883d?logo=android&logoColor=3DDC84" height="24" alt="Android ARM64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-x64.apk"><img src="https://img.shields.io/badge/APK-x86__64%20(模拟器)-2da44e?logo=android&logoColor=3DDC84" height="24" alt="Android x86_64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-universal.apk"><img src="https://img.shields.io/badge/APK-Universal%20(通用包)-56d364?logo=android&logoColor=3DDC84" height="24" alt="Android Universal APK" /></a> |
-| **HarmonyOS** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-v8a.apk"><img src="https://img.shields.io/badge/APK-ARM64%20(鸿蒙%202%2F3%2F4%20·%20NEXT%20卓易通)-0A59F7?logo=harmonyos&logoColor=white" height="24" alt="HarmonyOS ARM64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-universal.apk"><img src="https://img.shields.io/badge/APK-Universal%20(通用包)-3b82f6?logo=harmonyos&logoColor=white" height="24" alt="HarmonyOS Universal APK" /></a> |
-| **iOS** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14/yaya-msg-mobile-v2.14-ios-unsigned.ipa"><img src="https://img.shields.io/badge/IPA-未签名%20(实验版%20·%20需自签)-000000?logo=apple&logoColor=white" height="24" alt="iOS Unsigned IPA" /></a> |
+| **Android** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14.1/yaya-msg-mobile-v2.14.1-v8a.apk"><img src="https://img.shields.io/badge/APK-ARM64%20(真机推荐)-1f883d?logo=android&logoColor=3DDC84" height="24" alt="Android ARM64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14.1/yaya-msg-mobile-v2.14.1-x64.apk"><img src="https://img.shields.io/badge/APK-x86__64%20(模拟器)-2da44e?logo=android&logoColor=3DDC84" height="24" alt="Android x86_64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14.1/yaya-msg-mobile-v2.14.1-universal.apk"><img src="https://img.shields.io/badge/APK-Universal%20(通用包)-56d364?logo=android&logoColor=3DDC84" height="24" alt="Android Universal APK" /></a> |
+| **HarmonyOS** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14.1/yaya-msg-mobile-v2.14.1-v8a.apk"><img src="https://img.shields.io/badge/APK-ARM64%20(鸿蒙%202%2F3%2F4%20·%20NEXT%20卓易通)-0A59F7?logo=harmonyos&logoColor=white" height="24" alt="HarmonyOS ARM64 APK" /></a><br><a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14.1/yaya-msg-mobile-v2.14.1-universal.apk"><img src="https://img.shields.io/badge/APK-Universal%20(通用包)-3b82f6?logo=harmonyos&logoColor=white" height="24" alt="HarmonyOS Universal APK" /></a> |
+| **iOS** | <a href="https://github.com/Xenia0922/yaya_msg_mobile/releases/download/v2.14.1/yaya-msg-mobile-v2.14.1-ios-unsigned.ipa"><img src="https://img.shields.io/badge/IPA-未签名%20(实验版%20·%20需自签)-000000?logo=apple&logoColor=white" height="24" alt="iOS Unsigned IPA" /></a> |
 
 其他下载渠道：[官网直链（seine48.com）](https://seine48.com/) · [夸克网盘](https://pan.quark.cn/s/5b103245218a) · [GitHub Releases 全部版本](https://github.com/Xenia0922/yaya_msg_mobile/releases)
 

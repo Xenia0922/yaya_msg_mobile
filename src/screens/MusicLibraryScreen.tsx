@@ -35,7 +35,10 @@ import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { useMusicCacheStore } from '../store/musicCacheStore';
 import {
   MusicEngine,
+  getMusicHeadersForUrl,
+  isGnzMusicUrl,
   MUSIC_HTTP_HEADERS,
+  getR2MusicHeaders,
   getTrackPlayableUrlSync,
   mediaUrl as buildMediaUrl,
   isPlayableHost,
@@ -761,7 +764,9 @@ export default function MusicLibraryScreen() {
         showToast(t('已移除该歌曲缓存'));
         return;
       }
-      const res = await useMusicCacheStore.getState().cacheUrls([url], MUSIC_HTTP_HEADERS);
+      const res = await useMusicCacheStore
+        .getState()
+        .cacheUrls([url], getMusicHeadersForUrl(url));
       if (res.queued > 0) {
         showToast(t('正在离线缓存…'));
       } else {
@@ -794,12 +799,23 @@ export default function MusicLibraryScreen() {
         );
         return;
       }
-      const res = await useMusicCacheStore.getState().cacheUrls(urls, MUSIC_HTTP_HEADERS);
-      if (res.queued > 0) {
+      const r2Urls = urls.filter((u) => isGnzMusicUrl(u));
+      const otherUrls = urls.filter((u) => !isGnzMusicUrl(u));
+      const cacheStore = useMusicCacheStore.getState();
+      let queued = 0;
+      if (r2Urls.length) {
+        const res = await cacheStore.cacheUrls(r2Urls, getR2MusicHeaders());
+        queued += res.queued;
+      }
+      if (otherUrls.length) {
+        const res = await cacheStore.cacheUrls(otherUrls, MUSIC_HTTP_HEADERS);
+        queued += res.queued;
+      }
+      if (queued > 0) {
         showToast(
           truncated
             ? t('批量缓存单次上限 60 首，已将前 60 首加入队列')
-            : t('已加入离线缓存（{count} 首）', { count: res.queued }),
+            : t('已加入离线缓存（{count} 首）', { count: queued }),
         );
       } else {
         showToast(t('所选歌曲已全部离线缓存'));

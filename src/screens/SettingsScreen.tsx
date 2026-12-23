@@ -45,6 +45,7 @@ import { getMemberDataMeta, MemberDataMeta, updateMemberData } from '../services
 import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n, LANGUAGE_OPTIONS } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
+import { GlassToggle } from '../components/GlassToggle';
 import { SquircleView } from '../components/SquircleView';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import {
@@ -473,11 +474,14 @@ export default function SettingsScreen() {
 
   const flipNotifyEnabled = settings.yaya_realtime_push_flip !== false;
   const pmNotifyEnabled = settings.yaya_realtime_push_pm !== false;
+  const liveNotifyEnabled = Boolean(settings.yaya_realtime_push_live);
   const roomNotifyEnabled = Boolean(settings.yaya_realtime_push_room);
-  const hasAnyRealtimeFeature = flipNotifyEnabled || pmNotifyEnabled || roomNotifyEnabled;
+  const hasAnyRealtimeFeature =
+    flipNotifyEnabled || pmNotifyEnabled || liveNotifyEnabled || roomNotifyEnabled;
   const enabledFeatureSummary = [
     pmNotifyEnabled ? t('私信') : '',
     flipNotifyEnabled ? t('翻牌') : '',
+    liveNotifyEnabled ? t('直播') : '',
     roomNotifyEnabled
       ? t('{count} 房', {
           count: pushStatus?.watchedRoomCount ?? realtimePushRoomCount,
@@ -776,6 +780,28 @@ export default function SettingsScreen() {
               subtitle={asrSubtitle}
               onPress={() => navigation.navigate('VoiceAsrSettingsScreen')}
             />
+            <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+            <View style={styles.toggleRow}>
+              <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
+                <MaterialCommunityIcons name="lock-question" color={palette.tint} size={16} />
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={[styles.rowTitleLine, { color: palette.label }]} numberOfLines={1}>
+                  {t('小房间问题')}
+                </Text>
+                <Text
+                  style={[styles.rowSubtitle, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
+                  {t('显示入房答题与门禁，关闭则直连查看')}
+                </Text>
+              </View>
+              <GlassToggle
+                value={settings.yaya_small_room_question_enabled === true}
+                onValueChange={(v) => void update('yaya_small_room_question_enabled', v)}
+                accessibilityLabel={t('小房间问题')}
+              />
+            </View>
           </Section>
 
           <Section title={t('数据与存储')} icon="database-outline">
@@ -1132,6 +1158,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
     minHeight: 52,
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    minHeight: 56,
+    gap: 4,
   },
   rowIcon: {
     width: 30,

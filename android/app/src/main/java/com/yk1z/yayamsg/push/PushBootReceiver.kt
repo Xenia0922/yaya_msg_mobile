@@ -25,7 +25,7 @@ class PushBootReceiver : BroadcastReceiver() {
       return
     }
     if (!config.enabled || !config.bootAutostart) return
-    if (!config.roomNotifyEnabled && !config.flipNotifyEnabled && !config.pmNotifyEnabled) return
+    if (!PushConfigStore.hasAnyFeatureEnabled(config)) return
 
     try {
       PushKeepAliveScheduler.ensureScheduled(context)

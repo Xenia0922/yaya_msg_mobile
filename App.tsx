@@ -45,6 +45,7 @@ import { loadMembers } from './src/utils/members';
 import { fetchJson } from './src/utils/network';
 import { loadCachedMemberData } from './src/services/memberData';
 import { hydrateMusicCatalogFromCache } from './src/services/musicCatalog';
+import { hydrateR2MusicConfig, refreshR2MusicConfig } from './src/services/musicRemoteConfig';
 import { initRoomBgCache } from './src/services/roomBgCache';
 import { loadRoomMetaCache } from './src/services/roomMetaCache';
 import { initWasm, WebViewSignerHost } from './src/auth';
@@ -78,16 +79,9 @@ import {
   resolveQChatMessageType,
   subscribeRoomChannelsBatch,
 } from './src/services/pocketNim/qchat';
-import {
-  flushQChatSmallRoomCache,
-  markQChatCacheDeleted,
-  queueQChatSmallRoomMessage,
-} from './src/services/qchatRoomCache';
 import { flushRoomCacheIndexes } from './src/services/roomMessageCache';
 import { flushVoiceAsrCache } from './src/services/voiceAsr';
-import { extractDeletedMessageIds, isDeletedMessage } from './src/utils/data';
-import type { Member } from './src/types';
-import { peekNimCredentials } from './src/services/pocketNim/credentials';
+import { syncGiftPriceCatalog } from './src/services/giftPriceCatalog';
 import { getNimSessionEpoch, subscribeNimSession } from './src/services/pocketNim/session';
 import { onQChatMessage } from './src/native/PocketNimQChat';
 import { parseVoiceEvent } from './src/services/pocketNim/voiceEvent';
@@ -103,6 +97,7 @@ import {
 import { getActiveAudioOwner } from './src/services/audioFocus';
 import {
   MusicEngine,
+  getMusicHeadersForUrl,
   MUSIC_HTTP_HEADERS,
   applyNativeSnapshot,
   findNextCachedQueueIndex,
@@ -1169,10 +1164,7 @@ function MusicForegroundBridge({
       ref={fallbackVideoRef}
       source={{
         uri: playUrlG,
-        headers: {
-          'User-Agent': USER_AGENT,
-          Referer: 'https://h5.48.cn/',
-        },
+        headers: getMusicHeadersForUrl(playUrlG),
         bufferConfig: {
           minBufferMs: 15000,
           maxBufferMs: 60000,
@@ -1251,59 +1243,8 @@ function MusicForegroundBridge({
   );
 }
 
-interface QChatMemberIndex {
-  membersRef: Member[];
-  smallChannelMap: Map<string, Member>;
-  memberIdSet: Set<string>;
-}
-
-let cachedQChatMemberIndex: QChatMemberIndex | null = null;
-
-function getQChatMemberIndex(members: Member[]): QChatMemberIndex {
-  if (cachedQChatMemberIndex && cachedQChatMemberIndex.membersRef === members) {
-    return cachedQChatMemberIndex;
-  }
-  const smallChannelMap = new Map<string, Member>();
-  const memberIdSet = new Set<string>();
-  for (const member of members) {
-    const smallCid = String(member.yklzId || '').trim();
-    if (smallCid && smallCid !== '0') smallChannelMap.set(smallCid, member);
-    for (const rawId of [member.id, member.userId, member.memberId]) {
-      const id = String(rawId || '').trim();
-      if (id) memberIdSet.add(id);
-    }
-  }
-  cachedQChatMemberIndex = { membersRef: members, smallChannelMap, memberIdSet };
-  return cachedQChatMemberIndex;
-}
-
 function QChatGlobalBridge({ ready }: { ready: boolean }) {
   const p48Token = useSettingsStore((s) => s.settings.p48Token);
-  const membersLoaded = useMemberStore((s) => s.membersLoaded);
-  const cacheEnabled = useSettingsStore(
-    (s) => s.settings.yaya_qchat_small_room_cache_enabled === true,
-  );
-  const cacheScope = useSettingsStore((s) =>
-    s.settings.yaya_qchat_small_room_cache_scope === 'all' ? 'all' : 'idol',
-  );
-  const cacheLimitMb = useSettingsStore((s) => Number(s.settings.yaya_room_cache_limit_mb ?? 50));
-  const cacheConfigRef = useRef<{
-    enabled: boolean;
-    scope: 'idol' | 'all';
-    limitMb: number;
-    token: string;
-  }>({
-    enabled: cacheEnabled,
-    scope: cacheScope === 'all' ? 'all' : 'idol',
-    limitMb: cacheLimitMb,
-    token: String(p48Token || '').trim(),
-  });
-  cacheConfigRef.current = {
-    enabled: cacheEnabled,
-    scope: cacheScope === 'all' ? 'all' : 'idol',
-    limitMb: cacheLimitMb,
-    token: String(p48Token || '').trim(),
-  };
   const [nimEpoch, setNimEpoch] = useState(getNimSessionEpoch);
   const bgPauseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pausedByBgRef = useRef(false);
@@ -1316,6 +1257,8 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
       return;
     }
     let disposed = false;
+
+    void syncGiftPriceCatalog().catch(() => {});
 
     const subscribeFollowedRooms = (ids: Set<string>) => {
       if (disposed || !ids.size) return;
@@ -1346,22 +1289,15 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
 
     const offMsg = onQChatMessage((message) => {
       try {
-        const channelIdStr = String(message.channelId || '').trim();
         const rawAtt = message.attachment || '';
         const rawExt = message.ext || '';
-        const cacheConfig = cacheConfigRef.current;
-        const memberIdx =
-          cacheConfig.enabled && cacheConfig.token && channelIdStr
-            ? getQChatMemberIndex(useMemberStore.getState().members)
-            : null;
-        const smallMember = memberIdx ? memberIdx.smallChannelMap.get(channelIdStr) : undefined;
         const isVoiceCandidate =
           message.type === 100 ||
           rawAtt.includes('TEAM_VOICE') ||
           rawAtt.includes('VOICE_OPERATE') ||
           rawExt.includes('TEAM_VOICE') ||
           rawExt.includes('VOICE_OPERATE');
-        if (!isVoiceCandidate && !smallMember) return;
+        if (!isVoiceCandidate) return;
 
         let ext: Record<string, any> = {};
         try {
@@ -1385,27 +1321,8 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
           attachment,
           ext,
         };
-        if (isVoiceCandidate) {
-          const voiceEvent = parseVoiceEvent(liveMessage);
-          if (voiceEvent) useOnMicStore.getState().applyVoiceEvent(voiceEvent);
-        }
-
-        if (smallMember && cacheConfig.enabled && cacheConfig.token && memberIdx) {
-          if (isDeletedMessage(liveMessage)) {
-            const delIds = extractDeletedMessageIds(liveMessage);
-            if (delIds.length) markQChatCacheDeleted(delIds);
-            return;
-          }
-          queueQChatSmallRoomMessage({
-            token: cacheConfig.token,
-            member: smallMember,
-            message: liveMessage,
-            scope: cacheConfig.scope,
-            limitMb: cacheConfig.limitMb,
-            memberIds: memberIdx.memberIdSet,
-            selfAccount: peekNimCredentials()?.accid || '',
-          });
-        }
+        const voiceEvent = parseVoiceEvent(liveMessage);
+        if (voiceEvent) useOnMicStore.getState().applyVoiceEvent(voiceEvent);
       } catch {}
     });
 
@@ -1422,7 +1339,6 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
         pausedByBgRef.current = false;
         void connectAndSubscribe(fromBgPause);
       } else if (next === 'background') {
-        void flushQChatSmallRoomCache();
         void flushRoomCacheIndexes();
         void flushVoiceAsrCache();
         if (bgPauseTimer.current) clearTimeout(bgPauseTimer.current);
@@ -1444,7 +1360,7 @@ function QChatGlobalBridge({ ready }: { ready: boolean }) {
         bgPauseTimer.current = null;
       }
     };
-  }, [ready, p48Token, membersLoaded, nimEpoch]);
+  }, [ready, p48Token, nimEpoch]);
 
   return null;
 }
@@ -1466,6 +1382,9 @@ export default function App() {
   useEffect(() => {
     setNativeWindowTheme(effectiveSplashTheme === 'dark');
   }, [effectiveSplashTheme]);
+  useEffect(() => {
+    void hydrateR2MusicConfig().then(() => refreshR2MusicConfig());
+  }, []);
   useEffect(() => {
     if (Platform.OS === 'ios') {
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});

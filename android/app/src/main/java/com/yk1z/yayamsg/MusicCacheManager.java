@@ -9,8 +9,10 @@ import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.database.StandaloneDatabaseProvider;
+import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSink;
 import androidx.media3.datasource.cache.CacheDataSource;
@@ -253,24 +255,148 @@ public final class MusicCacheManager {
     return sCache;
   }
 
+  private static final String DEFAULT_MUSIC_USER_AGENT =
+      "PocketFans201807/7.0.41 (iPhone; iOS 16.3.1; Scale/2.00)";
+  private static final int R2_UA_MAX_LEN = 200;
+  private static final int R2_REFERER_MAX_LEN = 256;
+  private static volatile String sR2MusicUserAgent = "";
+  private static volatile String sR2MusicReferer = "";
+
+  private static String sanitizeHeaderValue(@Nullable String raw, int maxLen) {
+    if (raw == null || maxLen <= 0) return "";
+    StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxLen));
+    for (int i = 0; i < raw.length(); i++) {
+      char c = raw.charAt(i);
+      if (c < 0x20 || c == 0x7f) continue;
+      sb.append(c);
+    }
+    String trimmed = sb.toString().trim();
+    return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
+  }
+
+  public static void setR2MusicHeaders(@Nullable String userAgent, @Nullable String referer) {
+    sR2MusicUserAgent = sanitizeHeaderValue(userAgent, R2_UA_MAX_LEN);
+    sR2MusicReferer = sanitizeHeaderValue(referer, R2_REFERER_MAX_LEN);
+  }
+
+  public static String getR2MusicUserAgent() {
+    String ua = sR2MusicUserAgent;
+    return (ua != null && !ua.isEmpty()) ? ua : DEFAULT_MUSIC_USER_AGENT;
+  }
+
+  public static String getR2MusicReferer() {
+    String ref = sR2MusicReferer;
+    return ref == null ? "" : ref;
+  }
+
+  private static Map<String, String> buildR2Headers(@Nullable Map<String, String> base) {
+    Map<String, String> out = new HashMap<>();
+    if (base != null) {
+      for (Map.Entry<String, String> entry : base.entrySet()) {
+        String key = entry.getKey();
+        if (key == null) continue;
+        String lower = key.toLowerCase(Locale.ROOT);
+        if ("referer".equals(lower) || "origin".equals(lower) || "user-agent".equals(lower)) {
+          continue;
+        }
+        if (entry.getValue() != null) out.put(key, entry.getValue());
+      }
+    }
+    return out;
+  }
+
+  private static final class RoutingMusicHttpDataSource implements DataSource {
+    private final DataSource defaultUpstream;
+    private final Map<String, String> r2BaseHeaders;
+    private final List<TransferListener> transferListeners = new ArrayList<>();
+    @Nullable private DataSource active;
+
+    RoutingMusicHttpDataSource(DataSource defaultUpstream, Map<String, String> r2BaseHeaders) {
+      this.defaultUpstream = defaultUpstream;
+      this.r2BaseHeaders = r2BaseHeaders;
+    }
+
+    @Override
+    public void addTransferListener(TransferListener transferListener) {
+      transferListeners.add(transferListener);
+      defaultUpstream.addTransferListener(transferListener);
+    }
+
+    @Override
+    public long open(DataSpec dataSpec) throws java.io.IOException {
+      String uriStr = dataSpec != null && dataSpec.uri != null ? dataSpec.uri.toString() : "";
+      if (isR2MusicUrl(uriStr)) {
+        Map<String, String> liveHeaders = new HashMap<>(r2BaseHeaders);
+        String liveReferer = getR2MusicReferer();
+        if (!liveReferer.isEmpty()) {
+          liveHeaders.put("Referer", liveReferer);
+        }
+        DefaultHttpDataSource r2Upstream = new DefaultHttpDataSource.Factory()
+            .setUserAgent(getR2MusicUserAgent())
+            .setDefaultRequestProperties(liveHeaders)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10000)
+            .setReadTimeoutMs(15000)
+            .createDataSource();
+        for (TransferListener listener : transferListeners) {
+          r2Upstream.addTransferListener(listener);
+        }
+        active = r2Upstream;
+      } else {
+        active = defaultUpstream;
+      }
+      return active.open(dataSpec);
+    }
+
+    @Override
+    public int read(byte[] buffer, int offset, int length) throws java.io.IOException {
+      return active == null ? C.RESULT_END_OF_INPUT : active.read(buffer, offset, length);
+    }
+
+    @Override
+    @Nullable
+    public Uri getUri() {
+      return active == null ? null : active.getUri();
+    }
+
+    @Override
+    public Map<String, List<String>> getResponseHeaders() {
+      return active == null ? java.util.Collections.emptyMap() : active.getResponseHeaders();
+    }
+
+    @Override
+    public void close() throws java.io.IOException {
+      if (active != null) {
+        try {
+          active.close();
+        } finally {
+          active = null;
+        }
+      }
+    }
+  }
+
   public static CacheDataSource.Factory buildCacheDataSourceFactory(
       Context ctx,
       Map<String, String> headers) {
     Map<String, String> safeHeaders = headers == null ? new HashMap<>() : new HashMap<>(headers);
+    Map<String, String> r2Headers = buildR2Headers(safeHeaders);
     SimpleCache cache = getCache(ctx);
-    DefaultHttpDataSource.Factory upstream = new DefaultHttpDataSource.Factory()
-        .setUserAgent("PocketFans201807/7.0.41 (iPhone; iOS 16.3.1; Scale/2.00)")
+    DefaultHttpDataSource.Factory defaultUpstream = new DefaultHttpDataSource.Factory()
+        .setUserAgent(DEFAULT_MUSIC_USER_AGENT)
         .setDefaultRequestProperties(safeHeaders)
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(10000)
         .setReadTimeoutMs(15000);
+    DataSource.Factory routingUpstream = () ->
+        new RoutingMusicHttpDataSource(defaultUpstream.createDataSource(), r2Headers);
     CacheDataSink.Factory writeSink = new CacheDataSink.Factory()
         .setCache(cache)
         .setFragmentSize(CACHE_FRAGMENT_BYTES);
     return new CacheDataSource.Factory()
         .setCache(cache)
         .setCacheWriteDataSinkFactory(writeSink)
-        .setUpstreamDataSourceFactory(upstream)
+        .setUpstreamDataSourceFactory(routingUpstream)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
   }
 

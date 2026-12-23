@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Animated,
   AppState,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useNavigation } from '@react-navigation/native';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -18,12 +18,16 @@ import { Skeleton } from '../../components/Skeleton';
 import { GlassSurface } from '../../components/GlassSurface';
 import { SquircleView } from '../../components/SquircleView';
 import { Button } from '../../components/Button';
-import { FadeInView, ScalePressable } from '../../components/Motion';
+import { FadeInView, PulseRingDot, ScalePressable } from '../../components/Motion';
 import { SectionTitle } from '../../components/SectionTitle';
+import { useAccessibilityPrefs } from '../../hooks/useAccessibilityPrefs';
 import { radii, spacing, usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
+import { hapticSelection } from '../../utils/haptics';
 import { styles } from './styles';
 import type { LiveCardItem } from './types';
+
+const DOT_SPRING = { damping: 22, stiffness: 320, mass: 0.65 };
 
 export interface LiveModuleProps {
   lives: LiveCardItem[];
@@ -38,7 +42,15 @@ export interface LiveModuleProps {
   onBannerDragChange?: (_dragging: boolean) => void;
 }
 
-function LiveBanner({ item, onPress }: { item: LiveCardItem; onPress: () => void }) {
+function LiveBanner({
+  item,
+  paused,
+  onPress,
+}: {
+  item: LiveCardItem;
+  paused?: boolean;
+  onPress: () => void;
+}) {
   const { t } = useI18n();
   const palette = usePalette();
   const [broken, setBroken] = useState(false);
@@ -107,7 +119,7 @@ function LiveBanner({ item, onPress }: { item: LiveCardItem; onPress: () => void
           style={styles.liveBannerShade}
         />
         <View style={[styles.liveBadge, styles.liveBannerBadge]}>
-          <View style={[styles.liveBadgeDot, { backgroundColor: '#FF453A' }]} />
+          <PulseRingDot color="#FF453A" size={6} paused={paused} />
           <Text style={styles.liveBadgeText}>{t('直播中')}</Text>
         </View>
         <View style={styles.liveBannerInfo}>
@@ -136,14 +148,19 @@ function AnimatedDots({
   onPress?: () => void;
   label?: string;
 }) {
-  const sx = useRef(new Animated.Value(active ? 1 : 0.375)).current;
-  React.useEffect(() => {
-    Animated.timing(sx, {
-      toValue: active ? 1 : 0.375,
-      duration: 220,
-      useNativeDriver: true,
-    }).start();
-  }, [active, sx]);
+  const { reduceMotion } = useAccessibilityPrefs();
+  const dotWidth = useSharedValue(active ? 16 : 6);
+  const dotScale = useSharedValue(active ? 1 : 0.92);
+  useEffect(() => {
+    const nextWidth = active ? 16 : 6;
+    const nextScale = active ? 1 : 0.92;
+    dotWidth.value = reduceMotion ? nextWidth : withSpring(nextWidth, DOT_SPRING);
+    dotScale.value = reduceMotion ? nextScale : withSpring(nextScale, DOT_SPRING);
+  }, [active, dotScale, dotWidth, reduceMotion]);
+  const dotAnimatedStyle = useAnimatedStyle(() => ({
+    width: dotWidth.value,
+    transform: [{ scale: dotScale.value }],
+  }));
   return (
     <ScalePressable
       style={styles.dotSlot}
@@ -155,15 +172,16 @@ function AnimatedDots({
       accessibilityLabel={label}
       accessibilityState={{ selected: active }}
     >
-      <Animated.View
-        style={{
-          height: 6,
-          width: 16,
-          borderRadius: 3,
-          borderCurve: 'continuous',
-          backgroundColor: active ? color : idle,
-          transform: [{ scaleX: sx }],
-        }}
+      <Reanimated.View
+        style={[
+          {
+            height: 6,
+            borderRadius: 3,
+            borderCurve: 'continuous',
+            backgroundColor: active ? color : idle,
+          },
+          dotAnimatedStyle,
+        ]}
       />
     </ScalePressable>
   );
@@ -202,8 +220,35 @@ export default React.memo(function LiveModule({
   const draggingRef = useRef(false);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusedRef = useRef(navigation.isFocused ? navigation.isFocused() : true);
+  const [isScreenFocused, setIsScreenFocused] = useState(() =>
+    navigation.isFocused ? navigation.isFocused() : true,
+  );
+  const [isAppActive, setIsAppActive] = useState(
+    () => !AppState.currentState || AppState.currentState === 'active',
+  );
   const prevBannerWRef = useRef(bannerW);
   const prevScrollIdxRef = useRef(safeBannerIndex);
+
+  useEffect(() => {
+    const offFocus = navigation.addListener?.('focus', () => {
+      focusedRef.current = true;
+      setIsScreenFocused(true);
+    });
+    const offBlur = navigation.addListener?.('blur', () => {
+      focusedRef.current = false;
+      setIsScreenFocused(false);
+    });
+    const appSub = AppState.addEventListener('change', (s) => {
+      setIsAppActive(s === 'active');
+    });
+    return () => {
+      offFocus?.();
+      offBlur?.();
+      appSub.remove();
+    };
+  }, [navigation]);
+
+  const dotPaused = !isScreenFocused || !isAppActive;
 
   useEffect(() => {
     if (controlled || bannerCount <= 1) return;
@@ -290,6 +335,7 @@ export default React.memo(function LiveModule({
       const nextIdx = Math.min(bannerCount - 1, Math.max(0, Math.round(offsetX / bannerW)));
       prevScrollIdxRef.current = nextIdx;
       if (nextIdx !== safeBannerIndex) {
+        hapticSelection();
         selectBanner(nextIdx);
       }
     },
@@ -373,7 +419,7 @@ export default React.memo(function LiveModule({
               >
                 {bannerItems.map((live) => (
                   <View key={live.liveId} style={{ width: bannerW }}>
-                    <LiveBanner item={live} onPress={() => onPressLive(live)} />
+                    <LiveBanner item={live} paused={dotPaused} onPress={() => onPressLive(live)} />
                   </View>
                 ))}
               </ScrollView>
@@ -385,7 +431,10 @@ export default React.memo(function LiveModule({
                       active={i === safeBannerIndex}
                       color={palette.tint}
                       idle={palette.fill3}
-                      onPress={() => selectBanner(i)}
+                      onPress={() => {
+                        if (i !== safeBannerIndex) hapticSelection();
+                        selectBanner(i);
+                      }}
                       label={`${t('成员直播')} ${i + 1}`}
                     />
                   ))}

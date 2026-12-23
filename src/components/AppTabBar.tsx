@@ -242,6 +242,8 @@ export const AppTabBar = React.memo(function AppTabBar({
         }
       } else if (Date.now() - pending.ts < 800 && !widthChanged) {
         return;
+      } else {
+        pendingTargetRef.current = null;
       }
     }
     if (rollbackTimerRef.current) {
@@ -467,21 +469,35 @@ export const AppTabBar = React.memo(function AppTabBar({
   }));
 
   const barVisibility = useSharedValue(hidden ? 0 : 1);
+  const barTranslateY = useSharedValue(hidden ? 18 : 0);
 
   useEffect(() => {
     if (reduceMotion) {
       barVisibility.value = hidden ? 0 : 1;
+      barTranslateY.value = 0;
       return;
     }
-    barVisibility.value = withTiming(hidden ? 0 : 1, {
-      duration: 150,
-      easing: Easing.out(Easing.cubic),
-    });
-  }, [hidden, barVisibility, reduceMotion]);
+    if (hidden) {
+      barVisibility.value = withTiming(0, {
+        duration: 95,
+        easing: Easing.out(Easing.quad),
+      });
+      barTranslateY.value = withTiming(18, {
+        duration: 110,
+        easing: Easing.out(Easing.cubic),
+      });
+    } else {
+      barVisibility.value = withTiming(1, {
+        duration: 180,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
+      });
+      barTranslateY.value = withSpring(0, PILL_SPRING);
+    }
+  }, [hidden, barVisibility, barTranslateY, reduceMotion]);
 
   const barAnimStyle = useAnimatedStyle(() => ({
     opacity: barVisibility.value,
-    transform: [{ translateY: reduceMotion ? 0 : (1 - barVisibility.value) * 14 }],
+    transform: [{ translateY: reduceMotion ? 0 : barTranslateY.value }],
   }));
 
   const litIndex = hoverIndex ?? activeIndex;

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useI18n } from '../i18n';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
@@ -8,6 +8,7 @@ import { memberMatchesGroupIds, useRoomGroupsStore, type RoomGroup } from '../se
 import { useUiStore } from '../store';
 import { fontFamily, usePalette } from '../theme';
 import { showDialog } from './AppDialog';
+import { AppleBottomSheet } from './AppleSheet';
 import { ScalePressable } from './Motion';
 
 export interface RoomGroupMemberOption {
@@ -214,15 +215,10 @@ export function RoomGroupsModal({
     ]);
   };
 
-  if (!visible) return null;
-
   return (
-    <Modal
+    <AppleBottomSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
+      onClose={onClose}
       onRequestClose={() => {
         if (managingGroup) {
           setManagingGroupId('');
@@ -230,20 +226,17 @@ export function RoomGroupsModal({
           onClose();
         }
       }}
+      backdropColor="rgba(0,0,0,0.48)"
+      radius={24}
+      sheetStyle={[
+        styles.panel,
+        {
+          backgroundColor: palette.surfaceElevated,
+          paddingBottom: kbHeight > 0 ? kbHeight + 12 : Math.max(20, insets.bottom + 12),
+        },
+      ]}
     >
-      <View style={styles.shade}>
-        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
-        <View
-          style={[
-            styles.panel,
-            {
-              backgroundColor: palette.surfaceElevated,
-              paddingBottom: kbHeight > 0 ? kbHeight + 12 : Math.max(20, insets.bottom + 12),
-            },
-          ]}
-        >
-          <View style={[styles.handleBar, { backgroundColor: palette.fill3 }]} />
-          <View style={styles.header}>
+      <View style={styles.header}>
             {managingGroup ? (
               <TouchableOpacity
                 onPress={() => setManagingGroupId('')}
@@ -580,34 +573,15 @@ export function RoomGroupsModal({
               )}
             </>
           )}
-        </View>
-      </View>
-    </Modal>
+    </AppleBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  shade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.48)',
-    justifyContent: 'flex-end',
-  },
   panel: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderCurve: 'continuous',
-    paddingTop: 12,
     paddingHorizontal: 16,
     maxHeight: '86%',
     minHeight: '46%',
-  },
-  handleBar: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    alignSelf: 'center',
-    marginBottom: 10,
   },
   header: {
     flexDirection: 'row',

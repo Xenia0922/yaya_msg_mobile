@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { AppleModalCard } from './AppleSheet';
 import { useI18n } from '../i18n';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
 import {
@@ -88,8 +89,6 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
     [todayYear, todayMonth, todayDate],
   );
 
-  if (!visible) return null;
-
   const year = view.year;
   const month = view.month;
   const isAtMinMonth = year <= MIN_CALENDAR_YEAR && month <= 0;
@@ -176,33 +175,20 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
   };
 
   return (
-    <Modal
+    <AppleModalCard
       visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.5)"
+      cardStyle={[
+        styles.sheet,
+        {
+          backgroundColor: palette.surfaceElevated,
+          borderColor: palette.hairline,
+          borderWidth: StyleSheet.hairlineWidth,
+        },
+      ]}
     >
-      <TouchableOpacity
-        style={styles.mask}
-        activeOpacity={1}
-        onPress={onClose}
-        accessibilityRole="button"
-        accessibilityLabel={t('关闭')}
-      >
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: palette.surfaceElevated,
-              borderColor: palette.hairline,
-              borderWidth: StyleSheet.hairlineWidth,
-            },
-          ]}
-          onStartShouldSetResponder={() => true}
-        >
-          <View style={styles.header}>
+      <View style={styles.header}>
             <View
               style={[styles.headerSide, isYm && styles.headerSideHidden]}
               pointerEvents={isYm ? 'none' : 'auto'}
@@ -598,19 +584,11 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
               </TouchableOpacity>
             </View>
           </View>
-        </View>
-      </TouchableOpacity>
-    </Modal>
+    </AppleModalCard>
   );
 });
 
 const styles = StyleSheet.create({
-  mask: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   sheet: {
     width: '88%',
     maxWidth: 360,

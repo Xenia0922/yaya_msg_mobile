@@ -98,20 +98,62 @@ export function getPlayerHtml(
   }
   function makeXhrSetup() { return function(xhr) { applyHeaders(xhr); }; }
 
+  var rafProgressId = 0;
+  var lastRafPostAt = 0;
+
   function reportProgress() {
     if (window.ReactNativeWebView && video.currentTime > 0) {
+      lastRafPostAt = Date.now();
       try {
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'progress', time: video.currentTime }));
       } catch (e) {}
     }
   }
-  video.addEventListener('pause', reportProgress);
+  function stopRafProgress() {
+    if (rafProgressId) {
+      cancelAnimationFrame(rafProgressId);
+      rafProgressId = 0;
+    }
+  }
+  function tickRafProgress() {
+    rafProgressId = 0;
+    if (video.paused || video.ended || !(video.playbackRate > 1)) return;
+    var now = Date.now();
+    var minInterval = Math.max(25, Math.round(80 / Math.max(1, video.playbackRate || 1)));
+    if (now - lastRafPostAt >= minInterval) {
+      reportProgress();
+    }
+    rafProgressId = requestAnimationFrame(tickRafProgress);
+  }
+  function syncRafProgress() {
+    if (!video.paused && !video.ended && video.playbackRate > 1 && typeof requestAnimationFrame === 'function') {
+      if (!rafProgressId) rafProgressId = requestAnimationFrame(tickRafProgress);
+    } else {
+      stopRafProgress();
+    }
+  }
+  video.addEventListener('play', syncRafProgress);
+  video.addEventListener('playing', syncRafProgress);
+  video.addEventListener('ratechange', function() {
+    reportProgress();
+    syncRafProgress();
+  });
+  video.addEventListener('pause', function() {
+    stopRafProgress();
+    reportProgress();
+  });
+  video.addEventListener('emptied', stopRafProgress);
   video.addEventListener('ended', function() {
+    stopRafProgress();
     if (window.ReactNativeWebView) {
       try { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ended' })); } catch (e) {}
     }
   });
-  setInterval(reportProgress, 2000);
+  window.addEventListener('pagehide', stopRafProgress);
+  window.addEventListener('beforeunload', stopRafProgress);
+  setInterval(function() {
+    if (!video.paused && !rafProgressId && Date.now() - lastRafPostAt >= 1500) reportProgress();
+  }, 2000);
 
   var startedSent = false;
   function markStarted() {

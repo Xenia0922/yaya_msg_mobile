@@ -20,6 +20,9 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
     val channelId: String,
     val targetUserId: String = "",
     val targetName: String = "",
+    val liveId: String = "",
+    val liveTitle: String = "",
+    val liveCover: String = "",
     val timestamp: Long,
   )
 
@@ -60,6 +63,9 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
       channelId: String,
       targetUserId: String = "",
       targetName: String = "",
+      liveId: String = "",
+      liveTitle: String = "",
+      liveCover: String = "",
     ) {
       val cleanTarget = target.trim()
       if (cleanTarget.isEmpty()) return
@@ -70,6 +76,9 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
         channelId = channelId.trim(),
         targetUserId = targetUserId.trim(),
         targetName = targetName.trim(),
+        liveId = liveId.trim(),
+        liveTitle = liveTitle.trim(),
+        liveCover = liveCover.trim(),
         timestamp = System.currentTimeMillis(),
       )
       pendingNavigation = nav
@@ -123,6 +132,9 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
       putString("channelId", nav.channelId)
       putString("targetUserId", nav.targetUserId)
       putString("targetName", nav.targetName)
+      putString("liveId", nav.liveId)
+      putString("liveTitle", nav.liveTitle)
+      putString("liveCover", nav.liveCover)
       putDouble("timestamp", nav.timestamp.toDouble())
     }
 
@@ -144,6 +156,10 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
         putInt("unreadPmCount", PushConfigStore.getUnreadPmCount(ctx))
         putDouble("lastPmCheckAt", PushConfigStore.getLastPmCheckAt(ctx).toDouble())
         putString("lastPmError", PushConfigStore.getLastPmError(ctx))
+        putInt("liveChannelImportance", PushOemHelper.getLiveChannelImportance(ctx))
+        putDouble("lastLiveCheckAt", PushConfigStore.getLastLiveCheckAt(ctx).toDouble())
+        putString("lastLiveError", PushConfigStore.getLastLiveError(ctx))
+        putInt("ongoingLiveCount", PushConfigStore.getOngoingLiveCount(ctx))
         putDouble("lastReviveAt", PushConfigStore.getLastReviveAt(ctx).toDouble())
         putBoolean("keepAliveGuarded", PushKeepAliveScheduler.isGuarded(ctx))
         putInt("pendingFlipCount", cfg.pendingFlipCount)
@@ -179,7 +195,7 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
       if (cfg.pocketToken.isBlank()) {
         PushConfigStore.clearSensitiveCredentials(reactContext)
       }
-      if (cfg.enabled && (cfg.roomNotifyEnabled || cfg.flipNotifyEnabled || cfg.pmNotifyEnabled)) {
+      if (cfg.enabled && PushConfigStore.hasAnyFeatureEnabled(cfg)) {
         PushConfigStore.setStoppedByNotification(reactContext, false)
         PushKeepAliveService.startOrReload(reactContext)
       } else {
@@ -282,6 +298,22 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
           unreadPmCount = if (pmResult.ok) pmResult.unreadTotal else PushConfigStore.getUnreadPmCount(reactContext)
           pmError = pmResult.error
         }
+        var liveChecked = false
+        var ongoingLiveCount = PushConfigStore.getOngoingLiveCount(reactContext)
+        var liveError = ""
+        if (cfg.liveNotifyEnabled) {
+          val liveResult = LiveStartPoller.poll(
+            context = reactContext,
+            config = cfg,
+            manualTrigger = true,
+            onNewLive = { item ->
+              PushKeepAliveService.postLiveNotification(reactContext, item, cfg)
+            },
+          )
+          liveChecked = !liveResult.skipped
+          ongoingLiveCount = if (liveResult.ok) liveResult.ongoingCount else PushConfigStore.getOngoingLiveCount(reactContext)
+          liveError = liveResult.error
+        }
         PushKeepAliveService.refreshSubtitleIfRunning(reactContext)
         emitStatusChanged()
         promise.resolve(Arguments.createMap().apply {
@@ -293,6 +325,9 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
           putBoolean("pmChecked", pmChecked)
           putInt("unreadPmCount", unreadPmCount)
           putString("pmError", pmError)
+          putBoolean("liveChecked", liveChecked)
+          putInt("ongoingLiveCount", ongoingLiveCount)
+          putString("liveError", liveError)
         })
       } catch (t: Throwable) {
         promise.reject("E_FLIP_CHECK", t)
@@ -324,6 +359,7 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
         putInt("flipChannelImportance", diag["flipChannelImportance"] as? Int ?: 0)
         putInt("roomChannelImportance", diag["roomChannelImportance"] as? Int ?: 0)
         putInt("pmChannelImportance", diag["pmChannelImportance"] as? Int ?: 0)
+        putInt("liveChannelImportance", diag["liveChannelImportance"] as? Int ?: 0)
         putBoolean("ignoringBatteryOptimizations", diag["ignoringBatteryOptimizations"] as? Boolean ?: false)
         putBoolean("hasOemAutostartEntry", diag["hasOemAutostartEntry"] as? Boolean ?: false)
         putBoolean("hasOemBatteryEntry", diag["hasOemBatteryEntry"] as? Boolean ?: false)
@@ -343,6 +379,9 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
         putInt("unreadPmCount", PushConfigStore.getUnreadPmCount(reactContext))
         putDouble("lastPmCheckAt", PushConfigStore.getLastPmCheckAt(reactContext).toDouble())
         putString("lastPmError", PushConfigStore.getLastPmError(reactContext))
+        putDouble("lastLiveCheckAt", PushConfigStore.getLastLiveCheckAt(reactContext).toDouble())
+        putString("lastLiveError", PushConfigStore.getLastLiveError(reactContext))
+        putInt("ongoingLiveCount", PushConfigStore.getOngoingLiveCount(reactContext))
         putDouble("lastReviveAt", PushConfigStore.getLastReviveAt(reactContext).toDouble())
         putBoolean("keepAliveGuarded", PushKeepAliveScheduler.isGuarded(reactContext))
         putInt("pendingFlipCount", cfg.pendingFlipCount)

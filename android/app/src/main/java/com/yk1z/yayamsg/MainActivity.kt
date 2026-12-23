@@ -214,12 +214,18 @@ class MainActivity : ReactActivity() {
     val channelId = intent.getStringExtra("pushChannelId").orEmpty()
     val targetUserId = intent.getStringExtra("pushTargetUserId").orEmpty()
     val targetName = intent.getStringExtra("pushTargetName").orEmpty()
+    val liveId = intent.getStringExtra("pushLiveId").orEmpty()
+    val liveTitle = intent.getStringExtra("pushLiveTitle").orEmpty()
+    val liveCover = intent.getStringExtra("pushLiveCover").orEmpty()
     intent.removeExtra("pushTarget")
     intent.removeExtra("pushMemberId")
     intent.removeExtra("pushServerId")
     intent.removeExtra("pushChannelId")
     intent.removeExtra("pushTargetUserId")
     intent.removeExtra("pushTargetName")
+    intent.removeExtra("pushLiveId")
+    intent.removeExtra("pushLiveTitle")
+    intent.removeExtra("pushLiveCover")
     if (target.isNotBlank()) {
       com.yk1z.yayamsg.push.PushNotifyModule.notifyPushNavigation(
         target,
@@ -228,6 +234,9 @@ class MainActivity : ReactActivity() {
         channelId,
         targetUserId,
         targetName,
+        liveId,
+        liveTitle,
+        liveCover,
       )
     }
   }
@@ -353,7 +362,7 @@ class MainActivity : ReactActivity() {
       val pushCfg = com.yk1z.yayamsg.push.PushConfigStore.load(this)
       if (
         pushCfg.enabled &&
-          (pushCfg.roomNotifyEnabled || pushCfg.flipNotifyEnabled || pushCfg.pmNotifyEnabled)
+          com.yk1z.yayamsg.push.PushConfigStore.hasAnyFeatureEnabled(pushCfg)
       ) {
         com.yk1z.yayamsg.push.PushKeepAliveScheduler.ensureScheduled(this)
         if (!com.yk1z.yayamsg.push.PushKeepAliveService.isRunning) {

@@ -2006,6 +2006,21 @@ export const pocketApi = {
     );
   },
 
+  async getOfficialGiftCatalog(memberId: string, businessCode: 0 | 5) {
+    const cleanId = String(memberId ?? '').trim();
+    if (!/^[1-9]\d{0,31}$/.test(cleanId) || (businessCode !== 0 && businessCode !== 5)) {
+      throw new Error('缺少礼物目录参数');
+    }
+    return pocketPost(
+      `${BASE}/gift/api/v1/gift/list`,
+      {
+        memberId: cleanId,
+        businessCode,
+      },
+      { fallback: '获取礼物目录失败' },
+    );
+  },
+
   async getMemberRoomGiftContext(params: {
     serverId: string;
     channelId: string;

@@ -16,6 +16,11 @@ import type { AppSettings, Member } from '../types';
 import { ensureNotificationPermission } from '../utils/notifications';
 import { normalizePocketToken } from '../utils/pocketToken';
 import { readFlipCache } from './flipCache';
+import {
+  fetchFollowedIdsShared,
+  hydrateFollowedIdsShared,
+  peekFollowedIdsShared,
+} from './pocketSharedData';
 import { loadNimCredentials, peekNimCredentials } from './pocketNim/credentials';
 import { NIM_APP_KEY } from './pocketNim/types';
 import {
@@ -29,6 +34,12 @@ import { saveSettings } from './settings';
 
 const ALLOWED_INTERVALS = [60, 120, 300] as const;
 export type FlipPollIntervalSec = (typeof ALLOWED_INTERVALS)[number];
+export type LivePushScope = 'followed' | 'watched' | 'all';
+
+export function normalizeLivePushScope(raw: unknown): LivePushScope {
+  if (raw === 'followed' || raw === 'watched' || raw === 'all') return raw;
+  return 'followed';
+}
 
 export interface MemberRoomPushScope {
   big?: boolean;
@@ -192,6 +203,7 @@ export function resolveWatchedPushRooms(
 export interface BuildPushConfigInput {
   settings: Partial<AppSettings>;
   watchedRooms: PushWatchedRoom[];
+  followedUserIds?: ReadonlyArray<string>;
   pendingFlipCount?: number | null;
   nimAppKey: string;
   nimAccount: string;
@@ -207,9 +219,18 @@ export function buildRealtimePushConfigPayload(input: BuildPushConfigInput): Pus
   const flipNotifyEnabled = s.yaya_realtime_push_flip !== false;
   const pmNotifyEnabled = s.yaya_realtime_push_pm !== false;
   const roomNotifyEnabled = Boolean(s.yaya_realtime_push_room);
+  const liveNotifyEnabled = Boolean(s.yaya_realtime_push_live);
+  const liveNotifyScope = normalizeLivePushScope(s.yaya_realtime_push_live_scope);
   const enabled =
     Boolean(s.yaya_realtime_push_enabled) &&
-    (flipNotifyEnabled || pmNotifyEnabled || roomNotifyEnabled);
+    (flipNotifyEnabled || pmNotifyEnabled || roomNotifyEnabled || liveNotifyEnabled);
+  const followedUserIds = Array.from(
+    new Set(
+      (Array.isArray(input.followedUserIds) ? input.followedUserIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean),
+    ),
+  );
   const includeGuestIdols = Boolean(s.yaya_realtime_push_include_guest_idols);
   const flipPollOnlyWhenPending = s.yaya_realtime_push_flip_pending_only !== false;
   const bootAutostart = Boolean(s.yaya_realtime_push_boot_autostart);
@@ -230,6 +251,9 @@ export function buildRealtimePushConfigPayload(input: BuildPushConfigInput): Pus
     includeGuestIdols,
     flipNotifyEnabled,
     pmNotifyEnabled,
+    liveNotifyEnabled,
+    liveNotifyScope,
+    followedUserIds,
     flipPollIntervalSec: normalizeFlipPollIntervalSec(s.yaya_realtime_push_flip_interval_sec),
     flipPollOnlyWhenPending,
     ...(pendingCount !== undefined
@@ -253,6 +277,23 @@ export function buildRealtimePushConfigPayload(input: BuildPushConfigInput): Pus
   };
 }
 
+async function resolveFollowedUserIdsForPush(token: string): Promise<string[]> {
+  try {
+    const peeked = peekFollowedIdsShared?.(token);
+    if (peeked && peeked.size > 0) {
+      return Array.from(peeked);
+    }
+    const hydrated = await hydrateFollowedIdsShared?.(token).catch(() => null);
+    if (hydrated?.ids?.length) {
+      return hydrated.ids;
+    }
+    const fetched = await fetchFollowedIdsShared?.(token).catch(() => []);
+    return Array.isArray(fetched) ? fetched : [];
+  } catch {
+    return [];
+  }
+}
+
 export function syncRealtimePushService(options?: {
   forceLoadCreds?: boolean;
   membersOverride?: Member[];
@@ -268,7 +309,9 @@ export function syncRealtimePushService(options?: {
       const flipEnabled = settings.yaya_realtime_push_flip !== false;
       const pmEnabled = settings.yaya_realtime_push_pm !== false;
       const roomEnabled = Boolean(settings.yaya_realtime_push_room);
-      const hasAnyFeature = flipEnabled || pmEnabled || roomEnabled;
+      const liveEnabled = Boolean(settings.yaya_realtime_push_live);
+      const startLiveScope = normalizeLivePushScope(settings.yaya_realtime_push_live_scope);
+      const hasAnyFeature = flipEnabled || pmEnabled || roomEnabled || liveEnabled;
 
       if (!startToken) {
         await stopPushServiceAndClear();
@@ -303,6 +346,11 @@ export function syncRealtimePushService(options?: {
         }
       }
 
+      let followedUserIds: string[] = [];
+      if (liveEnabled && startLiveScope === 'followed') {
+        followedUserIds = await resolveFollowedUserIdsForPush(startToken);
+      }
+
       const deviceId = await resolveBoundPocketDeviceId().catch(() => '');
       let creds = options?.forceLoadCreds ? null : peekNimCredentials();
       if (!creds) {
@@ -313,10 +361,13 @@ export function syncRealtimePushService(options?: {
       const latestSettings = useSettingsStore.getState().settings;
       const latestToken = normalizePocketToken(latestSettings.p48Token);
       const latestMaster = Boolean(latestSettings.yaya_realtime_push_enabled);
+      const latestLiveEnabled = Boolean(latestSettings.yaya_realtime_push_live);
+      const latestLiveScope = normalizeLivePushScope(latestSettings.yaya_realtime_push_live_scope);
       const latestHasAny =
         latestSettings.yaya_realtime_push_flip !== false ||
         latestSettings.yaya_realtime_push_pm !== false ||
-        Boolean(latestSettings.yaya_realtime_push_room);
+        Boolean(latestSettings.yaya_realtime_push_room) ||
+        latestLiveEnabled;
 
       if (!latestToken) {
         await stopPushServiceAndClear();
@@ -328,6 +379,21 @@ export function syncRealtimePushService(options?: {
       }
       if (latestToken !== startToken) {
         return getPushStatus();
+      }
+
+      if (latestLiveEnabled && latestLiveScope === 'followed') {
+        if (liveEnabled && startLiveScope === 'followed') {
+          try {
+            const latestPeek = peekFollowedIdsShared?.(latestToken);
+            if (latestPeek && latestPeek.size > 0) {
+              followedUserIds = Array.from(latestPeek);
+            }
+          } catch {}
+        } else {
+          followedUserIds = await resolveFollowedUserIdsForPush(latestToken);
+        }
+      } else {
+        followedUserIds = [];
       }
 
       const groups = useRoomGroupsStore.getState().groups;
@@ -351,6 +417,7 @@ export function syncRealtimePushService(options?: {
       const payload = buildRealtimePushConfigPayload({
         settings: latestSettings,
         watchedRooms,
+        followedUserIds,
         pendingFlipCount: effectivePendingFlipCount,
         nimAppKey: NIM_APP_KEY,
         nimAccount: creds?.accid || '',

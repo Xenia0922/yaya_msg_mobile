@@ -27,12 +27,12 @@ export default React.memo(function QuickModule({
     <View style={styles.sectionOuter}>
       <SectionTitle icon="view-grid-outline" title={t('快捷入口')} />
       <View style={styles.quickRow}>
-        {quick.map((item) => (
+        {quick.map((item, idx) => (
           <FadeInView
             key={item.title}
-            delay={0}
-            duration={160}
-            distance={8}
+            delay={Math.min(idx * 24, 96)}
+            duration={180}
+            distance={6}
             style={[styles.quickCell, { width: quickCellW }]}
           >
             <ScalePressable

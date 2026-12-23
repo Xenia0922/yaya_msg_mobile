@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -27,6 +26,7 @@ import { useUiStore } from '../store';
 import { fontFamily, usePalette } from '../theme';
 import { errorMessage } from '../utils/data';
 import { formatTimestamp } from '../utils/format';
+import { AppleBottomSheet } from './AppleSheet';
 import { GlassSegmented } from './GlassSegmented';
 import { GlassToggle } from './GlassToggle';
 import { ScalePressable } from './Motion';
@@ -148,31 +148,21 @@ export function BackupRestoreModal({
     }
   };
 
-  if (!visible) return null;
-
   return (
-    <Modal
+    <AppleBottomSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.48)"
+      radius={24}
+      sheetStyle={[
+        styles.panel,
+        {
+          backgroundColor: palette.surfaceElevated,
+          paddingBottom: kbHeight > 0 ? kbHeight + 12 : Math.max(20, insets.bottom + 12),
+        },
+      ]}
     >
-      <View style={styles.shade}>
-        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
-        <View
-          onStartShouldSetResponder={() => true}
-          style={[
-            styles.panel,
-            {
-              backgroundColor: palette.surfaceElevated,
-              paddingBottom: kbHeight > 0 ? kbHeight + 12 : Math.max(20, insets.bottom + 12),
-            },
-          ]}
-        >
-          <View style={[styles.handleBar, { backgroundColor: palette.fill3 }]} />
-          <View style={styles.header}>
+      <View style={styles.header}>
             <Text style={[styles.title, { color: palette.label }]}>{t('配置备份与恢复')}</Text>
             <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <MaterialCommunityIcons name="close" size={22} color={palette.labelSecondary} />
@@ -428,34 +418,15 @@ export function BackupRestoreModal({
                 </ScalePressable>
               </View>
             )}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+      </ScrollView>
+    </AppleBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  shade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.48)',
-    justifyContent: 'flex-end',
-  },
   panel: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderCurve: 'continuous',
-    paddingTop: 12,
     paddingHorizontal: 16,
     maxHeight: '88%',
-  },
-  handleBar: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    alignSelf: 'center',
-    marginBottom: 10,
   },
   header: {
     flexDirection: 'row',

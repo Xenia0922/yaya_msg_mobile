@@ -74,6 +74,10 @@ class NimQChatClient(
   @Volatile private var destroyed = false
   @Volatile private var heartbeatIntervalMs: Long = 15_000L
   @Volatile private var nimClientType: Int = 1
+  @Volatile private var lastKickSwitchAt: Long = 0L
+  @Volatile private var nimKickStreak: Int = 0
+  private val rejectedClientTypes = mutableSetOf<Int>()
+  private val kickedClientTypes = mutableSetOf<Int>()
   @Volatile private var resetBootBackoff = false
   @Volatile private var resetQChatLinkBackoff = false
 
@@ -87,17 +91,69 @@ class NimQChatClient(
   }
 
   private fun handleLoginError(code: Int): Boolean {
-    if (code == 417 && nimClientType == 1) {
-      nimClientType = 2
-      Log.w("NimCommonlink", "[NIM/QChat] 登录返回 417（同端冲突），自动切换 clientType=2 重试")
-      return true
+    if (code == 417) {
+      synchronized(stateLock) {
+        val nextType = listOf(2, 1, 4, 16).firstOrNull {
+          it != nimClientType && it !in rejectedClientTypes && it !in kickedClientTypes
+        }
+        if (nextType != null) {
+          Log.w("NimCommonlink", "[NIM/QChat] 登录返回 417（同端冲突，clientType=$nimClientType），自动切换 clientType=$nextType 重试")
+          nimClientType = nextType
+          return true
+        }
+      }
     }
-    if (code == 403 && nimClientType == 2) {
-      nimClientType = 1
-      Log.w("NimCommonlink", "[NIM/QChat] 登录返回 403，回退 clientType=1 重试")
-      return true
+    if (code == 403 && nimClientType != 1) {
+      synchronized(stateLock) {
+        rejectedClientTypes.add(nimClientType)
+        val fallbackType = listOf(2, 1).firstOrNull { it != nimClientType && it !in rejectedClientTypes } ?: 1
+        Log.w("NimCommonlink", "[NIM/QChat] 登录返回 403（clientType=$nimClientType），永久标记拒绝并回退 clientType=$fallbackType 重试")
+        nimClientType = fallbackType
+        return true
+      }
     }
     return false
+  }
+
+  private fun handleSyncNimPacket(packet: NimProtocol.Packet, session: NimCommonlinkSession?) {
+    if (packet.serviceId != 2 || packet.commandId != 5) return
+    val now = System.currentTimeMillis()
+    var shouldForceClose = false
+    synchronized(stateLock) {
+      if (now - lastKickSwitchAt < 1_500L) return
+      if (now - lastKickSwitchAt > 120_000L) {
+        kickedClientTypes.clear()
+        nimKickStreak = 0
+      }
+      lastKickSwitchAt = now
+      kickedClientTypes.add(nimClientType)
+      val untried = listOf(2, 1).firstOrNull {
+        it != nimClientType && it !in rejectedClientTypes && it !in kickedClientTypes
+      }
+      if (untried != null) {
+        Log.w(
+          "NimCommonlink",
+          "[NIM/QChat] 收到 2/5 被同端踢下线（clientType=$nimClientType），切换未冲突槽位 clientType=$untried",
+        )
+        nimClientType = untried
+        session?.requestFastRetry()
+        shouldForceClose = true
+      } else {
+        nimKickStreak += 1
+        val rawBackoffMs = min(300_000L, 30_000L * (1L shl min(nimKickStreak - 1, 3)))
+        val qchatAlive = qchatSession?.connected == true && session !== qchatSession
+        val backoffMs = if (qchatAlive) rawBackoffMs else min(rawBackoffMs, 15_000L)
+        Log.w(
+          "NimCommonlink",
+          "[NIM/QChat] 收到 2/5 持续同端互踢（streak=$nimKickStreak，qchatAlive=$qchatAlive），NIM 主链退避 ${backoffMs / 1000}s，保持 QChat 长连接不断开",
+        )
+        session?.applyKickBackoff(backoffMs)
+        shouldForceClose = true
+      }
+    }
+    if (shouldForceClose) {
+      session?.forceClose()
+    }
   }
 
   fun nudgeReconnect(resetBackoff: Boolean = false) {
@@ -200,10 +256,14 @@ class NimQChatClient(
           loginCommandId = NIM_LOGIN_COMMAND_ID,
           tag = "NIM",
           onConnected = {
-            val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
+            var qchatAlive = false
+            val active = synchronized(stateLock) {
+              qchatAlive = qchatSession?.connected == true
+              !destroyed && !stopped && nimSession === sessionBox[0]
+            }
             if (active) {
               post { listener.onNimStatus("connected", null) }
-              startQChat()
+              if (!qchatAlive) startQChat()
             }
           },
           onPacket = { packet ->
@@ -211,15 +271,22 @@ class NimQChatClient(
             if (active) handleNimPacket(packet)
           },
           onStatus = { state, detail ->
-            val active = synchronized(stateLock) { !destroyed && !stopped && nimSession === sessionBox[0] }
+            var qchatAlive = false
+            val active = synchronized(stateLock) {
+              qchatAlive = qchatSession?.connected == true
+              !destroyed && !stopped && nimSession === sessionBox[0]
+            }
             if (active) {
               post { listener.onNimStatus(state, detail) }
-              if (state == "error" || state == "reconnecting") post { listener.onStatus(state, detail) }
+              if (!qchatAlive && (state == "error" || state == "reconnecting")) {
+                post { listener.onStatus(state, detail) }
+              }
             }
           },
           endpoints = addresses,
           loginPacketProvider = { makeNimLoginPacket(deviceId) },
           onLoginError = { code -> handleLoginError(code) },
+          onSyncPacket = { packet -> handleSyncNimPacket(packet, sessionBox[0]) },
         )
         sessionBox[0] = session
         session.heartbeatIntervalMs = heartbeatIntervalMs
@@ -382,6 +449,11 @@ class NimQChatClient(
           endpoints = parsedEndpoints,
           loginPacketProvider = { makeQChatLoginPacket(deviceId) },
           onLoginError = { code -> handleLoginError(code) },
+          onSyncPacket = { packet ->
+            if (packet.serviceId == 2 && packet.commandId == 5) {
+              handleSyncNimPacket(packet, qchatBox[0])
+            }
+          },
         )
         qchatBox[0] = qchat
         qchat.heartbeatIntervalMs = heartbeatIntervalMs
@@ -543,6 +615,64 @@ class NimQChatClient(
     }
   }
 
+  private fun isValidPositiveId(raw: String): Boolean {
+    return POSITIVE_ID_RE.matches(raw) && (raw.toLongOrNull()?.let { it > 0L } == true)
+  }
+
+  fun getHistoryMessages(
+    serverId: String,
+    channelId: String,
+    beginTime: Long = 0L,
+    endTime: Long = 0L,
+    excludeMsgId: String? = null,
+    limit: Int = 100,
+    reverse: Boolean = false,
+  ): List<NimQChatMessage> {
+    val session = synchronized(stateLock) { qchatSession }
+      ?: throw IllegalStateException("成员房间尚未连接")
+    if (stopped || destroyed || !session.connected) {
+      throw IllegalStateException("成员房间尚未连接")
+    }
+    val sid = serverId.trim()
+    val cid = channelId.trim()
+    val excl = excludeMsgId?.trim().orEmpty()
+    val hasExclude = excl.isNotEmpty() && excl != "0"
+    if (!isValidPositiveId(sid) || !isValidPositiveId(cid)) {
+      throw IllegalArgumentException("成员房间历史查询参数无效")
+    }
+    if (hasExclude && !isValidPositiveId(excl)) {
+      throw IllegalArgumentException("成员房间历史查询参数无效")
+    }
+    if (beginTime < 0L || endTime < 0L || (endTime != 0L && beginTime > endTime)) {
+      throw IllegalArgumentException("成员房间历史查询参数无效")
+    }
+    val safeLimit = limit.coerceIn(1, 100)
+    val properties = mutableMapOf<Int, Any?>(
+      1 to sid,
+      2 to cid,
+      3 to beginTime,
+      4 to endTime,
+      6 to safeLimit,
+      7 to if (reverse) 1 else 0,
+    )
+    if (hasExclude) {
+      properties[5] = excl
+    }
+    val response = session.request(
+      QCHAT_LOGIN_SERVICE_ID,
+      QCHAT_HISTORY_COMMAND_ID,
+      NimProtocol.encodeProperties(properties),
+      12_000,
+    )
+    if (response.resultCode != 200 && response.resultCode != 0) {
+      throw IllegalStateException("读取成员房间历史消息失败（${response.resultCode}）")
+    }
+    if (response.body.isEmpty()) return emptyList()
+    return NimProtocol.decodePropertyList(response.body)
+      .map { normalizeMessageProperties(it) }
+      .filter { it.serverId.isNotEmpty() && it.channelId.isNotEmpty() }
+  }
+
   private fun sendMessage(serverId: String, channelId: String, text: String, extJson: String, attachment: String?): String {
     val session = synchronized(stateLock) { qchatSession } ?: throw IllegalStateException("成员房间尚未连接")
     if (stopped || destroyed || !session.connected) throw IllegalStateException("成员房间尚未连接")
@@ -614,6 +744,7 @@ class NimQChatClient(
     !stopped && !destroyed && (synchronized(stateLock) { qchatSession }?.connected == true)
 
   private fun handleNimPacket(packet: NimProtocol.Packet) {
+    if (packet.serviceId == 2 && packet.commandId == 5) return
     if (
       packet.serviceId == NIM_NOTIFY_SERVICE_ID &&
         packet.commandId == NIM_NOTIFY_CUSTOM_COMMAND_ID &&
@@ -716,7 +847,10 @@ class NimQChatClient(
   }
 
   private fun normalizeMessage(body: ByteArray): NimQChatMessage {
-    val properties = NimProtocol.decodeProperties(body)
+    return normalizeMessageProperties(NimProtocol.decodeProperties(body))
+  }
+
+  private fun normalizeMessageProperties(properties: Map<Int, String>): NimQChatMessage {
     return NimQChatMessage(
       serverId = properties[1] ?: "",
       channelId = properties[2] ?: "",
@@ -755,9 +889,11 @@ class NimQChatClient(
     private const val QCHAT_LOGIN_SERVICE_ID = 24
     private const val QCHAT_LOGIN_COMMAND_ID = 2
     private const val QCHAT_MSG_COMMAND_ID = 11
+    private const val QCHAT_HISTORY_COMMAND_ID = 16
     private const val QCHAT_SUBSCRIBE_SERVICE_ID = 25
     private const val QCHAT_RTC_ONLINE_MEMBERS_COMMAND_ID = 4
     private const val QCHAT_SUBSCRIBE_ALL_COMMAND_ID = 7
     private const val QCHAT_SUBSCRIBE_BATCH_SIZE = 10
+    private val POSITIVE_ID_RE = Regex("^[1-9]\\d{0,18}$")
   }
 }

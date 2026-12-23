@@ -1,8 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,10 +12,13 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import pocketApi from '../api/pocket48';
 import { showDialog } from './AppDialog';
+import { AppleBottomSheet } from './AppleSheet';
 import { Button } from './Button';
 import { GlassSegmented } from './GlassSegmented';
 import { GlassSurface } from './GlassSurface';
 import { ScalePressable } from './Motion';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { currentUserIdFrom } from '../screens/followedRooms/roomDomain';
 import {
@@ -26,7 +26,11 @@ import {
   loadArea48LastRun,
   type Area48ShareTarget,
 } from '../services/area48Experience';
-import { deleteRoomMessage } from '../services/pocketNim/qchat';
+import {
+  deleteRoomMessage,
+  fetchQChatRoomHistory,
+  type RoomLiveMessage,
+} from '../services/pocketNim/qchat';
 import { loadNimCredentials, peekNimCredentials } from '../services/pocketNim/credentials';
 import { hydrateFollowedIdsShared, peekFollowedIdsShared } from '../services/pocketSharedData';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
@@ -36,7 +40,7 @@ import { errorMessage, unwrapList } from '../utils/data';
 import { formatTimestamp } from '../utils/format';
 import { memberSearchText } from '../utils/members';
 import { extractRoomMessageTimeMs } from '../utils/roomCacheLogic';
-import { isRoomPermissionDeniedError } from '../utils/roomGate';
+import { isRoomChannelMissingError, isRoomPermissionDeniedError } from '../utils/roomGate';
 import { getLogEntries } from '../utils/runtimeLog';
 import {
   extractRoomDeleteSpec,
@@ -96,6 +100,120 @@ const PAGE_LIMIT = 100;
 const EXP_JUMP_BUFFER_MS = 180_000;
 const EXP_LOG_MAX_PAGES = 5;
 const MAX_OTHER_SHARE_CARDS = 120;
+const QCHAT_POSITIVE_ID_RE = /^[1-9]\d{0,18}$/;
+
+function roomLiveMessageToWire(msg: RoomLiveMessage): RoomMessageWire {
+  const extObj = msg.ext && typeof msg.ext === 'object' ? msg.ext : {};
+  const attachmentObj =
+    msg.attachment && typeof msg.attachment === 'object' ? msg.attachment : {};
+  const rawBodys =
+    msg.bodys && String(msg.bodys).trim()
+      ? String(msg.bodys)
+      : Object.keys(attachmentObj).length > 0
+        ? JSON.stringify(attachmentObj)
+        : msg.text || '';
+  return {
+    channelId: String(msg.channelId || ''),
+    serverId: String(msg.serverId || ''),
+    msgidClient: msg.msgIdClient || msg.uuid || '',
+    msgIdClient: msg.msgIdClient || msg.uuid || '',
+    msgidServer: msg.msgIdServer || '',
+    msgIdServer: msg.msgIdServer || '',
+    msgTime: msg.time || 0,
+    time: msg.time || 0,
+    msgType: msg.messageType || msg.msgType || 'TEXT',
+    bodys: rawBodys,
+    extInfo: Object.keys(extObj).length > 0 ? JSON.stringify(extObj) : '',
+    ext: extObj,
+    attachment: attachmentObj,
+    fromAccount: msg.fromAccount || '',
+    fromNick: msg.fromNick || '',
+  } as RoomMessageWire;
+}
+
+function qchatErrorStatus(error: unknown): number {
+  const msg = errorMessage(error);
+  const match = msg.match(/[（(](\d{3,4})[)）]/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+function isQChatPermissionDeniedError(error: unknown): boolean {
+  if (isRoomPermissionDeniedError(error)) return true;
+  const status = qchatErrorStatus(error);
+  if (status === 403 || status === 2001 || status === 2002 || status === 2003) {
+    return true;
+  }
+  const msg = errorMessage(error);
+  return /读取成员房间历史消息失败.*（\s*(?:403|2001|2002|2003)\s*）/.test(msg);
+}
+
+function isQChatChannelMissingError(error: unknown): boolean {
+  if (isRoomChannelMissingError(error)) return true;
+  const status = qchatErrorStatus(error);
+  if (status === 404) return true;
+  const msg = errorMessage(error);
+  return /读取成员房间历史消息失败.*（\s*404\s*）/.test(msg);
+}
+
+async function fetchQChatRoomPage(params: {
+  serverId: string;
+  channelId: string;
+  endTime: number;
+  excludeMsgId?: string;
+  limit: number;
+}): Promise<{
+  content: { messageList: RoomMessageWire[]; nextTime: number };
+  __source: 'qchat';
+  __oldestMsgIdServer?: string;
+  __oldestTime: number;
+}> {
+  const safeExclude =
+    params.excludeMsgId && QCHAT_POSITIVE_ID_RE.test(params.excludeMsgId)
+      ? params.excludeMsgId
+      : undefined;
+  const safeLimit = Math.min(100, Math.max(1, params.limit));
+  const rows = await fetchQChatRoomHistory({
+    serverId: params.serverId,
+    channelId: params.channelId,
+    endTime: params.endTime > 0 ? Math.floor(params.endTime) : 0,
+    excludeMsgId: safeExclude,
+    limit: safeLimit,
+  });
+  const converted = rows.map(roomLiveMessageToWire);
+  let oldestTime = 0;
+  let oldestMsgIdServer: string | undefined;
+  for (const row of rows) {
+    const t = Number(row.time || 0);
+    const mid = String(row.msgIdServer || '').trim();
+    const validMid = QCHAT_POSITIVE_ID_RE.test(mid) ? mid : undefined;
+    if (t > 0 && (oldestTime === 0 || t < oldestTime)) {
+      oldestTime = t;
+      oldestMsgIdServer = validMid;
+    } else if (t > 0 && t === oldestTime) {
+      oldestMsgIdServer = validMid;
+    }
+  }
+  const hasMore = rows.length >= safeLimit && oldestTime > 0;
+  const nextTime =
+    hasMore && (params.endTime <= 0 || oldestTime <= params.endTime)
+      ? oldestMsgIdServer
+        ? Math.floor(oldestTime)
+        : Math.max(0, Math.floor(oldestTime) - 1)
+      : 0;
+  return {
+    content: {
+      messageList: converted,
+      nextTime,
+    },
+    __source: 'qchat',
+    __oldestMsgIdServer: hasMore && nextTime > 0 ? oldestMsgIdServer : undefined,
+    __oldestTime: oldestTime,
+  };
+}
 const DEPTH_OPTIONS: ReadonlyArray<{ key: RoomScanDepth; label: string; hint: string }> = [
   { key: '100', label: '100条/房', hint: '每频道快速探查近 100 条 + 经验时间点直跳' },
   { key: '300', label: '300条/房', hint: '每频道中度探查近 300 条 + 经验时间点直跳' },
@@ -122,6 +240,8 @@ function itemCompositeKey(channelId: string, msgIdClient: string): string {
 export default function RoomShareCleanupModal({ visible, onClose }: Props) {
   const palette = usePalette();
   const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+  const kbHeight = useKeyboardHeight(visible);
   const members = useMemberStore((s) => s.members);
   const token = useSettingsStore((s) => s.settings.p48Token);
   const showToast = useUiStore((s) => s.showToast);
@@ -463,17 +583,23 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
     try {
       let targetUid = cleanNonZeroId(overrideUid);
       let targetAccId = '';
-      if (!targetUid) {
+      if (!targetUid || (selfUid && targetUid === selfUid)) {
         let resolvedUid = selfUid;
         let resolvedAccId = selfAccId;
-        if (!resolvedUid) {
+        if (!resolvedUid || !resolvedAccId) {
           const [checkRes, homeRes, nimCreds] = await Promise.all([
-            pocketApi.loginCheckToken(token).catch(() => null),
-            pocketApi.getUserHomeInfo().catch(() => null),
-            loadNimCredentials(false).catch(() => null),
+            resolvedUid ? Promise.resolve(null) : pocketApi.loginCheckToken(token).catch(() => null),
+            resolvedUid ? Promise.resolve(null) : pocketApi.getUserHomeInfo().catch(() => null),
+            resolvedAccId
+              ? Promise.resolve(null)
+              : (peekNimCredentials()
+                  ? Promise.resolve(peekNimCredentials())
+                  : loadNimCredentials(false)
+                ).catch(() => null),
           ]);
           if (cancelScanRef.current || prevTokenRef.current !== token) return;
           resolvedUid =
+            resolvedUid ||
             cleanNonZeroId(currentUserIdFrom(checkRes)) ||
             cleanNonZeroId(currentUserIdFrom(homeRes)) ||
             cleanNonZeroId(nimCreds?.userId);
@@ -481,7 +607,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
           if (resolvedUid) setSelfUid(resolvedUid);
           if (resolvedAccId) setSelfAccId(resolvedAccId);
         }
-        targetUid = resolvedUid;
+        if (!targetUid) targetUid = resolvedUid;
         targetAccId = resolvedAccId;
       }
 
@@ -504,6 +630,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
       const totalRooms = targetRooms.length;
       let doneRooms = 0;
       let totalMsgs = 0;
+      let qchatPages = 0;
+      let httpFallbackPages = 0;
       let activeRoomProgress = '';
       const matched: ScannedShareItem[] = [];
       const otherShares: ScannedOtherShareItem[] = [];
@@ -533,8 +661,14 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         lastUiUpdateAt = now;
         const suspected = computeBlocked();
         const activeSuffix = activeRoomProgress ? ` · ${activeRoomProgress}` : '';
+        const sourceSuffix =
+          httpFallbackPages > 0
+            ? ` · QChat ${qchatPages} 页 / HTTP回退 ${httpFallbackPages} 页`
+            : qchatPages > 0
+              ? ` · QChat ${qchatPages} 页`
+              : '';
         setScanStatus(
-          `[UID ${targetUid || '-'}] 探查 ${doneRooms}/${totalRooms} 频道（已扫 ${totalMsgs} 条 · 命中本人 ${matched.length} · 他人转发卡 ${otherShares.length}${suspected.length ? ` · 疑似拉黑 ${suspected.length}` : ''}${activeSuffix}）`,
+          `[UID ${targetUid || '-'}] 探查 ${doneRooms}/${totalRooms} 频道（已扫 ${totalMsgs} 条 · 命中本人 ${matched.length} · 他人转发卡 ${otherShares.length}${suspected.length ? ` · 疑似拉黑 ${suspected.length}` : ''}${sourceSuffix}${activeSuffix}）`,
         );
       };
 
@@ -643,15 +777,73 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         if (status === '403' && reason && !rec.reason) rec.reason = reason;
       };
 
+      const fetchStrictOrQChatPage = async (params: {
+        channelId: string;
+        serverId: string;
+        nextTime: number;
+        limit: number;
+        excludeMsgId?: string;
+      }): Promise<any> => {
+        const canQChat =
+          QCHAT_POSITIVE_ID_RE.test(params.serverId) && QCHAT_POSITIVE_ID_RE.test(params.channelId);
+
+        if (canQChat) {
+          try {
+            const qres = await fetchQChatRoomPage({
+              serverId: params.serverId,
+              channelId: params.channelId,
+              endTime: params.nextTime,
+              excludeMsgId: params.excludeMsgId,
+              limit: params.limit,
+            });
+            qchatPages += 1;
+            return qres;
+          } catch (qErr) {
+            if (isQChatPermissionDeniedError(qErr) || isQChatChannelMissingError(qErr)) {
+              throw qErr;
+            }
+            // QChat 不可用或非权限类异常时回退 HTTP
+          }
+        }
+
+        try {
+          const httpRes = await pocketApi.getRoomAllMessagesStrict({
+            channelId: params.channelId,
+            serverId: params.serverId,
+            nextTime: params.nextTime,
+            limit: params.limit,
+          });
+          httpFallbackPages += 1;
+          return httpRes;
+        } catch (pageErr: any) {
+          if (isQChatPermissionDeniedError(pageErr) || isQChatChannelMissingError(pageErr)) {
+            throw pageErr;
+          }
+          if (cancelScanRef.current) throw pageErr;
+
+          await new Promise((r) => setTimeout(r, 350));
+          const retryRes = await pocketApi.getRoomAllMessagesStrict({
+            channelId: params.channelId,
+            serverId: params.serverId,
+            nextTime: params.nextTime,
+            limit: params.limit,
+          });
+          httpFallbackPages += 1;
+          return retryRes;
+        }
+      };
+
       const scanOneRoom = async (room: ScanTargetRoom) => {
         const { channelId, serverId } = room;
         if (!channelId || !serverId) return;
         let nextTime = 0;
+        let qchatExcludeMsgId: string | undefined;
         let earliestScannedTime = Number.MAX_SAFE_INTEGER;
         let roomFailedAuth = false;
         let roomMsgsScanned = 0;
         let reachedRoomEnd = false;
         const seenCursors = new Set<number>();
+        const visitedQChatCursors = new Set<string>();
         const seenRoomMsgKeys = new Set<string>();
 
         try {
@@ -660,27 +852,13 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
             if (cancelScanRef.current) break;
             page += 1;
 
-            let res: any;
-            try {
-              res = await pocketApi.getRoomAllMessagesStrict({
-                channelId,
-                serverId,
-                nextTime,
-                limit: PAGE_LIMIT,
-              });
-            } catch (pageErr: any) {
-              if (!isRoomPermissionDeniedError(pageErr) && !cancelScanRef.current) {
-                await new Promise((r) => setTimeout(r, 350));
-                res = await pocketApi.getRoomAllMessagesStrict({
-                  channelId,
-                  serverId,
-                  nextTime,
-                  limit: PAGE_LIMIT,
-                });
-              } else {
-                throw pageErr;
-              }
-            }
+            const res = await fetchStrictOrQChatPage({
+              channelId,
+              serverId,
+              nextTime,
+              limit: PAGE_LIMIT,
+              excludeMsgId: qchatExcludeMsgId,
+            });
 
             markAccess(room, 'ok');
             const rawList = unwrapList(res) as RoomMessageWire[];
@@ -723,6 +901,30 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
               break;
             }
 
+            if (res?.__source === 'qchat') {
+              const qNextTime = Number(res?.content?.nextTime || 0);
+              const qExcludeRaw = String(res?.__oldestMsgIdServer || '').trim();
+              const qExclude = QCHAT_POSITIVE_ID_RE.test(qExcludeRaw) ? qExcludeRaw : undefined;
+              const qOldestTime = Number(res?.__oldestTime || oldestTime || 0);
+              if (qNextTime <= 0 || qOldestTime <= 0) {
+                reachedRoomEnd = true;
+                break;
+              }
+              const visitKey = `${qOldestTime}:${qExclude || ''}`;
+              if (visitedQChatCursors.has(visitKey)) {
+                reachedRoomEnd = true;
+                break;
+              }
+              visitedQChatCursors.add(visitKey);
+              if (qNextTime < nextTime || nextTime === 0) {
+                seenCursors.add(qNextTime);
+              }
+              nextTime = qNextTime;
+              qchatExcludeMsgId = qExclude;
+              continue;
+            }
+            qchatExcludeMsgId = undefined;
+
             const content = (res && (res.content || res.data)) || {};
             const respNextRaw =
               content?.nextTime ?? content?.data?.nextTime ?? (res as any)?.nextTime;
@@ -758,7 +960,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                 continue;
               }
               try {
-                const res = await pocketApi.getRoomAllMessagesStrict({
+                const res = await fetchStrictOrQChatPage({
                   channelId,
                   serverId,
                   nextTime: targetTs + EXP_JUMP_BUFFER_MS,
@@ -779,7 +981,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
           }
         } catch (err: any) {
           roomFailedAuth = true;
-          if (isRoomPermissionDeniedError(err)) {
+          if (isQChatPermissionDeniedError(err)) {
             markAccess(room, '403', errorMessage(err));
           } else {
             markAccess(room, 'other');
@@ -812,8 +1014,14 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         setOtherShareCards(finalOthers);
         setBlockedRooms(finalBlocked);
         const prefix = cancelScanRef.current ? '已停止探查' : '探查完成';
+        const sourceNote =
+          httpFallbackPages > 0
+            ? ` · QChat ${qchatPages} 页 / HTTP回退 ${httpFallbackPages} 页`
+            : qchatPages > 0
+              ? ` · QChat ${qchatPages} 页`
+              : '';
         setScanStatus(
-          `${prefix}（UID ${targetUid || '-'}）：共扫 ${doneRooms}/${totalRooms} 频道（${totalMsgs} 条消息），命中本人转发 ${finalItems.length} 条${finalOthers.length ? ` · 全房他人转发卡 ${finalOthers.length} 条` : ''}${finalBlocked.length ? ` · 疑似拉黑 ${finalBlocked.length} 位成员` : ' · 无大小房均 403 成员'}`,
+          `${prefix}（UID ${targetUid || '-'}）：共扫 ${doneRooms}/${totalRooms} 频道（${totalMsgs} 条消息），命中本人转发 ${finalItems.length} 条${finalOthers.length ? ` · 全房他人转发卡 ${finalOthers.length} 条` : ''}${finalBlocked.length ? ` · 疑似拉黑 ${finalBlocked.length} 位成员` : ' · 无大小房均 403 成员'}${sourceNote}`,
         );
       }
     } catch (err: any) {
@@ -1081,27 +1289,21 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
   );
 
   return (
-    <Modal
+    <AppleBottomSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.48)"
+      radius={24}
+      sheetStyle={[
+        styles.sheet,
+        {
+          backgroundColor: palette.surface,
+          borderColor: palette.innerStroke,
+          paddingBottom: kbHeight > 0 ? kbHeight + 12 : Math.max(24, insets.bottom + 12),
+        },
+      ]}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.shade}
-      >
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <Pressable
-          style={[
-            styles.sheet,
-            { backgroundColor: palette.surface, borderColor: palette.innerStroke },
-          ]}
-          onPress={() => {}}
-        >
-          <View style={styles.header}>
+      <View style={styles.header}>
             <Text style={[styles.title, { color: palette.label }]}>{t('清理房间转发消息')}</Text>
             <TouchableOpacity
               onPress={onClose}
@@ -1817,27 +2019,15 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
               </>
             )}
           </ScrollView>
-        </Pressable>
-      </KeyboardAvoidingView>
-    </Modal>
+    </AppleBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  shade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.48)',
-    justifyContent: 'flex-end',
-  },
   sheet: {
     maxHeight: '88%',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 24,
     gap: 10,
   },
   header: {

@@ -290,136 +290,16 @@ await (async () => {
   const afterClear = await roomCacheMod.readCachedRoomMessages('tok-lru-1', '2770185', 'idol');
   assert.equal(afterClear, null, 'clearRoomCache 后不得再从内存返回已清除缓存');
 
-  // 7. qchatRoomCache：隐藏控制消息直接跳过、多条合批写盘、重复消息无变更时不写盘
-  const htmlMod = loadTs('../src/utils/html.ts');
-  const imageThumbMod = loadTs('../src/utils/imageThumb.ts');
-  const jsonMod = loadTs('../src/utils/json.ts');
-  const dataMod = loadTs('../src/utils/data.ts', {
-    '../i18n': { translate: (/** @type {any} */ s) => s },
-    './html': htmlMod,
-    './imageThumb': imageThumbMod,
-    './json': jsonMod,
-    './emojiMap': { __esModule: true, default: {} },
-  });
-  const formatMod = loadTs('../src/utils/format.ts');
-  const messageUtilsMod = loadTs('../src/screens/followedRooms/messageUtils.ts', {
-    '../../i18n': { t: (/** @type {any} */ s) => s },
-    '../../utils/data': dataMod,
-    '../../utils/format': formatMod,
-  });
-  const roomDomainMod = loadTs('../src/screens/followedRooms/roomDomain.ts', {
-    '../../i18n': { t: (/** @type {any} */ s) => s },
-    '../../utils/data': dataMod,
-    './messageUtils': messageUtilsMod,
-  });
-  const qchatCacheMod = loadTs('../src/services/qchatRoomCache.ts', {
-    '../screens/followedRooms/messageUtils': messageUtilsMod,
-    '../screens/followedRooms/roomDomain': roomDomainMod,
-    '../utils/data': dataMod,
-    '../utils/roomCacheLogic': mod.exports,
-    './roomMessageCache': roomCacheMod,
-  });
-
-  const smallMember = {
-    id: '89653513',
-    userId: '89653513',
-    channelId: '2769985',
-    yklzId: '7063542',
-    ownerName: '谭思慧',
-  };
-  const qchatToken = 'tok-qchat-batch';
-  const writesBeforeQChat = counters.write;
-
-  qchatCacheMod.queueQChatSmallRoomMessage({
-    token: qchatToken,
-    member: smallMember,
-    scope: 'idol',
-    limitMb: 50,
-    message: {
-      uuid: 'ctl-1',
-      serverId: 2262216,
-      channelId: 7063542,
-      fromAccount: 'sys',
-      fromNick: '',
-      time: 3000,
-      text: '',
-      messageType: 'TEAM_VOICE',
-      attachment: {},
-      ext: { user: { userId: 89653513, nickName: '谭思慧' } },
-    },
-  });
-  qchatCacheMod.queueQChatSmallRoomMessage({
-    token: qchatToken,
-    member: smallMember,
-    scope: 'idol',
-    limitMb: 50,
-    message: {
-      uuid: 'q-1',
-      msgIdClient: 'q-1',
-      serverId: 2262216,
-      channelId: 7063542,
-      fromAccount: 'star',
-      fromNick: '谭思慧',
-      time: 4000,
-      text: '第一条',
-      messageType: 'TEXT',
-      attachment: {},
-      ext: { user: { userId: 89653513, nickName: '谭思慧' } },
-    },
-  });
-  qchatCacheMod.queueQChatSmallRoomMessage({
-    token: qchatToken,
-    member: smallMember,
-    scope: 'idol',
-    limitMb: 50,
-    message: {
-      uuid: 'q-2',
-      msgIdClient: 'q-2',
-      serverId: 2262216,
-      channelId: 7063542,
-      fromAccount: 'star',
-      fromNick: '谭思慧',
-      time: 5000,
-      text: '第二条',
-      messageType: 'TEXT',
-      attachment: {},
-      ext: { user: { userId: 89653513, nickName: '谭思慧' } },
-    },
-  });
-
-  await qchatCacheMod.flushQChatSmallRoomCache();
-  const cachedQChat = await roomCacheMod.readCachedRoomMessages(qchatToken, '7063542', 'idol');
-  assert.equal(cachedQChat?.messages?.length, 2, 'TEAM_VOICE 控制消息应跳过且两条突发合批落盘');
-  assert.equal(
-    counters.write - writesBeforeQChat,
-    2,
-    '合批一次写入应只产生 1 次消息文件 + 1 次 index 写入',
-  );
-
-  // 重复投递完全相同消息时应跳过写盘
-  const writesBeforeDup = counters.write;
-  qchatCacheMod.queueQChatSmallRoomMessage({
-    token: qchatToken,
-    member: smallMember,
-    scope: 'idol',
-    limitMb: 50,
-    message: {
-      uuid: 'q-2',
-      msgIdClient: 'q-2',
-      serverId: 2262216,
-      channelId: 7063542,
-      fromAccount: 'star',
-      fromNick: '谭思慧',
-      time: 5000,
-      text: '第二条',
-      messageType: 'TEXT',
-      attachment: {},
-      ext: { user: { userId: 89653513, nickName: '谭思慧' } },
-    },
-  });
-  await qchatCacheMod.flushQChatSmallRoomCache();
-  assert.equal(counters.write, writesBeforeDup, '无新增/变更消息时不应重复写盘');
-  await roomCacheMod.clearRoomCache(qchatToken);
+  // 7. qchatRoomCache：保留已删消息 ID 追踪，并确认已移除废弃的小房间实时合批写入
+  const qchatCacheMod = loadTs('../src/services/qchatRoomCache.ts');
+  assert.equal(qchatCacheMod.queueQChatSmallRoomMessage, undefined, '旧小房间实时写入器应已移除');
+  assert.equal(qchatCacheMod.flushQChatSmallRoomCache, undefined, '旧小房间刷盘方法应已移除');
+  qchatCacheMod.markQChatCacheDeleted(['del-1', ' del-2 ']);
+  assert.equal(qchatCacheMod.isQChatCacheDeleted('del-1'), true);
+  assert.equal(qchatCacheMod.isQChatCacheDeleted('del-2'), true);
+  assert.equal(qchatCacheMod.isQChatCacheDeleted('keep-1'), false);
+  qchatCacheMod.clearQChatDeletedMessageIds();
+  assert.equal(qchatCacheMod.isQChatCacheDeleted('del-1'), false);
   // 8. 小房间大房间污染自愈：剔除带大房间 channelId 或无 channelId 但命大房间消息 ID 的脏缓存，保留真小房间消息
   {
     const bigMsgs = [

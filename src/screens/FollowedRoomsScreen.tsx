@@ -31,6 +31,8 @@ import { Chat } from '@kesha-antonov/react-native-chat';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
 import {
   deleteRoomMessage,
+  fetchQChatRoomHistory,
+  getQChatSelfAccount,
   observeRoomMessages,
   onQChatConnected,
   sendRoomSticker,
@@ -39,6 +41,11 @@ import {
   subscribeRoomChannelsBatch,
   type RoomSticker,
 } from '../services/pocketNim/qchat';
+import {
+  isScoringGift,
+  resolveGiftUnitCost,
+  subscribeGiftPriceCatalog,
+} from '../services/giftPriceCatalog';
 import { getNimSessionEpoch, subscribeNimSession } from '../services/pocketNim/session';
 import { LiveBarrageBoard } from '../components/LiveBarrageBoard';
 import { NetworkImage } from '../components/NetworkImage';
@@ -225,6 +232,7 @@ import {
   useStarredMessagesStore,
   buildChatExportMarkdown,
   exportMarkdownFile,
+  parseVoiceDurationSeconds,
 } from '../services/starredMessages';
 import {
   canonicalMemberGroupId,
@@ -1399,6 +1407,51 @@ type RoomChatListScrollEvent =
       readonly layoutMeasurement?: { readonly height?: number };
     };
 
+const QCHAT_POSITIVE_ID_RE = /^[1-9]\d{0,18}$/;
+
+function isValidQChatIdPair(serverId: unknown, channelId: unknown): boolean {
+  return (
+    QCHAT_POSITIVE_ID_RE.test(String(serverId ?? '').trim()) &&
+    QCHAT_POSITIVE_ID_RE.test(String(channelId ?? '').trim())
+  );
+}
+
+function resolveRoomMessageRole(
+  item: RoomMessageWire,
+  room: Member,
+  includeFans: boolean,
+  currentUserId: string,
+  memberIds?: Set<string>,
+): 'mine' | 'idol' | 'fan' {
+  if (includeFans) {
+    const selfAcc = getQChatSelfAccount();
+    if (selfAcc) {
+      const fromAcc = String((item as WireRecord)?.fromAccount || '').trim();
+      const senderId = String(
+        (item as WireRecord)?.senderId || (item as WireRecord)?.senderUserId || '',
+      ).trim();
+      if ((fromAcc && fromAcc === selfAcc) || (senderId && senderId === selfAcc)) {
+        return 'mine';
+      }
+    }
+  }
+  return messageRole(item, room, includeFans, currentUserId, memberIds);
+}
+
+function isQChatMemberMessage(msg: RoomMessageWire, room: Member, memberIds: Set<string>): boolean {
+  const ownerIds = [room.id, room.userId, room.memberId]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  const profile = senderProfile(msg, room);
+  const senderId = String(profile.id || '').trim();
+  if (senderId && ownerIds.includes(senderId)) return true;
+  const extUser = extraInfo(msg)?.user;
+  const roleId = Number(extUser?.roleId ?? (msg as WireRecord)?.roleId ?? 0) || 0;
+  if (roleId > 1) return true;
+  if (senderId && memberIds.has(senderId)) return true;
+  return false;
+}
+
 interface RoomChatRowProps {
   row: ChatRow;
   room: Member;
@@ -1411,6 +1464,7 @@ interface RoomChatRowProps {
   palette: Palette;
   isMediaPlaying: boolean;
   highlightQuery: string;
+  giftPriceVer: number;
   memberLookupRef: React.MutableRefObject<Map<string, Member>>;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onOpenProfile: (opts: {
@@ -1486,6 +1540,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
   palette,
   isMediaPlaying,
   highlightQuery,
+  giftPriceVer: _giftPriceVer,
   memberLookupRef,
   t,
   onOpenProfile,
@@ -1497,7 +1552,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
   const item = row.item;
   if (!item) return <View />;
 
-  const role = messageRole(item, room, showFanMessages, currentUserId, memberIdSet);
+  const role = resolveRoomMessageRole(item, room, showFanMessages, currentUserId, memberIdSet);
   const mine = role === 'mine';
   const idol = role === 'idol';
   const msgProfile = senderProfile(item, room);
@@ -1527,6 +1582,31 @@ const RoomChatRow = React.memo(function RoomChatRow({
   const gift = roomGiftInfo(item);
   const payload = messagePayload(item);
   const extPayload = extraInfo(item);
+  const rawGiftInfo: WireRecord | null = gift
+    ? ((payload?.giftInfo ||
+        payload?.giftReplyInfo?.giftInfo ||
+        payload?.giftReplyInfo?.replyGiftInfo ||
+        extPayload?.giftInfo ||
+        (item as WireRecord)?.giftInfo ||
+        (payload?.giftName || payload?.giftId || payload?.giftNum ? payload : null)) as WireRecord | null)
+    : null;
+  const giftCostLabel = (() => {
+    if (!gift) return '';
+    if (rawGiftInfo && isScoringGift(rawGiftInfo)) return '';
+    const lookup = {
+      giftId: rawGiftInfo?.giftId ?? rawGiftInfo?.id,
+      id: rawGiftInfo?.id,
+      giftName: rawGiftInfo?.giftName ?? gift.name,
+      name: gift.name,
+    };
+    if (isScoringGift(lookup)) return '';
+    if (gift.total) return gift.total;
+    const unitCost = resolveGiftUnitCost(lookup);
+    if (unitCost !== null && unitCost > 0) {
+      return t('{count} 鸡腿', { count: unitCost * gift.num });
+    }
+    return '';
+  })();
   const flipInfo = getRoomFlipInfo(payload, String(item?.msgType || item?.extMsgType || ''));
   const replyInfo =
     payload?.replyInfo ||
@@ -1799,7 +1879,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
                 </Text>
                 <Text style={[styles.giftMeta, { color: palette.labelSecondary }]}>
                   {t('数量')} x{gift.num}
-                  {gift.total ? ` · ${gift.total}` : ''}
+                  {giftCostLabel ? ` · ${giftCostLabel}` : ''}
                 </Text>
               </View>
             </View>
@@ -2306,6 +2386,20 @@ export default function FollowedRoomsScreen() {
   const showRoomListTime = useSettingsStore(
     (state) => state.settings.yaya_room_list_time !== false,
   );
+  const smallRoomQuestionEnabled = useSettingsStore(
+    (state) => state.settings.yaya_small_room_question_enabled === true,
+  );
+  const smallRoomQuestionEnabledRef = useRef(smallRoomQuestionEnabled);
+  smallRoomQuestionEnabledRef.current = smallRoomQuestionEnabled;
+  const [giftPriceVer, setGiftPriceVer] = useState(0);
+  useEffect(() => subscribeGiftPriceCatalog(() => setGiftPriceVer((v) => v + 1)), []);
+  const qchatHistoryCursorRef = useRef<{
+    channelId: string;
+    includeFans: boolean;
+    time: number;
+    excludeMsgId?: string;
+    active: boolean;
+  } | null>(null);
   const roomCacheLimitMb = useSettingsStore((state) =>
     Number(state.settings.yaya_room_cache_limit_mb ?? 50),
   );
@@ -4158,14 +4252,14 @@ export default function FollowedRoomsScreen() {
   }, [roomPlayer, selectedRoom, giftSel, giftNum, giftMode, giftTarget, t]);
 
   const loadRoomEssences = useCallback(async (channelId: string) => {
-    if (!channelId || roomGateRef.current) {
+    if (!channelId || (roomGateRef.current && smallRoomQuestionEnabledRef.current)) {
       setRoomEssences([]);
       return;
     }
     setEssenceLoading(true);
     try {
       const res = await pocketApi.getEssenceMessages({ channelId });
-      if (roomGateRef.current) {
+      if (roomGateRef.current && smallRoomQuestionEnabledRef.current) {
         setRoomEssences([]);
         return;
       }
@@ -4188,7 +4282,16 @@ export default function FollowedRoomsScreen() {
   }, []);
 
   const essenceChannelId = selectedRoom ? roomChannelId(selectedRoom, roomMode) : '';
-  const isRoomGated = Boolean(roomGate);
+  const isRoomGated = Boolean(roomGate && smallRoomQuestionEnabled);
+  useEffect(() => {
+    if (selectedRoomRef.current && roomModeRef.current === 'small') {
+      qchatHistoryCursorRef.current = null;
+    }
+    if (!smallRoomQuestionEnabled && roomGateRef.current) {
+      setRoomGate(null);
+      setRoomGateError('');
+    }
+  }, [smallRoomQuestionEnabled]);
   useEffect(() => {
     if (isRoomGated) {
       setRoomEssences([]);
@@ -5146,6 +5249,33 @@ export default function FollowedRoomsScreen() {
       alive = true;
       let cursor = 0;
       const fetchLatestTime = async (target: HydrateTarget): Promise<number> => {
+        if (target.room && isValidQChatIdPair(target.serverId, target.channelId)) {
+          try {
+            const rawList = await fetchQChatRoomHistory({
+              serverId: target.serverId,
+              channelId: target.channelId,
+              beginTime: 0,
+              endTime: 0,
+              limit: 20,
+              reverse: false,
+            });
+            if (!alive) return 0;
+            const mapped = rawList.map((raw) => qchatToRoomMessage(raw));
+            const { visible } = filterVisibleRoomMessages(mapped as RoomMessage[]);
+            const memberMsgs = sortMessagesNewestFirst(
+              visible.filter((m) => isQChatMemberMessage(m, target.room!, memberIdSetRef.current)),
+            );
+            return memberMsgs.length ? getMessageTime(memberMsgs[0]) : 0;
+          } catch (err) {
+            if (
+              target.isSmall &&
+              (isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err))
+            ) {
+              throw err;
+            }
+            // QChat 不可用时回退 HTTP
+          }
+        }
         const ownerRes = await pocketApi.getLatestRoomMessage({
           channelId: target.channelId,
           serverId: target.serverId,
@@ -5446,6 +5576,7 @@ export default function FollowedRoomsScreen() {
       const isMissingErr = isRoomChannelMissingError(error);
       const isDeniedErr = isRoomPermissionDeniedError(error);
       if (!isMissingErr && !isDeniedErr) return false;
+      if (!smallRoomQuestionEnabledRef.current && !isMissingErr) return false;
 
       inaccessibleSmallChannelsRef.current.add(channelId);
       roomNextTimeRef.current = 0;
@@ -5519,6 +5650,133 @@ export default function FollowedRoomsScreen() {
       return true;
     },
     [syncRoomMappingToLocalState],
+  );
+
+  const fetchQChatRoomHistoryPage = useCallback(
+    async (params: {
+      room: Member;
+      channelId: string;
+      includeFans: boolean;
+      beginTime?: number;
+      endTime?: number;
+      excludeMsgId?: string;
+      limit?: number;
+      maxPages?: number;
+    }) => {
+      const {
+        room,
+        channelId,
+        includeFans,
+        beginTime = 0,
+        endTime = 0,
+        excludeMsgId,
+        limit = 100,
+        maxPages,
+      } = params;
+      const serverId = String(room.serverId || '').trim();
+      const safeBeginTime = beginTime > 0 ? Math.trunc(beginTime) : 0;
+      const effectiveMaxPages = Math.max(
+        1,
+        maxPages ?? (safeBeginTime > 0 ? 4 : includeFans ? 1 : 4),
+      );
+      const TARGET_MEMBER_MSGS = 12;
+
+      const visited = new Set<string>();
+      const seenMsgKeys = new Set<string>();
+      const accumulated: RoomMessage[] = [];
+      const deletedIdsToRemember = new Set<string>();
+      const effectiveMemberIdSet =
+        memberIdSetRef.current.size > 0
+          ? memberIdSetRef.current
+          : buildMemberIdSet(useMemberStore.getState().members);
+      let curEndTime = endTime > 0 ? Math.trunc(endTime) : 0;
+      let curExclude =
+        excludeMsgId && QCHAT_POSITIVE_ID_RE.test(excludeMsgId) ? excludeMsgId : undefined;
+      let pagesRead = 0;
+      let totalRawCount = 0;
+      let lastNextTime = 0;
+      let lastExcludeMsgId: string | undefined;
+      let lastHasMore = false;
+
+      while (pagesRead < effectiveMaxPages) {
+        if (curEndTime > 0 && safeBeginTime > curEndTime) {
+          lastHasMore = false;
+          break;
+        }
+        const rawList = await fetchQChatRoomHistory({
+          serverId,
+          channelId,
+          beginTime: safeBeginTime,
+          endTime: curEndTime,
+          excludeMsgId: curExclude,
+          limit,
+          reverse: false,
+        });
+        pagesRead += 1;
+        totalRawCount += rawList.length;
+
+        const mapped = rawList.map((raw) => qchatToRoomMessage(raw));
+        const { visible: rawVisible, deletedIdsFound } = filterVisibleRoomMessages(
+          mapped as RoomMessage[],
+          deletedRoomMsgIdsRef.current,
+        );
+        for (const id of deletedIdsFound) deletedIdsToRemember.add(id);
+        const filtered = includeFans
+          ? rawVisible
+          : rawVisible.filter((m) => isQChatMemberMessage(m, room, effectiveMemberIdSet));
+        for (const msg of filtered) {
+          const key = messageKey(msg);
+          if (seenMsgKeys.has(key)) continue;
+          seenMsgKeys.add(key);
+          accumulated.push(msg);
+        }
+
+        const oldest = rawList.length > 0 ? rawList[rawList.length - 1] : null;
+        const oldestTime = oldest ? Number(oldest.time) || 0 : 0;
+        const rawOldestExclude = String(oldest?.msgIdServer || '').trim();
+        const nextExcludeMsgId = QCHAT_POSITIVE_ID_RE.test(rawOldestExclude)
+          ? rawOldestExclude
+          : undefined;
+        const nextCursorTime = nextExcludeMsgId
+          ? oldestTime
+          : oldestTime > 0
+            ? Math.max(1, oldestTime - 1)
+            : 0;
+        lastNextTime = nextCursorTime;
+        lastExcludeMsgId = nextExcludeMsgId;
+        lastHasMore = rawList.length >= limit && oldestTime > 0;
+
+        if (!lastHasMore) break;
+        const visitKey = `${oldestTime}:${rawOldestExclude}`;
+        if (visited.has(visitKey)) {
+          lastHasMore = false;
+          break;
+        }
+        visited.add(visitKey);
+
+        if (safeBeginTime > 0) {
+          if (oldestTime <= safeBeginTime) break;
+        } else if (includeFans || accumulated.length >= TARGET_MEMBER_MSGS) {
+          break;
+        }
+
+        curEndTime = nextCursorTime;
+        curExclude = nextExcludeMsgId;
+      }
+
+      if (deletedIdsToRemember.size) {
+        rememberDeletedMsgIds(Array.from(deletedIdsToRemember));
+      }
+      const sorted = tagMessagesChannel(sortMessagesNewestFirst(accumulated), channelId);
+      return {
+        list: sorted,
+        rawCount: totalRawCount,
+        nextTime: lastNextTime,
+        excludeMsgId: lastExcludeMsgId,
+        hasMore: lastHasMore,
+      };
+    },
+    [rememberDeletedMsgIds],
   );
 
   const openRoom = useCallback(
@@ -5793,6 +6051,7 @@ export default function FollowedRoomsScreen() {
       setRoomGateAnswer('');
       setRoomGateError('');
       setRoomGateSubmitting(false);
+      qchatHistoryCursorRef.current = null;
 
       roomAtBottomRef.current = true;
       setRoomAtBottom(true);
@@ -5863,6 +6122,7 @@ export default function FollowedRoomsScreen() {
       }
 
       let networkResolved = false;
+      let triedQChatInOpen = false;
       try {
         const openToken = tokenRef.current;
         const openEpoch = nimEpochRef.current;
@@ -5973,42 +6233,94 @@ export default function FollowedRoomsScreen() {
         const userInfoPromise = !currentUserIdRef.current
           ? pocketApi.getNimLoginInfo().catch(() => null)
           : Promise.resolve(null);
-        const messagesPromise = pocketApi.getRoomMessages({
-          channelId,
-          serverId: room.serverId,
-          nextTime: 0,
-          fetchAll: includeFans,
-        });
-        const [userInfo, res, diskPayload] = await Promise.all([
+        const canUseQChat = isValidQChatIdPair(room.serverId, channelId);
+        const useQChatDirect =
+          canUseQChat && !(nextMode === 'small' && smallRoomQuestionEnabledRef.current);
+        let usedQChatSource = false;
+        let qchatMeta: { nextTime: number; excludeMsgId?: string; hasMore: boolean } | null = null;
+        let list: unknown[] = [];
+        let res: unknown = null;
+
+        const [userInfo, fetched, diskPayload] = await Promise.all([
           userInfoPromise,
-          messagesPromise,
+          (async () => {
+            if (useQChatDirect) {
+              try {
+                const qc = await fetchQChatRoomHistoryPage({
+                  room,
+                  channelId,
+                  includeFans,
+                  endTime: 0,
+                  limit: 100,
+                });
+                if (qc.rawCount > 0) {
+                  triedQChatInOpen = true;
+                  return { source: 'qchat' as const, qc };
+                }
+              } catch {
+                triedQChatInOpen = true;
+                // QChat 不可用时回退 HTTP
+              }
+            }
+            const httpRes = await pocketApi.getRoomMessages({
+              channelId,
+              serverId: room.serverId,
+              nextTime: 0,
+              fetchAll: includeFans,
+            });
+            return { source: 'http' as const, res: httpRes };
+          })(),
           diskPromise,
         ]);
         networkResolved = true;
         if (userInfo) {
           applySelfFallback(openToken, openEpoch, extractNimSelfPatch(userInfo));
         }
-        const list = unwrapList(res, [
-          'content.messageList',
-          'content.message',
-          'content.messages',
-          'content.list',
-          'data.messageList',
-          'data.message',
-          'messageList',
-          'message',
-          'messages',
-          'list',
-        ]);
-        const { visible, deletedIdsFound } = filterVisibleRoomMessages(
-          list.filter(Boolean) as RoomMessage[],
-          deletedRoomMsgIdsRef.current,
-        );
-        if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
-        const sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
+        let sorted: RoomMessage[];
+        if (fetched.source === 'qchat') {
+          usedQChatSource = true;
+          qchatMeta = {
+            nextTime: fetched.qc.nextTime,
+            excludeMsgId: fetched.qc.excludeMsgId,
+            hasMore: fetched.qc.hasMore,
+          };
+          list = fetched.qc.list;
+          sorted = fetched.qc.list;
+        } else {
+          res = fetched.res;
+          list = unwrapList(res, [
+            'content.messageList',
+            'content.message',
+            'content.messages',
+            'content.list',
+            'data.messageList',
+            'data.message',
+            'messageList',
+            'message',
+            'messages',
+            'list',
+          ]);
+          const { visible, deletedIdsFound } = filterVisibleRoomMessages(
+            list.filter(Boolean) as RoomMessage[],
+            deletedRoomMsgIdsRef.current,
+          );
+          if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
+          sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
+        }
         diagnoseUndefined(sorted, 'OPEN');
 
         if (openSeq !== roomSeqRef.current) return;
+        if (usedQChatSource && qchatMeta) {
+          qchatHistoryCursorRef.current = {
+            channelId,
+            includeFans,
+            time: qchatMeta.nextTime,
+            excludeMsgId: qchatMeta.excludeMsgId,
+            active: true,
+          };
+        } else {
+          qchatHistoryCursorRef.current = null;
+        }
         if (nextMode === 'small') inaccessibleSmallChannelsRef.current.delete(channelId);
         if (sorted.length > 0) {
           const latestIdolMsg = sorted.find((m) => isIdolMessage(m, room, true));
@@ -6070,9 +6382,17 @@ export default function FollowedRoomsScreen() {
             });
           }
         }
-        const rawNextTime = getNextTime(res, list);
-        const freshNextTime = rawNextTime > 0 && list.length > 0 ? rawNextTime : 0;
-        const freshHasMore = freshNextTime > 0;
+        const rawNextTime = usedQChatSource && qchatMeta ? qchatMeta.nextTime : getNextTime(res, list);
+        const freshNextTime =
+          usedQChatSource && qchatMeta
+            ? qchatMeta.hasMore
+              ? qchatMeta.nextTime
+              : 0
+            : rawNextTime > 0 && list.length > 0
+              ? rawNextTime
+              : 0;
+        const freshHasMore =
+          usedQChatSource && qchatMeta ? qchatMeta.hasMore : freshNextTime > 0;
         let finalMessages = sorted;
         let finalNextTime = freshNextTime;
         let finalHasMore = freshHasMore;
@@ -6189,8 +6509,60 @@ export default function FollowedRoomsScreen() {
       } catch (error) {
         networkResolved = true;
         if (openSeq !== roomSeqRef.current || activeChannelRef.current !== channelId) return;
+        const isGateErr =
+          isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error);
+        const allowQChatFallback =
+          !triedQChatInOpen &&
+          isValidQChatIdPair(room.serverId, channelId) &&
+          (nextMode !== 'small' || !smallRoomQuestionEnabledRef.current || !isGateErr);
+        if (allowQChatFallback) {
+          try {
+            const qc = await fetchQChatRoomHistoryPage({
+              room,
+              channelId,
+              includeFans,
+              endTime: 0,
+              limit: 100,
+            });
+            if (openSeq !== roomSeqRef.current || activeChannelRef.current !== channelId) return;
+            qchatHistoryCursorRef.current = {
+              channelId,
+              includeFans,
+              time: qc.nextTime,
+              excludeMsgId: qc.excludeMsgId,
+              active: true,
+            };
+            const mergedFallback = mergeMessages([] as RoomMessage[], qc.list);
+            const fbNext = qc.hasMore ? qc.nextTime : 0;
+            roomMessagesChannelRef.current = channelId;
+            roomMessagesRef.current = mergedFallback;
+            roomNextTimeRef.current = fbNext;
+            hasMoreMessagesRef.current = qc.hasMore;
+            setRoomMessages(mergedFallback);
+            setRoomNextTime(fbNext);
+            setHasMoreMessages(qc.hasMore);
+            roomMessagesCache.current[cacheKey] = {
+              messages: mergedFallback,
+              nextTime: fbNext,
+              hasMore: qc.hasMore,
+            };
+            setRoomLoadedOnce(true);
+            setRoomMsgError('');
+            setRoomGate(null);
+            setRoomGateAnswer('');
+            setRoomGateError('');
+            setRoomGateSubmitting(false);
+            if (nextMode !== 'small' || smallRoomQuestionEnabledRef.current) {
+              showToast(t('口袋接口异常，已切换云信历史消息'));
+            }
+            return;
+          } catch {
+            // QChat 回退也失败，继续走原有错误处理
+          }
+        }
         if (
           nextMode === 'small' &&
+          smallRoomQuestionEnabledRef.current &&
           (await handleSmallRoomAccessError({
             error,
             room,
@@ -6214,6 +6586,7 @@ export default function FollowedRoomsScreen() {
       clearSendFollowupTimers,
       extractNimSelfPatch,
       fetchAndCacheRoomMeta,
+      fetchQChatRoomHistoryPage,
       handleSmallRoomAccessError,
       recordRoomPreviewTime,
       rememberDeletedMsgIds,
@@ -6296,7 +6669,116 @@ export default function FollowedRoomsScreen() {
         errorMessage?: string;
       }> | null = null;
       promise = (async () => {
+        const canUseQChat = isValidQChatIdPair(room.serverId, channelId);
+        const qcCur =
+          qchatHistoryCursorRef.current?.channelId === channelId &&
+          qchatHistoryCursorRef.current?.includeFans === includeFans
+            ? qchatHistoryCursorRef.current
+            : null;
+        const useQChatPaging =
+          canUseQChat && !(modeNow === 'small' && smallRoomQuestionEnabledRef.current);
+
+        const commitPage = (
+          visible: RoomMessage[],
+          rawCount: number,
+          rawNextTime: number,
+          fromQChat: boolean,
+          qcHasMore?: boolean,
+          qcExclude?: string,
+        ) => {
+          const prevMsgs = roomMessagesRef.current;
+          const prevKeys = new Set(prevMsgs.map((m) => messageKey(m)));
+          const merged = mergeMessages(prevMsgs, tagMessagesChannel(visible, channelId));
+          const newItems = merged.filter((m) => !prevKeys.has(messageKey(m)));
+          const added = Math.max(newItems.length, merged.length - prevMsgs.length);
+          const qcCanAdvance =
+            Boolean(qcHasMore) &&
+            rawNextTime > 0 &&
+            (prevCursor <= 0 ||
+              rawNextTime < prevCursor ||
+              (rawNextTime === prevCursor &&
+                (Boolean(qcExclude && qcExclude !== qcCur?.excludeMsgId) || added > 0)));
+          const qcStalled =
+            Boolean(qcHasMore) &&
+            rawNextTime > 0 &&
+            prevCursor > 0 &&
+            rawNextTime >= prevCursor &&
+            !qcCanAdvance;
+          const advance = fromQChat
+            ? qcCanAdvance
+              ? { nextTime: rawNextTime, hasMore: true, stalled: false }
+              : { nextTime: 0, hasMore: false, stalled: qcStalled }
+            : computeHistoryCursorAdvance(prevCursor, rawNextTime, rawCount, added);
+          if (fromQChat && advance.hasMore) {
+            qchatHistoryCursorRef.current = {
+              channelId,
+              includeFans,
+              time: rawNextTime,
+              excludeMsgId: qcExclude,
+              active: true,
+            };
+          } else if (qchatHistoryCursorRef.current?.channelId === channelId) {
+            qchatHistoryCursorRef.current = null;
+          }
+          roomNextTimeRef.current = advance.nextTime;
+          hasMoreMessagesRef.current = advance.hasMore;
+          setRoomNextTime(advance.nextTime);
+          setHasMoreMessages(advance.hasMore);
+          if (merged !== prevMsgs) {
+            diagnoseUndefined(merged, 'LOADMORE');
+            roomMessagesChannelRef.current = channelId;
+            roomMessagesRef.current = merged;
+            if (!silent) {
+              setRoomMessages(merged);
+            }
+            const cacheKey = `${channelId}_${includeFans ? 'all' : 'idol'}`;
+            roomMessagesCache.current[cacheKey] = {
+              messages: merged,
+              nextTime: advance.nextTime,
+              hasMore: advance.hasMore,
+            };
+          }
+          return {
+            added,
+            fetched: rawCount,
+            hasMore: advance.hasMore,
+            newItems,
+            merged,
+          };
+        };
+
         try {
+          if (useQChatPaging) {
+            try {
+              const qc = await fetchQChatRoomHistoryPage({
+                room,
+                channelId,
+                includeFans,
+                endTime: qcCur?.time || prevCursor,
+                excludeMsgId: qcCur?.excludeMsgId,
+                limit: 100,
+              });
+              if (seq !== roomSeqRef.current || activeChannelRef.current !== channelId) {
+                return {
+                  added: 0,
+                  fetched: 0,
+                  hasMore: hasMoreMessagesRef.current,
+                  newItems: [] as RoomMessage[],
+                };
+              }
+              return commitPage(
+                qc.list,
+                qc.rawCount,
+                qc.nextTime,
+                true,
+                qc.hasMore,
+                qc.excludeMsgId,
+              );
+            } catch {
+              // QChat 不可用时回退 HTTP
+            }
+          }
+
           const res = await pocketApi.getRoomMessages({
             channelId,
             serverId: room.serverId,
@@ -6329,43 +6811,45 @@ export default function FollowedRoomsScreen() {
             deletedRoomMsgIdsRef.current,
           );
           if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
-          const prevMsgs = roomMessagesRef.current;
-          const prevKeys = new Set(prevMsgs.map((m) => messageKey(m)));
-          const merged = mergeMessages(prevMsgs, tagMessagesChannel(visible, channelId));
-          const newItems = merged.filter((m) => !prevKeys.has(messageKey(m)));
-          const added = Math.max(newItems.length, merged.length - prevMsgs.length);
-          const advance = computeHistoryCursorAdvance(prevCursor, rawNextTime, list.length, added);
-          roomNextTimeRef.current = advance.nextTime;
-          hasMoreMessagesRef.current = advance.hasMore;
-          setRoomNextTime(advance.nextTime);
-          setHasMoreMessages(advance.hasMore);
-          if (merged !== prevMsgs) {
-            diagnoseUndefined(merged, 'LOADMORE');
-            roomMessagesChannelRef.current = channelId;
-            roomMessagesRef.current = merged;
-            if (!silent) {
-              setRoomMessages(merged);
-            }
-            const cacheKey = `${channelId}_${includeFans ? 'all' : 'idol'}`;
-            roomMessagesCache.current[cacheKey] = {
-              messages: merged,
-              nextTime: advance.nextTime,
-              hasMore: advance.hasMore,
-            };
-          }
-          return {
-            added,
-            fetched: list.length,
-            hasMore: advance.hasMore,
-            newItems,
-            merged,
-          };
+          return commitPage(visible, list.length, rawNextTime, false);
         } catch (error) {
           const errMsg = errorMessage(error);
+          const isGateErr =
+            isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error);
           if (
-            modeNow === 'small' &&
-            (isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error))
+            canUseQChat &&
+            !useQChatPaging &&
+            (modeNow !== 'small' || !smallRoomQuestionEnabledRef.current || !isGateErr)
           ) {
+            try {
+              const qc = await fetchQChatRoomHistoryPage({
+                room,
+                channelId,
+                includeFans,
+                endTime: prevCursor,
+                limit: 100,
+              });
+              if (seq !== roomSeqRef.current || activeChannelRef.current !== channelId) {
+                return {
+                  added: 0,
+                  fetched: 0,
+                  hasMore: hasMoreMessagesRef.current,
+                  newItems: [] as RoomMessage[],
+                };
+              }
+              return commitPage(
+                qc.list,
+                qc.rawCount,
+                qc.nextTime,
+                true,
+                qc.hasMore,
+                qc.excludeMsgId,
+              );
+            } catch {
+              // QChat 回退失败，走原错误路径
+            }
+          }
+          if (modeNow === 'small' && smallRoomQuestionEnabledRef.current && isGateErr) {
             hasMoreMessagesRef.current = false;
             setHasMoreMessages(false);
             void handleSmallRoomAccessError({
@@ -6409,7 +6893,7 @@ export default function FollowedRoomsScreen() {
       historyInFlightRef.current = promise;
       return promise;
     },
-    [handleSmallRoomAccessError, rememberDeletedMsgIds, showToast, t],
+    [fetchQChatRoomHistoryPage, handleSmallRoomAccessError, rememberDeletedMsgIds, showToast, t],
   );
   fetchSingleOlderPageRef.current = fetchSingleOlderPage;
 
@@ -6809,38 +7293,72 @@ export default function FollowedRoomsScreen() {
   loadMoreRoomMessagesRef.current = loadMoreRoomMessages;
 
   const refreshRoomMessages = useCallback(async () => {
-    if (!selectedRoom || refreshingRef.current || roomGateRef.current) return;
+    if (
+      !selectedRoom ||
+      refreshingRef.current ||
+      (roomGateRef.current && smallRoomQuestionEnabledRef.current)
+    ) {
+      return;
+    }
     const channelId = roomChannelId(selectedRoom, roomMode);
     if (!channelId) return;
     const seq = roomSeqRef.current;
+    const canUseQChat = isValidQChatIdPair(selectedRoom.serverId, channelId);
+    const useQChatRefresh =
+      canUseQChat && !(roomMode === 'small' && smallRoomQuestionEnabledRef.current);
     refreshingRef.current = true;
     try {
-      const res = await pocketApi.getRoomMessages({
-        channelId,
-        serverId: selectedRoom.serverId,
-        nextTime: 0,
-        limit: ROOM_REFRESH_LIMIT,
-        fetchAll: showFanMessages,
-      });
-      const list = unwrapList(res, [
-        'content.messageList',
-        'content.message',
-        'content.messages',
-        'content.list',
-        'data.messageList',
-        'data.message',
-        'messageList',
-        'message',
-        'messages',
-        'list',
-      ]);
-      if (!list || list.length === 0) return;
-      const { visible, deletedIdsFound } = filterVisibleRoomMessages(
-        list.filter(Boolean) as RoomMessage[],
-        deletedRoomMsgIdsRef.current,
-      );
-      if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
-      const sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
+      const curMsgsForChannel =
+        roomMessagesChannelRef.current === channelId ? roomMessagesRef.current : [];
+      const curNewest = curMsgsForChannel.length ? getMessageTime(curMsgsForChannel[0]) : 0;
+      const incBeginTime = curNewest > 1000 ? curNewest - 1000 : 0;
+      let sorted: RoomMessage[] = [];
+      let usedQChatRefresh = false;
+      if (useQChatRefresh) {
+        try {
+          const qc = await fetchQChatRoomHistoryPage({
+            room: selectedRoom,
+            channelId,
+            includeFans: showFanMessages,
+            beginTime: incBeginTime,
+            endTime: 0,
+            limit: Math.max(ROOM_REFRESH_LIMIT, 40),
+          });
+          sorted = qc.list;
+          usedQChatRefresh = true;
+        } catch {
+          // QChat 不可用时回退 HTTP
+        }
+      }
+      if (!usedQChatRefresh) {
+        const res = await pocketApi.getRoomMessages({
+          channelId,
+          serverId: selectedRoom.serverId,
+          nextTime: 0,
+          limit: ROOM_REFRESH_LIMIT,
+          fetchAll: showFanMessages,
+        });
+        const list = unwrapList(res, [
+          'content.messageList',
+          'content.message',
+          'content.messages',
+          'content.list',
+          'data.messageList',
+          'data.message',
+          'messageList',
+          'message',
+          'messages',
+          'list',
+        ]);
+        if (!list || list.length === 0) return;
+        const { visible, deletedIdsFound } = filterVisibleRoomMessages(
+          list.filter(Boolean) as RoomMessage[],
+          deletedRoomMsgIdsRef.current,
+        );
+        if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
+        sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
+      }
+      if (!sorted.length) return;
 
       const prevMsgs = roomMessagesRef.current;
       const prevNewest = prevMsgs.length ? getMessageTime(prevMsgs[0]) : 0;
@@ -6891,10 +7409,40 @@ export default function FollowedRoomsScreen() {
         return merged;
       });
     } catch (err) {
+      const isGateErr =
+        isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err);
+      if (
+        canUseQChat &&
+        !useQChatRefresh &&
+        (roomMode !== 'small' || !smallRoomQuestionEnabledRef.current || !isGateErr)
+      ) {
+        try {
+          const qc = await fetchQChatRoomHistoryPage({
+            room: selectedRoom,
+            channelId,
+            includeFans: showFanMessages,
+            endTime: 0,
+            limit: Math.max(ROOM_REFRESH_LIMIT, 40),
+          });
+          if (qc.list.length > 0 && seq === roomSeqRef.current && activeChannelRef.current === channelId) {
+            setRoomMessages((prev) => {
+              if (activeChannelRef.current !== channelId) return prev;
+              const merged = mergeMessages(prev, qc.list);
+              if (merged === prev) return prev;
+              roomMessagesRef.current = merged;
+              return merged;
+            });
+          }
+          return;
+        } catch {
+          // ignore
+        }
+      }
       if (
         roomMode === 'small' &&
+        smallRoomQuestionEnabledRef.current &&
         selectedRoom &&
-        (isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err))
+        isGateErr
       ) {
         void handleSmallRoomAccessError({
           error: err,
@@ -6908,6 +7456,7 @@ export default function FollowedRoomsScreen() {
       refreshingRef.current = false;
     }
   }, [
+    fetchQChatRoomHistoryPage,
     handleSmallRoomAccessError,
     recordRoomPreviewTime,
     rememberDeletedMsgIds,
@@ -8136,7 +8685,13 @@ export default function FollowedRoomsScreen() {
     return buildRoomVideoFeed<RoomMessageWire, RoomMedia>(filteredRoomMessages, (msgItem) => {
       const m = roomMedia(msgItem);
       if (!m || m.type !== 'video' || m.isLive || m.liveId || !m.url) return null;
-      const role = messageRole(msgItem, selectedRoom, showFanMessages, currentUserId, memberIdSet);
+      const role = resolveRoomMessageRole(
+        msgItem,
+        selectedRoom,
+        showFanMessages,
+        currentUserId,
+        memberIdSet,
+      );
       const mine = role === 'mine';
       const prof = senderProfile(msgItem, selectedRoom);
       const rawCaption = String(messageText(msgItem) || '').trim();
@@ -8497,7 +9052,7 @@ export default function FollowedRoomsScreen() {
       .map((row) => {
         const item = row.item as RoomMessageWire;
         const room = selectedRoom as Member;
-        const role = messageRole(item, room, showFanMessages, currentUserId, memberIdSet);
+        const role = resolveRoomMessageRole(item, room, showFanMessages, currentUserId, memberIdSet);
         const mine = role === 'mine';
         const sec = Number(item?.msgTime || item?.ctime || item?.timestamp || 0);
         const ms = sec > 1e12 ? sec : sec * 1000;
@@ -9153,7 +9708,8 @@ export default function FollowedRoomsScreen() {
           text: t('删除'),
           style: 'destructive',
           onPress: () => {
-            deleteRoomMessage({ channelId, msgIdClient, msgTime })
+            const fromAccount = String((item as WireRecord)?.fromAccount || '').trim() || undefined;
+            deleteRoomMessage({ channelId, msgIdClient, msgTime, fromAccount })
               .then(() => {
                 removeLocalCopy();
                 showToast(t('已删除'));
@@ -9222,10 +9778,14 @@ export default function FollowedRoomsScreen() {
     const room = selectedRoomRef.current;
     setMsgMenu(null);
     if (!cur?.item || !room) return;
-    const voiceUrl = extractRoomVoiceUrl(cur.item);
+    const voiceUrl =
+      extractRoomVoiceUrl(cur.item) || (cur.media?.type === 'audio' ? cur.media.url : '');
+    const voiceDuration =
+      cur.media?.type === 'audio' ? parseVoiceDurationSeconds(cur.media.duration) : undefined;
     const transcript = voiceUrl ? asrTranscripts[voiceUrl]?.text : undefined;
     const id = `room:${activeChannelRef.current || room.memberId || room.id}:${messageKey(cur.item)}`;
     const imageUrl = cur.media?.type === 'image' ? cur.media.url : undefined;
+    const videoUrl = cur.media?.type === 'video' ? cur.media.url : undefined;
     void useStarredMessagesStore
       .getState()
       .toggleStar({
@@ -9236,8 +9796,10 @@ export default function FollowedRoomsScreen() {
         senderName: cur.name || shortName(room, room.memberId),
         text: cur.text || '',
         voiceUrl: voiceUrl || undefined,
+        voiceDuration,
         voiceTranscript: transcript || undefined,
         imageUrl,
+        videoUrl,
         createdAt: getMessageTime(cur.item) || Date.now(),
       })
       .then((added) => {
@@ -9351,6 +9913,7 @@ export default function FollowedRoomsScreen() {
           palette={palette}
           isMediaPlaying={isMediaPlaying}
           highlightQuery={debouncedRoomSearch}
+          giftPriceVer={giftPriceVer}
           memberLookupRef={memberLookupRef}
           t={t}
           onOpenProfile={openSenderProfile}
@@ -9372,6 +9935,7 @@ export default function FollowedRoomsScreen() {
       palette,
       playingMedia?.url,
       debouncedRoomSearch,
+      giftPriceVer,
       t,
       openSenderProfile,
       openMessageActions,
@@ -9867,43 +10431,31 @@ export default function FollowedRoomsScreen() {
                     : [styles.roomPlayerPage, { backgroundColor: '#000' }]
                 }
               >
-                {roomPlayer.isLive && roomAnnouncement && !playerCleanScreen ? (
-                  roomAnnounceOpen ? (
-                    <>
-                      <Pressable
-                        style={[StyleSheet.absoluteFillObject, { zIndex: 28 }]}
-                        onPress={() => setRoomAnnounceOpen(false)}
-                      />
-                      <View
-                        nativeID="yaya.pip.overlay"
-                        collapsable={false}
-                        style={[styles.roomAnnouncePanel, { top: insets.top + 56 }]}
-                      >
-                        <View style={styles.roomAnnounceHead}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                            <MaterialCommunityIcons name="bullhorn" size={13} color="#fff" />
-                            <Text style={styles.roomAnnounceTitle}>{t('公告')}</Text>
-                          </View>
-                          <TouchableOpacity onPress={() => setRoomAnnounceOpen(false)}>
-                            <Text style={styles.roomAnnounceClose}>{t('收起')}</Text>
-                          </TouchableOpacity>
-                        </View>
-                        <ScrollView style={styles.roomAnnounceBody}>
-                          <Text style={styles.roomAnnounceText}>{roomAnnouncement}</Text>
-                        </ScrollView>
-                      </View>
-                    </>
-                  ) : (
-                    <TouchableOpacity
-                      {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
-                      style={[styles.roomAnnounceBadge, { top: insets.top + 56 }]}
-                      onPress={() => setRoomAnnounceOpen(true)}
-                      activeOpacity={0.85}
+                {roomPlayer.isLive && roomAnnouncement && roomAnnounceOpen && !playerCleanScreen ? (
+                  <>
+                    <Pressable
+                      style={[StyleSheet.absoluteFillObject, { zIndex: 28 }]}
+                      onPress={() => setRoomAnnounceOpen(false)}
+                    />
+                    <View
+                      nativeID="yaya.pip.overlay"
+                      collapsable={false}
+                      style={[styles.roomAnnouncePanel, { top: insets.top + 52 }]}
                     >
-                      <MaterialCommunityIcons name="bullhorn" size={14} color="#fff" />
-                      <Text style={styles.roomAnnounceBadgeText}>{t('公告')}</Text>
-                    </TouchableOpacity>
-                  )
+                      <View style={styles.roomAnnounceHead}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <MaterialCommunityIcons name="bullhorn" size={13} color="#fff" />
+                          <Text style={styles.roomAnnounceTitle}>{t('公告')}</Text>
+                        </View>
+                        <TouchableOpacity onPress={() => setRoomAnnounceOpen(false)}>
+                          <Text style={styles.roomAnnounceClose}>{t('收起')}</Text>
+                        </TouchableOpacity>
+                      </View>
+                      <ScrollView style={styles.roomAnnounceBody}>
+                        <Text style={styles.roomAnnounceText}>{roomAnnouncement}</Text>
+                      </ScrollView>
+                    </View>
+                  </>
                 ) : null}
                 <RoomVideoSwipeDeck
                   enabled={
@@ -10049,6 +10601,20 @@ export default function FollowedRoomsScreen() {
                       autoLandscape: false,
                     }}
                     chromeHidden={inRoomSystemPip}
+                    dockTopExtra={roomPlayer.isLive && roomAnnouncement ? 36 : 0}
+                    topControlsSlot={
+                      roomPlayer.isLive && roomAnnouncement && !roomAnnounceOpen && !inRoomSystemPip ? (
+                        <TouchableOpacity
+                          {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
+                          style={[styles.roomAnnounceBadge, { top: insets.top + 52 }]}
+                          onPress={() => setRoomAnnounceOpen(true)}
+                          activeOpacity={0.85}
+                        >
+                          <MaterialCommunityIcons name="bullhorn" size={14} color="#fff" />
+                          <Text style={styles.roomAnnounceBadgeText}>{t('公告')}</Text>
+                        </TouchableOpacity>
+                      ) : null
+                    }
                     extraActions={[
                       ...(roomPlayer.isLive
                         ? [
@@ -11072,7 +11638,7 @@ export default function FollowedRoomsScreen() {
                         style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                         onPress={() => {
                           setRoomToolsSheetOpen(false);
-                          if (roomGate) {
+                          if (roomGate && smallRoomQuestionEnabled) {
                             void openRoom(selectedRoom, roomMode, showFanMessages, 'internal');
                           } else {
                             void refreshRoomMessages();
@@ -11789,7 +12355,7 @@ export default function FollowedRoomsScreen() {
                 />
               ) : null}
 
-              {roomGate && !loading ? (
+              {roomGate && smallRoomQuestionEnabled && !loading ? (
                 <RoomGateCard
                   gate={roomGate}
                   answer={roomGateAnswer}

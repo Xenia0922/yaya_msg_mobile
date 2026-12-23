@@ -36,6 +36,9 @@ data class PushConfig(
   val includeGuestIdols: Boolean = false,
   val flipNotifyEnabled: Boolean = false,
   val pmNotifyEnabled: Boolean = true,
+  val liveNotifyEnabled: Boolean = false,
+  val liveNotifyScope: String = "followed",
+  val followedUserIds: List<String> = emptyList(),
   val flipPollIntervalSec: Int = 120,
   val flipPollOnlyWhenPending: Boolean = true,
   val hasPendingFlips: Boolean = false,
@@ -63,6 +66,9 @@ object PushConfigStore {
   private const val KEY_INCLUDE_GUEST_IDOLS = "include_guest_idols"
   private const val KEY_FLIP_NOTIFY_ENABLED = "flip_notify_enabled"
   private const val KEY_PM_NOTIFY_ENABLED = "pm_notify_enabled"
+  private const val KEY_LIVE_NOTIFY_ENABLED = "live_notify_enabled"
+  private const val KEY_LIVE_NOTIFY_SCOPE = "live_notify_scope"
+  private const val KEY_FOLLOWED_USER_IDS = "followed_user_ids"
   private const val KEY_FLIP_POLL_INTERVAL_SEC = "flip_poll_interval_sec"
   private const val KEY_FLIP_POLL_ONLY_PENDING = "flip_poll_only_pending"
   private const val KEY_HAS_PENDING_FLIPS = "has_pending_flips"
@@ -99,6 +105,14 @@ object PushConfigStore {
   private const val KEY_LAST_PM_CHECK_AT = "last_pm_check_at"
   private const val KEY_LAST_PM_ERROR = "last_pm_error"
   private const val KEY_UNREAD_PM_COUNT = "unread_pm_count"
+  private const val KEY_KNOWN_LIVE_IDS = "known_live_ids"
+  private const val KEY_LIVE_BASELINE_READY = "live_baseline_ready"
+  private const val KEY_LIVE_BASELINE_ACCOUNT = "live_baseline_account"
+  private const val KEY_LIVE_BASELINE_SCOPE = "live_baseline_scope"
+  private const val KEY_LIVE_BASELINE_SEEDED_AT = "live_baseline_seeded_at"
+  private const val KEY_LAST_LIVE_CHECK_AT = "last_live_check_at"
+  private const val KEY_LAST_LIVE_ERROR = "last_live_error"
+  private const val KEY_ONGOING_LIVE_COUNT = "ongoing_live_count"
   private const val KEY_STOPPED_BY_NOTIFICATION = "stopped_by_notification"
   private const val KEY_NEXT_ALERT_NOTIFY_ID = "next_alert_notify_id"
 
@@ -108,6 +122,7 @@ object PushConfigStore {
   const val MAX_ANSWERED_IDS = 300
   const val MAX_PENDING_IDS = 200
   const val MAX_PM_LAST_SEEN = 200
+  const val MAX_KNOWN_LIVE_IDS = 300
   const val MAX_SPOOL_ITEMS = 200
   private const val SPOOL_FILE_NAME = "yaya_global_feed_spool.json"
 
@@ -138,6 +153,21 @@ object PushConfigStore {
     currentAccountFingerprintLocked(prefs(context)) == expectedFingerprint
   }
 
+  fun normalizeLiveNotifyScope(raw: String?): String {
+    return when (raw?.trim()?.lowercase()) {
+      "watched" -> "watched"
+      "all" -> "all"
+      else -> "followed"
+    }
+  }
+
+  fun hasAnyFeatureEnabled(config: PushConfig): Boolean {
+    return config.roomNotifyEnabled ||
+      config.flipNotifyEnabled ||
+      config.pmNotifyEnabled ||
+      config.liveNotifyEnabled
+  }
+
   private fun clampInterval(sec: Int): Int = sec.coerceIn(60, 600)
   private fun clampHour(hour: Int): Int = hour.coerceIn(0, 23)
 
@@ -151,6 +181,9 @@ object PushConfigStore {
       includeGuestIdols = p.getBoolean(KEY_INCLUDE_GUEST_IDOLS, false),
       flipNotifyEnabled = p.getBoolean(KEY_FLIP_NOTIFY_ENABLED, false),
       pmNotifyEnabled = p.getBoolean(KEY_PM_NOTIFY_ENABLED, true),
+      liveNotifyEnabled = p.getBoolean(KEY_LIVE_NOTIFY_ENABLED, false),
+      liveNotifyScope = normalizeLiveNotifyScope(p.getString(KEY_LIVE_NOTIFY_SCOPE, "followed")),
+      followedUserIds = parseStringIdJson(p.getString(KEY_FOLLOWED_USER_IDS, "[]") ?: "[]"),
       flipPollIntervalSec = clampInterval(p.getInt(KEY_FLIP_POLL_INTERVAL_SEC, 120)),
       flipPollOnlyWhenPending = p.getBoolean(KEY_FLIP_POLL_ONLY_PENDING, true),
       hasPendingFlips = p.getBoolean(KEY_HAS_PENDING_FLIPS, false),
@@ -174,9 +207,16 @@ object PushConfigStore {
     val p = prefs(context)
     val prevBaselineAccount = p.getString(KEY_FLIP_BASELINE_ACCOUNT, "") ?: ""
     val prevPmBaselineAccount = p.getString(KEY_PM_BASELINE_ACCOUNT, "") ?: ""
+    val prevLiveBaselineAccount = p.getString(KEY_LIVE_BASELINE_ACCOUNT, "") ?: ""
+    val prevLiveEnabled = p.getBoolean(KEY_LIVE_NOTIFY_ENABLED, false)
+    val prevLiveScope = normalizeLiveNotifyScope(p.getString(KEY_LIVE_NOTIFY_SCOPE, "followed"))
     val nextAccount = accountFingerprint(config)
+    val nextLiveScope = normalizeLiveNotifyScope(config.liveNotifyScope)
     val accountChanged = nextAccount != prevBaselineAccount && (nextAccount.isNotEmpty() || prevBaselineAccount.isNotEmpty())
     val pmAccountChanged = nextAccount != prevPmBaselineAccount && (nextAccount.isNotEmpty() || prevPmBaselineAccount.isNotEmpty())
+    val liveAccountChanged = nextAccount != prevLiveBaselineAccount && (nextAccount.isNotEmpty() || prevLiveBaselineAccount.isNotEmpty())
+    val liveScopeChanged = nextLiveScope != prevLiveScope
+    val liveReenabled = !prevLiveEnabled && config.liveNotifyEnabled
 
     val roomsArr = JSONArray()
     for (r in config.watchedRooms) {
@@ -197,6 +237,11 @@ object PushConfigStore {
       )
     }
 
+    val followedArr = JSONArray()
+    for (id in normalizeStringIdList(config.followedUserIds)) {
+      followedArr.put(id)
+    }
+
     val editor = p.edit()
       .putBoolean(KEY_ENABLED, config.enabled)
       .putBoolean(KEY_BOOT_AUTOSTART, config.bootAutostart)
@@ -204,6 +249,9 @@ object PushConfigStore {
       .putBoolean(KEY_INCLUDE_GUEST_IDOLS, config.includeGuestIdols)
       .putBoolean(KEY_FLIP_NOTIFY_ENABLED, config.flipNotifyEnabled)
       .putBoolean(KEY_PM_NOTIFY_ENABLED, config.pmNotifyEnabled)
+      .putBoolean(KEY_LIVE_NOTIFY_ENABLED, config.liveNotifyEnabled)
+      .putString(KEY_LIVE_NOTIFY_SCOPE, nextLiveScope)
+      .putString(KEY_FOLLOWED_USER_IDS, followedArr.toString())
       .putInt(KEY_FLIP_POLL_INTERVAL_SEC, clampInterval(config.flipPollIntervalSec))
       .putBoolean(KEY_FLIP_POLL_ONLY_PENDING, config.flipPollOnlyWhenPending)
       .putBoolean(KEY_HAS_PENDING_FLIPS, config.hasPendingFlips)
@@ -243,6 +291,26 @@ object PushConfigStore {
         .putString(KEY_LAST_PM_ERROR, "")
         .putInt(KEY_UNREAD_PM_COUNT, 0)
     }
+    if (liveAccountChanged) {
+      editor
+        .putBoolean(KEY_LIVE_BASELINE_READY, false)
+        .putString(KEY_LIVE_BASELINE_ACCOUNT, nextAccount)
+        .putString(KEY_LIVE_BASELINE_SCOPE, nextLiveScope)
+        .putLong(KEY_LIVE_BASELINE_SEEDED_AT, 0L)
+        .putLong(KEY_LAST_LIVE_CHECK_AT, 0L)
+        .putString(KEY_KNOWN_LIVE_IDS, "[]")
+        .putString(KEY_LAST_LIVE_ERROR, "")
+        .putInt(KEY_ONGOING_LIVE_COUNT, 0)
+    } else if (liveScopeChanged || liveReenabled) {
+      editor
+        .putBoolean(KEY_LIVE_BASELINE_READY, false)
+        .putString(KEY_LIVE_BASELINE_ACCOUNT, nextAccount)
+        .putString(KEY_LIVE_BASELINE_SCOPE, nextLiveScope)
+        .putLong(KEY_LIVE_BASELINE_SEEDED_AT, 0L)
+      if (liveScopeChanged) {
+        editor.putInt(KEY_ONGOING_LIVE_COUNT, 0)
+      }
+    }
     editor.apply()
   }
 
@@ -254,6 +322,11 @@ object PushConfigStore {
     } else {
       prev.watchedRooms
     }
+    val followedUserIds = if (obj.has("followedUserIds") && !obj.isNull("followedUserIds")) {
+      parseStringIdArray(obj.optJSONArray("followedUserIds"))
+    } else {
+      prev.followedUserIds
+    }
     val next = PushConfig(
       enabled = if (obj.has("enabled")) obj.optBoolean("enabled", prev.enabled) else prev.enabled,
       bootAutostart = if (obj.has("bootAutostart")) obj.optBoolean("bootAutostart", prev.bootAutostart) else prev.bootAutostart,
@@ -261,6 +334,15 @@ object PushConfigStore {
       includeGuestIdols = if (obj.has("includeGuestIdols")) obj.optBoolean("includeGuestIdols", prev.includeGuestIdols) else prev.includeGuestIdols,
       flipNotifyEnabled = if (obj.has("flipNotifyEnabled")) obj.optBoolean("flipNotifyEnabled", prev.flipNotifyEnabled) else prev.flipNotifyEnabled,
       pmNotifyEnabled = if (obj.has("pmNotifyEnabled")) obj.optBoolean("pmNotifyEnabled", prev.pmNotifyEnabled) else prev.pmNotifyEnabled,
+      liveNotifyEnabled = if (obj.has("liveNotifyEnabled")) obj.optBoolean("liveNotifyEnabled", prev.liveNotifyEnabled) else prev.liveNotifyEnabled,
+      liveNotifyScope = normalizeLiveNotifyScope(
+        if (obj.has("liveNotifyScope") && !obj.isNull("liveNotifyScope")) {
+          obj.optString("liveNotifyScope", prev.liveNotifyScope)
+        } else {
+          prev.liveNotifyScope
+        },
+      ),
+      followedUserIds = followedUserIds,
       flipPollIntervalSec = clampInterval(
         if (obj.has("flipPollIntervalSec")) obj.optInt("flipPollIntervalSec", prev.flipPollIntervalSec) else prev.flipPollIntervalSec,
       ),
@@ -555,6 +637,109 @@ object PushConfigStore {
     prefs(context).getInt(KEY_UNREAD_PM_COUNT, 0).coerceAtLeast(0)
   }
 
+  fun isLiveBaselineReady(context: Context, config: PushConfig): Boolean = synchronized(storeLock) {
+    val p = prefs(context)
+    val ready = p.getBoolean(KEY_LIVE_BASELINE_READY, false)
+    val acc = p.getString(KEY_LIVE_BASELINE_ACCOUNT, "") ?: ""
+    val scope = normalizeLiveNotifyScope(p.getString(KEY_LIVE_BASELINE_SCOPE, "followed"))
+    ready && acc == accountFingerprint(config) && scope == normalizeLiveNotifyScope(config.liveNotifyScope)
+  }
+
+  fun getLiveBaselineSeededAt(context: Context, config: PushConfig): Long = synchronized(storeLock) {
+    val p = prefs(context)
+    val acc = p.getString(KEY_LIVE_BASELINE_ACCOUNT, "") ?: ""
+    val scope = normalizeLiveNotifyScope(p.getString(KEY_LIVE_BASELINE_SCOPE, "followed"))
+    if (acc != accountFingerprint(config) || scope != normalizeLiveNotifyScope(config.liveNotifyScope)) {
+      return@synchronized 0L
+    }
+    p.getLong(KEY_LIVE_BASELINE_SEEDED_AT, 0L)
+  }
+
+  fun getKnownLiveIds(context: Context): LinkedHashSet<String> = synchronized(storeLock) {
+    readIdSet(prefs(context).getString(KEY_KNOWN_LIVE_IDS, "[]"))
+  }
+
+  fun saveLiveBaselineAndIds(
+    context: Context,
+    config: PushConfig,
+    baselineReady: Boolean,
+    knownLiveIds: Collection<String>,
+    seededAtMs: Long = System.currentTimeMillis(),
+    expectedFingerprint: String? = null,
+  ): Boolean = synchronized(storeLock) {
+    val p = prefs(context)
+    val fp = accountFingerprint(config)
+    val scope = normalizeLiveNotifyScope(config.liveNotifyScope)
+    if (expectedFingerprint != null) {
+      if (fp != expectedFingerprint || currentAccountFingerprintLocked(p) != expectedFingerprint) {
+        return@synchronized false
+      }
+      val currentScope = normalizeLiveNotifyScope(p.getString(KEY_LIVE_NOTIFY_SCOPE, "followed"))
+      if (currentScope != scope) {
+        return@synchronized false
+      }
+    }
+    val prevReady = p.getBoolean(KEY_LIVE_BASELINE_READY, false)
+    val prevAcc = p.getString(KEY_LIVE_BASELINE_ACCOUNT, "") ?: ""
+    val prevScope = normalizeLiveNotifyScope(p.getString(KEY_LIVE_BASELINE_SCOPE, "followed"))
+    val prevSeededAt = if (prevReady && prevAcc == fp && prevScope == scope) {
+      p.getLong(KEY_LIVE_BASELINE_SEEDED_AT, 0L)
+    } else {
+      0L
+    }
+    val effectiveSeededAt = if (prevSeededAt > 0L) prevSeededAt else seededAtMs
+    p.edit()
+      .putBoolean(KEY_LIVE_BASELINE_READY, baselineReady)
+      .putString(KEY_LIVE_BASELINE_ACCOUNT, fp)
+      .putString(KEY_LIVE_BASELINE_SCOPE, scope)
+      .putLong(KEY_LIVE_BASELINE_SEEDED_AT, effectiveSeededAt)
+      .putString(KEY_KNOWN_LIVE_IDS, writeBoundedIdSet(knownLiveIds, MAX_KNOWN_LIVE_IDS))
+      .apply()
+    true
+  }
+
+  fun addKnownLiveId(
+    context: Context,
+    liveId: String,
+    expectedFingerprint: String? = null,
+  ) = synchronized(storeLock) {
+    val clean = liveId.trim()
+    if (clean.isEmpty()) return@synchronized
+    val p = prefs(context)
+    if (expectedFingerprint != null && currentAccountFingerprintLocked(p) != expectedFingerprint) {
+      return@synchronized
+    }
+    val set = readIdSet(p.getString(KEY_KNOWN_LIVE_IDS, "[]"))
+    set.remove(clean)
+    set.add(clean)
+    p.edit().putString(KEY_KNOWN_LIVE_IDS, writeBoundedIdSet(set, MAX_KNOWN_LIVE_IDS)).apply()
+  }
+
+  fun recordLiveCheck(
+    context: Context,
+    checkedAtMs: Long,
+    error: String,
+    ongoingCount: Int? = null,
+  ) = synchronized(storeLock) {
+    val editor = prefs(context).edit()
+      .putLong(KEY_LAST_LIVE_CHECK_AT, checkedAtMs)
+      .putString(KEY_LAST_LIVE_ERROR, error)
+    if (ongoingCount != null) editor.putInt(KEY_ONGOING_LIVE_COUNT, ongoingCount.coerceAtLeast(0))
+    editor.apply()
+  }
+
+  fun getLastLiveCheckAt(context: Context): Long = synchronized(storeLock) {
+    prefs(context).getLong(KEY_LAST_LIVE_CHECK_AT, 0L)
+  }
+
+  fun getLastLiveError(context: Context): String = synchronized(storeLock) {
+    prefs(context).getString(KEY_LAST_LIVE_ERROR, "") ?: ""
+  }
+
+  fun getOngoingLiveCount(context: Context): Int = synchronized(storeLock) {
+    prefs(context).getInt(KEY_ONGOING_LIVE_COUNT, 0).coerceAtLeast(0)
+  }
+
   private fun spoolFile(context: Context): File =
     File(context.applicationContext.filesDir, SPOOL_FILE_NAME)
 
@@ -664,6 +849,34 @@ object PushConfigStore {
       }
     }
     drained
+  }
+
+  private fun normalizeStringIdList(ids: Collection<String>): List<String> {
+    val out = LinkedHashSet<String>()
+    for (id in ids) {
+      val trimmed = id.trim()
+      if (trimmed.isNotEmpty()) out.add(trimmed)
+    }
+    return out.toList()
+  }
+
+  private fun parseStringIdJson(raw: String): List<String> {
+    return try {
+      parseStringIdArray(JSONArray(raw))
+    } catch (_: Throwable) {
+      emptyList()
+    }
+  }
+
+  private fun parseStringIdArray(arr: JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    val out = LinkedHashSet<String>()
+    for (i in 0 until arr.length()) {
+      if (arr.isNull(i)) continue
+      val v = arr.optString(i, "").trim()
+      if (v.isNotEmpty()) out.add(v)
+    }
+    return out.toList()
   }
 
   private fun parseRoomsJson(raw: String): List<WatchedRoom> {

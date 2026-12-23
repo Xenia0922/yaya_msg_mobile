@@ -26,6 +26,7 @@ class NimCommonlinkSession(
   private val endpoints: List<Pair<String, Int>> = listOf(host to port),
   private val loginPacketProvider: (() -> ByteArray)? = null,
   private val onLoginError: ((resultCode: Int) -> Boolean)? = null,
+  private val onSyncPacket: ((NimProtocol.Packet) -> Unit)? = null,
 ) {
 
   companion object {
@@ -45,6 +46,7 @@ class NimCommonlinkSession(
   @Volatile private var stopped = true
   @Volatile private var loggedIn = false
   @Volatile private var attemptHadSession = false
+  @Volatile private var sessionConnectedAt: Long = 0L
   @Volatile private var lastRxAt: Long = 0L
   @Volatile var heartbeatIntervalMs: Long = 15_000L
   private var serial = 1
@@ -57,6 +59,20 @@ class NimCommonlinkSession(
   private var reconnectAttempt = 0
   @Volatile private var resetBackoffOnWake = false
   @Volatile private var fastRetryRequested = false
+  @Volatile private var kickBackoffMs: Long = 0L
+
+  fun applyKickBackoff(delayMs: Long) {
+    kickBackoffMs = maxOf(kickBackoffMs, delayMs.coerceAtLeast(1_000L))
+  }
+
+  fun requestFastRetry() {
+    fastRetryRequested = true
+  }
+
+  fun forceClose() {
+    val currentSocket = synchronized(lock) { socket }
+    try { currentSocket?.close() } catch (_: Throwable) {}
+  }
 
   private fun post(block: () -> Unit) = main.post(block)
 
@@ -133,6 +149,9 @@ class NimCommonlinkSession(
     }
     try {
       synchronized(lock) {
+        if (destroyed.get() || stopped || !loggedIn || output !== out || encryptor !== enc) {
+          throw IllegalStateException("$tag 连接已断开")
+        }
         out.write(enc.apply(packet))
         out.flush()
       }
@@ -236,13 +255,22 @@ class NimCommonlinkSession(
       loggedIn = false
       val fastRetry = fastRetryRequested
       fastRetryRequested = false
+      val pendingKickDelay = kickBackoffMs
+      kickBackoffMs = 0L
+      val sessionDurationMs = if (sessionConnectedAt > 0L) System.currentTimeMillis() - sessionConnectedAt else 0L
+      sessionConnectedAt = 0L
       roundError?.let { t ->
         post { onStatus("error", "$tag: ${t.message ?: t.javaClass.simpleName}") }
       }
       rejectPending(IllegalStateException("$tag 连接已断开"))
       post { onStatus("reconnecting", roundError?.message) }
-      if (hadSession || fastRetry) reconnectAttempt = 0
-      val delay = if (fastRetry) 400L else min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
+      if (fastRetry) {
+        reconnectAttempt = 0
+      } else if (hadSession && sessionDurationMs >= 15_000L && pendingKickDelay <= 0L) {
+        reconnectAttempt = 0
+      }
+      val baseDelay = if (fastRetry) 400L else min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
+      val delay = if (pendingKickDelay > 0L) maxOf(baseDelay, pendingKickDelay) else baseDelay
       if (!fastRetry) reconnectAttempt += 1
       try {
         Thread.sleep(delay)
@@ -381,7 +409,7 @@ class NimCommonlinkSession(
                 loggedIn = true
                 attemptHadSession = true
                 becameLoggedIn = true
-                reconnectAttempt = 0
+                sessionConnectedAt = System.currentTimeMillis()
 
                 post { onConnected() }
               }
@@ -393,6 +421,7 @@ class NimCommonlinkSession(
                 waiting.resolve(packet)
                 continue
               }
+              try { onSyncPacket?.invoke(packet) } catch (_: Throwable) {}
               post { onPacket(packet) }
             }
           }

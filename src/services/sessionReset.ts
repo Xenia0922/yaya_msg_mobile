@@ -13,7 +13,7 @@ import { clearLiveDecorationsCache } from './liveDecorations';
 import { MusicEngine } from './musicPlayer';
 import { resetNimSession } from './pocketNim/session';
 import { resetSharedPocketData } from './pocketSharedData';
-import { clearQChatDeletedMessageIds, flushQChatSmallRoomCache } from './qchatRoomCache';
+import { clearQChatDeletedMessageIds } from './qchatRoomCache';
 import { resetRealtimePushFlipSnapshot, syncRealtimePushService } from './realtimePush';
 import { clearRoomBubblesCache } from './roomBubbles';
 
@@ -57,9 +57,6 @@ export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean
   } catch {}
   try {
     clearGlobalFeedRoomCacheQueue();
-  } catch {}
-  try {
-    void flushQChatSmallRoomCache();
   } catch {}
   try {
     clearQChatDeletedMessageIds();

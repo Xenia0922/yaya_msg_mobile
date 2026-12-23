@@ -1,8 +1,14 @@
 import React, { useEffect } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
-import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Reanimated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette } from '../theme';
+import { hapticSelection } from '../utils/haptics';
 
 interface GlassToggleProps {
   value: boolean;
@@ -11,12 +17,17 @@ interface GlassToggleProps {
   accessibilityLabel?: string;
 }
 
+const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
+
 const TRACK_W = 50;
 const TRACK_H = 30;
 const THUMB_SIZE = 24;
+const THUMB_PRESSED_W = 29;
+const THUMB_STRETCH = THUMB_PRESSED_W - THUMB_SIZE;
 const THUMB_PAD = 3;
 const TRAVEL = TRACK_W - THUMB_SIZE - THUMB_PAD * 2;
-const TOGGLE_SPRING = { damping: 27, stiffness: 340, mass: 0.78 };
+const TOGGLE_SPRING = { damping: 24, stiffness: 340, mass: 0.74 } as const;
+const PRESS_SPRING = { damping: 22, stiffness: 420, mass: 0.65 } as const;
 
 export function GlassToggle({
   value,
@@ -26,38 +37,66 @@ export function GlassToggle({
 }: GlassToggleProps) {
   const palette = usePalette();
   const { reduceMotion } = useAccessibilityPrefs();
-  const posSV = useSharedValue(value ? TRAVEL : 0);
+  const progressSV = useSharedValue(value ? 1 : 0);
+  const pressSV = useSharedValue(0);
 
   useEffect(() => {
-    const target = value ? TRAVEL : 0;
-    posSV.value = reduceMotion ? target : withSpring(target, TOGGLE_SPRING);
-  }, [value, posSV, reduceMotion]);
+    const target = value ? 1 : 0;
+    progressSV.value = reduceMotion ? target : withSpring(target, TOGGLE_SPRING);
+    if (reduceMotion) {
+      pressSV.value = 0;
+    }
+  }, [value, pressSV, progressSV, reduceMotion]);
 
-  const thumbAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: posSV.value }],
-  }));
+  const offBg = palette.fill1;
+  const offBorder = palette.separator;
+  const onBg = palette.tint;
+  const onBorder = palette.tint;
+
+  const trackAnimStyle = useAnimatedStyle(() => {
+    const p = Math.min(1, Math.max(0, progressSV.value));
+    return {
+      backgroundColor: interpolateColor(p, [0, 1], [offBg, onBg]),
+      borderColor: interpolateColor(p, [0, 1], [offBorder, onBorder]),
+      opacity: disabled ? 0.45 : 1,
+    };
+  });
+
+  const thumbAnimStyle = useAnimatedStyle(() => {
+    const p = progressSV.value;
+    const clampedP = Math.min(1, Math.max(0, p));
+    const extraW = reduceMotion ? 0 : Math.max(0, THUMB_STRETCH * pressSV.value);
+    return {
+      width: THUMB_SIZE + extraW,
+      transform: [{ translateX: p * TRAVEL - clampedP * extraW }],
+    };
+  });
 
   return (
-    <Pressable
-      onPress={() => onValueChange(!value)}
+    <AnimatedPressable
+      onPress={() => {
+        hapticSelection();
+        onValueChange(!value);
+      }}
+      onPressIn={() => {
+        if (!disabled && !reduceMotion) {
+          pressSV.value = withSpring(1, PRESS_SPRING);
+        }
+      }}
+      onPressOut={() => {
+        pressSV.value = reduceMotion ? 0 : withSpring(0, TOGGLE_SPRING);
+      }}
       disabled={disabled}
       hitSlop={8}
       accessibilityRole="switch"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ checked: value, disabled }}
-      style={({ pressed }) => [
-        styles.track,
-        {
-          backgroundColor: value ? palette.tint : palette.fill1,
-          borderColor: value ? palette.tint : palette.separator,
-          opacity: disabled ? 0.45 : pressed ? 0.94 : 1,
-        },
-      ]}
+      style={[styles.track, trackAnimStyle]}
     >
       <Reanimated.View style={[styles.thumb, thumbAnimStyle]}>
         <View style={styles.thumbInner} />
       </Reanimated.View>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 

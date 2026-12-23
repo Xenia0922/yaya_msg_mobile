@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.Promise;
@@ -216,6 +217,11 @@ public class RadioExoModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void setMusicCacheLimitMb(int mb) {
     MusicCacheManager.setLimitMb(getReactApplicationContext(), mb);
+  }
+
+  @ReactMethod
+  public void setR2MusicHeaders(@Nullable String userAgent, @Nullable String referer) {
+    MusicCacheManager.setR2MusicHeaders(userAgent, referer);
   }
 
   private static WritableMap snapshotToWritableMap(MusicCacheManager.CacheSnapshot snap) {

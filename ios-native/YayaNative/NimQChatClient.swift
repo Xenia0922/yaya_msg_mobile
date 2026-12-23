@@ -49,6 +49,7 @@ final class NimQChatClient {
   private static let qchatLoginSid = 24
   private static let qchatLoginCid = 2
   private static let qchatMsgCid = 11
+  private static let qchatHistoryCid = 16
   private static let qchatSubSid = 25
   private static let qchatRtcOnlineMembersCid = 4
   private static let qchatSubAllCid = 7
@@ -134,10 +135,11 @@ final class NimQChatClient {
           guard let self, let expected = weakSession else { return }
           self.stateLock.lock()
           let active = !self.destroyed && !self.stopped && self.nimSession === expected
+          let qchatAlive = self.qchatSession?.connected == true
           self.stateLock.unlock()
           if active {
             self.post { [weak self] in self?.listener?.onQChatNimStatus(state: "connected", detail: nil) }
-            self.startQChat()
+            if !qchatAlive { self.startQChat() }
           }
         },
         onPacket: { [weak self] packet in
@@ -151,13 +153,25 @@ final class NimQChatClient {
           guard let self, let expected = weakSession else { return }
           self.stateLock.lock()
           let active = !self.destroyed && !self.stopped && self.nimSession === expected
+          let qchatAlive = self.qchatSession?.connected == true
           self.stateLock.unlock()
           if active {
             self.post { [weak self] in self?.listener?.onQChatNimStatus(state: state, detail: detail) }
-            if state == "error" || state == "reconnecting" {
+            if !qchatAlive && (state == "error" || state == "reconnecting") {
               self.post { [weak self] in self?.listener?.onQChatStatus(state: state, detail: detail) }
             }
           }
+        },
+        loginPacketProvider: { [weak self] in
+          guard let self else { return Data() }
+          return self.makeNimLoginPacket(self.deviceId)
+        },
+        onSyncPacket: { [weak self] packet in
+          guard let self, let expected = weakSession else { return }
+          self.stateLock.lock()
+          let active = !self.destroyed && !self.stopped && self.nimSession === expected
+          self.stateLock.unlock()
+          if active { self.handleSyncNimPacket(packet, session: expected) }
         }
       )
       weakSession = session
@@ -321,7 +335,19 @@ final class NimQChatClient {
           }
         },
         embedLoginInHandshake: false,
-        endpoints: parsedEndpoints
+        endpoints: parsedEndpoints,
+        loginPacketProvider: { [weak self] in
+          guard let self else { return Data() }
+          return self.makeQChatLoginPacket(self.deviceId)
+        },
+        onSyncPacket: { [weak self] packet in
+          guard let self, let expected = weakQchat else { return }
+          guard packet.serviceId == 2 && packet.commandId == 5 else { return }
+          self.stateLock.lock()
+          let active = !self.destroyed && !self.stopped && self.qchatSession === expected
+          self.stateLock.unlock()
+          if active { self.handleSyncNimPacket(packet, session: expected) }
+        }
       )
       weakQchat = qchat
 
@@ -475,6 +501,67 @@ final class NimQChatClient {
     }
   }
 
+  private func isValidPositiveId(_ raw: String) -> Bool {
+    guard !raw.isEmpty, raw.count <= 19, let first = raw.first, first >= "1", first <= "9" else {
+      return false
+    }
+    guard raw.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return false }
+    guard let parsed = Int64(raw), parsed > 0 else { return false }
+    return true
+  }
+
+  func getHistoryMessages(
+    serverId: String,
+    channelId: String,
+    beginTime: Int64 = 0,
+    endTime: Int64 = 0,
+    excludeMsgId: String? = nil,
+    limit: Int = 100,
+    reverse: Bool = false
+  ) throws -> [NimQChatMessage] {
+    stateLock.lock()
+    let session = qchatSession
+    let alive = !stopped && !destroyed
+    stateLock.unlock()
+    guard alive, let session, session.connected else {
+      throw NSError(domain: "NimQChat", code: -1, userInfo: [NSLocalizedDescriptionKey: "成员房间尚未连接"])
+    }
+    let sid = serverId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cid = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let excl = excludeMsgId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let hasExclude = !excl.isEmpty && excl != "0"
+    guard isValidPositiveId(sid), isValidPositiveId(cid),
+          (!hasExclude || isValidPositiveId(excl)),
+          beginTime >= 0, endTime >= 0, (endTime == 0 || beginTime <= endTime) else {
+      throw NSError(domain: "NimQChat", code: -2, userInfo: [NSLocalizedDescriptionKey: "成员房间历史查询参数无效"])
+    }
+    let safeLimit = min(100, max(1, limit))
+    var props: [Int: CustomStringConvertible?] = [
+      1: sid,
+      2: cid,
+      3: beginTime,
+      4: endTime,
+      6: safeLimit,
+      7: reverse ? 1 : 0,
+    ]
+    if hasExclude {
+      props[5] = excl
+    }
+    let resp = try session.request(
+      serviceId: Self.qchatLoginSid,
+      commandId: Self.qchatHistoryCid,
+      body: NimProtocol.encodeProperties(props),
+      timeoutMs: 12_000
+    )
+    if resp.resultCode != 200 && resp.resultCode != 0 {
+      throw NSError(domain: "NimQChat", code: resp.resultCode, userInfo: [NSLocalizedDescriptionKey: "读取成员房间历史消息失败（\(resp.resultCode)）"])
+    }
+    if resp.body.isEmpty { return [] }
+    return NimProtocol.decodePropertyList(resp.body)
+      .map { normalizeMessageProperties($0) }
+      .filter { !$0.serverId.isEmpty && !$0.channelId.isEmpty }
+  }
+
   private func sendMessage(serverId: String, channelId: String, text: String, extJson: String, attachment: String?) throws -> String {
     stateLock.lock()
     let session = qchatSession
@@ -552,7 +639,59 @@ final class NimQChatClient {
     return !stopped && !destroyed && (qchatSession?.connected == true)
   }
 
+  // Guarded by stateLock
+  private var nimClientType: Int = 2
+  private var lastKickSwitchAtMs: Int64 = 0
+  private var nimKickStreak: Int = 0
+  private var kickedClientTypes = Set<Int>()
+
+  private func currentClientType() -> Int {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return nimClientType
+  }
+
+  private func handleSyncNimPacket(_ packet: NimProtocol.Packet, session: NimCommonlinkSession?) {
+    guard packet.serviceId == 2 && packet.commandId == 5 else { return }
+    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+    var shouldForceClose = false
+    stateLock.lock()
+    if nowMs - lastKickSwitchAtMs < 1_500 {
+      stateLock.unlock()
+      return
+    }
+    if nowMs - lastKickSwitchAtMs > 120_000 {
+      kickedClientTypes.removeAll()
+      nimKickStreak = 0
+    }
+    lastKickSwitchAtMs = nowMs
+    kickedClientTypes.insert(nimClientType)
+    let currentType = nimClientType
+    let kickedSnapshot = kickedClientTypes
+    let untried = [2, 1].first { $0 != currentType && !kickedSnapshot.contains($0) }
+    if let untried {
+      nimClientType = untried
+      session?.requestFastRetry()
+      shouldForceClose = true
+    } else {
+      nimKickStreak += 1
+      let shift = min(nimKickStreak - 1, 3)
+      let rawBackoffMs = min(Int64(300_000), Int64(30_000) * (Int64(1) << Int64(shift)))
+      let qchatAlive = (qchatSession?.connected == true) && (session !== qchatSession)
+      let backoffMs = qchatAlive ? rawBackoffMs : min(rawBackoffMs, Int64(15_000))
+      session?.applyKickBackoff(backoffMs)
+      shouldForceClose = true
+    }
+    stateLock.unlock()
+    if shouldForceClose {
+      session?.forceClose()
+    }
+  }
+
   private func handleNimPacket(_ packet: NimProtocol.Packet) {
+    if packet.serviceId == 2 && packet.commandId == 5 {
+      return
+    }
     guard packet.serviceId == Self.nimNotifySid,
           packet.commandId == Self.nimNotifyCustomCid,
           !packet.body.isEmpty else {
@@ -579,7 +718,7 @@ final class NimQChatClient {
       commandId: 2,
       serial: 1,
       body: NimProtocol.encodeProperties([
-        3: 1,
+        3: currentClientType(),
         4: NimProtocol.appVersionField,
         6: NimProtocol.androidSdkVersion,
         8: 1,
@@ -605,7 +744,7 @@ final class NimQChatClient {
         2: account,
         3: 0,
         4: token,
-        6: 1,
+        6: currentClientType(),
         8: devId,
         9: NimProtocol.androidSdkVersion,
         10: 1,
@@ -641,7 +780,10 @@ final class NimQChatClient {
   }
 
   private func normalizeMessage(_ body: Data) -> NimQChatMessage {
-    let props = NimProtocol.decodeProperties(body)
+    return normalizeMessageProperties(NimProtocol.decodeProperties(body))
+  }
+
+  private func normalizeMessageProperties(_ props: [Int: String]) -> NimQChatMessage {
     return NimQChatMessage(
       serverId: props[1] ?? "",
       channelId: props[2] ?? "",

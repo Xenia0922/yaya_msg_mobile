@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '../i18n';
 import { usePalette, fontFamily } from '../theme';
 import { ASR_CONSENT_MIN_SECONDS } from '../utils/asrRules';
+import { AppleModalCard } from './AppleSheet';
 import { ScalePressable } from './Motion';
 
 interface Props {
@@ -57,26 +56,20 @@ export function AsrCloudConsentModal({ visible, onCancel, onConfirm }: Props) {
   const unlocked = remainingSec <= 0 && scrolledBottom;
 
   return (
-    <Modal
+    <AppleModalCard
       visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={onCancel}
+      onClose={onCancel}
+      backdropColor="rgba(0,0,0,0.58)"
+      cardStyle={[
+        styles.card,
+        {
+          backgroundColor: palette.surfaceElevated,
+          borderColor: palette.innerStroke,
+          marginBottom: Math.max(16, insets.bottom),
+        },
+      ]}
     >
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} />
-        <View
-          style={[
-            styles.card,
-            {
-              backgroundColor: palette.surfaceElevated,
-              borderColor: palette.innerStroke,
-              marginBottom: Math.max(16, insets.bottom),
-            },
-          ]}
-        >
-          <View style={styles.headerRow}>
+      <View style={styles.headerRow}>
             <View style={[styles.iconBadge, { backgroundColor: palette.tintSoft }]}>
               <MaterialCommunityIcons name="shield-check-outline" size={20} color={palette.tint} />
             </View>
@@ -211,20 +204,14 @@ export function AsrCloudConsentModal({ visible, onCancel, onConfirm }: Props) {
               </Text>
             </ScalePressable>
           </View>
-        </View>
-      </View>
-    </Modal>
+    </AppleModalCard>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.58)',
-    justifyContent: 'center',
-    paddingHorizontal: 18,
-  },
   card: {
+    alignSelf: 'stretch',
+    marginHorizontal: 18,
     borderRadius: 22,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,

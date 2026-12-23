@@ -4,6 +4,7 @@ import {
   isPocketNimQChatAvailable,
   qchatConnect,
   qchatDisconnect,
+  qchatGetHistoryMessages,
   qchatGetRTCChannelOnlineMembers,
   qchatSend,
   qchatSendCustom,
@@ -561,17 +562,30 @@ export async function sendRoomTextMessage(
   return runQChatSendWithRetry('房间消息发送', () => qchatSend(serverId, channelId, body, ext));
 }
 
+export function getQChatSelfAccount(): string {
+  return String(qchatLastRequestedAccid || peekNimCredentials()?.accid || '').trim();
+}
+
 export async function deleteRoomMessage(params: {
   channelId: number | string;
   msgIdClient: string;
   msgTime: number;
+  fromAccount?: string;
 }): Promise<void> {
-  const creds = await loadNimCredentials();
-  if (!creds) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
+  const providedAccId = String(params.fromAccount || '').trim();
+  const knownSelfAccId = String(peekNimCredentials()?.accid || qchatLastRequestedAccid || '').trim();
+  let accId = '';
+  if (providedAccId && knownSelfAccId && providedAccId === knownSelfAccId) {
+    accId = providedAccId;
+  } else {
+    const creds = await loadNimCredentials();
+    accId = String(creds?.accid || '').trim();
+  }
+  if (!accId) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
   if (!params.msgIdClient) throw new Error('缺少消息 ID');
   if (!params.msgTime || params.msgTime <= 0) throw new Error('缺少消息时间');
   await pocketApi.deleteTeamMsg({
-    accId: creds.accid,
+    accId,
     msgIdClient: String(params.msgIdClient),
     channelId: String(params.channelId || ''),
     msgTime: Number(params.msgTime),
@@ -589,6 +603,8 @@ export interface RoomLiveMessage {
   time: number;
   text: string;
   messageType: string;
+  msgType?: string;
+  bodys?: string;
   attachment?: Record<string, any>;
 
   ext: Record<string, any>;
@@ -659,6 +675,133 @@ export function resolveQChatMessageType(
   return 'TEXT';
 }
 
+const QCHAT_POSITIVE_ID_RE = /^[1-9]\d{0,18}$/;
+
+function normalizeQChatMessage(message: QChatNativeMessage, fallbackTime: number): RoomLiveMessage {
+  let ext: Record<string, any> = {};
+  try {
+    ext = message.ext ? JSON.parse(message.ext) : {};
+  } catch {
+    ext = {};
+  }
+  const user = (ext.user && typeof ext.user === 'object' ? ext.user : {}) as Record<string, any>;
+  let attachment: Record<string, any> = {};
+  try {
+    attachment = message.attachment ? JSON.parse(message.attachment) : {};
+  } catch {}
+  const rawBody = String(message.body || '').trim();
+  let parsedReplyBody: Record<string, any> | null = null;
+  if (rawBody.startsWith('{') && rawBody.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        (parsed.replyInfo || String(parsed.messageType || '').toUpperCase() === 'REPLY')
+      ) {
+        parsedReplyBody = parsed;
+        attachment = { ...parsed, ...attachment };
+      }
+    } catch {}
+  }
+  const cleanText = parsedReplyBody
+    ? String(attachment?.replyInfo?.text || attachment?.text || ext.text || '')
+    : message.body || String(attachment?.replyInfo?.text || ext.text || '');
+  const resolvedType = resolveQChatMessageType(message, attachment, ext);
+  return {
+    uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
+    msgIdClient: message.msgIdClient || '',
+    msgIdServer: message.msgIdServer || '',
+    serverId: Number(message.serverId) || 0,
+    channelId: Number(message.channelId) || 0,
+    fromAccount: message.fromAccount || '',
+    fromNick: message.fromNick || String(user.nickName || ''),
+    time: message.time || fallbackTime,
+    text: cleanText,
+    messageType: resolvedType,
+    msgType: message.msgType || resolvedType,
+    bodys: message.body || '',
+    attachment,
+    ext,
+  };
+}
+
+function compareQChatMsgId(a?: string, b?: string): number {
+  const idA = String(a || '').trim();
+  const idB = String(b || '').trim();
+  if (idA === idB) return 0;
+  const isDigitsA = /^\d+$/.test(idA);
+  const isDigitsB = /^\d+$/.test(idB);
+  if (isDigitsA && isDigitsB) {
+    const normA = idA.replace(/^0+/, '') || '0';
+    const normB = idB.replace(/^0+/, '') || '0';
+    if (normA.length !== normB.length) return normA.length - normB.length;
+    return normA === normB ? 0 : normA < normB ? -1 : 1;
+  }
+  if (isDigitsA) return 1;
+  if (isDigitsB) return -1;
+  return idA < idB ? -1 : 1;
+}
+
+export async function fetchQChatRoomHistory(params: {
+  serverId: string | number;
+  channelId: string | number;
+  beginTime?: number;
+  endTime?: number;
+  excludeMsgId?: string;
+  limit?: number;
+  reverse?: boolean;
+}): Promise<RoomLiveMessage[]> {
+  const serverId = String(params.serverId ?? '').trim();
+  const channelId = String(params.channelId ?? '').trim();
+  if (!QCHAT_POSITIVE_ID_RE.test(serverId) || !QCHAT_POSITIVE_ID_RE.test(channelId)) {
+    throw new Error('缺少有效的房间 serverId / channelId');
+  }
+  const beginTime = params.beginTime ?? 0;
+  const endTime = params.endTime ?? 0;
+  if (
+    !Number.isSafeInteger(beginTime) ||
+    beginTime < 0 ||
+    !Number.isSafeInteger(endTime) ||
+    endTime < 0 ||
+    (endTime !== 0 && beginTime > endTime)
+  ) {
+    throw new Error('历史消息时间范围无效');
+  }
+  const rawExclude =
+    params.excludeMsgId !== undefined && params.excludeMsgId !== null
+      ? String(params.excludeMsgId).trim()
+      : '';
+  const excludeMsgId = rawExclude && rawExclude !== '0' ? rawExclude : undefined;
+  if (excludeMsgId && !QCHAT_POSITIVE_ID_RE.test(excludeMsgId)) {
+    throw new Error('excludeMsgId 参数无效');
+  }
+  const limit = Math.min(100, Math.max(1, Math.trunc(Number(params.limit ?? 100) || 100)));
+  const reverse = params.reverse === true;
+
+  if (!isPocketNimQChatAvailable()) {
+    throw new Error('当前平台不支持读取成员房间历史消息');
+  }
+  await ensureQChatNativeLogin(false, true);
+  const raw = await qchatGetHistoryMessages({
+    serverId,
+    channelId,
+    beginTime,
+    endTime,
+    excludeMsgId,
+    limit,
+    reverse,
+  });
+  const normalized = raw.map((msg) => normalizeQChatMessage(msg, 0));
+  normalized.sort((a, b) => {
+    const diff = a.time - b.time;
+    if (diff !== 0) return reverse ? diff : -diff;
+    const idDiff = compareQChatMsgId(a.msgIdServer, b.msgIdServer);
+    return reverse ? idDiff : -idDiff;
+  });
+  return normalized;
+}
+
 export async function observeRoomMessages(
   handler: (messages: RoomLiveMessage[]) => void,
 ): Promise<() => void> {
@@ -683,49 +826,7 @@ export async function observeRoomMessages(
   // 先挂载消息监听，即使首轮登录受挫走轮询，后续发消息或切房间重连恢复后仍可实时收消息。
   const rawOff = onQChatMessage((message) => {
     if (disposed) return;
-    let ext: Record<string, any> = {};
-    try {
-      ext = message.ext ? JSON.parse(message.ext) : {};
-    } catch {
-      ext = {};
-    }
-    const user = (ext.user && typeof ext.user === 'object' ? ext.user : {}) as Record<string, any>;
-    let attachment: Record<string, any> = {};
-    try {
-      attachment = message.attachment ? JSON.parse(message.attachment) : {};
-    } catch {}
-    const rawBody = String(message.body || '').trim();
-    let parsedReplyBody: Record<string, any> | null = null;
-    if (rawBody.startsWith('{') && rawBody.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(rawBody);
-        if (
-          parsed &&
-          typeof parsed === 'object' &&
-          (parsed.replyInfo || String(parsed.messageType || '').toUpperCase() === 'REPLY')
-        ) {
-          parsedReplyBody = parsed;
-          attachment = { ...parsed, ...attachment };
-        }
-      } catch {}
-    }
-    const cleanText = parsedReplyBody
-      ? String(attachment?.replyInfo?.text || attachment?.text || ext.text || '')
-      : message.body || String(attachment?.replyInfo?.text || ext.text || '');
-    pendingBatch.push({
-      uuid: message.msgIdClient || message.msgIdServer || `${message.time}`,
-      msgIdClient: message.msgIdClient || '',
-      msgIdServer: message.msgIdServer || '',
-      serverId: Number(message.serverId) || 0,
-      channelId: Number(message.channelId) || 0,
-      fromAccount: message.fromAccount,
-      fromNick: message.fromNick || String(user.nickName || ''),
-      time: message.time || Date.now(),
-      text: cleanText,
-      messageType: resolveQChatMessageType(message, attachment, ext),
-      attachment,
-      ext,
-    });
+    pendingBatch.push(normalizeQChatMessage(message, Date.now()));
     if (!batchTimer) {
       batchTimer = setTimeout(flushBatch, 48);
     }

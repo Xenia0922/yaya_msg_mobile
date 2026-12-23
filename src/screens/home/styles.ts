@@ -73,12 +73,6 @@ export const styles = StyleSheet.create({
     gap: 4,
   },
   liveBadgeText: { color: '#fff', fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
-  liveBadgeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    borderCurve: 'continuous',
-  },
 
   liveBanner: { width: '100%' },
   liveBannerWrap: {

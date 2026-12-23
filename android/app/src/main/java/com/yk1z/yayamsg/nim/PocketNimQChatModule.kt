@@ -121,33 +121,35 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
       synchronized(stateLock) {
         if (generation != sessionGeneration || activeListener !== this) return
       }
-      val msgType = when (message.type) {
-        0 -> "text"
-        1 -> "IMAGE"
-        2 -> "AUDIO"
-        3 -> "VIDEO"
-        4 -> "LOCATION"
-        5 -> "NOTIFICATION"
-        6 -> "FILE"
-        10 -> "TIP"
-        100 -> "qchatCustom"
-        else -> message.type.toString()
-      }
-      emit("PocketNimQChat:message", Arguments.createMap().apply {
-        putString("serverId", message.serverId)
-        putString("channelId", message.channelId)
-        putString("fromAccount", message.fromAccount)
-        putString("fromNick", message.fromNick)
-        putDouble("time", message.time.toDouble())
-        putInt("type", message.type)
-        putString("msgType", msgType)
-        putString("body", message.body)
-        putString("attachment", message.attachment)
-        putString("ext", message.ext)
-        putString("msgIdClient", message.msgIdClient)
-        putString("msgIdServer", message.msgIdServer)
-      })
+      emit("PocketNimQChat:message", messageToMap(message))
     }
+  }
+
+  private fun messageToMap(message: NimQChatMessage) = Arguments.createMap().apply {
+    val msgType = when (message.type) {
+      0 -> "text"
+      1 -> "IMAGE"
+      2 -> "AUDIO"
+      3 -> "VIDEO"
+      4 -> "LOCATION"
+      5 -> "NOTIFICATION"
+      6 -> "FILE"
+      10 -> "TIP"
+      100 -> "qchatCustom"
+      else -> message.type.toString()
+    }
+    putString("serverId", message.serverId)
+    putString("channelId", message.channelId)
+    putString("fromAccount", message.fromAccount)
+    putString("fromNick", message.fromNick)
+    putDouble("time", message.time.toDouble())
+    putInt("type", message.type)
+    putString("msgType", msgType)
+    putString("body", message.body)
+    putString("attachment", message.attachment)
+    putString("ext", message.ext)
+    putString("msgIdClient", message.msgIdClient)
+    putString("msgIdServer", message.msgIdServer)
   }
 
   @ReactMethod
@@ -257,6 +259,60 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun getHistoryMessages(
+    serverId: String,
+    channelId: String,
+    beginTime: Double,
+    endTime: Double,
+    excludeMsgId: String?,
+    limit: Int,
+    reverse: Boolean,
+    promise: Promise,
+  ) {
+    if (!NimQChatHub.hasClient()) {
+      promise.reject("E_STATE", "成员房间尚未连接")
+      return
+    }
+    if (!beginTime.isFinite() || !endTime.isFinite() || beginTime < 0.0 || endTime < 0.0 ||
+      beginTime > MAX_SAFE_JS_INTEGER || endTime > MAX_SAFE_JS_INTEGER ||
+      beginTime % 1.0 != 0.0 || endTime % 1.0 != 0.0
+    ) {
+      promise.reject("E_PARAM", "成员房间历史查询参数无效")
+      return
+    }
+    val beginMs = beginTime.toLong()
+    val endMs = endTime.toLong()
+    if (endMs != 0L && beginMs > endMs) {
+      promise.reject("E_PARAM", "成员房间历史查询参数无效")
+      return
+    }
+    val safeLimit = limit.coerceIn(1, 100)
+    rpcExecutor.execute {
+      val result = runCatching {
+        NimQChatHub.getHistoryMessages(
+          serverId = serverId,
+          channelId = channelId,
+          beginTime = beginMs,
+          endTime = endMs,
+          excludeMsgId = excludeMsgId,
+          limit = safeLimit,
+          reverse = reverse,
+        )
+      }
+      result.onSuccess { messages ->
+        val arr = Arguments.createArray()
+        for (m in messages) {
+          arr.pushMap(messageToMap(m))
+        }
+        runCatching { promise.resolve(arr) }
+      }.onFailure { t ->
+        val code = if (t is IllegalArgumentException) "E_PARAM" else "E_HISTORY"
+        runCatching { promise.reject(code, t) }
+      }
+    }
+  }
+
+  @ReactMethod
   fun getRTCChannelOnlineMembers(serverId: String, channelId: String, promise: Promise) {
     if (!NimQChatHub.hasClient()) {
       promise.reject("E_STATE", "成员房间尚未连接")
@@ -354,5 +410,9 @@ class PocketNimQChatModule(private val reactContext: ReactApplicationContext) :
     disconnectInternal()
     try { rpcExecutor.shutdownNow() } catch (_: Throwable) {}
     super.invalidate()
+  }
+
+  companion object {
+    private const val MAX_SAFE_JS_INTEGER = 9007199254740991.0
   }
 }

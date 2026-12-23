@@ -22,6 +22,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
+import { DynamicPill, SlidingNumber } from '../../components/Motion';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
 import { usePlayerStore } from '../store/playerStore';
 import { isRtmpUrl } from '../resolve/streamResolver';
@@ -43,7 +44,7 @@ import { pickDownloadableReplayUrls } from '../../utils/hlsParse';
 import { fetchReplayDanmakuItems } from '../../services/replayDanmaku';
 import { showDialog } from '../../components/AppDialog';
 import { useSettingsStore, useUiStore } from '../../store';
-import { clampVodPlaybackRate, saveSettings } from '../../services/settings';
+import { saveSettings } from '../../services/settings';
 import { errorMessage, pickText, unwrapList } from '../../utils/data';
 import { logWarn } from '../../utils/runtimeLog';
 import pocketApi from '../../api/pocket48';
@@ -86,11 +87,20 @@ interface Props {
   onTrimAbLoop?: (startSec: number, endSec: number) => void;
 
   dockedVideoBottom?: number;
+
+  topControlsSlot?: React.ReactNode;
 }
 
 const CONTROLS_HIDE_MS = 3500;
 
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5];
+const MAX_PLAYBACK_RATE = 5;
+
+function clampPlaybackRate(rate: unknown): number {
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.min(MAX_PLAYBACK_RATE, Math.max(0.5, n));
+}
 
 const TINT = Palettes.dark.tint;
 const ON_TINT = Palettes.dark.onTint;
@@ -247,7 +257,7 @@ type PocketCommentFeedProps = {
   hideEnter: boolean;
   hideGift: boolean;
   feedHeight: DanmakuFeedHeight;
-  heightOverride?: number;
+  topOverride?: number;
   fontSize: number;
   opacity: number;
   bottom: number;
@@ -263,7 +273,7 @@ const PocketCommentFeed = React.memo(
     hideEnter,
     hideGift,
     feedHeight,
-    heightOverride,
+    topOverride,
     fontSize,
     opacity,
     bottom,
@@ -352,7 +362,11 @@ const PocketCommentFeed = React.memo(
 
     return (
       <View
-        style={[styles.pocketComments, { opacity, bottom, left, right }]}
+        style={[
+          styles.pocketComments,
+          { opacity, bottom, left, right },
+          topOverride != null ? { top: topOverride } : null,
+        ]}
         pointerEvents="box-none"
       >
         <FlatList
@@ -363,7 +377,9 @@ const PocketCommentFeed = React.memo(
           renderItem={renderItem}
           style={[
             styles.pocketHistoryList,
-            { height: heightOverride ?? (POCKET_FEED_HEIGHTS[feedHeight] ?? 160) },
+            topOverride != null
+              ? { flex: 1, height: undefined }
+              : { height: POCKET_FEED_HEIGHTS[feedHeight] ?? 160 },
           ]}
           contentContainerStyle={styles.pocketHistoryContent}
           removeClippedSubviews={false}
@@ -393,7 +409,7 @@ const PocketCommentFeed = React.memo(
     prev.hideEnter === next.hideEnter &&
     prev.hideGift === next.hideGift &&
     prev.feedHeight === next.feedHeight &&
-    prev.heightOverride === next.heightOverride &&
+    prev.topOverride === next.topOverride &&
     prev.fontSize === next.fontSize &&
     prev.opacity === next.opacity &&
     prev.bottom === next.bottom &&
@@ -415,6 +431,7 @@ export function PlayerChrome({
   getCaptureViewTag,
   onTrimAbLoop,
   dockedVideoBottom,
+  topControlsSlot,
 }: Props) {
   const { t } = useI18n();
   const palette = usePalette();
@@ -1022,7 +1039,7 @@ export function PlayerChrome({
   };
 
   const pickRate = (r: number) => {
-    const nextRate = clampVodPlaybackRate(r);
+    const nextRate = clampPlaybackRate(r);
     const st = usePlayerStore.getState();
     st.setRate(nextRate);
     if (st.source?.kind === 'vod') {
@@ -1171,12 +1188,14 @@ export function PlayerChrome({
           </TouchableOpacity>
           <View style={{ flex: 1 }} />
           {pocket.audience ? (
-            <View style={styles.pocketAudience}>
+            <DynamicPill style={styles.pocketAudience}>
               <MaterialCommunityIcons name="account-group-outline" size={16} color="#fff" />
-              <Text allowFontScaling={false} numberOfLines={1} style={styles.pocketAudienceText}>
-                {pocket.audience}
-              </Text>
-            </View>
+              <SlidingNumber
+                value={pocket.audience}
+                allowFontScaling={false}
+                style={styles.pocketAudienceText}
+              />
+            </DynamicPill>
           ) : null}
           {pocket.onRankPress ? (
             <TouchableOpacity
@@ -1417,7 +1436,7 @@ export function PlayerChrome({
           const st = usePlayerStore.getState();
           if (st.state !== 'playing') return;
           const prevRate = st.rate || 1;
-          const nextBoost = prevRate >= 2 ? 3 : 2;
+          const nextBoost = prevRate >= 3 ? 5 : prevRate >= 2 ? 3 : 2;
           speedBoostPrevRateRef.current = prevRate;
           longPressHandledRef.current = true;
           st.setRate(nextBoost);
@@ -1452,13 +1471,21 @@ export function PlayerChrome({
           onVideoTap(x < screenW / 2 ? 'l' : 'r');
         }}
       />
+      {topControlsSlot && !cardMode ? (
+        <Animated.View
+          style={[StyleSheet.absoluteFill, { opacity: controlsOpacity, zIndex: 14 }]}
+          pointerEvents={controlsVisible ? 'box-none' : 'none'}
+        >
+          {topControlsSlot}
+        </Animated.View>
+      ) : null}
       {dockedVideoBottom != null && !fullscreen && !cardMode ? (
         <Animated.View
           style={[
             styles.dockedFsWrap,
             {
               opacity: controlsOpacity,
-              top: Math.max(insets.top + 60, dockedVideoBottom - 36),
+              top: dockedVideoBottom + 8,
               right: Math.max(12, insets.right),
             },
           ]}
@@ -1480,9 +1507,12 @@ export function PlayerChrome({
       {pocket && danmakuOn && danmakuEnabled && !cardMode && pocketComments.length ? (() => {
         const pocketCommentBottom =
           Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift;
-        const dockedCommentHeight =
+        const dockedCommentTop =
           dockedVideoBottom != null
-            ? Math.max(110, Math.round(screenH - dockedVideoBottom - pocketCommentBottom - 16))
+            ? Math.min(
+                dockedVideoBottom + 44,
+                Math.max(insets.top + 60, screenH - pocketCommentBottom - 120),
+              )
             : undefined;
         return (
           <PocketCommentFeed
@@ -1493,7 +1523,7 @@ export function PlayerChrome({
             hideEnter={hideEnter}
             hideGift={danmakuHideGift}
             feedHeight={danmakuFeedHeight}
-            heightOverride={dockedCommentHeight}
+            topOverride={dockedCommentTop}
             fontSize={danmakuFontSize}
             opacity={danmakuOpacity}
             left={Math.max(12, insets.left)}
@@ -2937,9 +2967,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 10,
   },
-  rateGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  rateGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
   rateChip: {
-    width: '30%',
+    flexBasis: '21%',
+    flexGrow: 1,
     paddingVertical: 10,
     borderRadius: 12,
     borderCurve: 'continuous',
@@ -3283,12 +3314,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 5,
     borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.22)',
+    borderColor: 'rgba(255,255,255,0.2)',
   },
   dockedFsText: {
     color: '#fff',

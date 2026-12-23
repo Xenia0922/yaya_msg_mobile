@@ -11,6 +11,15 @@ interface PocketNimQChatNative {
     attachment: string,
     extJson: string,
   ): Promise<string>;
+  getHistoryMessages?(
+    serverId: string,
+    channelId: string,
+    beginTime: number,
+    endTime: number,
+    excludeMsgId: string | null,
+    limit: number,
+    reverse: boolean,
+  ): Promise<QChatNativeMessage[]>;
   getRTCChannelOnlineMembers?(serverId: string, channelId: string): Promise<QChatRtcOnlineMember[]>;
   status?(): Promise<{
     state: string;
@@ -118,6 +127,66 @@ export interface QChatRtcOnlineMember {
   valid: boolean;
 }
 
+export interface QChatHistoryParams {
+  serverId: string;
+  channelId: string;
+  beginTime?: number;
+  endTime?: number;
+  excludeMsgId?: string;
+  limit?: number;
+  reverse?: boolean;
+}
+
+function mapQChatNativeMessage(e: any, fallbackTime = 0): QChatNativeMessage {
+  return {
+    serverId: String(e?.serverId || ''),
+    channelId: String(e?.channelId || ''),
+    fromAccount: String(e?.fromAccount || ''),
+    fromNick: String(e?.fromNick || ''),
+    time: Number(e?.time) || fallbackTime,
+    type: Number(e?.type ?? 0),
+
+    body: String(e?.body ?? e?.content ?? ''),
+    msgType: String(e?.msgType || ''),
+    attachment: String(e?.attachment || ''),
+
+    ext: typeof e?.ext === 'string' ? e.ext : String(e?.extension || '{}'),
+
+    msgIdClient: String(e?.msgIdClient || e?.uuid || ''),
+    msgIdServer: String(e?.msgIdServer || ''),
+  };
+}
+
+export async function qchatGetHistoryMessages(
+  params: QChatHistoryParams,
+): Promise<QChatNativeMessage[]> {
+  if (!native?.getHistoryMessages) {
+    throw new Error('当前平台不支持读取成员房间历史消息');
+  }
+  const serverId = String(params.serverId ?? '').trim();
+  const channelId = String(params.channelId ?? '').trim();
+  const beginTime = Math.max(0, Math.trunc(Number(params.beginTime ?? 0) || 0));
+  const endTime = Math.max(0, Math.trunc(Number(params.endTime ?? 0) || 0));
+  const rawExclude =
+    params.excludeMsgId !== undefined && params.excludeMsgId !== null
+      ? String(params.excludeMsgId).trim()
+      : '';
+  const excludeMsgId = rawExclude && rawExclude !== '0' ? rawExclude : null;
+  const limit = Math.min(100, Math.max(1, Math.trunc(Number(params.limit ?? 100) || 100)));
+  const reverse = params.reverse === true;
+  const raw = await native.getHistoryMessages(
+    serverId,
+    channelId,
+    beginTime,
+    endTime,
+    excludeMsgId,
+    limit,
+    reverse,
+  );
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => mapQChatNativeMessage(item, 0));
+}
+
 export async function qchatGetRTCChannelOnlineMembers(
   serverId: string,
   channelId: string,
@@ -193,25 +262,8 @@ export function onQChatCustomNotification(
 }
 
 export function onQChatMessage(listener: (message: QChatNativeMessage) => void): () => void {
-  const mapOne = (e: any): QChatNativeMessage => ({
-    serverId: String(e?.serverId || ''),
-    channelId: String(e?.channelId || ''),
-    fromAccount: String(e?.fromAccount || ''),
-    fromNick: String(e?.fromNick || ''),
-    time: Number(e?.time) || Date.now(),
-    type: Number(e?.type ?? 0),
-
-    body: String(e?.body ?? e?.content ?? ''),
-    msgType: String(e?.msgType || ''),
-    attachment: String(e?.attachment || ''),
-
-    ext: typeof e?.ext === 'string' ? e.ext : String(e?.extension || '{}'),
-
-    msgIdClient: String(e?.msgIdClient || e?.uuid || ''),
-    msgIdServer: String(e?.msgIdServer || ''),
-  });
   const subOld = getQChatEmitter().addListener('PocketNimQChat:message', (e: any) => {
-    listener(mapOne(e));
+    listener(mapQChatNativeMessage(e, Date.now()));
   });
   return () => {
     subOld.remove();

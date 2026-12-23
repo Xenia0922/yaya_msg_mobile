@@ -93,6 +93,7 @@ import {
   useStarredMessagesStore,
   buildChatExportMarkdown,
   exportMarkdownFile,
+  parseVoiceDurationSeconds,
 } from '../services/starredMessages';
 import { enqueueDownload } from '../services/downloads';
 import { buildMediaDownloadName } from '../utils/hlsParse';
@@ -2122,6 +2123,10 @@ export default function PrivateMessagesScreen() {
         mType === 'audio'
           ? String(target.media?.url || target.flipCard?.media?.url || target.audio || '').trim()
           : '';
+      const voiceDuration =
+        mType === 'audio'
+          ? parseVoiceDurationSeconds(target.media?.duration ?? target.flipCard?.media?.duration)
+          : undefined;
       const transcript = audioUrl ? asrTranscripts[audioUrl]?.text : undefined;
       const rawText = target.flipCard
         ? [
@@ -2145,9 +2150,12 @@ export default function PrivateMessagesScreen() {
           senderAvatar: target.user?.avatar || dmPeerAvatar || undefined,
           text: rawText,
           voiceUrl: audioUrl || undefined,
+          voiceDuration,
           voiceTranscript: transcript || undefined,
           imageUrl:
             mType === 'image' ? target.media?.url || target.flipCard?.media?.url : undefined,
+          videoUrl:
+            mType === 'video' ? target.media?.url || target.flipCard?.media?.url : undefined,
           createdAt: target.createdAt instanceof Date ? target.createdAt.getTime() : Date.now(),
         })
         .then((added) => {

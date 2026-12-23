@@ -21,7 +21,7 @@ object PushKeepAliveScheduler {
   const val REQ_CODE_RESURRECT = 914811
 
   private fun hasActiveNotifyFeature(config: PushConfig): Boolean {
-    return config.enabled && (config.roomNotifyEnabled || config.flipNotifyEnabled || config.pmNotifyEnabled)
+    return config.enabled && PushConfigStore.hasAnyFeatureEnabled(config)
   }
 
   private fun buildReceiverPendingIntent(

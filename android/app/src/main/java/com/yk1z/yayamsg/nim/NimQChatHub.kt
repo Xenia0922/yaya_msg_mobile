@@ -391,6 +391,20 @@ object NimQChatHub {
     return active.getRTCChannelOnlineMembers(serverId, channelId)
   }
 
+  fun getHistoryMessages(
+    serverId: String,
+    channelId: String,
+    beginTime: Long = 0L,
+    endTime: Long = 0L,
+    excludeMsgId: String? = null,
+    limit: Int = 100,
+    reverse: Boolean = false,
+  ): List<NimQChatMessage> {
+    val active = synchronized(lock) { client }
+      ?: throw IllegalStateException("成员房间尚未连接")
+    return active.getHistoryMessages(serverId, channelId, beginTime, endTime, excludeMsgId, limit, reverse)
+  }
+
   fun isQChatConnected(): Boolean = synchronized(lock) { client?.isQChatConnected() == true }
 
   fun isNimConnected(): Boolean = synchronized(lock) { client?.isNimConnected() == true }

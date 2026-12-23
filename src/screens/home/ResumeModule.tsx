@@ -13,7 +13,12 @@ import { formatDuration } from '../../utils/format';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
 import { computeTightLyricFontSize } from '../../utils/lyricFit';
 import type { RecentWatchEntry } from '../../utils/resumePosition';
-import { useMusicPlayerStore, type PlaybackState, type Track } from '../../store/musicPlayerStore';
+import {
+  trackIdentityKey,
+  useMusicPlayerStore,
+  type PlaybackState,
+  type Track,
+} from '../../store/musicPlayerStore';
 import { styles } from './styles';
 
 export interface ResumeModuleProps {
@@ -87,6 +92,10 @@ const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPre
   const palette = usePalette();
   const navigation = useNavigation<any>();
   const lyricsList = useMusicPlayerStore((s) => s.lyrics);
+  const lyricOffset = useMusicPlayerStore((s) => {
+    const k = trackIdentityKey(s.queue[s.currentIndex]);
+    return k ? Number(s.lyricOffsets?.[k]) || 0 : 0;
+  });
   const musicPlaybackState = useMusicPlayerStore((s) => s.playbackState);
   const pausedPosForLyric = useMusicPlayerStore((s) =>
     s.playbackState === 'paused' ? s.position : 0,
@@ -102,12 +111,13 @@ const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPre
     }
     const isForeground = () => !AppState.currentState || AppState.currentState === 'active';
     if (musicPlaybackState !== 'playing' && musicPlaybackState !== 'loading') {
+      const targetPaused = Math.max(0, pausedPosForLyric + lyricOffset);
       let lo = 0;
       let hi = lyricsList.length - 1;
       let hit = -1;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        if (lyricsList[mid].time <= pausedPosForLyric) {
+        if (lyricsList[mid].time <= targetPaused) {
           hit = mid;
           lo = mid + 1;
         } else {
@@ -128,7 +138,9 @@ const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPre
       const playing = st.playbackState === 'playing' || st.playbackState === 'loading';
       const anchorNow = lyricAnchor.current;
       const est = playing ? anchorNow.pos + (Date.now() - anchorNow.at) / 1000 : pos;
-      const use = Math.max(pos, est);
+      const curKey = trackIdentityKey(st.queue[st.currentIndex]);
+      const curOffset = curKey ? Number(st.lyricOffsets?.[curKey]) || 0 : 0;
+      const use = Math.max(0, Math.max(pos, est) + curOffset);
       if (!list.length) {
         setLyricIdx((v) => (v === -1 ? v : -1));
         return;
@@ -177,7 +189,7 @@ const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPre
       appSub.remove();
       stopTicker();
     };
-  }, [lyricsList, musicPlaybackState, pausedPosForLyric, navigation]);
+  }, [lyricsList, lyricOffset, musicPlaybackState, pausedPosForLyric, navigation]);
 
   const lyricLine = lyricIdx >= 0 ? lyricsList[lyricIdx]?.text || '' : '';
   return (

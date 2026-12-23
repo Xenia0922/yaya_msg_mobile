@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { LayoutAnimation, Platform, Text, UIManager, View } from 'react-native';
+import { Text, View } from 'react-native';
+import Reanimated, { FadeInDown, FadeOutUp, LinearTransition } from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { FadeInView, ScalePressable } from '../../components/Motion';
@@ -8,15 +9,15 @@ import { GlassSurface } from '../../components/GlassSurface';
 import { useAccessibilityPrefs } from '../../hooks/useAccessibilityPrefs';
 import { usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
+import { hapticSelection } from '../../utils/haptics';
 import { styles } from './styles';
 import type { NavItem } from './types';
 
 const TOOLS_EXPANDED_KEY = 'yaya_home_tools_expanded_v1';
 const COLUMNS = 4;
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
+const GRID_LAYOUT = LinearTransition.springify().damping(25).stiffness(300).mass(0.75);
+const ROW_ENTER = FadeInDown.duration(180).springify().damping(24);
+const ROW_EXIT = FadeOutUp.duration(130);
 
 export interface ToolsModuleProps {
   toolChips: NavItem[];
@@ -48,15 +49,13 @@ export default React.memo(function ToolsModule({
 
   const canToggle = toolChips.length > COLUMNS;
   const toggleExpanded = useCallback(() => {
-    if (!reduceMotion) {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    }
+    hapticSelection();
     setExpanded((prev) => {
       const next = !prev;
       void AsyncStorage.setItem(TOOLS_EXPANDED_KEY, next ? '1' : '0').catch(() => {});
       return next;
     });
-  }, [reduceMotion]);
+  }, []);
 
   const rows = useMemo(() => {
     const visible = expanded || !canToggle ? toolChips : toolChips.slice(0, COLUMNS);
@@ -77,9 +76,17 @@ export default React.memo(function ToolsModule({
         onAction={canToggle ? toggleExpanded : undefined}
       />
       <FadeInView delay={0} duration={260}>
-        <View style={styles.toolGrid}>
+        <Reanimated.View
+          layout={reduceMotion ? undefined : GRID_LAYOUT}
+          style={styles.toolGrid}
+        >
           {rows.map((row, rowIdx) => (
-            <View key={rowIdx} style={styles.toolRow}>
+            <Reanimated.View
+              key={rowIdx}
+              entering={reduceMotion || rowIdx === 0 ? undefined : ROW_ENTER}
+              exiting={reduceMotion || rowIdx === 0 ? undefined : ROW_EXIT}
+              style={styles.toolRow}
+            >
               {row.map((item) => (
                 <ScalePressable
                   key={item.title}
@@ -116,9 +123,9 @@ export default React.memo(function ToolsModule({
                   </GlassSurface>
                 </ScalePressable>
               ))}
-            </View>
+            </Reanimated.View>
           ))}
-        </View>
+        </Reanimated.View>
       </FadeInView>
     </View>
   );

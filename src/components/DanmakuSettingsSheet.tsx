@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GlassToggle } from './GlassToggle';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -7,6 +7,7 @@ import { useDanmakuSettings, DanmakuArea, DanmakuFeedHeight } from '../store/dan
 import { useI18n } from '../i18n';
 import { usePalette, radii, spacing, fontFamily } from '../theme';
 import { typography } from '../theme/typography';
+import { AppleBottomSheet } from './AppleSheet';
 import { Button } from './Button';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { usePlayerStore } from '../player/store/playerStore';
@@ -69,32 +70,22 @@ export default function DanmakuSettingsSheet({ visible, onClose, staticFeed = fa
   };
 
   return (
-    <Modal
+    <AppleBottomSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.55)"
+      radius={radii.sheet}
+      sheetStyle={[
+        styles.sheet,
+        {
+          backgroundColor: palette.surfaceElevated,
+          borderTopColor: palette.hairline,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          paddingBottom: Math.max(18, insets.bottom + 12),
+        },
+      ]}
     >
-      <TouchableOpacity style={styles.mask} activeOpacity={1} onPress={onClose}>
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: palette.surfaceElevated,
-              borderTopColor: palette.hairline,
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderTopLeftRadius: radii.sheet,
-              borderTopRightRadius: radii.sheet,
-              borderCurve: 'continuous',
-              paddingBottom: Math.max(18, insets.bottom + 12),
-            },
-          ]}
-          onStartShouldSetResponder={() => true}
-        >
-          <View style={[styles.handle, { backgroundColor: palette.fill3 }]} />
-          <View style={styles.header}>
+      <View style={styles.header}>
             <Text style={[typography.headline, { color: palette.label }]}>{t('弹幕设置')}</Text>
             <TouchableOpacity
               onPress={onClose}
@@ -210,14 +201,11 @@ export default function DanmakuSettingsSheet({ visible, onClose, staticFeed = fa
               />
             </View>
           </ScrollView>
-        </View>
-      </TouchableOpacity>
-    </Modal>
+    </AppleBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  mask: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
   sheet: {
     maxHeight: '82%',
   },
@@ -228,15 +216,6 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  handle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    alignSelf: 'center',
-    marginTop: 8,
-    marginBottom: 4,
   },
   header: {
     flexDirection: 'row',

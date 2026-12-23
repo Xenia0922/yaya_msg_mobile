@@ -60,9 +60,13 @@ final class HlsDownloaderModule: RCTEventEmitter {
       reject("E_PARAM", "无效的 HLS 链接", nil)
       return
     }
-    var options: [String: Any] = [:]
+    // Enable precise duration/timing so CoreMedia preserves A/V sync across
+    // #EXT-X-DISCONTINUITY boundaries and silent/missing-audio segments.
+    var options: [String: Any] = [
+      AVURLAssetPreferPreciseDurationAndTimingKey: true,
+    ]
     if let hdrs = headers as? [String: String], !hdrs.isEmpty {
-      options["AVURLAssetHTTPHeaderFieldsKey"] = hdrs
+      options[AVURLAssetHTTPHeaderFieldsKey] = hdrs
     }
     let asset = AVURLAsset(url: url, options: options)
     guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {

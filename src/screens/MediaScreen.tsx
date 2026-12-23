@@ -35,6 +35,14 @@ import {
 import { TabParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore, useMemberStore } from '../store';
 import { useDiscoveredLivesStore } from '../store/discoveredLivesStore';
+import {
+  deriveVodFavoriteAccountKey,
+  filterVodFavorites,
+  toVodItemFromFavorite,
+  useVodFavoritesStore,
+  type VodFavoriteMediaType,
+} from '../store/vodFavoritesStore';
+import { hapticLight } from '../utils/haptics';
 import { setPipPlaying, setPipAspectLive } from '../utils/pip';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import {
@@ -272,8 +280,16 @@ export default function MediaScreen() {
     });
   }, []);
   const members = useMemberStore((state) => state.members);
-  const [tab, setTab] = useState<'live' | 'vod'>(route.params?.mode ?? 'live');
+  const [tab, setTab] = useState<'live' | 'vod' | 'fav'>(route.params?.mode ?? 'live');
+  const [favMediaType, setFavMediaType] = useState<VodFavoriteMediaType>('all');
   const token = useSettingsStore((s) => s.settings.p48Token);
+  const favAccountKey = useMemo(() => deriveVodFavoriteAccountKey(token), [token]);
+  const vodFavorites = useVodFavoritesStore((s) => s.items);
+  const vodFavoriteIds = useVodFavoritesStore((s) => s.favoriteIds);
+  const vodFavoritesHydrated = useVodFavoritesStore((s) => s.hydrated);
+  useEffect(() => {
+    void useVodFavoritesStore.getState().hydrateForAccount(favAccountKey);
+  }, [favAccountKey]);
   const [showSearch, setShowSearch] = useState(false);
   const [vodList, setVodList] = useState<VODItem[]>([]);
   const [liveList, setLiveList] = useState<VODItem[]>([]);
@@ -812,6 +828,7 @@ export default function MediaScreen() {
     () => [
       { key: 'live', label: t('直播') },
       { key: 'vod', label: t('录播') },
+      { key: 'fav', label: t('收藏') },
     ],
     [t],
   );
@@ -852,6 +869,26 @@ export default function MediaScreen() {
     return names;
   }, [members, followedIds]);
   const list = useMemo(() => {
+    if (tab === 'fav') {
+      const g = groupId > 0 ? MEDIA_GROUPS.find((x) => x.id === groupId) : undefined;
+      let favItems = filterVodFavorites(vodFavorites, {
+        groupId,
+        groupMatch: g?.match,
+        mediaType: favMediaType,
+        search: debouncedSearch,
+        followedIds,
+        followedNames,
+      }).map(toVodItemFromFavorite);
+      if (selectedMember) {
+        favItems = favItems.filter((item: any) => matchesSelectedMember(item, selectedMember));
+      }
+      if (dateFilter) {
+        favItems = favItems.filter((item: any) =>
+          matchesMediaDateFilter(item.startTime ?? item.ctime, dateFilter),
+        );
+      }
+      return favItems;
+    }
     let raw =
       tab === 'live'
         ? discoveredLives.length
@@ -909,6 +946,8 @@ export default function MediaScreen() {
     });
   }, [
     tab,
+    favMediaType,
+    vodFavorites,
     liveList,
     vodList,
     discoveredLives,
@@ -921,7 +960,7 @@ export default function MediaScreen() {
   ]);
 
   const vodRows = useMemo(() => {
-    if (tab !== 'vod') return null;
+    if (tab !== 'vod' && tab !== 'fav') return null;
 
     const flat: { type: 'header' | 'row'; key: string; title?: string; left?: any; right?: any }[] =
       [];
@@ -1006,7 +1045,10 @@ export default function MediaScreen() {
               }
             } catch {}
           }
-          if (!isLive && tabRef.current !== 'vod') switchTab('vod');
+          if (!isLive && tabRef.current !== 'vod') {
+          setTab('vod');
+          setHasMore(loadedOnceRef.current.vod ? hasMoreByTabRef.current.vod : true);
+        }
           return;
         }
         if (!lid) return;
@@ -1087,7 +1129,10 @@ export default function MediaScreen() {
           resolving: false,
         });
 
-        if (!isLive && tabRef.current !== 'vod') switchTab('vod');
+        if (!isLive && tabRef.current !== 'vod') {
+          setTab('vod');
+          setHasMore(loadedOnceRef.current.vod ? hasMoreByTabRef.current.vod : true);
+        }
       } catch (e) {
         if (request !== playRequestRef.current) return;
         setPlayerError(errorMessage(e));
@@ -1263,16 +1308,23 @@ export default function MediaScreen() {
   );
 
   const reloadList = useCallback(() => {
+    if (tab === 'fav') {
+      const favState = useVodFavoritesStore.getState();
+      if (!favState.hydrated || favState.accountKey !== favAccountKey) {
+        void favState.hydrateForAccount(favAccountKey);
+      }
+      return;
+    }
     nextCursorByTabRef.current[tab] = 0;
     hasMoreByTabRef.current[tab] = true;
     setHasMore(true);
     const mid = tab === 'vod' ? selectedMemberIdOf(selectedMemberRef.current) : '';
     void doFetch(tab, 0, false, false, mid || undefined);
-  }, [doFetch, tab]);
+  }, [doFetch, favAccountKey, tab]);
 
   useFocusEffect(
     useCallback(() => {
-      if (playingRef.current) return undefined;
+      if (playingRef.current || tab === 'fav') return undefined;
       const existingCount = tab === 'live' ? liveListRef.current.length : vodListRef.current.length;
       const lastAt = lastFocusFetchAtRef.current.get(tab) || 0;
       const hasLoaded = loadedOnceRef.current[tab] || existingCount > 0 || lastAt > 0;
@@ -1335,6 +1387,10 @@ export default function MediaScreen() {
   const [followFetching, setFollowFetching] = useState(false);
 
   useEffect(() => {
+    if (tab === 'fav') {
+      setAutoScanActive(false);
+      return undefined;
+    }
     if (loadingRef.current || loading || followFetching) {
       setAutoScanActive(!!dateFilter && tab === 'vod');
       return;
@@ -1806,10 +1862,18 @@ export default function MediaScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing?.item?.liveId, playing?.isLive]);
 
-  const switchTab = (next: 'live' | 'vod') => {
+  const switchTab = (next: 'live' | 'vod' | 'fav') => {
     startTransition(() => {
       setTab(next);
-      setHasMore(loadedOnceRef.current[next] ? hasMoreByTabRef.current[next] : true);
+      if (next === 'fav') {
+        setHasMore(false);
+        const favState = useVodFavoritesStore.getState();
+        if (!favState.hydrated || favState.accountKey !== favAccountKey) {
+          void favState.hydrateForAccount(favAccountKey);
+        }
+      } else {
+        setHasMore(loadedOnceRef.current[next] ? hasMoreByTabRef.current[next] : true);
+      }
     });
   };
 
@@ -1822,6 +1886,18 @@ export default function MediaScreen() {
   }, [route.params?.mode]);
 
   const refreshList = () => {
+    if (tab === 'fav') {
+      const favState = useVodFavoritesStore.getState();
+      if (!favState.hydrated || favState.accountKey !== favAccountKey) {
+        setRefreshing(true);
+        void favState
+          .hydrateForAccount(favAccountKey)
+          .finally(() => setRefreshing(false));
+      } else {
+        setRefreshing(false);
+      }
+      return;
+    }
     setRefreshing(true);
     if (tab === 'live') {
       void useDiscoveredLivesStore.getState().revalidate();
@@ -1887,7 +1963,7 @@ export default function MediaScreen() {
   );
 
   const loadMore = (silent = false) => {
-    if (loading || loadingRef.current || !hasMore) return;
+    if (tab === 'fav' || loading || loadingRef.current || !hasMore) return;
     const mid = selectedMember
       ? String(
           selectedMember.id ||
@@ -2434,9 +2510,43 @@ export default function MediaScreen() {
     return String(item?.liveId || item?.key || index);
   }, []);
 
+  const handleToggleFavorite = useCallback(
+    (it: VODItem) => {
+      const store = useVodFavoritesStore.getState();
+      const liveId = String(it?.liveId ?? '');
+      if (liveId && store.isFavorited(liveId)) {
+        store.removeFavorite(liveId);
+        hapticLight();
+        showToast(t('已取消收藏'));
+        return;
+      }
+      const next = store.toggleFavorite(it);
+      hapticLight();
+      showToast(next ? t('已加入收藏夹') : t('已取消收藏'));
+    },
+    [showToast, t],
+  );
+  const handleToggleFavoriteRef = useRef(handleToggleFavorite);
+  handleToggleFavoriteRef.current = handleToggleFavorite;
+
+  const gridWidth = playerOverlayVisible ? Math.min(screen.width, screen.height) : screen.width;
+  const gridCardSize = Math.max(120, Math.floor((gridWidth - 16) / 2) - 8);
+  const headerSegStyle = useMemo(
+    () => ({
+      width: screen.width < 360 ? 128 : screen.width < 390 ? 150 : 174,
+      alignSelf: 'auto' as const,
+    }),
+    [screen.width],
+  );
+  const headerSegFontSize = screen.width < 360 ? 11 : 12.5;
+  const gridExtraData = useMemo(
+    () => ({ gridCardSize, vodFavoriteIds }),
+    [gridCardSize, vodFavoriteIds],
+  );
+
   const renderMediaItem = useCallback(
     ({ item }: { item: any }) => {
-      if (tab === 'vod') {
+      if (tab === 'vod' || tab === 'fav') {
         if (item.type === 'header') {
           return (
             <Text style={[styles.vodGroupTitle, { color: palette.labelTertiary }]}>
@@ -2449,18 +2559,28 @@ export default function MediaScreen() {
             <MediaGridCard
               item={item.left}
               isVod
+              isFavorited={
+                item.left ? vodFavoriteIds.has(String(item.left.liveId || '')) : false
+              }
+              cardSize={gridCardSize}
               palette={palette}
               t={t}
               onPlay={handlePlayCard}
               onLongPress={handleLongPressVodCard}
+              onToggleFavorite={handleToggleFavorite}
             />
             <MediaGridCard
               item={item.right}
               isVod
+              isFavorited={
+                item.right ? vodFavoriteIds.has(String(item.right.liveId || '')) : false
+              }
+              cardSize={gridCardSize}
               palette={palette}
               t={t}
               onPlay={handlePlayCard}
               onLongPress={handleLongPressVodCard}
+              onToggleFavorite={handleToggleFavorite}
             />
           </View>
         );
@@ -2469,6 +2589,7 @@ export default function MediaScreen() {
         <MediaGridCard
           item={item}
           isVod={false}
+          cardSize={gridCardSize}
           pulsePaused={playerOverlayVisible}
           palette={palette}
           t={t}
@@ -2476,16 +2597,45 @@ export default function MediaScreen() {
         />
       );
     },
-    [handleLongPressVodCard, handlePlayCard, palette, playerOverlayVisible, t, tab],
+    [
+      gridCardSize,
+      handleLongPressVodCard,
+      handlePlayCard,
+      handleToggleFavorite,
+      palette,
+      playerOverlayVisible,
+      t,
+      tab,
+      vodFavoriteIds,
+    ],
   );
 
   const isPlayingLive = Boolean(playing?.isLive);
+  const playingLiveId = String(playing?.item?.liveId || playing?.item?.id || '').trim();
+  const isPlayingFavorited = Boolean(
+    !isPlayingLive && playingLiveId && vodFavoriteIds.has(playingLiveId),
+  );
   const openGiftPanelRef = useRef(openGiftPanel);
   openGiftPanelRef.current = openGiftPanel;
   const openRankPanelRef = useRef(openRankPanel);
   openRankPanelRef.current = openRankPanel;
   const extraActions = useMemo(
     () => [
+      ...(!isPlayingLive && playingLiveId
+        ? [
+            {
+              key: 'favorite',
+              icon: isPlayingFavorited ? 'heart' : 'heart-outline',
+              label: isPlayingFavorited ? t('已收藏') : t('收藏'),
+              active: isPlayingFavorited,
+              onPress: () => {
+                if (playingRef.current?.item) {
+                  handleToggleFavoriteRef.current(playingRef.current.item);
+                }
+              },
+            },
+          ]
+        : []),
       ...(isPlayingLive
         ? [
             {
@@ -2545,7 +2695,9 @@ export default function MediaScreen() {
       announceVisible,
       announcement,
       handleMiniPlayer,
+      isPlayingFavorited,
       isPlayingLive,
+      playingLiveId,
       showDanmakuList,
       t,
     ],
@@ -2582,58 +2734,46 @@ export default function MediaScreen() {
     </View>
   ) : playing ? (
     <View style={[styles.playerPage, isFullscreen && styles.playerPageFullscreen]}>
-      {announceVisible && announcement && !inSystemPip && !cleanScreen ? (
-        announceExpanded ? (
+      {announceExpanded && announceVisible && announcement && !inSystemPip && !cleanScreen ? (
+        <>
           <Pressable
             style={[StyleSheet.absoluteFillObject, { zIndex: 28 }]}
             onPress={() => setAnnounceExpandedPersisted(false)}
           />
-        ) : (
-          <TouchableOpacity
-            {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
-            activeOpacity={0.85}
-            onPress={() => setAnnounceExpandedPersisted(true)}
-            style={[styles.announceBadge, { top: insets.top + 56 }]}
+          <View
+            nativeID="yaya.pip.overlay"
+            collapsable={false}
+            style={[styles.announcePanel, { top: insets.top + 52 }]}
           >
-            <MaterialCommunityIcons name="bullhorn" size={14} color="#FFFFFF" />
-            <Text style={styles.announceBadgeText}>{t('公告')}</Text>
-          </TouchableOpacity>
-        )
-      ) : null}
-      {announceExpanded && announceVisible && announcement && !inSystemPip && !cleanScreen ? (
-        <View
-          nativeID="yaya.pip.overlay"
-          collapsable={false}
-          style={[styles.announcePanel, { top: insets.top + 56 }]}
-        >
-          <View style={styles.announcePanelTop}>
-            <View style={styles.announcePanelTitleRow}>
-              <MaterialCommunityIcons
-                name="bullhorn"
-                size={15}
-                color="#FFFFFF"
-                style={{ marginRight: 5 }}
-              />
-              <Text style={styles.announcePanelTitle} numberOfLines={1}>
-                {t('公告')}
-              </Text>
+            <View style={styles.announcePanelTop}>
+              <View style={styles.announcePanelTitleRow}>
+                <MaterialCommunityIcons
+                  name="bullhorn"
+                  size={15}
+                  color="#FFFFFF"
+                  style={{ marginRight: 5 }}
+                />
+                <Text style={styles.announcePanelTitle} numberOfLines={1}>
+                  {t('公告')}
+                </Text>
+              </View>
+              <View style={styles.announcePanelBtns}>
+                <TouchableOpacity onPress={refreshAnnouncement} style={styles.announceSmallBtn}>
+                  <Text style={styles.announceSmallBtnText}>{t('刷新')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setAnnounceExpandedPersisted(false)}
+                  style={styles.announceSmallBtn}
+                >
+                  <Text style={styles.announceSmallBtnText}>{t('收起')}</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-            <View style={styles.announcePanelBtns}>
-              <TouchableOpacity onPress={refreshAnnouncement} style={styles.announceSmallBtn}>
-                <Text style={styles.announceSmallBtnText}>{t('刷新')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setAnnounceExpandedPersisted(false)}
-                style={styles.announceSmallBtn}
-              >
-                <Text style={styles.announceSmallBtnText}>{t('收起')}</Text>
-              </TouchableOpacity>
-            </View>
+            <ScrollView style={styles.announcePanelBody}>
+              <Text style={styles.announcePanelText}>{announcement}</Text>
+            </ScrollView>
           </View>
-          <ScrollView style={styles.announcePanelBody}>
-            <Text style={styles.announcePanelText}>{announcement}</Text>
-          </ScrollView>
-        </View>
+        </>
       ) : null}
 
       {!playing.url ? (
@@ -2685,6 +2825,20 @@ export default function MediaScreen() {
         </View>
       ) : (
         <PlayerScreen
+          dockTopExtra={announceVisible && announcement ? 36 : 0}
+          topControlsSlot={
+            announceVisible && announcement && !announceExpanded && !inSystemPip ? (
+              <TouchableOpacity
+                {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
+                activeOpacity={0.85}
+                onPress={() => setAnnounceExpandedPersisted(true)}
+                style={[styles.announceBadge, { top: insets.top + 52 }]}
+              >
+                <MaterialCommunityIcons name="bullhorn" size={14} color="#FFFFFF" />
+                <Text style={styles.announceBadgeText}>{t('公告')}</Text>
+              </TouchableOpacity>
+            ) : null
+          }
           source={{
             kind: playing.isLive ? 'live' : 'vod',
             url: playing.url,
@@ -3307,7 +3461,7 @@ export default function MediaScreen() {
           frostedOnly={playerOverlayVisible}
           hidden={playerOverlayVisible}
           leftFlush
-          leftStyle={styles.headerSeg}
+          leftStyle={headerSegStyle}
           left={
             <GlassSegmented
               key="media-mode-seg"
@@ -3316,10 +3470,10 @@ export default function MediaScreen() {
               frostedOnly={playerOverlayVisible}
               options={modeOptions}
               value={tab}
-              onChange={(k) => switchTab(k as 'live' | 'vod')}
+              onChange={(k) => switchTab(k as 'live' | 'vod' | 'fav')}
               height={FLOATING_BAR_HEIGHT}
-              labelFontSize={13}
-              style={styles.headerSeg}
+              labelFontSize={headerSegFontSize}
+              style={headerSegStyle}
             />
           }
           right={headerRight}
@@ -3477,29 +3631,106 @@ export default function MediaScreen() {
           onClose={() => setShowCalendar(false)}
         />
 
-        <View style={{ paddingTop: hasTopControls ? 2 : headerOffset }}>{filterBarNode}</View>
+        <View style={{ paddingTop: hasTopControls ? 2 : headerOffset }}>
+          {filterBarNode}
+          {tab === 'fav' ? (
+            <View style={styles.favSubFilterRow}>
+              <View style={styles.favTypePillGroup}>
+                {(
+                  [
+                    { key: 'all', label: t('全部') },
+                    { key: 'video', label: t('视频') },
+                    { key: 'radio', label: t('电台') },
+                  ] as const
+                ).map((opt) => {
+                  const active = favMediaType === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      activeOpacity={0.78}
+                      onPress={() => {
+                        if (favMediaType !== opt.key) {
+                          hapticLight();
+                          setFavMediaType(opt.key);
+                        }
+                      }}
+                      style={[
+                        styles.favTypePill,
+                        {
+                          backgroundColor: active ? palette.tintSoft : palette.fill2,
+                          borderColor: active ? palette.tint : palette.hairline,
+                        },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text
+                        style={[
+                          styles.favTypePillText,
+                          { color: active ? palette.tint : palette.labelSecondary },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={[styles.favCountText, { color: palette.labelTertiary }]}>
+                {list.length === vodFavorites.length
+                  ? `${vodFavorites.length}`
+                  : `${list.length}/${vodFavorites.length}`}
+              </Text>
+            </View>
+          ) : null}
+        </View>
 
         <View style={{ flex: 1 }}>
           <PerfFlatList
             ref={listRef}
-            key={tab === 'vod' ? 'vod-1col' : 'live-2col'}
+            key={tab === 'live' ? 'live-2col' : 'vod-1col'}
 
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
 
-            data={tab === 'vod' ? ((vodRows ?? []) as any) : list}
+            data={tab === 'live' ? list : ((vodRows ?? []) as any)}
             keyExtractor={mediaKeyExtractor}
-            numColumns={tab === 'vod' ? 1 : 2}
-            columnWrapperStyle={tab === 'vod' ? null : styles.vodGridRow}
+            numColumns={tab === 'live' ? 2 : 1}
+            columnWrapperStyle={tab === 'live' ? styles.vodGridRow : null}
 
-            extraData={screen.width}
+            extraData={gridExtraData}
             removeClippedSubviews={false}
 
             updateCellsBatchingPeriod={40}
             renderItem={renderMediaItem}
             ListEmptyComponent={
-              !loadedOnce[tab] ||
-              (groupId === -1 && !selectedMember && !!token && !followedIdsReady) ? (
+              tab === 'fav' ? (
+                !vodFavoritesHydrated ? (
+                  <MediaGridSkeleton />
+                ) : vodFavorites.length === 0 ? (
+                  <EmptyState
+                    icon="heart-outline"
+                    title={t('暂无收藏')}
+                    hint={t('点击录播卡片右上角或播放器内的心形按钮，即可收藏回放')}
+                    actionLabel={t('录播')}
+                    onAction={() => switchTab('vod')}
+                  />
+                ) : (
+                  <EmptyState
+                    icon="filter-remove-outline"
+                    title={t('当前筛选暂无收藏')}
+                    actionLabel={t('清除筛选')}
+                    onAction={() => {
+                      setGroupId(0);
+                      setFavMediaType('all');
+                      setSelectedMember(null);
+                      setDateFilter(null);
+                      setSearch('');
+                    }}
+                  />
+                )
+              ) : !loadedOnce[tab] ||
+                (groupId === -1 && !selectedMember && !!token && !followedIdsReady) ? (
                 <MediaGridSkeleton />
               ) : groupId === -1 && !selectedMember && !token ? (
                 <LoginPrompt hint={t('查看关注成员的直播/录播需要登录')} />
@@ -3548,6 +3779,7 @@ export default function MediaScreen() {
               )
             }
             onEndReached={() => {
+              if (tab === 'fav') return;
               if (groupId === -1 && !selectedMember && followFetching) return;
               loadMore(groupId === -1);
             }}
@@ -3566,8 +3798,8 @@ export default function MediaScreen() {
               list.length === 0 ? { flex: 1 } : styles.listContent,
               { paddingTop: 2 },
             ]}
-            initialNumToRender={tab === 'vod' ? 4 : 6}
-            maxToRenderPerBatch={tab === 'vod' ? 4 : 6}
+            initialNumToRender={tab === 'live' ? 6 : 4}
+            maxToRenderPerBatch={tab === 'live' ? 6 : 4}
             windowSize={7}
           />
         </View>
@@ -3583,19 +3815,25 @@ const VOD_SHADE_LOCATIONS = [0, 0.45, 1] as const;
 const MediaGridCard = React.memo(function MediaGridCard({
   item,
   isVod,
+  isFavorited = false,
+  cardSize,
   pulsePaused = false,
   palette,
   t,
   onPlay,
   onLongPress,
+  onToggleFavorite,
 }: {
   item: any;
   isVod: boolean;
+  isFavorited?: boolean;
+  cardSize: number;
   pulsePaused?: boolean;
   palette: Palette;
   t: (key: string) => string;
   onPlay: (item: VODItem) => void;
   onLongPress?: (item: VODItem) => void;
+  onToggleFavorite?: (item: VODItem) => void;
 }) {
   if (!item) return <View style={styles.vodGridItem} />;
   const coverUrl = item.liveCover || item.coverPath;
@@ -3608,7 +3846,7 @@ const MediaGridCard = React.memo(function MediaGridCard({
         style={[
           styles.vodGridCard,
           {
-            backgroundColor: 'transparent',
+            backgroundColor: palette.surfaceGlassStrong,
             borderColor: palette.hairline,
             borderWidth: StyleSheet.hairlineWidth,
           },
@@ -3619,71 +3857,87 @@ const MediaGridCard = React.memo(function MediaGridCard({
         activeOpacity={0.88}
         accessibilityLabel={item.title || item.liveRoomTitle || t('播放')}
       >
-        <View
-          style={{
-            borderRadius: 22,
-            borderCurve: 'continuous',
-            overflow: 'hidden',
-            backgroundColor: palette.surfaceGlassStrong,
-          }}
-        >
-          <View style={[styles.vodGridCover, { backgroundColor: palette.fill3 }]}>
-            {coverUrl ? (
-              <NetworkImage
-                source={{ uri: thumbUrl(coverUrl, GRID_COVER_THUMB) }}
-                style={styles.vodGridCoverImg}
-                resizeMode="cover"
-              />
-            ) : (
-              <View style={styles.vodGridFallback}>
-                <MaterialCommunityIcons name="video" size={30} color={palette.labelTertiary} />
-              </View>
-            )}
-            <View
-              style={[styles.v2Badge, styles.vodGridType, { backgroundColor: 'rgba(0,0,0,0.55)' }]}
-            >
-              <MaterialCommunityIcons
-                name={item.liveType === 2 ? 'radio' : 'video'}
-                size={10}
-                color="#FFFFFF"
-                style={{ marginRight: 3 }}
-              />
-              <Text style={styles.v2BadgeText}>{item.liveType === 2 ? t('电台') : t('视频')}</Text>
+        <View style={[styles.vodGridCover, { height: cardSize, backgroundColor: palette.fill3 }]}>
+          {coverUrl ? (
+            <NetworkImage
+              source={{ uri: thumbUrl(coverUrl, GRID_COVER_THUMB) }}
+              style={styles.vodGridCoverImg}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={styles.vodGridFallback}>
+              <MaterialCommunityIcons name="video" size={30} color={palette.labelTertiary} />
             </View>
+          )}
+          <View
+            style={[styles.v2Badge, styles.vodGridType, { backgroundColor: 'rgba(0,0,0,0.55)' }]}
+          >
+            <MaterialCommunityIcons
+              name={item.liveType === 2 ? 'radio' : 'video'}
+              size={10}
+              color="#FFFFFF"
+              style={{ marginRight: 3 }}
+            />
+            <Text style={styles.v2BadgeText}>{item.liveType === 2 ? t('电台') : t('视频')}</Text>
+          </View>
 
-            <View style={styles.vodBadgeRow}>
-              {isVod ? (
-                item.endTime && item.startTime ? (
+          <View style={styles.vodBadgeRow}>
+            {isVod ? (
+              <>
+                {item.endTime && item.startTime ? (
                   <View style={[styles.v2Badge, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
                     <Text style={styles.v2BadgeText}>
                       {formatDuration((item.endTime - item.startTime) / 1000)}
                     </Text>
                   </View>
-                ) : null
-              ) : (
-                <View style={[styles.v2Badge, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
-                  <LivePulseDot paused={pulsePaused} />
-                  <Text style={styles.v2BadgeText}>{t('直播中')}</Text>
-                </View>
-              )}
-            </View>
+                ) : null}
+                {onToggleFavorite ? (
+                  <TouchableOpacity
+                    activeOpacity={0.76}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      onToggleFavorite(item);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={isFavorited ? t('取消收藏') : t('收藏')}
+                    accessibilityState={{ selected: isFavorited }}
+                    style={[
+                      styles.cardFavBtn,
+                      isFavorited ? styles.cardFavBtnActive : null,
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={isFavorited ? 'heart' : 'heart-outline'}
+                      size={15}
+                      color={isFavorited ? '#FF4D6D' : '#FFFFFF'}
+                    />
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            ) : (
+              <View style={[styles.v2Badge, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
+                <LivePulseDot paused={pulsePaused} />
+                <Text style={styles.v2BadgeText}>{t('直播中')}</Text>
+              </View>
+            )}
+          </View>
 
-            <LinearGradient
-              pointerEvents="none"
-              colors={VOD_SHADE_COLORS as unknown as [string, string, ...string[]]}
-              locations={VOD_SHADE_LOCATIONS as unknown as [number, number, ...number[]]}
-              style={styles.vodShade}
-            />
-            <View style={styles.vodInfoOverlay}>
-              <Text style={styles.vodTitleOverlay} numberOfLines={2}>
-                {item.title || item.liveRoomTitle || t('无标题')}
+          <LinearGradient
+            pointerEvents="none"
+            colors={VOD_SHADE_COLORS as unknown as [string, string, ...string[]]}
+            locations={VOD_SHADE_LOCATIONS as unknown as [number, number, ...number[]]}
+            style={styles.vodShade}
+          />
+          <View style={styles.vodInfoOverlay}>
+            <Text style={styles.vodTitleOverlay} numberOfLines={2}>
+              {item.title || item.liveRoomTitle || t('无标题')}
+            </Text>
+            {meta ? (
+              <Text style={styles.vodMetaOverlay} numberOfLines={1}>
+                {meta}
               </Text>
-              {meta ? (
-                <Text style={styles.vodMetaOverlay} numberOfLines={1}>
-                  {meta}
-                </Text>
-              ) : null}
-            </View>
+            ) : null}
           </View>
         </View>
       </TouchableOpacity>

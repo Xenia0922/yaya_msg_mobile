@@ -13,12 +13,15 @@ import {
 } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { probeMediaDurationSeconds } from '../native/MediaProbe';
 import { transcribeVoiceUrl, useVoiceAsrStore } from '../services/voiceAsr';
 import { useSettingsStore, useUiStore } from '../store';
 import { useVoicePlayerStore } from '../store/voicePlayerStore';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
+import { hapticSelection } from '../utils/haptics';
 import {
   formatAsrElapsed,
   formatAsrModelShortLabel,
@@ -31,10 +34,11 @@ import {
   computeVoiceBarWidth,
   formatVoiceTime,
 } from '../utils/voiceBar';
-import { ScalePressable } from './Motion';
+import { ScalePressable, SpringDisclosure } from './Motion';
 
 export interface VoiceMessageBarProps {
   url: string;
+  asrUrl?: string;
   duration?: number;
   onTint?: boolean;
   solid?: boolean;
@@ -49,6 +53,7 @@ export interface VoiceMessageBarProps {
 
 export const VoiceMessageBar = React.memo(function VoiceMessageBar({
   url,
+  asrUrl,
   duration = 0,
   onTint = false,
   solid = false,
@@ -62,15 +67,19 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
 }: VoiceMessageBarProps) {
   const palette = usePalette();
   const { t } = useI18n();
+  const { reduceMotion } = useAccessibilityPrefs();
   const cleanUrl = String(url || '').trim();
+  const cleanAsrUrl = String(asrUrl || cleanUrl).trim();
   const asrMode = useSettingsStore((s) => s.settings.yaya_asr_mode || 'off');
   const activeLocalModel = useSettingsStore((s) => s.settings.yaya_asr_local_model || '');
   const cachedTranscript = useVoiceAsrStore((s) =>
-    cleanUrl ? s.transcriptsByUrl[cleanUrl] : undefined,
+    cleanAsrUrl ? s.transcriptsByUrl[cleanAsrUrl] : undefined,
   );
-  const asrLoading = useVoiceAsrStore((s) => (cleanUrl ? !!s.loadingByUrl[cleanUrl] : false));
-  const asrProgress = useVoiceAsrStore((s) => (cleanUrl ? s.progressByUrl[cleanUrl] : undefined));
-  const asrError = useVoiceAsrStore((s) => (cleanUrl ? s.errorByUrl[cleanUrl] || '' : ''));
+  const asrLoading = useVoiceAsrStore((s) => (cleanAsrUrl ? !!s.loadingByUrl[cleanAsrUrl] : false));
+  const asrProgress = useVoiceAsrStore((s) =>
+    cleanAsrUrl ? s.progressByUrl[cleanAsrUrl] : undefined,
+  );
+  const asrError = useVoiceAsrStore((s) => (cleanAsrUrl ? s.errorByUrl[cleanAsrUrl] || '' : ''));
   const showToast = useUiStore((s) => s.showToast);
   const [transcriptExpanded, setTranscriptExpanded] = useState(true);
 
@@ -97,6 +106,23 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
 
   const [trackWidth, setTrackWidth] = useState(0);
   const probedRef = useRef('');
+  const playPulse = useSharedValue(1);
+  const prevPlayingRef = useRef(isPlaying);
+
+  useEffect(() => {
+    if (prevPlayingRef.current === isPlaying) return;
+    prevPlayingRef.current = isPlaying;
+    if (reduceMotion) {
+      playPulse.value = 1;
+      return;
+    }
+    playPulse.value = 0.9;
+    playPulse.value = withSpring(1, { damping: 18, stiffness: 320, mass: 0.65 });
+  }, [isPlaying, playPulse, reduceMotion]);
+
+  const playBtnBounceStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: playPulse.value }],
+  }));
 
   const hintedDuration =
     Number.isFinite(duration) && duration > 0 ? duration : cachedDuration > 0 ? cachedDuration : 0;
@@ -177,7 +203,7 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
     seek(cleanUrl, targetSec, effectiveDuration);
   };
 
-  const showAsrButton = !!cleanUrl && (asrMode !== 'off' || !!cachedTranscript?.text);
+  const showAsrButton = !!cleanAsrUrl && (asrMode !== 'off' || !!cachedTranscript?.text);
   const showTranscriptCard =
     transcriptExpanded && (asrLoading || Boolean(cachedTranscript?.text) || Boolean(asrError));
   const rateBtnNode =
@@ -185,7 +211,10 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
       <ScalePressable
         pressedScale={0.92}
         hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-        onPress={cycleRate}
+        onPress={() => {
+          hapticSelection();
+          cycleRate();
+        }}
         style={[
           styles.ratePill,
           {
@@ -244,28 +273,31 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
         !hasSiblingActions ? style : null,
       ]}
     >
-      <ScalePressable
-        pressedScale={0.9}
-        hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
-        onPress={() => {
-          if (cleanUrl) {
-            if (!isPlaying) onBeforePlay?.();
-            toggle(cleanUrl, effectiveDuration);
-          }
-        }}
-        style={[styles.playBtn, { backgroundColor: btnBg }]}
-      >
-        {isBuffering ? (
-          <ActivityIndicator size="small" color={btnIconColor} />
-        ) : (
-          <MaterialCommunityIcons
-            name={hasError ? 'refresh' : isPlaying ? 'pause' : 'play'}
-            size={15}
-            color={btnIconColor}
-            style={!isPlaying && !hasError ? styles.playIconOffset : undefined}
-          />
-        )}
-      </ScalePressable>
+      <Reanimated.View style={playBtnBounceStyle}>
+        <ScalePressable
+          pressedScale={0.9}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
+          onPress={() => {
+            if (cleanUrl) {
+              hapticSelection();
+              if (!isPlaying) onBeforePlay?.();
+              toggle(cleanUrl, effectiveDuration);
+            }
+          }}
+          style={[styles.playBtn, { backgroundColor: btnBg }]}
+        >
+          {isBuffering ? (
+            <ActivityIndicator size="small" color={btnIconColor} />
+          ) : (
+            <MaterialCommunityIcons
+              name={hasError ? 'refresh' : isPlaying ? 'pause' : 'play'}
+              size={15}
+              color={btnIconColor}
+              style={!isPlaying && !hasError ? styles.playIconOffset : undefined}
+            />
+          )}
+        </ScalePressable>
+      </Reanimated.View>
 
       <Pressable
         onLayout={handleTrackLayout}
@@ -305,19 +337,19 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
   );
 
   const handlePressAsr = () => {
-    if (!cleanUrl || asrLoading) return;
+    if (!cleanAsrUrl || asrLoading) return;
     if (cachedTranscript?.text) {
       setTranscriptExpanded((v) => !v);
       return;
     }
     setTranscriptExpanded(true);
-    void transcribeVoiceUrl({ url: cleanUrl, scene: asrScene }).catch(() => {});
+    void transcribeVoiceUrl({ url: cleanAsrUrl, scene: asrScene }).catch(() => {});
   };
 
   const handleRetranscribe = () => {
-    if (!cleanUrl || asrLoading) return;
+    if (!cleanAsrUrl || asrLoading) return;
     setTranscriptExpanded(true);
-    void transcribeVoiceUrl({ url: cleanUrl, scene: asrScene, force: true }).catch(() => {});
+    void transcribeVoiceUrl({ url: cleanAsrUrl, scene: asrScene, force: true }).catch(() => {});
   };
 
   const shortModelLabel = formatAsrModelShortLabel(cachedTranscript?.modelId);
@@ -388,8 +420,9 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
     </ScalePressable>
   ) : null;
 
+  const canShowTranscript = showAsrButton || showTranscriptCard;
   const transcriptNode = showTranscriptCard ? (
-    <View
+    <SpringDisclosure
       style={[
         styles.transcriptCard,
         {
@@ -597,7 +630,7 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
           </TouchableOpacity>
         </View>
       )}
-    </View>
+    </SpringDisclosure>
   ) : null;
 
   const mainRow = !hasSiblingActions ? (
@@ -611,7 +644,7 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
           : showTranscriptCard
             ? styles.rowWrapStretch
             : null,
-        !transcriptNode ? style : null,
+        !canShowTranscript ? style : null,
       ]}
     >
       <View style={useFullRow ? [styles.rowFlex, { minWidth: pillMinWidth }] : styles.rowShrink}>
@@ -624,12 +657,16 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
     </View>
   );
 
-  if (!transcriptNode) return mainRow;
+  if (!canShowTranscript) return mainRow;
 
   return (
     <View
       style={[
-        fullWidth ? styles.outerWrapFull : [styles.outerWrap, { minWidth: expandedMinWidth }],
+        fullWidth
+          ? styles.outerWrapFull
+          : showTranscriptCard
+            ? [styles.outerWrap, { minWidth: expandedMinWidth }]
+            : styles.outerWrap,
         style,
       ]}
     >

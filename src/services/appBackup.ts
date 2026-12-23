@@ -168,7 +168,9 @@ export async function createAppBackupJson(opts: {
   delete cleanSettings.customBackgroundUpdatedAt;
 
   const groups = useRoomGroupsStore.getState().groups;
-  const starredMessages = useStarredMessagesStore.getState().items;
+  const starredMessages = useStarredMessagesStore
+    .getState()
+    .items.map(({ voiceLocalUri: _local, ...rest }) => rest);
   const includeTranscripts = opts.includeTranscripts !== false;
   const voiceTranscripts = includeTranscripts
     ? Object.values(useVoiceAsrStore.getState().transcriptsByUrl)

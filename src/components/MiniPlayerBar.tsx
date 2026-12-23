@@ -1,19 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   AppState,
-  Easing,
-  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Reanimated, {
+  Easing as REasing,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { useMusicPlayerStore } from '../store/musicPlayerStore';
+import { trackIdentityKey, useMusicPlayerStore } from '../store/musicPlayerStore';
 import { usePalette, makeShadows } from '../theme';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useSystemInsets } from '../hooks/useSafeAreaInsets';
 import { getMiniPlayerBottomOffset } from '../utils/safeAreaLayout';
 import { typography } from '../theme/typography';
@@ -24,7 +31,12 @@ import { ScalePressable } from './Motion';
 import { useI18n } from '../i18n';
 import { formatTrackSubtitle } from '../utils/format';
 import { computeTightLyricFontSize } from '../utils/lyricFit';
+import { hapticLight, hapticSelection } from '../utils/haptics';
 import { GlassSurface } from '../components/GlassSurface';
+
+const ENTER_SPRING = { damping: 24, stiffness: 320, mass: 0.74 };
+const RESET_SPRING = { damping: 22, stiffness: 340, mass: 0.72 };
+const COVER_SPRING = { damping: 20, stiffness: 280, mass: 0.72 };
 
 const MiniProgressLine = React.memo(function MiniProgressLine({
   tintColor,
@@ -42,15 +54,17 @@ const MiniProgressLine = React.memo(function MiniProgressLine({
   const progress = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
   const bufRatio = duration > 0 ? Math.min(1, Math.max(progress, buffered / duration)) : progress;
 
-  const displayPos = useRef(new Animated.Value(progress)).current;
+  const { reduceMotion } = useAccessibilityPrefs();
+  const displayPos = useSharedValue(progress);
   useEffect(() => {
-    Animated.timing(displayPos, {
-      toValue: progress,
-      duration: 180,
-      easing: Easing.inOut(Easing.quad),
-      useNativeDriver: true,
-    }).start();
-  }, [progress, displayPos]);
+    displayPos.value = reduceMotion
+      ? progress
+      : withTiming(progress, { duration: 200, easing: REasing.inOut(REasing.quad) });
+  }, [progress, reduceMotion, displayPos]);
+
+  const fillAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: displayPos.value }],
+  }));
 
   return (
     <View pointerEvents="none" style={[styles.progressTrack, { backgroundColor: trackColor }]}>
@@ -62,14 +76,14 @@ const MiniProgressLine = React.memo(function MiniProgressLine({
           ]}
         />
       ) : null}
-      <Animated.View
+      <Reanimated.View
         style={[
           styles.progressFill,
           {
             backgroundColor: tintColor,
-            transform: [{ scaleX: displayPos }],
             transformOrigin: 'left',
           },
+          fillAnimatedStyle,
         ]}
       />
     </View>
@@ -100,6 +114,10 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
   color: string;
 }) {
   const lyrics = useMusicPlayerStore((s) => s.lyrics);
+  const lyricOffset = useMusicPlayerStore((s) => {
+    const k = trackIdentityKey(s.queue[s.currentIndex]);
+    return k ? Number(s.lyricOffsets?.[k]) || 0 : 0;
+  });
   const playbackState = useMusicPlayerStore((s) => s.playbackState);
   const pausedPos = useMusicPlayerStore((s) =>
     s.playbackState !== 'playing' && s.playbackState !== 'loading' ? s.position : 0,
@@ -114,7 +132,7 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
       return undefined;
     }
     if (playbackState !== 'playing' && playbackState !== 'loading') {
-      setLyricIdx(findLyricIndex(lyrics, pausedPos));
+      setLyricIdx(findLyricIndex(lyrics, Math.max(0, pausedPos + lyricOffset)));
       return undefined;
     }
     const initPos = Number(useMusicPlayerStore.getState().position) || 0;
@@ -138,7 +156,9 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
       const curAnchor = lyricAnchor.current;
       const playing = st.playbackState === 'playing' || st.playbackState === 'loading';
       const est = playing ? curAnchor.pos + (Date.now() - curAnchor.at) / 1000 : pos;
-      const hit = findLyricIndex(list, Math.max(pos, est));
+      const curKey = trackIdentityKey(st.queue[st.currentIndex]);
+      const curOffset = curKey ? Number(st.lyricOffsets?.[curKey]) || 0 : 0;
+      const hit = findLyricIndex(list, Math.max(0, Math.max(pos, est) + curOffset));
       setLyricIdx((v) => (v === hit ? v : hit));
     };
     const startTicker = () => {
@@ -161,7 +181,7 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
       appSub.remove();
       stopTicker();
     };
-  }, [lyrics, playbackState, pausedPos]);
+  }, [lyrics, lyricOffset, playbackState, pausedPos]);
 
   const handleLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
     const w = Math.floor(e.nativeEvent.layout.width);
@@ -222,35 +242,179 @@ interface Props {
 export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffset }: Props) {
   const palette = usePalette();
   const shadows = makeShadows(palette.name === 'dark');
+  const { reduceMotion } = useAccessibilityPrefs();
   const { navMode, ...insets } = useSystemInsets();
   const { t } = useI18n();
   const track = useMusicPlayerStore((s) => s.queue[s.currentIndex] ?? null);
   const playbackState = useMusicPlayerStore((s) => s.playbackState);
   const buffering = useMusicPlayerStore((s) => s.buffering);
 
+  const isVisible = Boolean(track && playbackState !== 'idle');
   const isLoading = playbackState === 'loading' || (playbackState === 'playing' && buffering);
   const isError = playbackState === 'error';
   const showPause = playbackState === 'playing' || playbackState === 'loading';
 
-  const onOpenFullScreenRef = useRef(onOpenFullScreen);
-  onOpenFullScreenRef.current = onOpenFullScreen;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  const panResponder = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gs) =>
-        (gs.dy < -16 && Math.abs(gs.dy) > Math.abs(gs.dx) * 1.3) ||
-        (Math.abs(gs.dx) > 22 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.4),
-      onPanResponderRelease: (_, gs) => {
-        if (gs.dy < -24 && Math.abs(gs.dy) > Math.abs(gs.dx)) {
-          onOpenFullScreenRef.current?.();
-        } else if (gs.dx < -44) {
-          void MusicEngine.next().catch(() => {});
-        } else if (gs.dx > 44) {
-          void MusicEngine.prev().catch(() => {});
-        }
-      },
-    }),
-  ).current;
+  const onOpenFullScreenRef = useRef(onOpenFullScreen);
+  useEffect(() => {
+    onOpenFullScreenRef.current = onOpenFullScreen;
+  }, [onOpenFullScreen]);
+
+  const enterY = useSharedValue(isVisible && !reduceMotion ? 22 : 0);
+  const enterScale = useSharedValue(isVisible && !reduceMotion ? 0.96 : 1);
+  const enterOpacity = useSharedValue(isVisible && !reduceMotion ? 0 : 1);
+  const dragY = useSharedValue(0);
+  const dragX = useSharedValue(0);
+  const gestureAxis = useSharedValue<0 | 1 | 2>(0);
+  const coverScale = useSharedValue(playbackState === 'playing' ? 1 : 0.92);
+  const reduceMotionSV = useSharedValue(reduceMotion);
+
+  useEffect(() => {
+    reduceMotionSV.value = reduceMotion;
+  }, [reduceMotion, reduceMotionSV]);
+
+  useEffect(() => {
+    if (!isVisible) {
+      enterY.value = reduceMotion ? 0 : 22;
+      enterScale.value = reduceMotion ? 1 : 0.96;
+      enterOpacity.value = reduceMotion ? 1 : 0;
+      dragY.value = 0;
+      dragX.value = 0;
+      return;
+    }
+    if (reduceMotion) {
+      enterY.value = 0;
+      enterScale.value = 1;
+      enterOpacity.value = 1;
+      return;
+    }
+    enterY.value = 22;
+    enterScale.value = 0.96;
+    enterOpacity.value = 0;
+    enterY.value = withSpring(0, ENTER_SPRING);
+    enterScale.value = withSpring(1, ENTER_SPRING);
+    enterOpacity.value = withTiming(1, { duration: 200, easing: REasing.out(REasing.cubic) });
+  }, [dragX, dragY, enterOpacity, enterScale, enterY, isVisible, reduceMotion]);
+
+  useEffect(() => {
+    const target = playbackState === 'playing' ? 1 : 0.92;
+    coverScale.value = reduceMotion ? target : withSpring(target, COVER_SPRING);
+  }, [coverScale, playbackState, reduceMotion]);
+
+  const handleSwipeOpen = useCallback(() => {
+    if (!mountedRef.current || !onOpenFullScreenRef.current) return;
+    hapticLight();
+    onOpenFullScreenRef.current();
+  }, []);
+
+  const handleSwipeNext = useCallback(() => {
+    if (!mountedRef.current) return;
+    hapticSelection();
+    void MusicEngine.next().catch(() => {});
+  }, []);
+
+  const handleSwipePrev = useCallback(() => {
+    if (!mountedRef.current) return;
+    hapticSelection();
+    void MusicEngine.prev().catch(() => {});
+  }, []);
+
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-10, 10])
+        .activeOffsetY([-8, 24])
+        .maxPointers(1)
+        .onBegin(() => {
+          'worklet';
+          gestureAxis.value = 0;
+        })
+        .onUpdate((e) => {
+          'worklet';
+          if (gestureAxis.value === 0) {
+            const absX = Math.abs(e.translationX);
+            const absY = Math.abs(e.translationY);
+            if (absY >= 6 || absX >= 6) {
+              if (e.translationY < 0 && absY >= absX * 1.1) {
+                gestureAxis.value = 1;
+              } else if (absX > absY * 1.1) {
+                gestureAxis.value = 2;
+              }
+            }
+          }
+          if (reduceMotionSV.value) return;
+          if (gestureAxis.value === 1) {
+            const rawY = e.translationY;
+            dragY.value =
+              rawY < 0
+                ? -Math.min(48, Math.pow(Math.abs(rawY), 0.86) * 1.15)
+                : Math.min(4, rawY * 0.12);
+          } else if (gestureAxis.value === 2) {
+            const rawX = e.translationX;
+            const sign = rawX < 0 ? -1 : 1;
+            const absX = Math.abs(rawX);
+            dragX.value =
+              sign * Math.min(28, absX <= 28 ? absX * 0.65 : 18.2 + (absX - 28) * 0.18);
+          }
+        })
+        .onEnd((e) => {
+          'worklet';
+          const axis = gestureAxis.value;
+          const isVertical =
+            axis === 1 || (axis === 0 && Math.abs(e.translationY) > Math.abs(e.translationX));
+          if (isVertical && (e.translationY < -26 || (e.translationY < 0 && e.velocityY < -420))) {
+            runOnJS(handleSwipeOpen)();
+          } else if (
+            !isVertical &&
+            (e.translationX < -42 || (e.translationX < 0 && e.velocityX < -500))
+          ) {
+            runOnJS(handleSwipeNext)();
+          } else if (
+            !isVertical &&
+            (e.translationX > 42 || (e.translationX > 0 && e.velocityX > 500))
+          ) {
+            runOnJS(handleSwipePrev)();
+          }
+        })
+        .onFinalize(() => {
+          'worklet';
+          gestureAxis.value = 0;
+          if (reduceMotionSV.value) {
+            dragY.value = 0;
+            dragX.value = 0;
+            return;
+          }
+          dragY.value = withSpring(0, RESET_SPRING);
+          dragX.value = withSpring(0, RESET_SPRING);
+        }),
+    [dragX, dragY, gestureAxis, handleSwipeNext, handleSwipeOpen, handleSwipePrev, reduceMotionSV],
+  );
+
+  const barAnimatedStyle = useAnimatedStyle(() => {
+    const lift = Math.min(1, Math.max(0, -dragY.value / 36));
+    return {
+      opacity: Math.min(1, Math.max(0, enterOpacity.value)),
+      transform: [
+        { translateY: enterY.value + dragY.value },
+        { scale: enterScale.value * (1 + lift * 0.022) },
+      ],
+    };
+  });
+
+  const infoAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: dragX.value }],
+  }));
+
+  const coverAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: coverScale.value }],
+  }));
 
   const rawCover = (track?.coverUrl || track?.cover || track?.thumbPath || '') as string;
   const coverUri = useMemo(
@@ -288,121 +452,133 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
     useMusicPlayerStore.getState().dismissMiniBar();
   }, []);
 
-  if (!track || playbackState === 'idle') return null;
+  if (!isVisible || !track) return null;
 
   const computedBottom =
     bottomOffset ?? getMiniPlayerBottomOffset(insets, navMode, false, Platform.OS);
 
   return (
-    <GlassSurface
-      radius={24}
-      role="dock"
-      frostedOnly={Platform.OS === 'android'}
-      tintColor={palette.name === 'dark' ? 'rgba(26,26,36,0.90)' : 'rgba(255,255,255,0.90)'}
-      style={[
-        styles.bar,
-        Platform.OS === 'ios' ? shadows.md : null,
-        {
-          backgroundColor: 'transparent',
-          borderColor:
-            palette.name === 'dark' ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.88)',
-          bottom: computedBottom,
-        },
-      ]}
-      {...panResponder.panHandlers}
-    >
-      <Pressable onPress={onOpenFullScreen} style={styles.row}>
-        <View style={styles.cover}>
-          <CoverArt
-            uri={coverUri || undefined}
-            title={track.title || '♪'}
-            size={42}
-            borderRadius={12}
-            thumbnail={120}
-          />
-        </View>
-        <View style={styles.info}>
-          <Text
-            numberOfLines={1}
-            style={[
-              typography.subhead,
-              { color: palette.label, fontWeight: '700', lineHeight: 18 },
-            ]}
-          >
-            {track.title || t('未知')}
-          </Text>
-          <MiniLyricSubtitle
-            fallback={formatTrackSubtitle(track) || t('官方音乐')}
-            color={palette.labelSecondary}
-          />
-        </View>
-        <View style={styles.actions}>
-          <ScalePressable
-            onPress={handlePrev}
-            pressedScale={0.88}
-            hitSlop={6}
-            style={styles.smallCtrlBtn}
-            accessibilityRole="button"
-            accessibilityLabel={t('上一首')}
-          >
-            <Icon name="skip-previous" size={21} color={palette.label} />
-          </ScalePressable>
-          <ScalePressable
-            onPress={handleToggle}
-            pressedScale={0.9}
-            hitSlop={4}
-            style={[styles.playBtn, { backgroundColor: palette.tintSoft }]}
-            accessibilityRole="button"
-            accessibilityLabel={isLoading ? t('取消') : showPause ? t('暂停') : t('播放')}
-          >
-            {isLoading ? (
-              <ActivityIndicator size="small" color={palette.tint} />
-            ) : (
-              <Icon
-                name={isError ? 'refresh' : showPause ? 'pause' : 'play'}
-                size={20}
-                color={isError ? palette.danger : palette.tint}
+    <GestureDetector gesture={panGesture}>
+      <Reanimated.View
+        style={[
+          styles.barWrap,
+          Platform.OS === 'ios' ? shadows.md : null,
+          { bottom: computedBottom },
+          barAnimatedStyle,
+        ]}
+      >
+        <GlassSurface
+          radius={24}
+          role="dock"
+          frostedOnly={Platform.OS === 'android'}
+          tintColor={palette.name === 'dark' ? 'rgba(26,26,36,0.90)' : 'rgba(255,255,255,0.90)'}
+          style={[
+            styles.bar,
+            {
+              backgroundColor: 'transparent',
+              borderColor:
+                palette.name === 'dark' ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.88)',
+            },
+          ]}
+        >
+          <Pressable onPress={onOpenFullScreen} style={styles.row}>
+            <Reanimated.View style={[styles.cover, coverAnimatedStyle]}>
+              <CoverArt
+                uri={coverUri || undefined}
+                title={track.title || '♪'}
+                size={42}
+                borderRadius={12}
+                thumbnail={120}
               />
-            )}
-          </ScalePressable>
-          <ScalePressable
-            onPress={handleNext}
-            pressedScale={0.88}
-            hitSlop={6}
-            style={styles.smallCtrlBtn}
-            accessibilityRole="button"
-            accessibilityLabel={t('下一首')}
-          >
-            <Icon name="skip-next" size={21} color={palette.label} />
-          </ScalePressable>
-          <View style={[styles.closeDivider, { backgroundColor: palette.separator }]} />
-          <ScalePressable
-            onPress={handleClose}
-            pressedScale={0.86}
-            hitSlop={8}
-            style={styles.closeBtn}
-            accessibilityRole="button"
-            accessibilityLabel={t('隐藏播放栏')}
-          >
-            <Icon name="close" size={17} color={palette.labelTertiary} />
-          </ScalePressable>
-        </View>
-      </Pressable>
+            </Reanimated.View>
+            <Reanimated.View style={[styles.info, infoAnimatedStyle]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  typography.subhead,
+                  { color: palette.label, fontWeight: '700', lineHeight: 18 },
+                ]}
+              >
+                {track.title || t('未知')}
+              </Text>
+              <MiniLyricSubtitle
+                fallback={formatTrackSubtitle(track) || t('官方音乐')}
+                color={palette.labelSecondary}
+              />
+            </Reanimated.View>
+            <View style={styles.actions}>
+              <ScalePressable
+                onPress={handlePrev}
+                pressedScale={0.88}
+                hitSlop={6}
+                style={styles.smallCtrlBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t('上一首')}
+              >
+                <Icon name="skip-previous" size={21} color={palette.label} />
+              </ScalePressable>
+              <ScalePressable
+                onPress={handleToggle}
+                pressedScale={0.9}
+                hitSlop={4}
+                style={[styles.playBtn, { backgroundColor: palette.tintSoft }]}
+                accessibilityRole="button"
+                accessibilityLabel={isLoading ? t('取消') : showPause ? t('暂停') : t('播放')}
+              >
+                {isLoading ? (
+                  <ActivityIndicator size="small" color={palette.tint} />
+                ) : (
+                  <Icon
+                    name={isError ? 'refresh' : showPause ? 'pause' : 'play'}
+                    size={20}
+                    color={isError ? palette.danger : palette.tint}
+                  />
+                )}
+              </ScalePressable>
+              <ScalePressable
+                onPress={handleNext}
+                pressedScale={0.88}
+                hitSlop={6}
+                style={styles.smallCtrlBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t('下一首')}
+              >
+                <Icon name="skip-next" size={21} color={palette.label} />
+              </ScalePressable>
+              <View style={[styles.closeDivider, { backgroundColor: palette.separator }]} />
+              <ScalePressable
+                onPress={handleClose}
+                pressedScale={0.86}
+                hitSlop={8}
+                style={styles.closeBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t('隐藏播放栏')}
+              >
+                <Icon name="close" size={17} color={palette.labelTertiary} />
+              </ScalePressable>
+            </View>
+          </Pressable>
 
-      <MiniProgressLine
-        tintColor={palette.tint}
-        trackColor={palette.fill3}
-        bufferColor={palette.name === 'dark' ? 'rgba(255,255,255,0.22)' : 'rgba(18,22,36,0.14)'}
-      />
-    </GlassSurface>
+          <MiniProgressLine
+            tintColor={palette.tint}
+            trackColor={palette.fill3}
+            bufferColor={
+              palette.name === 'dark' ? 'rgba(255,255,255,0.22)' : 'rgba(18,22,36,0.14)'
+            }
+          />
+        </GlassSurface>
+      </Reanimated.View>
+    </GestureDetector>
   );
 });
 
 const styles = StyleSheet.create({
-  bar: {
+  barWrap: {
     position: 'absolute',
     left: 14,
     right: 14,
+  },
+  bar: {
     borderRadius: 24,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,

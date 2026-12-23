@@ -27,6 +27,7 @@ import {
 } from '../utils/segmentedScrollLayout';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
+import { hapticSelection } from '../utils/haptics';
 
 export interface GlassSegmentOption<T extends string> {
   key: T;
@@ -125,8 +126,10 @@ export function GlassSegmented<T extends string>({
   const posSV = useSharedValue(idx * initialCellW);
   const dragStartSV = useSharedValue(0);
   const dragScaleSV = useSharedValue(1);
+  const dragStretchSV = useSharedValue(1);
   const draggingSV = useSharedValue(false);
   const followFingerSV = useSharedValue(false);
+  const reduceMotionSV = useSharedValue(reduceMotion);
   const cellWSV = useSharedValue(initialCellW);
   const countSV = useSharedValue(options.length);
   const idxSV = useSharedValue(idx);
@@ -151,6 +154,7 @@ export function GlassSegmented<T extends string>({
       const target = optionsRef.current[nextIdx];
       const current = optionsRef.current[idxRef.current];
       if (!target || target.key === current?.key) return;
+      hapticSelection();
       if (rollbackTimerRef.current) clearTimeout(rollbackTimerRef.current);
       onChangeRef.current(target.key);
 
@@ -168,6 +172,9 @@ export function GlassSegmented<T extends string>({
   const handleCellPress = useCallback(
     (nextIdx: number) => {
       if (draggingSV.value || Date.now() - lastPanEndAtRef.current < 160) return;
+      const target = optionsRef.current[nextIdx];
+      const current = optionsRef.current[idxRef.current];
+      if (!target || target.key === current?.key) return;
       if (cellWRef.current > 0) {
         const nextPos = nextIdx * cellWRef.current;
         posSV.value = reduceMotion ? nextPos : withSpring(nextPos, SEGMENT_SPRING);
@@ -183,6 +190,7 @@ export function GlassSegmented<T extends string>({
     cellWSV.value = cellW;
     countSV.value = options.length;
     idxSV.value = idx;
+    reduceMotionSV.value = reduceMotion;
     if (draggingSV.value) return;
     if (rollbackTimerRef.current) {
       clearTimeout(rollbackTimerRef.current);
@@ -222,8 +230,12 @@ export function GlassSegmented<T extends string>({
         const curIdx = idxSV.value;
         const pillLeft = pad + curIdx * cw;
         const pillRight = pillLeft + cw;
+        const rm = reduceMotionSV.value;
         draggingSV.value = true;
-        dragScaleSV.value = withSpring(1.018, { damping: 28, stiffness: 360 });
+        if (!rm) {
+          dragScaleSV.value = withSpring(1.018, { damping: 28, stiffness: 360 });
+          dragStretchSV.value = withSpring(1.022, { damping: 24, stiffness: 360 });
+        }
 
         if (e.x >= pillLeft - 6 && e.x <= pillRight + 6) {
           followFingerSV.value = false;
@@ -232,7 +244,7 @@ export function GlassSegmented<T extends string>({
           followFingerSV.value = true;
           const next = Math.min(limit, Math.max(0, e.x - pad - cw / 2));
           dragStartSV.value = next;
-          posSV.value = withSpring(next, { damping: 28, stiffness: 360 });
+          posSV.value = rm ? next : withSpring(next, { damping: 28, stiffness: 360 });
         }
       })
       .onUpdate((e) => {
@@ -241,25 +253,36 @@ export function GlassSegmented<T extends string>({
         const n = countSV.value;
         if (cw <= 0 || n <= 1) return;
         const limit = (n - 1) * cw;
-        if (followFingerSV.value) {
-          posSV.value = Math.min(limit, Math.max(0, e.x - pad - cw / 2));
-        } else {
-          posSV.value = Math.min(limit, Math.max(0, dragStartSV.value + e.translationX));
+        const nx = followFingerSV.value
+          ? Math.min(limit, Math.max(0, e.x - pad - cw / 2))
+          : Math.min(limit, Math.max(0, dragStartSV.value + e.translationX));
+        posSV.value = nx;
+        if (!reduceMotionSV.value) {
+          const speedRatio = Math.min(1, Math.abs(e.velocityX) / 1400);
+          const moved = Math.min(1, Math.abs(nx - dragStartSV.value) / cw);
+          dragStretchSV.value = Math.min(1.06, 1.015 + moved * 0.02 + speedRatio * 0.025);
         }
       })
       .onEnd((e, success) => {
         'worklet';
         const cw = cellWSV.value;
         const n = countSV.value;
+        const rm = reduceMotionSV.value;
         draggingSV.value = false;
-        dragScaleSV.value = withSpring(1, SEGMENT_SPRING);
-        runOnJS(markPanEnded)();
+        if (rm) {
+          dragScaleSV.value = 1;
+          dragStretchSV.value = 1;
+        } else {
+          dragScaleSV.value = withSpring(1, SEGMENT_SPRING);
+          dragStretchSV.value = withSpring(1, SEGMENT_SPRING);
+        }
         if (cw <= 0 || n <= 0) return;
         const curIdx = idxSV.value;
         if (!success) {
-          posSV.value = withSpring(curIdx * cw, SEGMENT_SPRING);
+          posSV.value = rm ? curIdx * cw : withSpring(curIdx * cw, SEGMENT_SPRING);
           return;
         }
+        runOnJS(markPanEnded)();
         let h = Math.min(n - 1, Math.max(0, Math.round(posSV.value / cw)));
 
         if (
@@ -269,7 +292,7 @@ export function GlassSegmented<T extends string>({
         ) {
           h = Math.min(n - 1, Math.max(0, curIdx + (e.translationX > 0 ? 1 : -1)));
         }
-        posSV.value = withSpring(h * cw, SEGMENT_SPRING);
+        posSV.value = rm ? h * cw : withSpring(h * cw, SEGMENT_SPRING);
         if (h !== curIdx) {
           runOnJS(commitIndex)(h);
         }
@@ -280,15 +303,21 @@ export function GlassSegmented<T extends string>({
     countSV,
     dragScaleSV,
     dragStartSV,
+    dragStretchSV,
     draggingSV,
     followFingerSV,
     idxSV,
     markPanEnded,
     posSV,
+    reduceMotionSV,
   ]);
 
   const pillAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: posSV.value }, { scale: dragScaleSV.value }],
+    transform: [
+      { translateX: posSV.value },
+      { scaleX: dragStretchSV.value },
+      { scaleY: dragScaleSV.value },
+    ],
   }));
 
   if (!options.length) return null;
@@ -605,7 +634,12 @@ export function GlassSegmentedScroll<T extends string>({
               return (
                 <Pressable
                   key={o.key}
-                  onPress={() => onChange(o.key)}
+                  onPress={() => {
+                    if (o.key !== value) {
+                      hapticSelection();
+                    }
+                    onChange(o.key);
+                  }}
                   onLayout={(e) => {
                     const lw = e.nativeEvent.layout.width;
                     const cur = widthsRef.current[o.key];

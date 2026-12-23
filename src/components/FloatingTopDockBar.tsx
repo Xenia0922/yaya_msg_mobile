@@ -45,6 +45,7 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
   const useFrosted = Boolean(entry.frostedOnly);
   const visible = !hidden;
   const dockOpacity = useSharedValue(visible ? 1 : 0);
+  const dockShiftX = useSharedValue(visible ? 0 : -24);
   const outerContourColor = reduceTransparency
     ? palette.separator
     : isDark
@@ -59,16 +60,34 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
   useEffect(() => {
     if (reduceMotion) {
       dockOpacity.value = visible ? 1 : 0;
+      dockShiftX.value = 0;
       return;
     }
-    dockOpacity.value = withTiming(visible ? 1 : 0, {
-      duration: 130,
-      easing: Easing.out(Easing.cubic),
-    });
-  }, [visible, dockOpacity, reduceMotion]);
+    if (visible) {
+      dockOpacity.value = withTiming(1, {
+        duration: 180,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
+      });
+      dockShiftX.value = withTiming(0, {
+        duration: 210,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
+      });
+    } else {
+      // Glide left & clear fast so tab header never collides with pushed ScreenHeader
+      dockOpacity.value = withTiming(0, {
+        duration: 85,
+        easing: Easing.out(Easing.quad),
+      });
+      dockShiftX.value = withTiming(-32, {
+        duration: 120,
+        easing: Easing.out(Easing.cubic),
+      });
+    }
+  }, [visible, dockOpacity, dockShiftX, reduceMotion]);
 
   const overlayAnimStyle = useAnimatedStyle(() => ({
     opacity: dockOpacity.value,
+    transform: [{ translateX: dockShiftX.value }],
   }));
 
   const leftGlassStyle = [

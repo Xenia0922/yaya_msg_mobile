@@ -161,8 +161,7 @@ final class PocketNimQChatModule: RCTEventEmitter {
     ])
   }
 
-  private func handleQChatMessage(generation: UInt64, _ message: NimQChatMessage) {
-    guard isCurrentGeneration(generation) else { return }
+  private func messageToDict(_ message: NimQChatMessage) -> [String: Any] {
     let msgType: String
     switch message.type {
     case 0: msgType = "text"
@@ -176,7 +175,7 @@ final class PocketNimQChatModule: RCTEventEmitter {
     case 100: msgType = "qchatCustom"
     default: msgType = String(message.type)
     }
-    emit("PocketNimQChat:message", [
+    return [
       "serverId": message.serverId,
       "channelId": message.channelId,
       "fromAccount": message.fromAccount,
@@ -189,7 +188,12 @@ final class PocketNimQChatModule: RCTEventEmitter {
       "ext": message.ext,
       "msgIdClient": message.msgIdClient,
       "msgIdServer": message.msgIdServer,
-    ])
+    ]
+  }
+
+  private func handleQChatMessage(generation: UInt64, _ message: NimQChatMessage) {
+    guard isCurrentGeneration(generation) else { return }
+    emit("PocketNimQChat:message", messageToDict(message))
   }
 
   @objc(connect:account:token:resolver:rejecter:)
@@ -313,6 +317,59 @@ final class PocketNimQChatModule: RCTEventEmitter {
         resolve(try active.sendCustom(serverId: serverId, channelId: channelId, attachment: attachment, extJson: extJson))
       } catch {
         reject("E_SEND", error.localizedDescription, error)
+      }
+    }
+  }
+
+  @objc(getHistoryMessages:channelId:beginTime:endTime:excludeMsgId:limit:reverse:resolver:rejecter:)
+  func getHistoryMessages(
+    _ serverId: String,
+    channelId: String,
+    beginTime: Double,
+    endTime: Double,
+    excludeMsgId: String?,
+    limit: Int,
+    reverse: Bool,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    stateLock.lock()
+    let active = client
+    stateLock.unlock()
+    guard let active else {
+      reject("E_STATE", "成员房间尚未连接", nil)
+      return
+    }
+    let maxSafeJsInteger: Double = 9007199254740991.0
+    guard beginTime.isFinite, endTime.isFinite, beginTime >= 0, endTime >= 0,
+          beginTime <= maxSafeJsInteger, endTime <= maxSafeJsInteger,
+          beginTime.rounded(.towardZero) == beginTime, endTime.rounded(.towardZero) == endTime else {
+      reject("E_PARAM", "成员房间历史查询参数无效", nil)
+      return
+    }
+    let beginMs = Int64(beginTime)
+    let endMs = Int64(endTime)
+    guard endMs == 0 || beginMs <= endMs else {
+      reject("E_PARAM", "成员房间历史查询参数无效", nil)
+      return
+    }
+    let safeLimit = min(100, max(1, limit))
+    rpcQueue.async {
+      do {
+        let messages = try active.getHistoryMessages(
+          serverId: serverId,
+          channelId: channelId,
+          beginTime: beginMs,
+          endTime: endMs,
+          excludeMsgId: excludeMsgId,
+          limit: safeLimit,
+          reverse: reverse
+        )
+        resolve(messages.map { self.messageToDict($0) })
+      } catch {
+        let nsErr = error as NSError
+        let code = nsErr.code == -2 ? "E_PARAM" : "E_HISTORY"
+        reject(code, error.localizedDescription, error)
       }
     }
   }

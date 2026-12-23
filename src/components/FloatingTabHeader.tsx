@@ -1,8 +1,19 @@
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
+import { hapticSelection } from '../utils/haptics';
 import { removeTopDockEntry, setTopDockEntry } from './DockPortal';
 import { FLOATING_BAR_HEIGHT } from './FloatingTopDockBar';
 import { ScalePressable } from './Motion';
@@ -113,6 +124,7 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
   avatarUri,
 }: FloatingHeaderActionProps) {
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
   const [avatarFailed, setAvatarFailed] = useState(false);
   useEffect(() => {
     setAvatarFailed(false);
@@ -127,10 +139,30 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
         : '';
   const showDot = badge === true;
   const showAvatar = !!avatarUri && !avatarFailed;
+  const badgeKey = badgeText ? `text:${badgeText}` : showDot ? 'dot' : '';
+  const badgeScale = useSharedValue(badgeKey && !reduceMotion ? 0.72 : 1);
+
+  useEffect(() => {
+    if (!badgeKey || reduceMotion) {
+      badgeScale.value = 1;
+      return;
+    }
+    badgeScale.value = 0.72;
+    badgeScale.value = withSpring(1, { damping: 18, stiffness: 320, mass: 0.65 });
+  }, [badgeKey, badgeScale, reduceMotion]);
+
+  const badgeAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: badgeScale.value }],
+  }));
+
+  const handlePress = useCallback(() => {
+    hapticSelection();
+    onPress();
+  }, [onPress]);
 
   return (
     <ScalePressable
-      onPress={onPress}
+      onPress={handlePress}
       pressedScale={0.9}
       hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
       accessibilityRole="button"
@@ -165,7 +197,9 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
         />
       )}
       {badgeText ? (
-        <View style={[styles.badgePill, { backgroundColor: palette.danger }]}>
+        <Reanimated.View
+          style={[styles.badgePill, { backgroundColor: palette.danger }, badgeAnimStyle]}
+        >
           <Text
             style={[
               styles.badgeText,
@@ -174,12 +208,13 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
           >
             {badgeText}
           </Text>
-        </View>
+        </Reanimated.View>
       ) : showDot ? (
-        <View
+        <Reanimated.View
           style={[
             styles.badgeDot,
             { backgroundColor: palette.tint, borderColor: palette.surfaceElevated },
+            badgeAnimStyle,
           ]}
         />
       ) : null}

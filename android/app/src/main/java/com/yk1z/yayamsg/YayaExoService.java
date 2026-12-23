@@ -368,7 +368,21 @@ public class YayaExoService extends Service {
   }
 
   @Nullable
-  private static byte[] fetchImageBytes(String urlStr, boolean sendReferer) {
+  private static String resolveArtReferer(String url) {
+    // Cloudflare Hotlink Protection on music.gnz.hk blocks image requests carrying non-gnz Referer;
+    // omit Referer for R2 cover art so notification artwork loads with 200 OK.
+    if (MusicCacheManager.isR2MusicUrl(url)) {
+      String r2Ref = MusicCacheManager.getR2MusicReferer();
+      return r2Ref.isEmpty() ? null : r2Ref;
+    }
+    if (needsPocketReferer(url)) {
+      return "https://h5.48.cn/";
+    }
+    return null;
+  }
+
+  @Nullable
+  private static byte[] fetchImageBytes(String urlStr, @Nullable String referer) {
     String current = urlStr;
     for (int hops = 0; hops < 4 && current != null && !current.isEmpty(); hops++) {
       java.net.HttpURLConnection conn = null;
@@ -378,9 +392,12 @@ public class YayaExoService extends Service {
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(8000);
         conn.setReadTimeout(8000);
-        conn.setRequestProperty("User-Agent", "PocketFans201807/7.1.43 (Android)");
-        if (sendReferer) {
-          conn.setRequestProperty("Referer", "https://h5.48.cn/");
+        String ua = MusicCacheManager.isR2MusicUrl(current)
+            ? MusicCacheManager.getR2MusicUserAgent()
+            : "PocketFans201807/7.1.43 (Android)";
+        conn.setRequestProperty("User-Agent", ua);
+        if (referer != null && !referer.isEmpty()) {
+          conn.setRequestProperty("Referer", referer);
         }
         int code = conn.getResponseCode();
         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -433,10 +450,10 @@ public class YayaExoService extends Service {
         if (!url.equals(artRequestUrl) || !url.equals(artPath)) return;
         byte[] data = MusicCacheManager.readCachedArt(getApplicationContext(), url);
         if (data == null) {
-          boolean useRef = needsPocketReferer(url);
-          data = fetchImageBytes(url, useRef);
-          if (data == null && useRef) {
-            data = fetchImageBytes(url, false);
+          String ref = resolveArtReferer(url);
+          data = fetchImageBytes(url, ref);
+          if (data == null && ref != null) {
+            data = fetchImageBytes(url, null);
           }
           if (data != null) {
             MusicCacheManager.writeCachedArt(getApplicationContext(), url, data);

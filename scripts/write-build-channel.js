@@ -19,7 +19,21 @@ const DEFAULT_SOURCE = `// 默认普通版；scripts/write-build-channel.js 在�
 export const BUILD_CHANNEL: 'plus' | 'public' = 'public';
 /** 出包标识（渠道-MMDD-HHMM）。开发环境为空串，导出日志时省略。 */
 export const BUILD_TAG = '';
+/** 构建时注入的 R2 音乐请求头默认值（公开源码库保持为空串）。 */
+export const BUILD_R2_MUSIC_UA = '';
+export const BUILD_R2_MUSIC_REFERER = '';
 `;
+
+function sanitizeHeaderValue(raw, maxLen) {
+  const s = String(raw || '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) continue;
+    out += s[i];
+  }
+  return out.trim().slice(0, maxLen);
+}
 
 function currentBranch() {
   try {
@@ -91,7 +105,7 @@ function stamp(date = new Date()) {
   return `${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
 }
 
-function writeBuildChannel(flavor) {
+function writeBuildChannel(flavor, env = process.env) {
   const normalized = String(flavor || '')
     .trim()
     .toLowerCase();
@@ -99,9 +113,11 @@ function writeBuildChannel(flavor) {
     throw new Error(`构建渠道必须为 plus 或 public，收到：${flavor}`);
   }
   const tag = `${normalized}-${stamp()}`;
+  const r2Ua = sanitizeHeaderValue(env.YAYA_R2_MUSIC_UA, 200);
+  const r2Referer = sanitizeHeaderValue(env.YAYA_R2_MUSIC_REFERER, 256);
   fs.writeFileSync(
     channelFile,
-    `// 由 scripts/write-build-channel.js 在构建时生成，请勿手工编辑。\nexport const BUILD_CHANNEL: 'plus' | 'public' = '${normalized}';\n/** 出包标识（渠道-MMDD-HHMM），随日志导出，用于远程确认用户实际运行的包。 */\nexport const BUILD_TAG = '${tag}';\n`,
+    `// 由 scripts/write-build-channel.js 在构建时生成，请勿手工编辑。\nexport const BUILD_CHANNEL: 'plus' | 'public' = '${normalized}';\n/** 出包标识（渠道-MMDD-HHMM），随日志导出，用于远程确认用户实际运行的包。 */\nexport const BUILD_TAG = '${tag}';\n/** 构建时注入的 R2 音乐请求头默认值（公开源码库保持为空串）。 */\nexport const BUILD_R2_MUSIC_UA = ${JSON.stringify(r2Ua)};\nexport const BUILD_R2_MUSIC_REFERER = ${JSON.stringify(r2Referer)};\n`,
   );
   return tag;
 }
@@ -110,7 +126,13 @@ function restoreBuildChannel() {
   fs.writeFileSync(channelFile, DEFAULT_SOURCE);
 }
 
-module.exports = { writeBuildChannel, restoreBuildChannel, detectFlavor, channelFile };
+module.exports = {
+  writeBuildChannel,
+  restoreBuildChannel,
+  detectFlavor,
+  sanitizeHeaderValue,
+  channelFile,
+};
 
 if (require.main === module) {
   const arg = String(process.argv[2] || '').trim();

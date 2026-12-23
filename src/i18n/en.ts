@@ -2738,4 +2738,10 @@ export const en: Record<string, string> = {
   '批量签到失败：{msg}': 'Batch check-in failed: {msg}',
   '清理失败：{msg}': 'Cleanup failed: {msg}',
   请先登录口袋48账号: 'Please sign in to Pocket48 first',
+  '点击录播卡片右上角或播放器内的心形按钮，即可收藏回放':
+    'Tap the heart button on any replay card or inside the player to bookmark it',
+  '口袋接口异常，已切换云信历史消息': 'Pocket48 API unavailable; switched to QChat history',
+  '显示入房答题与门禁，关闭则直连查看': 'Show entry gate; off reads via QChat',
+  小房间问题: 'Small-Room Entry Gate',
+  暂无收藏: 'No favorites yet',
 };

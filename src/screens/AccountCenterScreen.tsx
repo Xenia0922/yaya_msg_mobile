@@ -19,6 +19,7 @@ import { SectionTitle } from '../components/SectionTitle';
 import { NetworkImage } from '../components/NetworkImage';
 import { EmptyState } from '../components/StateViews';
 import { Button } from '../components/Button';
+import { SlidingNumber } from '../components/Motion';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import RoomShareCleanupModal from '../components/RoomShareCleanupModal';
 import { useSettingsStore, useUiStore } from '../store';
@@ -797,9 +798,17 @@ export default function AccountCenterScreen() {
                 >
                   {t('口袋等级')}
                 </Text>
-                <Text style={[styles.summaryVal, { color: palette.tint }]} numberOfLines={1}>
-                  {expState ? `Lv.${expState.level}` : '--'}
-                </Text>
+                {expState ? (
+                  <SlidingNumber
+                    prefix="Lv."
+                    value={expState.level}
+                    style={[styles.summaryVal, { color: palette.tint }]}
+                  />
+                ) : (
+                  <Text style={[styles.summaryVal, { color: palette.tint }]} numberOfLines={1}>
+                    --
+                  </Text>
+                )}
               </GlassSurface>
               <GlassSurface radius={18} role="card" frostedOnly style={styles.summaryTile}>
                 <Text
@@ -808,9 +817,16 @@ export default function AccountCenterScreen() {
                 >
                   {t('鸡腿余额')}
                 </Text>
-                <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
-                  {moneyBalance ? moneyBalance.total : '--'}
-                </Text>
+                {moneyBalance ? (
+                  <SlidingNumber
+                    value={moneyBalance.total}
+                    style={[styles.summaryVal, { color: palette.label }]}
+                  />
+                ) : (
+                  <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
+                    --
+                  </Text>
+                )}
                 <Pressable
                   onPress={() => navigation.navigate('RechargeScreen')}
                   hitSlop={6}
@@ -830,9 +846,16 @@ export default function AccountCenterScreen() {
                 >
                   {t('鸡翅')}
                 </Text>
-                <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
-                  {supportBalance !== null ? supportBalance : '--'}
-                </Text>
+                {supportBalance !== null ? (
+                  <SlidingNumber
+                    value={supportBalance}
+                    style={[styles.summaryVal, { color: palette.label }]}
+                  />
+                ) : (
+                  <Text style={[styles.summaryVal, { color: palette.label }]} numberOfLines={1}>
+                    --
+                  </Text>
+                )}
               </GlassSurface>
             </View>
 
@@ -880,13 +903,16 @@ export default function AccountCenterScreen() {
                       <Text style={[styles.heroLabel, { color: palette.labelSecondary }]}>
                         {t('当前经验值')}
                       </Text>
-                      <Text style={[styles.heroValue, { color: palette.label }]}>
-                        {expState?.exp ?? 0}
-                      </Text>
+                      <SlidingNumber
+                        value={expState?.exp ?? 0}
+                        style={[styles.heroValue, { color: palette.label }]}
+                      />
                     </View>
-                    <Text style={[styles.heroPct, { color: palette.tint }]}>
-                      {expState?.progressPercent ?? 0}%
-                    </Text>
+                    <SlidingNumber
+                      value={expState?.progressPercent ?? 0}
+                      suffix="%"
+                      style={[styles.heroPct, { color: palette.tint }]}
+                    />
                   </View>
 
                   <View style={[styles.progressTrack, { backgroundColor: palette.fill2 }]}>

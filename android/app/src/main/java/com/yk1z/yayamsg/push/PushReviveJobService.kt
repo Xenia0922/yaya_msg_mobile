@@ -20,7 +20,7 @@ class PushReviveJobService : JobService() {
       Log.w(TAG, "Failed to load push config: ${t.message}")
       return false
     }
-    if (!cfg.enabled || (!cfg.roomNotifyEnabled && !cfg.flipNotifyEnabled && !cfg.pmNotifyEnabled)) {
+    if (!cfg.enabled || !PushConfigStore.hasAnyFeatureEnabled(cfg)) {
       PushKeepAliveScheduler.cancelAll(this)
       return false
     }
@@ -42,7 +42,10 @@ class PushReviveJobService : JobService() {
             Log.w(TAG, "JobService FGS start failed: ${t.message}")
             false
           }
-          if (!fgsStarted && (cfg.flipNotifyEnabled || cfg.pmNotifyEnabled) && cfg.pocketToken.isNotBlank()) {
+          val canDirectPoll =
+            ((cfg.flipNotifyEnabled || cfg.pmNotifyEnabled) && cfg.pocketToken.isNotBlank()) ||
+              cfg.liveNotifyEnabled
+          if (!fgsStarted && canDirectPoll) {
             PushReviveReceiver.runDirectPollFallback(this, cfg)
           }
         } else {

@@ -106,14 +106,16 @@ export function VoiceAudioHost() {
   const source = useMemo(
     () =>
       url
-        ? {
-            uri: url,
-            headers: {
-              'User-Agent': USER_AGENT,
-              Referer: 'https://h5.48.cn/',
-              Origin: 'https://h5.48.cn',
-            },
-          }
+        ? /^https?:/i.test(url)
+          ? {
+              uri: url,
+              headers: {
+                'User-Agent': USER_AGENT,
+                Referer: 'https://h5.48.cn/',
+                Origin: 'https://h5.48.cn',
+              },
+            }
+          : { uri: url }
         : undefined,
     [url],
   );

@@ -239,6 +239,15 @@ RCT_EXTERN_METHOD(sendCustom:(NSString *)serverId
                   extJson:(NSString *)extJson
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(getHistoryMessages:(NSString *)serverId
+                  channelId:(NSString *)channelId
+                  beginTime:(double)beginTime
+                  endTime:(double)endTime
+                  excludeMsgId:(NSString * _Nullable)excludeMsgId
+                  limit:(NSInteger)limit
+                  reverse:(BOOL)reverse
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(getRTCChannelOnlineMembers:(NSString *)serverId
                   channelId:(NSString *)channelId
                   resolver:(RCTPromiseResolveBlock)resolve

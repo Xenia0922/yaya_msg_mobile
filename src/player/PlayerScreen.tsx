@@ -36,6 +36,10 @@ interface Props extends PlayerScreenProps {
   onRetry?: () => void;
 
   barrageInput?: ReactNode;
+
+  dockTopExtra?: number;
+
+  topControlsSlot?: ReactNode;
 }
 
 export function PlayerScreen({
@@ -53,6 +57,8 @@ export function PlayerScreen({
   resumeAt,
   onRetry,
   barrageInput,
+  dockTopExtra = 0,
+  topControlsSlot,
   chromeHidden = false,
   liveTransitionKey = 0,
   onTrimAbLoop,
@@ -210,7 +216,9 @@ export function PlayerScreen({
     stageW > 0 &&
     stageH > stageW
       ? (() => {
-          const topOffset = Math.round(insets.top + (pocket ? 56 : 58));
+          const topOffset = Math.round(
+            insets.top + (pocket ? 56 : 58) + Math.max(0, Number(dockTopExtra) || 0),
+          );
           const aspect =
             detectedAspect && detectedAspect.w > 0 && detectedAspect.h > 0
               ? detectedAspect.h / detectedAspect.w
@@ -357,6 +365,7 @@ export function PlayerScreen({
                 ? portraitLandscapeBox.top + portraitLandscapeBox.height
                 : undefined
             }
+            topControlsSlot={topControlsSlot}
           />
         )}
       </View>

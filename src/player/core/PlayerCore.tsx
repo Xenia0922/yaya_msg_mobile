@@ -101,7 +101,7 @@ export function PlayerCore({
     if (useWebKernel && webRef.current && rate > 0) {
       webRef.current.setRate(rate);
     }
-  }, [rate, useWebKernel]);
+  }, [rate, useWebKernel, source?.url]);
 
   const kernelForState = useWebKernel ? 'web' : activeKernel;
   const webPauseRef = useRef<boolean | null>(null);
@@ -361,6 +361,7 @@ export function PlayerCore({
           const st = usePlayerStore.getState();
           if (source.url) st.markFirstFrame(source.url);
           if (st.state === 'loading') setState('playing');
+          if (st.rate > 0) webRef.current?.setRate(st.rate);
         }}
         onVideoSize={onVideoSize}
         onError={(msg) => {

@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
-  Modal,
-  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +16,7 @@ import { useI18n } from '../i18n';
 import { fontFamily, usePalette } from '../theme';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { findMemberBySender } from '../utils/members';
+import { AppleBottomSheet } from './AppleSheet';
 
 export interface DanmakuListEntry {
   id: string;
@@ -105,12 +104,7 @@ export function DanmakuListSheet({
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const { height: screenH } = useWindowDimensions();
-
-  const MIN_H = Math.round(screenH * 0.3);
-  const MAX_H = Math.round(screenH * 0.86);
-  const [panelH, setPanelH] = useState(Math.round(screenH * 0.52));
-  const panelHRef = useRef(panelH);
-  panelHRef.current = panelH;
+  const panelH = Math.round(screenH * 0.52);
 
   const [query, setQuery] = useState('');
   const [nickFilter, setNickFilter] = useState('');
@@ -259,23 +253,6 @@ export function DanmakuListSheet({
     setTab('list');
   }, []);
 
-  const dragStartRef = useRef(panelH);
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          dragStartRef.current = panelHRef.current;
-        },
-        onPanResponderMove: (_e, g) => {
-          const next = Math.min(MAX_H, Math.max(MIN_H, dragStartRef.current - g.dy));
-          setPanelH(next);
-        },
-      }),
-    [MAX_H, MIN_H],
-  );
-
   const renderRow = useCallback(
     ({ item, index }: { item: DanmakuListEntry; index: number }) => {
       const accent = item.isMemberStar ? '#FF8FA8' : kindColor(item.kind);
@@ -378,9 +355,15 @@ export function DanmakuListSheet({
   );
 
   const kbHeight = useKeyboardHeight(visible);
-  const body = (
-    <View
-      style={[
+
+  return (
+    <AppleBottomSheet
+      visible={visible}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.42)"
+      handleColor="rgba(255,255,255,0.35)"
+      radius={20}
+      sheetStyle={[
         styles.sheet,
         {
           height: panelH,
@@ -388,9 +371,6 @@ export function DanmakuListSheet({
         },
       ]}
     >
-      <View {...pan.panHandlers} style={styles.handleArea}>
-        <View style={styles.handle} />
-      </View>
       <View style={styles.headerRow}>
         <MaterialCommunityIcons
           name="comment-text-multiple-outline"
@@ -578,23 +558,7 @@ export function DanmakuListSheet({
           ListEmptyComponent={<Text style={styles.empty}>{t('暂无弹幕')}</Text>}
         />
       )}
-    </View>
-  );
-
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
-    >
-      <View style={styles.root}>
-        <Pressable style={styles.backdrop} onPress={onClose} />
-        {body}
-      </View>
-    </Modal>
+    </AppleBottomSheet>
   );
 }
 
@@ -612,23 +576,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(40,40,46,0.85)',
     elevation: 4,
   },
-  root: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.42)' },
   sheet: {
     backgroundColor: 'rgba(18,18,20,0.96)',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
-  },
-
-  handleArea: { alignItems: 'center', justifyContent: 'center', height: 22 },
-  handle: {
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,255,255,0.35)',
   },
   headerRow: {
     flexDirection: 'row',

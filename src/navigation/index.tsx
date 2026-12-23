@@ -112,30 +112,35 @@ import {
   type PushNavigationPayload,
 } from '../native/PushNotify';
 import {
+  normalizeLivePushScope,
   syncRealtimePushForegroundContext,
   syncRealtimePushOnResume,
   syncRealtimePushService,
   scheduleRealtimePushSync,
 } from '../services/realtimePush';
+import { subscribeFollowedIds } from '../services/pocketSharedData';
 import { onRoomGroupsMutated } from '../services/roomGroups';
 import {
   startFollowedRoomAutoCache,
   triggerFollowedRoomAutoCacheSync,
 } from '../services/followedRoomAutoCache';
 
+// Apple fluid curve over a unified stationary wallpaper (no gray overlay, no moving backdrop slab)
+const APPLE_FLUID_EASE = Easing.bezier(0.32, 0.72, 0, 1);
+
 const STACK_OPEN_SPEC = {
   animation: 'timing' as const,
   config: {
-    duration: 150,
-    easing: Easing.out(Easing.cubic),
+    duration: 220,
+    easing: APPLE_FLUID_EASE,
   },
 };
 
 const STACK_CLOSE_SPEC = {
   animation: 'timing' as const,
   config: {
-    duration: 130,
-    easing: Easing.out(Easing.cubic),
+    duration: 180,
+    easing: APPLE_FLUID_EASE,
   },
 };
 
@@ -148,26 +153,42 @@ const STACK_REDUCED_SPEC = {
 };
 
 function stackCardInterpolator({ current, next }: StackCardInterpolationProps) {
+  // Clean sequential fade-glide: outgoing exits by 0.35, incoming enters cleanly 0.18->1 (no ghosting, unified wallpaper stays still)
   const incomingOpacity = current.progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, 1],
+    inputRange: [0, 0.18, 0.85, 1],
+    outputRange: [0, 0, 0.96, 1],
     extrapolate: 'clamp',
   });
-  const translateX = current.progress.interpolate({
+  const incomingTranslateX = current.progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [24, 0],
+    outputRange: [28, 0],
     extrapolate: 'clamp',
   });
-  const outgoingOpacity = next
-    ? next.progress.interpolate({
-        inputRange: [0, 0.5, 1],
-        outputRange: [1, 0, 0],
-        extrapolate: 'clamp',
-      })
-    : 1;
+
+  const opacity = next
+    ? Animated.multiply(
+        incomingOpacity,
+        next.progress.interpolate({
+          inputRange: [0, 0.35, 1],
+          outputRange: [1, 0, 0],
+          extrapolate: 'clamp',
+        }),
+      )
+    : incomingOpacity;
+  const translateX = next
+    ? Animated.add(
+        incomingTranslateX,
+        next.progress.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0, -18],
+          extrapolate: 'clamp',
+        }),
+      )
+    : incomingTranslateX;
+
   return {
     containerStyle: {
-      opacity: Animated.multiply(incomingOpacity, outgoingOpacity),
+      opacity,
     },
     cardStyle: {
       backgroundColor: 'transparent',
@@ -681,6 +702,17 @@ export default function AppNavigator() {
           } else {
             (navRef as any).navigate('PrivateMessagesScreen', {});
           }
+        } else if (payload.target === 'live') {
+          (navRef as any).navigate('Main', {
+            screen: 'Media',
+            params: {
+              mode: 'live',
+              playLiveId: payload.liveId || undefined,
+              playTitle: payload.liveTitle || undefined,
+              playCover: payload.liveCover || undefined,
+              playNonce: Date.now(),
+            },
+          });
         } else if (payload.target === 'settings') {
           (navRef as any).navigate('RealtimeNotifyScreen');
         }
@@ -763,8 +795,21 @@ export default function AppNavigator() {
     const offGroups = onRoomGroupsMutated(() => {
       scheduleRealtimePushSync();
     });
+    const offFollowed = subscribeFollowedIds((_ids, token) => {
+      const s = useSettingsStore.getState().settings;
+      if (
+        token &&
+        token === String(s.p48Token || '').trim() &&
+        s.yaya_realtime_push_enabled &&
+        s.yaya_realtime_push_live &&
+        normalizeLivePushScope(s.yaya_realtime_push_live_scope) === 'followed'
+      ) {
+        scheduleRealtimePushSync();
+      }
+    });
     return () => {
       offGroups();
+      offFollowed();
     };
   }, []);
 

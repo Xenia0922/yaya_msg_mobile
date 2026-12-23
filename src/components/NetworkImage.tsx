@@ -3,10 +3,28 @@ import { Image, type ImageProps, Platform, StyleSheet, View } from 'react-native
 import type { ImageContentFit } from 'expo-image';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { USER_AGENT } from '../constants';
+import { buildR2MusicRequestHeaders, subscribeR2MusicConfig } from '../services/musicRemoteConfig';
 import { buildImageFallbackCandidates } from '../utils/imageThumb';
 
 const POCKET_IMAGE_HEADERS = { 'User-Agent': USER_AGENT, Referer: 'https://h5.48.cn/' };
 const DEFAULT_IMAGE_HEADERS = { 'User-Agent': USER_AGENT };
+
+function isR2MusicImageUri(uri: string): boolean {
+  if (!uri) return false;
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'music.gnz.hk' ||
+      host === 'gnz.hk' ||
+      host.endsWith('.r2.dev') ||
+      host.endsWith('.r2.cloudflarestorage.com')
+    );
+  } catch {
+    return false;
+  }
+}
 
 let cachedIosExpoImage: React.ComponentType<any> | null | undefined;
 function getIosExpoImage(): React.ComponentType<any> | null {
@@ -144,6 +162,22 @@ function NetworkImageInner({
   );
 
   const active = candidates[candidateIdx] || candidates[0];
+  const isR2Uri = Boolean(active && isR2MusicImageUri(active.uri));
+  const [r2Headers, setR2Headers] = useState<Record<string, string> | undefined>(() =>
+    isR2Uri ? buildR2MusicRequestHeaders(USER_AGENT) : undefined,
+  );
+  useEffect(() => {
+    if (!isR2Uri) {
+      setR2Headers((prev) => (prev === undefined ? prev : undefined));
+      return undefined;
+    }
+    const sync = () => {
+      const next = buildR2MusicRequestHeaders(USER_AGENT);
+      setR2Headers((prev) => (headersEquivalent(prev, next) ? prev : next));
+    };
+    sync();
+    return subscribeR2MusicConfig(sync);
+  }, [isR2Uri]);
   const existingHeaders =
     rest.source && typeof rest.source === 'object' && 'headers' in rest.source
       ? ((rest.source as any).headers as Record<string, string> | undefined)
@@ -156,8 +190,11 @@ function NetworkImageInner({
     const baseSource =
       extraSource && typeof extraSource === 'object' ? (extraSource as Record<string, any>) : {};
     const { headers: _unusedHeaders, ...otherFields } = baseSource;
-    const baseHeaders =
-      active.headerMode === 'pocket'
+    // R2 music hosts use dynamically configured headers (remote/build-time) and omit Referer
+    // unless explicitly configured so non-gnz Referer never triggers Cloudflare Hotlink 403.
+    const baseHeaders = isR2Uri
+      ? r2Headers || buildR2MusicRequestHeaders(USER_AGENT)
+      : active.headerMode === 'pocket'
         ? POCKET_IMAGE_HEADERS
         : active.headerMode === 'ua'
           ? DEFAULT_IMAGE_HEADERS
@@ -167,7 +204,7 @@ function NetworkImageInner({
     return mergedHeaders
       ? { ...otherFields, uri: active.uri, headers: mergedHeaders }
       : { ...otherFields, uri: active.uri };
-  }, [active, existingHeaders, extraSource, rest.source]);
+  }, [active, existingHeaders, extraSource, isR2Uri, r2Headers, rest.source]);
 
   const handleError = useCallback(
     (e: any) => {

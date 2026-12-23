@@ -16,7 +16,6 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ScreenHeader from '../components/ScreenHeader';
 import { GlassSurface } from '../components/GlassSurface';
-import { GlassToggle } from '../components/GlassToggle';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { Button } from '../components/Button';
 import RuntimeLogViewer from '../components/RuntimeLogViewer';
@@ -26,12 +25,9 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { DONATE_QR_URL, DONATE_QR_ASSET } from '../constants/donate';
-import type { AppSettings } from '../types';
-import { useSettingsStore, useUpdateStore, useUiStore } from '../store';
-import { saveSettings } from '../services/settings';
+import { useUpdateStore, useUiStore } from '../store';
 import { isApkUpdaterAvailable } from '../native/ApkUpdater';
 import { runManualUpdateCheck } from '../utils/appUpdateAction';
-import { logError } from '../utils/runtimeLog';
 import { useI18n } from '../i18n';
 import { usePalette, getPageBackground, fontFamily } from '../theme';
 
@@ -116,46 +112,8 @@ export default function AboutScreen() {
   const [donateVisible, setDonateVisible] = useState(false);
   const [privacyVisible, setPrivacyVisible] = useState(false);
   const [logVisible, setLogVisible] = useState(false);
-  const [hiddenSettingsVisible, setHiddenSettingsVisible] = useState(false);
-  const logoTapCountRef = useRef(0);
-  const logoTapAtRef = useRef(0);
-  const smallRoomCacheEnabled = useSettingsStore(
-    (s) => s.settings.yaya_qchat_small_room_cache_enabled === true,
-  );
-  const setSettings = useSettingsStore((s) => s.setSettings);
   const showToast = useUiStore((s) => s.showToast);
   const mountedRef = useRef(true);
-
-  const handleLogoTap = useCallback(() => {
-    const now = Date.now();
-    if (now - logoTapAtRef.current > 800) logoTapCountRef.current = 0;
-    logoTapAtRef.current = now;
-    logoTapCountRef.current += 1;
-    if (logoTapCountRef.current >= 7) {
-      logoTapCountRef.current = 0;
-      setHiddenSettingsVisible(true);
-    }
-  }, []);
-
-  const updateHiddenSetting = useCallback(
-    async (patch: Partial<AppSettings>) => {
-      const current = useSettingsStore.getState().settings;
-      const previous: Partial<AppSettings> = {};
-      for (const key of Object.keys(patch) as Array<keyof AppSettings>) {
-        (previous as Record<string, unknown>)[key] = current[key];
-      }
-      setSettings(patch);
-      try {
-        await saveSettings(patch);
-        showToast(t('设置已保存'));
-      } catch (error: any) {
-        logError(error, 'AboutScreen.updateHiddenSetting');
-        setSettings(previous);
-        showToast(t('保存失败：{msg}', { msg: error?.message || String(error) }));
-      }
-    },
-    [setSettings, showToast, t],
-  );
   useEffect(
     () => () => {
       mountedRef.current = false;
@@ -221,13 +179,13 @@ export default function AboutScreen() {
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.hero}>
-          <TouchableOpacity activeOpacity={0.9} onPress={handleLogoTap} style={styles.logoWrap}>
+          <View style={styles.logoWrap}>
             <Image
               source={require('../../assets/logo-rounded.png')}
               style={styles.logo}
               resizeMode="contain"
             />
-          </TouchableOpacity>
+          </View>
           <Text style={[styles.appName, { color: palette.label }]}>{t('牙牙消息')}</Text>
           <Text style={[styles.appSub, { color: palette.labelSecondary }]}>
             {t('Yaya Message · 口袋48 第三方客户端')}
@@ -265,28 +223,6 @@ export default function AboutScreen() {
             </Text>
           ) : null}
         </View>
-
-        {hiddenSettingsVisible ? (
-          <Section title={t('缓存设置')} icon="database-cog-outline">
-            <View style={styles.hiddenSettingRow}>
-              <View style={styles.hiddenSettingText}>
-                <Text style={[styles.hiddenSettingTitle, { color: palette.label }]}>
-                  {t('小房间云信消息缓存')}
-                </Text>
-                <Text style={[styles.hiddenSettingNote, { color: palette.labelTertiary }]}>
-                  {t('仅写入已关注小房间的本地缓存，默认关闭')}
-                </Text>
-              </View>
-              <GlassToggle
-                value={smallRoomCacheEnabled}
-                onValueChange={(value) => {
-                  void updateHiddenSetting({ yaya_qchat_small_room_cache_enabled: value });
-                }}
-                accessibilityLabel={t('小房间云信消息缓存')}
-              />
-            </View>
-          </Section>
-        ) : null}
 
         <Section title={t('支持与反馈')} icon="heart-outline">
           <Row
@@ -776,14 +712,4 @@ const styles = StyleSheet.create({
   qrTitle: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700' },
   qrNote: { fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 10 },
   legalText: { fontSize: 12, lineHeight: 20 },
-  hiddenSettingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  hiddenSettingText: { flex: 1, minWidth: 0, gap: 4 },
-  hiddenSettingTitle: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700' },
-  hiddenSettingNote: { fontSize: 11, lineHeight: 16, fontFamily: fontFamily.system },
 });

@@ -3,6 +3,7 @@ import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 export const PUSH_CHANNEL_FLIP = 'yaya_push_flip_reply';
 export const PUSH_CHANNEL_ROOM = 'yaya_push_room_msg';
 export const PUSH_CHANNEL_PM = 'yaya_push_pm';
+export const PUSH_CHANNEL_LIVE = 'yaya_push_live';
 export const PUSH_CHANNEL_KEEPALIVE = 'yaya_push_keepalive';
 
 export interface PushWatchedRoom {
@@ -24,6 +25,9 @@ export interface PushConfigPayload {
   includeGuestIdols: boolean;
   flipNotifyEnabled: boolean;
   pmNotifyEnabled: boolean;
+  liveNotifyEnabled: boolean;
+  liveNotifyScope: 'followed' | 'watched' | 'all';
+  followedUserIds: string[];
   flipPollIntervalSec: number;
   flipPollOnlyWhenPending: boolean;
   hasPendingFlips?: boolean;
@@ -59,11 +63,15 @@ export interface PushRuntimeStatus {
   lastPmCheckAt?: number;
   lastPmError?: string;
   unreadPmCount?: number;
+  lastLiveCheckAt?: number;
+  lastLiveError?: string;
+  ongoingLiveCount?: number;
   lastReviveAt?: number;
   keepAliveGuarded?: boolean;
   flipChannelImportance?: number;
   roomChannelImportance?: number;
   pmChannelImportance?: number;
+  liveChannelImportance?: number;
   watchedRoomCount: number;
   enabled: boolean;
   stoppedByNotification?: boolean;
@@ -78,6 +86,7 @@ export interface PushDiagnostics extends PushRuntimeStatus {
   flipChannelImportance: number;
   roomChannelImportance: number;
   pmChannelImportance?: number;
+  liveChannelImportance?: number;
   ignoringBatteryOptimizations: boolean;
   hasOemAutostartEntry: boolean;
   hasOemBatteryEntry: boolean;
@@ -92,15 +101,21 @@ export interface PushFlipCheckResult {
   pmChecked?: boolean;
   unreadPmCount?: number;
   pmError?: string;
+  liveChecked?: boolean;
+  ongoingLiveCount?: number;
+  liveError?: string;
 }
 
 export interface PushNavigationPayload {
-  target: 'flip' | 'room' | 'pm' | 'settings';
+  target: 'flip' | 'room' | 'pm' | 'live' | 'settings';
   memberId?: string;
   serverId?: string;
   channelId?: string;
   targetUserId?: string;
   targetName?: string;
+  liveId?: string;
+  liveTitle?: string;
+  liveCover?: string;
 }
 
 export interface NativeGlobalFeedSpoolItem {
@@ -246,6 +261,12 @@ export async function triggerFlipCheckNow(): Promise<PushFlipCheckResult> {
           ? Math.max(0, Math.floor(Number(res.unreadPmCount)))
           : undefined,
       pmError: typeof res?.pmError === 'string' ? res.pmError : undefined,
+      liveChecked: typeof res?.liveChecked === 'boolean' ? res.liveChecked : undefined,
+      ongoingLiveCount:
+        res?.ongoingLiveCount != null && Number.isFinite(Number(res.ongoingLiveCount))
+          ? Math.max(0, Math.floor(Number(res.ongoingLiveCount)))
+          : undefined,
+      liveError: typeof res?.liveError === 'string' ? res.liveError : undefined,
     };
   } catch (err: any) {
     return {
@@ -329,27 +350,35 @@ export async function sendTestPushNotification(): Promise<boolean> {
   }
 }
 
+function sanitizePushNavigationPayload(raw: any): PushNavigationPayload | null {
+  if (!raw || typeof raw !== 'object' || !raw.target) return null;
+  if (
+    raw.target !== 'flip' &&
+    raw.target !== 'room' &&
+    raw.target !== 'pm' &&
+    raw.target !== 'live' &&
+    raw.target !== 'settings'
+  ) {
+    return null;
+  }
+  return {
+    target: raw.target,
+    memberId: raw.memberId ? String(raw.memberId) : undefined,
+    serverId: raw.serverId ? String(raw.serverId) : undefined,
+    channelId: raw.channelId ? String(raw.channelId) : undefined,
+    targetUserId: raw.targetUserId ? String(raw.targetUserId) : undefined,
+    targetName: raw.targetName ? String(raw.targetName) : undefined,
+    liveId: raw.liveId ? String(raw.liveId) : undefined,
+    liveTitle: raw.liveTitle ? String(raw.liveTitle) : undefined,
+    liveCover: raw.liveCover ? String(raw.liveCover) : undefined,
+  };
+}
+
 export async function consumePendingPushNavigation(): Promise<PushNavigationPayload | null> {
   if (!isPushNotifyAvailable || !nativeMod?.consumePendingNavigation) return null;
   try {
     const raw = await nativeMod.consumePendingNavigation();
-    if (!raw || typeof raw !== 'object' || !raw.target) return null;
-    if (
-      raw.target !== 'flip' &&
-      raw.target !== 'room' &&
-      raw.target !== 'pm' &&
-      raw.target !== 'settings'
-    ) {
-      return null;
-    }
-    return {
-      target: raw.target,
-      memberId: raw.memberId ? String(raw.memberId) : undefined,
-      serverId: raw.serverId ? String(raw.serverId) : undefined,
-      channelId: raw.channelId ? String(raw.channelId) : undefined,
-      targetUserId: raw.targetUserId ? String(raw.targetUserId) : undefined,
-      targetName: raw.targetName ? String(raw.targetName) : undefined,
-    };
+    return sanitizePushNavigationPayload(raw);
   } catch {
     return null;
   }
@@ -358,23 +387,9 @@ export async function consumePendingPushNavigation(): Promise<PushNavigationPayl
 export function onPushNavigate(listener: (payload: PushNavigationPayload) => void): () => void {
   if (!isPushNotifyAvailable) return () => {};
   const sub = DeviceEventEmitter.addListener(PUSH_EVENT_NAVIGATE, (raw: any) => {
-    if (!raw || typeof raw !== 'object') return;
-    if (
-      raw.target !== 'flip' &&
-      raw.target !== 'room' &&
-      raw.target !== 'pm' &&
-      raw.target !== 'settings'
-    ) {
-      return;
-    }
-    listener({
-      target: raw.target,
-      memberId: raw.memberId ? String(raw.memberId) : undefined,
-      serverId: raw.serverId ? String(raw.serverId) : undefined,
-      channelId: raw.channelId ? String(raw.channelId) : undefined,
-      targetUserId: raw.targetUserId ? String(raw.targetUserId) : undefined,
-      targetName: raw.targetName ? String(raw.targetName) : undefined,
-    });
+    const payload = sanitizePushNavigationPayload(raw);
+    if (!payload) return;
+    listener(payload);
   });
   return () => sub.remove();
 }

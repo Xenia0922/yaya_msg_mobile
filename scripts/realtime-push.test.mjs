@@ -87,6 +87,11 @@ const realtimePushMod = runModule(compileTs('src/services/realtimePush.ts'), {
   },
   '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
   './flipCache': { readFlipCache: async () => null },
+  './pocketSharedData': {
+    peekFollowedIdsShared: () => new Set(),
+    hydrateFollowedIdsShared: async () => ({ ids: [], cached: false }),
+    fetchFollowedIdsShared: async () => [],
+  },
   './pocketNim/credentials': {
     loadNimCredentials: async () => null,
     peekNimCredentials: () => null,
@@ -100,12 +105,22 @@ const realtimePushMod = runModule(compileTs('src/services/realtimePush.ts'), {
 
 const {
   normalizeFlipPollIntervalSec,
+  normalizeLivePushScope,
   countPendingFlips,
   resolveWatchedPushRooms,
   resolveMemberRoomPushScope,
   buildRealtimePushConfigPayload,
   getMemberPushWatchState,
 } = realtimePushMod;
+
+// 0. normalizeLivePushScope
+assert.equal(normalizeLivePushScope('followed'), 'followed');
+assert.equal(normalizeLivePushScope('watched'), 'watched');
+assert.equal(normalizeLivePushScope('all'), 'all');
+assert.equal(normalizeLivePushScope(undefined), 'followed');
+assert.equal(normalizeLivePushScope(''), 'followed');
+assert.equal(normalizeLivePushScope('ALL'), 'followed');
+assert.equal(normalizeLivePushScope('invalid'), 'followed');
 
 // 1. normalizeFlipPollIntervalSec clamping & defaults
 assert.equal(normalizeFlipPollIntervalSec(60), 60);
@@ -294,6 +309,9 @@ const defaultPayload = buildRealtimePushConfigPayload({
 assert.equal(defaultPayload.enabled, true);
 assert.equal(defaultPayload.flipNotifyEnabled, true);
 assert.equal(defaultPayload.pmNotifyEnabled, true);
+assert.equal(defaultPayload.liveNotifyEnabled, false);
+assert.equal(defaultPayload.liveNotifyScope, 'followed');
+assert.deepEqual(defaultPayload.followedUserIds, []);
 assert.equal(defaultPayload.flipPollOnlyWhenPending, true);
 assert.equal(defaultPayload.flipPollIntervalSec, 120);
 assert.equal(defaultPayload.roomNotifyEnabled, false);
@@ -376,6 +394,7 @@ const allOffPayload = buildRealtimePushConfigPayload({
     yaya_realtime_push_flip: false,
     yaya_realtime_push_pm: false,
     yaya_realtime_push_room: false,
+    yaya_realtime_push_live: false,
   },
   watchedRooms: [],
   pendingFlipCount: 0,
@@ -387,15 +406,46 @@ const allOffPayload = buildRealtimePushConfigPayload({
 });
 assert.equal(allOffPayload.enabled, false, 'all sub-features off should disable payload');
 assert.equal(allOffPayload.pmNotifyEnabled, false);
+assert.equal(allOffPayload.liveNotifyEnabled, false);
 
-// 4b. syncRealtimePushService starts on PM-only and stops when all features are off
+const liveOnlyPayload = buildRealtimePushConfigPayload({
+  settings: {
+    yaya_realtime_push_enabled: true,
+    yaya_realtime_push_flip: false,
+    yaya_realtime_push_pm: false,
+    yaya_realtime_push_room: false,
+    yaya_realtime_push_live: true,
+    yaya_realtime_push_live_scope: 'watched',
+  },
+  watchedRooms: rooms,
+  followedUserIds: [' u1 ', '', 'u2', 'u1'],
+  pendingFlipCount: 0,
+  nimAppKey: 'k',
+  nimAccount: 'a',
+  nimToken: 't',
+  pocketToken: 'p',
+  pocketDeviceId: 'd',
+});
+assert.equal(liveOnlyPayload.enabled, true, 'live-only should keep enabled=true');
+assert.equal(liveOnlyPayload.liveNotifyEnabled, true);
+assert.equal(liveOnlyPayload.liveNotifyScope, 'watched');
+assert.equal(liveOnlyPayload.roomNotifyEnabled, false);
+assert.deepEqual(Array.from(liveOnlyPayload.followedUserIds), ['u1', 'u2']);
+
+// 4b. syncRealtimePushService starts on PM-only, live-only, and stops when all features are off
 let mockSettings = {
   p48Token: 'tok-pm',
   yaya_realtime_push_enabled: true,
   yaya_realtime_push_flip: false,
   yaya_realtime_push_pm: true,
   yaya_realtime_push_room: false,
+  yaya_realtime_push_live: false,
+  yaya_realtime_push_live_scope: 'followed',
+  yaya_realtime_push_room_ids: ['m1'],
 };
+let mockPeekFollowed = new Set();
+let mockHydrateFollowed = async () => ({ ids: ['u1', 'u2', 'u1', ''], cached: true });
+let mockFetchFollowed = async () => ['u3'];
 const configureCalls = [];
 let stopCalls = 0;
 const syncPushMod = runModule(compileTs('src/services/realtimePush.ts'), {
@@ -428,7 +478,7 @@ const syncPushMod = runModule(compileTs('src/services/realtimePush.ts'), {
     },
   },
   '../store': {
-    useMemberStore: { getState: () => ({ members: [] }) },
+    useMemberStore: { getState: () => ({ members }) },
     useSettingsStore: { getState: () => ({ settings: mockSettings, setSettings: () => {} }) },
   },
   '../utils/notifications': {
@@ -436,6 +486,11 @@ const syncPushMod = runModule(compileTs('src/services/realtimePush.ts'), {
   },
   '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
   './flipCache': { readFlipCache: async () => null },
+  './pocketSharedData': {
+    peekFollowedIdsShared: () => mockPeekFollowed,
+    hydrateFollowedIdsShared: () => mockHydrateFollowed(),
+    fetchFollowedIdsShared: () => mockFetchFollowed(),
+  },
   './pocketNim/credentials': {
     loadNimCredentials: async () => null,
     peekNimCredentials: () => null,
@@ -454,13 +509,61 @@ assert.equal(configureCalls[0].enabled, true);
 assert.equal(configureCalls[0].pmNotifyEnabled, true);
 assert.equal(configureCalls[0].flipNotifyEnabled, false);
 assert.equal(configureCalls[0].roomNotifyEnabled, false);
+assert.equal(configureCalls[0].liveNotifyEnabled, false);
 
 mockSettings = {
   ...mockSettings,
   yaya_realtime_push_pm: false,
+  yaya_realtime_push_live: true,
+  yaya_realtime_push_live_scope: 'followed',
 };
 await syncPushMod.syncRealtimePushService();
-assert.equal(configureCalls.length, 1, 'all features off should not configure/start service');
+assert.equal(configureCalls.length, 2, 'live-only (followed) should start push service');
+assert.equal(stopCalls, 0);
+assert.equal(configureCalls[1].enabled, true);
+assert.equal(configureCalls[1].liveNotifyEnabled, true);
+assert.equal(configureCalls[1].liveNotifyScope, 'followed');
+assert.deepEqual(Array.from(configureCalls[1].followedUserIds), ['u1', 'u2']);
+assert.equal(
+  configureCalls[1].watchedRooms.length,
+  1,
+  'watchedRooms should still sync when roomNotifyEnabled is false',
+);
+
+mockHydrateFollowed = async () => ({ ids: [], cached: false });
+await syncPushMod.syncRealtimePushService();
+assert.equal(configureCalls.length, 3);
+assert.deepEqual(
+  Array.from(configureCalls[2].followedUserIds),
+  ['u3'],
+  'should fallback to fetchFollowedIdsShared when peek and hydrate are empty',
+);
+
+mockPeekFollowed = new Set(['u9', ' u10 ']);
+await syncPushMod.syncRealtimePushService();
+assert.equal(configureCalls.length, 4);
+assert.deepEqual(
+  Array.from(configureCalls[3].followedUserIds),
+  ['u9', 'u10'],
+  'should prefer peekFollowedIdsShared when available',
+);
+
+mockSettings = {
+  ...mockSettings,
+  yaya_realtime_push_live_scope: 'watched',
+};
+await syncPushMod.syncRealtimePushService();
+assert.equal(configureCalls.length, 5);
+assert.equal(configureCalls[4].liveNotifyScope, 'watched');
+assert.deepEqual(Array.from(configureCalls[4].followedUserIds), []);
+assert.equal(configureCalls[4].watchedRooms.length, 1);
+
+mockSettings = {
+  ...mockSettings,
+  yaya_realtime_push_live: false,
+};
+await syncPushMod.syncRealtimePushService();
+assert.equal(configureCalls.length, 5, 'all features off should not configure/start service');
 assert.equal(stopCalls, 1, 'all features off should stop push service');
 
 // 4c. Mid-await master switch off / token change guard + scheduleRealtimePushSync + resume stop reconciliation
@@ -522,6 +625,11 @@ assert.equal(stopCalls, 1, 'all features off should stop push service');
     '../utils/notifications': { ensureNotificationPermission: async () => true },
     '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
     './flipCache': { readFlipCache: async () => null },
+    './pocketSharedData': {
+      peekFollowedIdsShared: () => new Set(),
+      hydrateFollowedIdsShared: async () => ({ ids: [], cached: false }),
+      fetchFollowedIdsShared: async () => [],
+    },
     './pocketNim/credentials': {
       loadNimCredentials: async () => {
         if (onCredLoad) onCredLoad();
@@ -695,20 +803,33 @@ offRt();
 // 6. Verify PushNotify TS bridge & Android Kotlin contract (if sibling edit landed)
 const pushNotifySrc = fs.readFileSync(path.resolve('src/native/PushNotify.ts'), 'utf8');
 assert.match(pushNotifySrc, /export const PUSH_CHANNEL_PM = 'yaya_push_pm';/);
+assert.match(pushNotifySrc, /export const PUSH_CHANNEL_LIVE = 'yaya_push_live';/);
 assert.match(pushNotifySrc, /stopServiceAndClear\?\(\): Promise<boolean>;/);
 assert.match(pushNotifySrc, /export async function stopPushServiceAndClear\b/);
 assert.match(pushNotifySrc, /pmNotifyEnabled: boolean;/);
-assert.match(pushNotifySrc, /target: 'flip' \| 'room' \| 'pm' \| 'settings';/);
+assert.match(pushNotifySrc, /liveNotifyEnabled: boolean;/);
+assert.match(pushNotifySrc, /liveNotifyScope: 'followed' \| 'watched' \| 'all';/);
+assert.match(pushNotifySrc, /followedUserIds: string\[\];/);
+assert.match(pushNotifySrc, /target: 'flip' \| 'room' \| 'pm' \| 'live' \| 'settings';/);
 assert.match(pushNotifySrc, /targetUserId\?: string;/);
 assert.match(pushNotifySrc, /targetName\?: string;/);
+assert.match(pushNotifySrc, /liveId\?: string;/);
+assert.match(pushNotifySrc, /liveTitle\?: string;/);
+assert.match(pushNotifySrc, /liveCover\?: string;/);
 assert.match(pushNotifySrc, /pmChannelImportance\?: number;/);
+assert.match(pushNotifySrc, /liveChannelImportance\?: number;/);
 assert.match(pushNotifySrc, /keepAliveGuarded\?: boolean;/);
 assert.match(pushNotifySrc, /lastPmCheckAt\?: number;/);
 assert.match(pushNotifySrc, /lastPmError\?: string;/);
 assert.match(pushNotifySrc, /unreadPmCount\?: number;/);
+assert.match(pushNotifySrc, /lastLiveCheckAt\?: number;/);
+assert.match(pushNotifySrc, /lastLiveError\?: string;/);
+assert.match(pushNotifySrc, /ongoingLiveCount\?: number;/);
 assert.match(pushNotifySrc, /lastReviveAt\?: number;/);
 assert.match(pushNotifySrc, /pmChecked\?: boolean;/);
 assert.match(pushNotifySrc, /pmError\?: string;/);
+assert.match(pushNotifySrc, /liveChecked\?: boolean;/);
+assert.match(pushNotifySrc, /liveError\?: string;/);
 assert.match(pushNotifySrc, /export interface NativeGlobalFeedSpoolItem\b/);
 assert.match(pushNotifySrc, /export async function drainGlobalFeedSpool\b/);
 assert.match(pushNotifySrc, /export function onPushGlobalFeedItem\b/);

@@ -24,6 +24,7 @@ internal object HlsPlaylist {
     val byteRange: ByteRange?,
     val key: KeySpec?,
     val durationSec: Double,
+    val discontinuityBefore: Boolean = false,
   )
 
   data class MediaPlaylist(
@@ -31,6 +32,7 @@ internal object HlsPlaylist {
     val initByteRange: ByteRange?,
     val segments: List<SegmentSpec>,
     val totalDurationSec: Double,
+    val hasMidDiscontinuity: Boolean = false,
   )
 
   private data class MasterVariant(
@@ -132,6 +134,8 @@ internal object HlsPlaylist {
     var currentKey: KeySpec? = null
     var pendingDuration = 0.0
     var pendingByteRange: ByteRange? = null
+    var pendingDiscontinuity = false
+    var hasMidDiscontinuity = false
     var prevByteRangeEnd = 0L
     var initUrl: String? = null
     var initByteRange: ByteRange? = null
@@ -187,12 +191,19 @@ internal object HlsPlaylist {
             prevByteRangeEnd = parsed.second
           }
         }
+        line == "#EXT-X-DISCONTINUITY" -> {
+          pendingDiscontinuity = true
+        }
         line.startsWith("#") -> {
-          // ignore other HLS tags (#EXT-X-DISCONTINUITY, #EXT-X-ENDLIST, etc.)
+          // ignore other HLS tags (#EXT-X-ENDLIST, etc.)
         }
         else -> {
           val idx = segments.size
           val seq = mediaSequence + idx.toLong()
+          val discBefore = pendingDiscontinuity
+          if (discBefore && idx > 0) {
+            hasMidDiscontinuity = true
+          }
           segments.add(
             SegmentSpec(
               index = idx,
@@ -201,11 +212,13 @@ internal object HlsPlaylist {
               byteRange = pendingByteRange,
               key = currentKey,
               durationSec = pendingDuration,
+              discontinuityBefore = discBefore,
             ),
           )
           totalDuration += pendingDuration
           pendingDuration = 0.0
           pendingByteRange = null
+          pendingDiscontinuity = false
         }
       }
     }
@@ -215,7 +228,66 @@ internal object HlsPlaylist {
       initByteRange = initByteRange,
       segments = segments,
       totalDurationSec = totalDuration,
+      hasMidDiscontinuity = hasMidDiscontinuity,
     )
+  }
+
+  /**
+   * Splits segments into contiguous groups separated by `#EXT-X-DISCONTINUITY` markers
+   * (a leading discontinuity before segment 0 stays attached to the first group).
+   */
+  fun splitDiscontinuityGroups(segments: List<SegmentSpec>): List<List<SegmentSpec>> {
+    if (segments.isEmpty()) return emptyList()
+    val groups = ArrayList<MutableList<SegmentSpec>>()
+    for (seg in segments) {
+      if (groups.isEmpty() || seg.discontinuityBefore) {
+        groups.add(ArrayList())
+      }
+      groups.last().add(seg)
+    }
+    return groups
+  }
+
+  /**
+   * Computes the unified timeline offset (microseconds) at which the next discontinuity segment
+   * should start. Prefers the observed media span (which advances across video-only segments
+   * lacking audio tracks) and falls back to the declared `#EXTINF` duration when no usable
+   * timestamps were extracted.
+   */
+  fun nextDiscontinuityOffsetUs(
+    currentOffsetUs: Long,
+    observedSpanUs: Long,
+    declaredDurationSec: Double,
+    frameStepUs: Long,
+  ): Long {
+    val safeCurrent = currentOffsetUs.coerceAtLeast(0L)
+    val safeStep = frameStepUs.coerceAtLeast(0L)
+    val declaredUs = if (declaredDurationSec.isFinite() && declaredDurationSec > 0.0) {
+      (declaredDurationSec * 1_000_000.0).toLong()
+    } else {
+      0L
+    }
+    val advanceUs = when {
+      observedSpanUs > 0L -> observedSpanUs + safeStep
+      declaredUs > 0L -> maxOf(declaredUs, safeStep)
+      else -> safeStep
+    }
+    return safeCurrent + advanceUs
+  }
+
+  /**
+   * Returns true when a subsequent segment's first raw PTS appears to continue on the same
+   * MPEG-TS clock as the previous segment rather than resetting or jumping across a gap.
+   */
+  fun isContinuousClockTransition(
+    firstRawPtsUs: Long,
+    prevMaxRawPtsUs: Long,
+    maxForwardGapUs: Long = 15_000_000L,
+    maxBackwardJitterUs: Long = 500_000L,
+  ): Boolean {
+    if (prevMaxRawPtsUs < 0L || firstRawPtsUs < 0L) return false
+    return firstRawPtsUs >= prevMaxRawPtsUs - maxBackwardJitterUs &&
+      firstRawPtsUs <= prevMaxRawPtsUs + maxForwardGapUs
   }
 
   fun parseByteRangeValue(raw: String, defaultOffset: Long): Pair<ByteRange, Long>? {

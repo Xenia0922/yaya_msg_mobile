@@ -48,9 +48,9 @@ class PushReviveReceiver : BroadcastReceiver() {
 
     internal fun runDirectPollFallback(context: Context, config: PushConfig) {
       val appCtx = context.applicationContext
-      if (!config.enabled || config.pocketToken.isBlank()) return
+      if (!config.enabled) return
       val tasks = mutableListOf<Pair<String, () -> Unit>>()
-      if (config.flipNotifyEnabled) {
+      if (config.flipNotifyEnabled && config.pocketToken.isNotBlank()) {
         tasks.add("yaya-revive-flip" to {
           try {
             FlipReplyPoller.poll(
@@ -74,7 +74,7 @@ class PushReviveReceiver : BroadcastReceiver() {
           }
         })
       }
-      if (config.pmNotifyEnabled) {
+      if (config.pmNotifyEnabled && config.pocketToken.isNotBlank()) {
         tasks.add("yaya-revive-pm" to {
           try {
             PrivateMessagePoller.poll(
@@ -92,8 +92,26 @@ class PushReviveReceiver : BroadcastReceiver() {
           }
         })
       }
+      if (config.liveNotifyEnabled) {
+        tasks.add("yaya-revive-live" to {
+          try {
+            LiveStartPoller.poll(
+              context = appCtx,
+              config = config,
+              manualTrigger = false,
+              onNewLive = { item ->
+                PushKeepAliveService.postLiveNotification(appCtx, item, config)
+              },
+              connectTimeoutMs = FALLBACK_HTTP_TIMEOUT_MS,
+              readTimeoutMs = FALLBACK_HTTP_TIMEOUT_MS,
+            )
+          } catch (t: Throwable) {
+            Log.w(TAG, "Fallback live poll failed: ${t.message}")
+          }
+        })
+      }
       if (tasks.isEmpty()) return
-      // Run Flip & PM polls concurrently within a strict total budget so goAsync never ANRs.
+      // Run Flip, PM & Live polls concurrently within a strict total budget so goAsync never ANRs.
       val latch = CountDownLatch(tasks.size)
       for ((name, work) in tasks) {
         Thread({
@@ -127,7 +145,7 @@ class PushReviveReceiver : BroadcastReceiver() {
       Log.w(TAG, "Failed to load push config on $action: ${t.message}")
       return
     }
-    if (!cfg.enabled || (!cfg.roomNotifyEnabled && !cfg.flipNotifyEnabled && !cfg.pmNotifyEnabled)) {
+    if (!cfg.enabled || !PushConfigStore.hasAnyFeatureEnabled(cfg)) {
       PushKeepAliveScheduler.cancelAll(appCtx)
       return
     }
@@ -167,7 +185,10 @@ class PushReviveReceiver : BroadcastReceiver() {
         false
       }
 
-      if (!fgsStarted && (cfg.flipNotifyEnabled || cfg.pmNotifyEnabled) && cfg.pocketToken.isNotBlank()) {
+      val canDirectPoll =
+        ((cfg.flipNotifyEnabled || cfg.pmNotifyEnabled) && cfg.pocketToken.isNotBlank()) ||
+          cfg.liveNotifyEnabled
+      if (!fgsStarted && canDirectPoll) {
         val pending = goAsync()
         val finished = AtomicBoolean(false)
         fun finishOnce() {

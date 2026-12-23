@@ -17,7 +17,7 @@ export const MEMBERS_URL_SELF_LIST = [
 
 export const MEMBERS_URL = 'https://data.gnz.hk/members.json';
 
-export const APP_VERSION = '2.14';
+export const APP_VERSION = '2.14.1';
 
 export const MEMBER_DATA_SOURCE_URL = 'https://github.com/yk1z/yaya_msg';
 
@@ -30,6 +30,10 @@ export const LYRICS_BASE_URL = 'https://yaya-data.pages.dev/lyrics';
 export const NOTICE_URL = 'https://seine48.com/api/notice.json';
 
 export const NOTICE_FALLBACK_URL = 'https://dl.seine48.com/config/notice.json';
+
+export const MUSIC_CONFIG_URL = 'https://seine48.com/api/music-config.json';
+
+export const MUSIC_CONFIG_FALLBACK_URL = 'https://dl.seine48.com/config/music-config.json';
 
 export const YK1Z_URL = 'https://yaya-data.pages.dev/yk1z.json';
 

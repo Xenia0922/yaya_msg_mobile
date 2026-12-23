@@ -235,6 +235,10 @@ const r2Mod = loadTsWithClock(
   '../src/api/r2Music.ts',
   {
     '@react-native-async-storage/async-storage': r2AsyncStorage,
+    '../constants': { USER_AGENT: 'TestUA/1.0' },
+    '../services/musicRemoteConfig': {
+      buildR2MusicRequestHeaders: (defaultUa) => ({ 'User-Agent': defaultUa }),
+    },
     '../utils/data': {
       parseMaybeJson: (/** @type {string} */ s) => {
         try {

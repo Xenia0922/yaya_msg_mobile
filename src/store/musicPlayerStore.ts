@@ -251,6 +251,7 @@ interface MusicPlayerState {
   fullScreenInitialSheet: 'none' | 'queue';
 
   lyrics: LyricLine[];
+  lyricOffsets: Record<string, number>;
   error: string | null;
   favorites: string[];
 
@@ -292,6 +293,8 @@ interface MusicPlayerState {
   openFullScreen: (sheet?: 'none' | 'queue') => void;
   closeFullScreen: () => void;
   setLyrics: (lines: LyricLine[]) => void;
+  adjustLyricOffset: (trackKey: string, deltaSec: number) => void;
+  resetLyricOffset: (trackKey: string) => void;
   setError: (e: string | null) => void;
   setSeekTarget: (t: number) => void;
   consumeSeekTarget: () => void;
@@ -335,6 +338,7 @@ export const useMusicPlayerStore = create<MusicPlayerState>()(
       fullScreenOpen: false,
       fullScreenInitialSheet: 'none',
       lyrics: [],
+      lyricOffsets: {},
       error: null,
       favorites: [],
       seekTarget: 0,
@@ -625,6 +629,42 @@ export const useMusicPlayerStore = create<MusicPlayerState>()(
 
       setLyrics: (lyrics) => set({ lyrics }),
 
+      adjustLyricOffset: (trackKey, deltaSec) => {
+        const key = String(trackKey || '').trim();
+        if (!key || !Number.isFinite(deltaSec)) return;
+        set((s) => {
+          const prevMap = s.lyricOffsets || {};
+          const cur = Number(prevMap[key]) || 0;
+          const nextVal = Math.max(-30, Math.min(30, Math.round((cur + deltaSec) * 10) / 10));
+          const nextMap: Record<string, number> = { ...prevMap };
+          if (Math.abs(nextVal) < 0.05) {
+            delete nextMap[key];
+          } else {
+            delete nextMap[key];
+            nextMap[key] = nextVal;
+            const keys = Object.keys(nextMap);
+            if (keys.length > 200) {
+              for (let i = 0; i < keys.length - 200; i += 1) {
+                delete nextMap[keys[i]];
+              }
+            }
+          }
+          return { lyricOffsets: nextMap };
+        });
+      },
+
+      resetLyricOffset: (trackKey) => {
+        const key = String(trackKey || '').trim();
+        if (!key) return;
+        set((s) => {
+          const prevMap = s.lyricOffsets || {};
+          if (!(key in prevMap)) return s;
+          const nextMap: Record<string, number> = { ...prevMap };
+          delete nextMap[key];
+          return { lyricOffsets: nextMap };
+        });
+      },
+
       setError: (error) =>
         set({ error, playbackState: error ? 'error' : 'idle', buffering: false }),
 
@@ -755,6 +795,7 @@ export const useMusicPlayerStore = create<MusicPlayerState>()(
         speed: s.speed,
         recentIds: s.recentIds,
         duration: s.duration,
+        lyricOffsets: s.lyricOffsets,
       }),
       onRehydrateStorage: () => (state) => {
         if (state && state.currentIndex >= 0 && state.queue.length > 0) {

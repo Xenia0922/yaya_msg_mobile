@@ -188,4 +188,86 @@ class HlsPlaylistTest {
     assertTrue(HlsPlaylist.looksLikeMpegTsBytes(tsBytes))
     assertFalse(HlsPlaylist.looksLikeMpegTsBytes(ByteArray(400) { 0x11 }))
   }
+
+  @Test
+  fun `parseMediaPlaylist records EXT-X-DISCONTINUITY and distinguishes mid-stream discontinuity`() {
+    val leadingOnly = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        "#EXT-X-DISCONTINUITY",
+        "#EXTINF:4.0,",
+        "seg0.ts",
+        "#EXTINF:4.0,",
+        "seg1.ts",
+      ),
+    )
+    assertFalse(leadingOnly.hasMidDiscontinuity)
+    assertTrue(leadingOnly.segments[0].discontinuityBefore)
+    assertFalse(leadingOnly.segments[1].discontinuityBefore)
+
+    val midDisc = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        "#EXTINF:4.0,",
+        "seg0.ts",
+        "#EXTINF:10.0,",
+        "seg1_no_audio.ts",
+        "#EXT-X-DISCONTINUITY",
+        "#EXTINF:4.0,",
+        "seg2_resumed.ts",
+      ),
+    )
+    assertTrue(midDisc.hasMidDiscontinuity)
+    assertFalse(midDisc.segments[0].discontinuityBefore)
+    assertFalse(midDisc.segments[1].discontinuityBefore)
+    assertTrue(midDisc.segments[2].discontinuityBefore)
+
+    val groups = HlsPlaylist.splitDiscontinuityGroups(midDisc.segments)
+    assertEquals(2, groups.size)
+    assertEquals(listOf("seg0.ts", "seg1_no_audio.ts"), groups[0].map { it.url.substringAfterLast('/') })
+    assertEquals(listOf("seg2_resumed.ts"), groups[1].map { it.url.substringAfterLast('/') })
+  }
+
+  @Test
+  fun `timeline offset helpers advance across video-only segments and detect clock resets`() {
+    // Video-only segment with 10s of video (observed span 9.967s + 33.333ms step) advances clock by 10s.
+    assertEquals(
+      14_000_000L,
+      HlsPlaylist.nextDiscontinuityOffsetUs(
+        currentOffsetUs = 4_000_000L,
+        observedSpanUs = 9_966_667L,
+        declaredDurationSec = 10.0,
+        frameStepUs = 33_333L,
+      ),
+    )
+
+    // Truncated segment uses observed span rather than inflating a fake gap from EXTINF.
+    assertEquals(
+      6_300_000L,
+      HlsPlaylist.nextDiscontinuityOffsetUs(
+        currentOffsetUs = 4_000_000L,
+        observedSpanUs = 2_266_667L,
+        declaredDurationSec = 10.0,
+        frameStepUs = 33_333L,
+      ),
+    )
+
+    // Empty/corrupt segment falls back to declared EXTINF duration.
+    assertEquals(
+      9_500_000L,
+      HlsPlaylist.nextDiscontinuityOffsetUs(
+        currentOffsetUs = 4_000_000L,
+        observedSpanUs = 0L,
+        declaredDurationSec = 5.5,
+        frameStepUs = 33_333L,
+      ),
+    )
+
+    // Continuous clock transition vs PTS reset to 0 vs large jump.
+    assertTrue(HlsPlaylist.isContinuousClockTransition(firstRawPtsUs = 4_000_000L, prevMaxRawPtsUs = 3_966_667L))
+    assertFalse(HlsPlaylist.isContinuousClockTransition(firstRawPtsUs = 0L, prevMaxRawPtsUs = 3_966_667L))
+    assertFalse(HlsPlaylist.isContinuousClockTransition(firstRawPtsUs = 30_000_000L, prevMaxRawPtsUs = 3_966_667L))
+  }
 }
