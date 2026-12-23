@@ -66,7 +66,7 @@ final class HlsDownloaderModule: RCTEventEmitter {
       AVURLAssetPreferPreciseDurationAndTimingKey: true,
     ]
     if let hdrs = headers as? [String: String], !hdrs.isEmpty {
-      options[AVURLAssetHTTPHeaderFieldsKey] = hdrs
+      options["AVURLAssetHTTPHeaderFieldsKey"] = hdrs
     }
     let asset = AVURLAsset(url: url, options: options)
     guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {

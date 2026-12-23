@@ -4,7 +4,7 @@ import { isNewerVersion, isSameVersion } from './updateCache';
 
 const REPO = 'Xenia0922/yaya_msg_mobile';
 const R2_RELEASES_BASE = 'https://dl.seine48.com/releases';
-export const UPDATE_DOWNLOAD_PAGE = 'https://seine48.com/';
+export const UPDATE_DOWNLOAD_PAGE = 'https://seine48.com/#download';
 export const R2_MANIFEST_URLS = [
   'https://dl.seine48.com/latest.json',
   'https://seine48.com/api/latest.json',
