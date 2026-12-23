@@ -231,10 +231,7 @@ export function mergeGiftPriceSnapshot(
     const key = `${row.id}:${row.name}`;
     const previous = prices.get(key);
     if (previous?.cost === row.cost) continue;
-    prices.set(
-      key,
-      previous ? { ...previous, ...row, requiresDateReview: true } : row,
-    );
+    prices.set(key, previous ? { ...previous, ...row, requiresDateReview: true } : row);
     changed = true;
   }
 

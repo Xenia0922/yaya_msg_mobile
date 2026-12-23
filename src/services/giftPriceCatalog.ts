@@ -223,8 +223,7 @@ export function getGiftPriceSnapshot(): GiftPriceSnapshot {
 }
 
 export function resolveGiftUnitCost(
-  giftInfo: Pick<GiftLookupInput, 'giftId' | 'id' | 'giftName' | 'name'> &
-    Partial<GiftLookupInput>,
+  giftInfo: Pick<GiftLookupInput, 'giftId' | 'id' | 'giftName' | 'name'> & Partial<GiftLookupInput>,
 ): number | null {
   return resolveGiftUnitCostFromSnapshot(currentSnapshot, giftInfo);
 }

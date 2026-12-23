@@ -969,7 +969,10 @@ export default function FlipScreen() {
     pocketApi
       .getUserMoney()
       .then((res) => {
-        if (!alive || String(useSettingsStore.getState().settings.p48Token || '').trim() !== trimmed)
+        if (
+          !alive ||
+          String(useSettingsStore.getState().settings.p48Token || '').trim() !== trimmed
+        )
           return;
         const money =
           res?.content?.moneyTotal ??

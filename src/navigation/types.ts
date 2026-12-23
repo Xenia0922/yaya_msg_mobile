@@ -23,9 +23,7 @@ export type RootStackParamList = {
   OpenLiveScreen: undefined;
   OnMicScreen: undefined;
   NetfaceScreen: { ticketId?: string } | undefined;
-  PrivateMessagesScreen:
-    | { targetUserId?: string; targetName?: string; nonce?: number }
-    | undefined;
+  PrivateMessagesScreen: { targetUserId?: string; targetName?: string; nonce?: number } | undefined;
   BilibiliLiveScreen: { roomId?: string; roomName?: string } | undefined;
   MusicLibraryScreen: undefined;
   DownloadScreen: { playDownloadId?: string; playNonce?: number } | undefined;

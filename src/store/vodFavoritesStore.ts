@@ -122,7 +122,9 @@ export function toVodFavoriteRecord(
   if (!liveId) return null;
 
   const userInfo =
-    item.userInfo && typeof item.userInfo === 'object' ? (item.userInfo as Record<string, any>) : {};
+    item.userInfo && typeof item.userInfo === 'object'
+      ? (item.userInfo as Record<string, any>)
+      : {};
   const memberInfo =
     item.memberInfo && typeof item.memberInfo === 'object'
       ? (item.memberInfo as Record<string, any>)
@@ -142,7 +144,9 @@ export function toVodFavoriteRecord(
   const groupName = inferGroupName(rawGroupName, groupId, nickname, title);
   const teamName = asText(item.teamName || userInfo.teamName || memberInfo.teamName);
   const starTeam = asText(item.starTeam || userInfo.starTeam || teamName);
-  const starTeamColor = asText(item.starTeamColor || userInfo.starTeamColor || memberInfo.teamColor);
+  const starTeamColor = asText(
+    item.starTeamColor || userInfo.starTeamColor || memberInfo.teamColor,
+  );
   const startTime = Math.max(0, asFiniteNumber(item.startTime ?? item.ctime, 0));
   const endTime = Math.max(0, asFiniteNumber(item.endTime, 0));
   const liveType = Math.trunc(asFiniteNumber(item.liveType, 1)) || 1;
@@ -152,7 +156,9 @@ export function toVodFavoriteRecord(
   const playUrl = asText(item.playUrl);
   const playPath = asText(item.playPath);
   const normalizedSavedAt =
-    Number.isFinite(Number(savedAt)) && Number(savedAt) > 0 ? Math.trunc(Number(savedAt)) : Date.now();
+    Number.isFinite(Number(savedAt)) && Number(savedAt) > 0
+      ? Math.trunc(Number(savedAt))
+      : Date.now();
 
   const record: VodFavoriteRecord = {
     liveId,
@@ -309,12 +315,14 @@ export function filterVodFavorites(
       const hitName = Boolean(nickNorm && followedNames?.has(nickNorm));
       if (!hitId && !hitName) return false;
     } else if (groupMatch) {
-      const hay = `${item.groupName} ${item.teamName} ${item.starTeam} ${item.nickname} ${item.title}`.toUpperCase();
+      const hay =
+        `${item.groupName} ${item.teamName} ${item.starTeam} ${item.nickname} ${item.title}`.toUpperCase();
       if (!hay.includes(groupMatch)) return false;
     }
 
     if (query) {
-      const text = `${item.nickname} ${item.title} ${item.groupName} ${item.teamName} ${item.starTeam}`.toLowerCase();
+      const text =
+        `${item.nickname} ${item.title} ${item.groupName} ${item.teamName} ${item.starTeam}`.toLowerCase();
       const digits = `${item.liveId} ${item.memberId} ${item.userId}`;
       const matchDigits = queryDigits.length >= 3 && digits.includes(queryDigits);
       if (!text.includes(query) && !matchDigits) return false;
@@ -441,7 +449,10 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
       schedulePersist(targetKey, nextItems);
     } else {
       if (accountsCache) {
-        const cachedBase = sanitizeVodFavoriteList(accountsCache[targetKey] ?? [], MAX_VOD_FAVORITES);
+        const cachedBase = sanitizeVodFavoriteList(
+          accountsCache[targetKey] ?? [],
+          MAX_VOD_FAVORITES,
+        );
         accountsCache[targetKey] = favorited
           ? upsertVodFavorite(cachedBase, record, MAX_VOD_FAVORITES)
           : cachedBase.filter((it) => it.liveId !== record.liveId);
@@ -462,10 +473,7 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
           };
           await AsyncStorage.setItem(VOD_FAVORITES_STORAGE_KEY, JSON.stringify(payload));
           const latest = get();
-          if (
-            (activeHydrateKey || latest.accountKey) === targetKey &&
-            !latest.hydrated
-          ) {
+          if ((activeHydrateKey || latest.accountKey) === targetKey && !latest.hydrated) {
             set({
               accountKey: targetKey,
               hydrated: true,

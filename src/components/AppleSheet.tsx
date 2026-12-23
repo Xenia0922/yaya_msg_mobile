@@ -229,7 +229,10 @@ export function AppleBottomSheet({
   );
 
   const backdropAnimStyle = useAnimatedStyle(() => {
-    const dragFade = Math.max(0, Math.min(1, 1 - Math.max(0, dragY.value) / SHEET_BACKDROP_FADE_RANGE));
+    const dragFade = Math.max(
+      0,
+      Math.min(1, 1 - Math.max(0, dragY.value) / SHEET_BACKDROP_FADE_RANGE),
+    );
     return {
       opacity: backdropOpacity.value * dragFade,
     };

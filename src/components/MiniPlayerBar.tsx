@@ -360,8 +360,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
             const rawX = e.translationX;
             const sign = rawX < 0 ? -1 : 1;
             const absX = Math.abs(rawX);
-            dragX.value =
-              sign * Math.min(28, absX <= 28 ? absX * 0.65 : 18.2 + (absX - 28) * 0.18);
+            dragX.value = sign * Math.min(28, absX <= 28 ? absX * 0.65 : 18.2 + (absX - 28) * 0.18);
           }
         })
         .onEnd((e) => {
@@ -562,9 +561,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
           <MiniProgressLine
             tintColor={palette.tint}
             trackColor={palette.fill3}
-            bufferColor={
-              palette.name === 'dark' ? 'rgba(255,255,255,0.22)' : 'rgba(18,22,36,0.14)'
-            }
+            bufferColor={palette.name === 'dark' ? 'rgba(255,255,255,0.22)' : 'rgba(18,22,36,0.14)'}
           />
         </GlassSurface>
       </Reanimated.View>

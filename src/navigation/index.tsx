@@ -956,10 +956,7 @@ export default function AppNavigator() {
                 <Stack.Screen name="TripScheduleScreen" component={TripScheduleStackScreen} />
                 <Stack.Screen name="GlobalFeedScreen" component={GlobalFeedStackScreen} />
                 <Stack.Screen name="AccountCenterScreen" component={AccountCenterStackScreen} />
-                <Stack.Screen
-                  name="SocialRelationsScreen"
-                  component={SocialRelationsStackScreen}
-                />
+                <Stack.Screen name="SocialRelationsScreen" component={SocialRelationsStackScreen} />
                 {ALLOW_PRESENCE_PROBE ? (
                   <Stack.Screen name="PresenceProbeScreen" component={PresenceProbeStackScreen} />
                 ) : null}

@@ -104,8 +104,7 @@ const QCHAT_POSITIVE_ID_RE = /^[1-9]\d{0,18}$/;
 
 function roomLiveMessageToWire(msg: RoomLiveMessage): RoomMessageWire {
   const extObj = msg.ext && typeof msg.ext === 'object' ? msg.ext : {};
-  const attachmentObj =
-    msg.attachment && typeof msg.attachment === 'object' ? msg.attachment : {};
+  const attachmentObj = msg.attachment && typeof msg.attachment === 'object' ? msg.attachment : {};
   const rawBodys =
     msg.bodys && String(msg.bodys).trim()
       ? String(msg.bodys)
@@ -223,7 +222,9 @@ const DEPTH_OPTIONS: ReadonlyArray<{ key: RoomScanDepth; label: string; hint: st
 
 function isMemberInGroup(m: Member): boolean {
   if (m.isInGroup === false) return false;
-  const st = String(m.state || '').trim().toLowerCase();
+  const st = String(m.state || '')
+    .trim()
+    .toLowerCase();
   if (st === 'graduated' || st === '退团' || st === '暂休') return false;
   return true;
 }
@@ -323,9 +324,10 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         hydrateFollowedIdsShared(token).catch(() => ({ ids: [] as string[] })),
         pocketApi.loginCheckToken(token).catch(() => null),
         pocketApi.getUserHomeInfo().catch(() => null),
-        (peekNimCredentials() ? Promise.resolve(peekNimCredentials()) : loadNimCredentials(false)).catch(
-          () => null,
-        ),
+        (peekNimCredentials()
+          ? Promise.resolve(peekNimCredentials())
+          : loadNimCredentials(false)
+        ).catch(() => null),
         pocketApi.getArea48ShareTargets().catch(() => null),
         loadArea48LastRun().catch(() => null),
       ]);
@@ -514,7 +516,9 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
     return memberRoomList.filter((r) => memberSearchText(r.member).includes(kw)).slice(0, 24);
   }, [memberRoomList, roomQuery]);
 
-  const isProxyMode = Boolean(cleanNonZeroId(overrideUid) && cleanNonZeroId(overrideUid) !== selfUid);
+  const isProxyMode = Boolean(
+    cleanNonZeroId(overrideUid) && cleanNonZeroId(overrideUid) !== selfUid,
+  );
 
   const handleStartScan = useCallback(async () => {
     let targetRooms: ScanTargetRoom[] = [];
@@ -588,7 +592,9 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         let resolvedAccId = selfAccId;
         if (!resolvedUid || !resolvedAccId) {
           const [checkRes, homeRes, nimCreds] = await Promise.all([
-            resolvedUid ? Promise.resolve(null) : pocketApi.loginCheckToken(token).catch(() => null),
+            resolvedUid
+              ? Promise.resolve(null)
+              : pocketApi.loginCheckToken(token).catch(() => null),
             resolvedUid ? Promise.resolve(null) : pocketApi.getUserHomeInfo().catch(() => null),
             resolvedAccId
               ? Promise.resolve(null)
@@ -736,7 +742,10 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
       const pushMineSnapshot = () => {
         const snapshot = mergeWithLiveStatuses(matched);
         setFoundItems((prev) => {
-          const prevStatusByKey = new Map<string, { status: ScannedShareItem['status']; error?: string }>();
+          const prevStatusByKey = new Map<
+            string,
+            { status: ScannedShareItem['status']; error?: string }
+          >();
           for (const p of prev) {
             prevStatusByKey.set(itemCompositeKey(p.channelId, p.msgIdClient), {
               status: p.status,
@@ -769,7 +778,11 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         });
       };
 
-      const markAccess = (room: ScanTargetRoom, status: 'ok' | '403' | 'other', reason?: string) => {
+      const markAccess = (
+        room: ScanTargetRoom,
+        status: 'ok' | '403' | 'other',
+        reason?: string,
+      ) => {
         const rec = memberAccessMap.get(room.memberKey);
         if (!rec) return;
         if (room.isSmallRoom) rec.smallStatus = status;
@@ -871,7 +884,11 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
             for (const msg of rawList) {
               const r = msg as Record<string, any>;
               const k = String(
-                r.msgidClient ?? r.msgIdClient ?? r.msgidServer ?? r.msgId ?? `${extractRoomMessageTimeMs(msg)}:${r.bodys ?? ''}`,
+                r.msgidClient ??
+                  r.msgIdClient ??
+                  r.msgidServer ??
+                  r.msgId ??
+                  `${extractRoomMessageTimeMs(msg)}:${r.bodys ?? ''}`,
               );
               if (!seenRoomMsgKeys.has(k)) {
                 seenRoomMsgKeys.add(k);
@@ -993,8 +1010,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
         }
       };
 
-      const concurrency =
-        scanScope === 'single' ? 1 : Math.min(MULTI_ROOM_CONCURRENCY, totalRooms);
+      const concurrency = scanScope === 'single' ? 1 : Math.min(MULTI_ROOM_CONCURRENCY, totalRooms);
       const workers = Array.from({ length: concurrency }, async () => {
         while (!cancelScanRef.current) {
           const idx = cursorIdx;
@@ -1084,7 +1100,9 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
     if (!selectedTargets.length) return;
     const text = formatDeleteSpecBatch(selectedTargets);
     Clipboard.setString(text);
-    showToast(`已复制 ${selectedTargets.length} 条删帖参数，可切回原号在「按参数直删」粘贴批量删除`);
+    showToast(
+      `已复制 ${selectedTargets.length} 条删帖参数，可切回原号在「按参数直删」粘贴批量删除`,
+    );
   }, [selectedTargets, showToast]);
 
   const deleteSingleItem = useCallback(async (item: ScannedShareItem): Promise<boolean> => {
@@ -1304,621 +1322,131 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
       ]}
     >
       <View style={styles.header}>
-            <Text style={[styles.title, { color: palette.label }]}>{t('清理房间转发消息')}</Text>
-            <TouchableOpacity
-              onPress={onClose}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
+        <Text style={[styles.title, { color: palette.label }]}>{t('清理房间转发消息')}</Text>
+        <TouchableOpacity
+          onPress={onClose}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
+        >
+          <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+        </TouchableOpacity>
+      </View>
+
+      <Text style={[styles.desc, { color: palette.labelSecondary }]}>
+        {t('仅筛选你本人发送的转发卡片（帖子 / 直播回放），勾选后选择删除，不影响普通发言')}
+      </Text>
+
+      <GlassSegmented
+        options={modeOptions}
+        value={mode}
+        onChange={setMode}
+        height={36}
+        frostedOnly
+      />
+
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {mode === 'scan' ? (
+          <>
+            <GlassSurface
+              radius={14}
+              role="card"
+              frostedOnly
+              style={[styles.clueCard, { backgroundColor: palette.fill2 }]}
             >
-              <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
-            </TouchableOpacity>
-          </View>
-
-          <Text style={[styles.desc, { color: palette.labelSecondary }]}>
-            {t('仅筛选你本人发送的转发卡片（帖子 / 直播回放），勾选后选择删除，不影响普通发言')}
-          </Text>
-
-          <GlassSegmented
-            options={modeOptions}
-            value={mode}
-            onChange={setMode}
-            height={36}
-            frostedOnly
-          />
-
-          <ScrollView
-            style={styles.body}
-            contentContainerStyle={styles.bodyContent}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
-            {mode === 'scan' ? (
-              <>
-                <GlassSurface
-                  radius={14}
-                  role="card"
-                  frostedOnly
-                  style={[styles.clueCard, { backgroundColor: palette.fill2 }]}
-                >
-                  <View style={styles.clueRow}>
-                    <Text style={[styles.clueText, { color: palette.label }]}>
-                      当前账号 UID：{selfUid || '获取中…'}
-                    </Text>
-                    {selfUid ? (
-                      <ScalePressable
-                        pressedScale={0.95}
-                        onPress={() => {
-                          Clipboard.setString(selfUid);
-                          showToast(`已复制 UID：${selfUid}`);
-                        }}
-                        style={[styles.miniPill, { backgroundColor: palette.tintSoft }]}
-                      >
-                        <Text style={[styles.miniPillText, { color: palette.tint }]}>复制 UID</Text>
-                      </ScalePressable>
-                    ) : null}
-                  </View>
-                  {shareTargets.length > 0 ? (
-                    <Text style={[styles.clueSub, { color: palette.tint }]}>
-                      旧版默认转发频道：{shareTargets[0].serverName || shareTargets[0].channelId}
-                      （已置顶优先探查，共 {shareTargets.length} 个官方分享频道）
-                    </Text>
-                  ) : null}
-                  {shareExpPoints.length > 0 ? (
-                    <Text style={[styles.clueSub, { color: palette.labelSecondary }]}>
-                      经验流水检测到 {shareExpPoints.length} 个分享时间点（最近：
-                      {shareExpPoints
-                        .slice(0, 3)
-                        .map((p) => formatTimestamp(p.timeMs))
-                        .join('、')}
-                      ），探查时将自动直跳这些时间窗口。
-                    </Text>
-                  ) : (
-                    <Text style={[styles.clueSub, { color: palette.labelTertiary }]}>
-                      纯只读查询历史消息（绝不往房间发消息）；大房通小房 403 自动略过，仅展示大小房均 403 的疑似拉黑成员。
-                    </Text>
-                  )}
-                  {localHintText ? (
-                    <Text style={[styles.clueSub, { color: palette.labelSecondary }]}>
-                      {localHintText}
-                    </Text>
-                  ) : null}
-                </GlassSurface>
-
-                <GlassSegmented
-                  options={scopeOptions}
-                  value={scanScope}
-                  onChange={(nextScope) => {
-                    setScanScope(nextScope);
-                    if (nextScope === 'single' && scanDepth === '100') {
-                      setScanDepth('1000');
-                    }
-                  }}
-                  height={32}
-                  labelFontSize={12}
-                  frostedOnly
-                />
-
-                {/* 折叠式高级选项：各占整行，彻底避免小屏输入提示文字截断 */}
-                <TouchableOpacity
-                  activeOpacity={0.78}
-                  onPress={() => setAdvancedOpen((v) => !v)}
-                  style={[styles.advancedToggle, { backgroundColor: palette.fill2 }]}
-                >
-                  <MaterialCommunityIcons
-                    name="tune-variant"
-                    size={15}
-                    color={overrideUid || customJumpTime ? palette.tint : palette.labelSecondary}
-                  />
-                  <Text
-                    style={[
-                      styles.advancedToggleText,
-                      { color: overrideUid || customJumpTime ? palette.tint : palette.labelSecondary },
-                    ]}
-                  >
-                    {overrideUid || customJumpTime
-                      ? `高级排查已启用（${[overrideUid ? `代查 ${overrideUid}` : '', customJumpTime ? `直跳 ${customJumpTime}` : ''].filter(Boolean).join(' · ')}）`
-                      : '高级排查：小号代查大号 / 指定历史时间直跳'}
-                  </Text>
-                  <MaterialCommunityIcons
-                    name={advancedOpen ? 'chevron-up' : 'chevron-down'}
-                    size={17}
-                    color={palette.labelTertiary}
-                  />
-                </TouchableOpacity>
-
-                {advancedOpen ? (
-                  <View style={styles.advancedBox}>
-                    <View
-                      style={[
-                        styles.inputBox,
-                        { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                      ]}
-                    >
-                      <TextInput
-                        value={overrideUid}
-                        onChangeText={setOverrideUid}
-                        placeholder={t('代查大号 UID（小号查拉黑房用）')}
-                        placeholderTextColor={palette.labelTertiary}
-                        style={[styles.textInput, { color: palette.label }]}
-                        keyboardType="number-pad"
-                      />
-                      {overrideUid ? (
-                        <TouchableOpacity onPress={() => setOverrideUid('')}>
-                          <MaterialCommunityIcons
-                            name="close-circle"
-                            size={15}
-                            color={palette.labelTertiary}
-                          />
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-                    <View
-                      style={[
-                        styles.inputBox,
-                        { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                      ]}
-                    >
-                      <TextInput
-                        value={customJumpTime}
-                        onChangeText={setCustomJumpTime}
-                        placeholder={t('直跳时间 2026-12-18 10:55')}
-                        placeholderTextColor={palette.labelTertiary}
-                        style={[styles.textInput, { color: palette.label }]}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                      />
-                      {customJumpTime ? (
-                        <TouchableOpacity onPress={() => setCustomJumpTime('')}>
-                          <MaterialCommunityIcons
-                            name="close-circle"
-                            size={15}
-                            color={palette.labelTertiary}
-                          />
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-                  </View>
-                ) : null}
-
-                <View style={styles.depthSection}>
-                  <View style={styles.depthPillsRow}>
-                    {DEPTH_OPTIONS.map((opt) => {
-                      const active = scanDepth === opt.key;
-                      return (
-                        <ScalePressable
-                          key={opt.key}
-                          pressedScale={0.95}
-                          onPress={() => setScanDepth(opt.key)}
-                          style={[
-                            styles.depthPill,
-                            { backgroundColor: active ? palette.tintSoft : palette.fill2 },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.depthPillText,
-                              { color: active ? palette.tint : palette.labelSecondary },
-                            ]}
-                          >
-                            {opt.label}
-                          </Text>
-                        </ScalePressable>
-                      );
-                    })}
-                  </View>
-                  <Text style={[styles.depthHint, { color: palette.labelTertiary }]}>
-                    {DEPTH_OPTIONS.find((o) => o.key === scanDepth)?.hint}
-                  </Text>
-                </View>
-
-                {scanScope === 'single' ? (
-                  <>
-                    <View
-                      style={[
-                        styles.inputBox,
-                        { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="magnify"
-                        size={16}
-                        color={palette.labelTertiary}
-                      />
-                      <TextInput
-                        value={roomQuery}
-                        onChangeText={setRoomQuery}
-                        placeholder={t('搜索要扫描的成员房间（支持拼音首字母）')}
-                        placeholderTextColor={palette.labelTertiary}
-                        style={[styles.textInput, { color: palette.label }]}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                      />
-                      {roomQuery ? (
-                        <TouchableOpacity onPress={() => setRoomQuery('')}>
-                          <MaterialCommunityIcons
-                            name="close-circle"
-                            size={15}
-                            color={palette.labelTertiary}
-                          />
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-
-                    <View style={styles.roomChipsWrap}>
-                      {singleRoomCandidates.map(({ member }) => {
-                        const active = selectedRoom?.channelId === member.channelId;
-                        return (
-                          <ScalePressable
-                            key={String(member.channelId)}
-                            pressedScale={0.95}
-                            onPress={() => {
-                              setSelectedRoom(member);
-                              setDirectChannelId(String(member.channelId || ''));
-                            }}
-                            style={[
-                              styles.roomChip,
-                              { backgroundColor: active ? palette.tint : palette.fill2 },
-                            ]}
-                          >
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.roomChipText,
-                                { color: active ? palette.onTint : palette.label },
-                              ]}
-                            >
-                              {member.ownerName}
-                            </Text>
-                          </ScalePressable>
-                        );
-                      })}
-                    </View>
-                  </>
-                ) : null}
-
-                <View style={styles.actionRow}>
-                  <Button
-                    title={scanning ? t('停止扫描') : t('开始探查')}
-                    variant={scanning ? 'tinted' : 'filled'}
-                    onPress={() => {
-                      if (scanning) {
-                        cancelScanRef.current = true;
-                      } else {
-                        void handleStartScan();
-                      }
-                    }}
-                    style={styles.flex1}
-                  />
-                  {selectableItems.length > 0 ? (
-                    isProxyMode ? (
-                      <Button
-                        title={t('复制删帖参数 ({count})', { count: selectedTargets.length })}
-                        variant="tinted"
-                        disabled={selectedTargets.length === 0}
-                        onPress={handleCopySelectedSpecs}
-                        style={styles.flex1}
-                      />
-                    ) : (
-                      <Button
-                        title={t('删除已选 ({count})', { count: selectedTargets.length })}
-                        variant="tinted"
-                        loading={deletingSelected}
-                        disabled={selectedTargets.length === 0}
-                        onPress={handleDeleteSelected}
-                        style={styles.flex1}
-                      />
-                    )
-                  ) : null}
-                </View>
-
-                {scanStatus ? (
-                  <Text style={[styles.statusLine, { color: palette.labelSecondary }]}>
-                    {scanStatus}
-                  </Text>
-                ) : null}
-
-                {blockedRooms.length > 0 ? (
-                  <GlassSurface
-                    radius={14}
-                    role="card"
-                    frostedOnly
-                    style={[styles.hintCard, { backgroundColor: palette.warningSoft }]}
-                  >
-                    <Text style={[styles.hintCardText, { color: palette.warning }]}>
-                      检测到 {blockedRooms.length} 位成员大小房间均返回 403（已自动过滤仅小房无权限的成员）。可切未拉黑的小号登录，在「高级排查」填入大号 UID {selfUid || ''} 扫出后复制删帖参数再切回原号直删：
-                    </Text>
-                    <View style={styles.roomChipsWrap}>
-                      {blockedRooms.slice(0, 30).map((b) => (
-                        <ScalePressable
-                          key={b.channelId}
-                          pressedScale={0.95}
-                          onPress={() => {
-                            setDirectChannelId(b.channelId);
-                            setMode('direct');
-                          }}
-                          style={[styles.blockedChip, { backgroundColor: palette.surface }]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[styles.blockedChipText, { color: palette.warning }]}
-                          >
-                            {b.roomName} · {b.channelId}
-                          </Text>
-                        </ScalePressable>
-                      ))}
-                    </View>
-                  </GlassSurface>
-                ) : null}
-
-                {otherShareCards.length > 0 ? (
-                  <GlassSurface
-                    radius={14}
-                    role="card"
-                    frostedOnly
-                    style={[styles.otherCardsBox, { backgroundColor: palette.fill2 }]}
-                  >
-                    <TouchableOpacity
-                      activeOpacity={0.78}
-                      onPress={() => setOtherCardsOpen((v) => !v)}
-                      style={styles.otherCardsHeader}
-                    >
-                      <Text style={[styles.otherCardsTitle, { color: palette.label }]}>
-                        全房扫到其他账号转发卡（{otherShareCards.length} 条）· 点击查看是谁发的
-                      </Text>
-                      <MaterialCommunityIcons
-                        name={otherCardsOpen ? 'chevron-up' : 'chevron-down'}
-                        size={17}
-                        color={palette.labelSecondary}
-                      />
-                    </TouchableOpacity>
-                    {otherCardsOpen ? (
-                      <View style={styles.otherCardsList}>
-                        {otherShareCards.map((card) => (
-                          <View
-                            key={`${card.channelId}:${card.msgIdClient}`}
-                            style={[styles.otherCardRow, { borderTopColor: palette.hairline }]}
-                          >
-                            <View style={styles.itemMain}>
-                              <Text style={[styles.otherCardMeta, { color: palette.labelSecondary }]}>
-                                {card.roomName} · {formatTimestamp(card.msgTime)} · 发件人：
-                                {card.senderName || '未知'}
-                                {card.senderUid ? ` (UID ${card.senderUid})` : ' (UID未携带)'}
-                              </Text>
-                              <Text
-                                numberOfLines={2}
-                                style={[styles.otherCardSummary, { color: palette.label }]}
-                              >
-                                {card.summary}
-                              </Text>
-                            </View>
-                            <ScalePressable
-                              pressedScale={0.94}
-                              onPress={() => {
-                                Clipboard.setString(formatDeleteSpecBatch([card]));
-                                showToast('已复制该条参数');
-                              }}
-                              style={[styles.miniPill, { backgroundColor: palette.surface }]}
-                            >
-                              <Text style={[styles.miniPillText, { color: palette.tint }]}>
-                                复制参数
-                              </Text>
-                            </ScalePressable>
-                          </View>
-                        ))}
-                      </View>
-                    ) : null}
-                  </GlassSurface>
-                ) : null}
-
-                {selectableItems.length > 0 ? (
-                  <View style={styles.selectBar}>
-                    <TouchableOpacity
-                      onPress={handleToggleSelectAll}
-                      style={styles.selectAllBtn}
-                      activeOpacity={0.75}
-                    >
-                      <MaterialCommunityIcons
-                        name={allSelected ? 'checkbox-marked' : 'checkbox-blank-outline'}
-                        size={18}
-                        color={allSelected ? palette.tint : palette.labelTertiary}
-                      />
-                      <Text style={[styles.selectAllText, { color: palette.label }]}>
-                        {allSelected ? '取消全选' : '全选'}
-                      </Text>
-                    </TouchableOpacity>
-                    <View style={styles.selectRightRow}>
-                      {!isProxyMode && selectedTargets.length > 0 ? (
-                        <TouchableOpacity onPress={handleCopySelectedSpecs} activeOpacity={0.75}>
-                          <Text style={[styles.copyParamLink, { color: palette.tint }]}>
-                            复制参数
-                          </Text>
-                        </TouchableOpacity>
-                      ) : null}
-                      <Text style={[styles.selectCountText, { color: palette.labelTertiary }]}>
-                        已选 {selectedTargets.length} / {selectableItems.length} 条
-                      </Text>
-                    </View>
-                  </View>
-                ) : null}
-
-                {foundItems.map((item) => {
-                  const isSelectable = item.status === 'pending' || item.status === 'failed';
-                  const itemKey = itemCompositeKey(item.channelId, item.msgIdClient);
-                  const checked = isSelectable && selectedMsgIds.has(itemKey);
-                  const isLiveCard = item.shareKind === 'SHARE_LIVE';
-                  return (
-                    <GlassSurface
-                      key={`${item.channelId}:${item.msgIdClient}`}
-                      radius={16}
-                      role="card"
-                      frostedOnly
-                      style={styles.itemCard}
-                    >
-                      <TouchableOpacity
-                        disabled={!isSelectable}
-                        onPress={() => toggleSelectItem(item.channelId, item.msgIdClient)}
-                        style={styles.itemCheckWrap}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <MaterialCommunityIcons
-                          name={
-                            item.status === 'deleted'
-                              ? 'check-circle'
-                              : checked
-                                ? 'checkbox-marked'
-                                : 'checkbox-blank-outline'
-                          }
-                          size={20}
-                          color={
-                            item.status === 'deleted'
-                              ? palette.success
-                              : checked
-                                ? palette.tint
-                                : palette.labelTertiary
-                          }
-                        />
-                      </TouchableOpacity>
-                      <Pressable
-                        style={styles.itemMain}
-                        disabled={!isSelectable}
-                        onPress={() => toggleSelectItem(item.channelId, item.msgIdClient)}
-                      >
-                        <View style={styles.itemHeadRow}>
-                          <View style={[styles.roomTag, { backgroundColor: palette.tintSoft }]}>
-                            <Text
-                              numberOfLines={1}
-                              style={[styles.roomTagText, { color: palette.tint }]}
-                            >
-                              {item.roomName}
-                            </Text>
-                          </View>
-                          <View
-                            style={[
-                              styles.kindPill,
-                              {
-                                backgroundColor: isLiveCard
-                                  ? palette.warningSoft
-                                  : palette.fill2,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.kindPillText,
-                                {
-                                  color: isLiveCard
-                                    ? palette.warning
-                                    : palette.labelSecondary,
-                                },
-                              ]}
-                            >
-                              {isLiveCard ? '直播/回放' : '帖子'}
-                            </Text>
-                          </View>
-                          <Text style={[styles.itemMeta, { color: palette.labelTertiary }]}>
-                            {formatTimestamp(item.msgTime)}
-                          </Text>
-                        </View>
-                        <Text
-                          numberOfLines={2}
-                          style={[styles.itemSummary, { color: palette.label }]}
-                        >
-                          {item.summary}
-                        </Text>
-                        {item.error ? (
-                          <Text style={[styles.itemError, { color: palette.danger }]}>
-                            {item.error}
-                          </Text>
-                        ) : null}
-                      </Pressable>
-                      {isProxyMode ? (
-                        <ScalePressable
-                          pressedScale={0.94}
-                          onPress={() => {
-                            Clipboard.setString(formatDeleteSpecBatch([item]));
-                            showToast('已复制该条删帖参数');
-                          }}
-                          style={[styles.itemBtn, { backgroundColor: palette.tintSoft }]}
-                        >
-                          <Text style={[styles.itemBtnText, { color: palette.tint }]}>复制</Text>
-                        </ScalePressable>
-                      ) : (
-                        <ScalePressable
-                          pressedScale={0.94}
-                          disabled={item.status === 'deleting' || item.status === 'deleted'}
-                          onPress={() => void deleteSingleItem(item)}
-                          style={[
-                            styles.itemBtn,
-                            {
-                              backgroundColor:
-                                item.status === 'deleted'
-                                  ? palette.successSoft
-                                  : palette.dangerSoft,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.itemBtnText,
-                              {
-                                color: item.status === 'deleted' ? palette.success : palette.danger,
-                              },
-                            ]}
-                          >
-                            {item.status === 'deleted'
-                              ? '已删'
-                              : item.status === 'deleting'
-                                ? '删除中'
-                                : t('删除')}
-                          </Text>
-                        </ScalePressable>
-                      )}
-                    </GlassSurface>
-                  );
-                })}
-              </>
-            ) : (
-              <>
-                <View style={styles.pasteRow}>
-                  <View
-                    style={[
-                      styles.inputBox,
-                      styles.flex1,
-                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                    ]}
-                  >
-                    <TextInput
-                      value={pasteInput}
-                      onChangeText={applyPastedSpec}
-                      placeholder={t('粘贴小号复制的删帖参数（自动填入）')}
-                      placeholderTextColor={palette.labelTertiary}
-                      style={[styles.textInput, { color: palette.label }]}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  </View>
+              <View style={styles.clueRow}>
+                <Text style={[styles.clueText, { color: palette.label }]}>
+                  当前账号 UID：{selfUid || '获取中…'}
+                </Text>
+                {selfUid ? (
                   <ScalePressable
                     pressedScale={0.95}
-                    onPress={() => void handlePasteFromClipboard()}
-                    style={[styles.pasteBtn, { backgroundColor: palette.tintSoft }]}
+                    onPress={() => {
+                      Clipboard.setString(selfUid);
+                      showToast(`已复制 UID：${selfUid}`);
+                    }}
+                    style={[styles.miniPill, { backgroundColor: palette.tintSoft }]}
                   >
-                    <Text style={[styles.pasteBtnText, { color: palette.tint }]}>
-                      {t('从剪贴板粘贴')}
-                    </Text>
+                    <Text style={[styles.miniPillText, { color: palette.tint }]}>复制 UID</Text>
                   </ScalePressable>
-                </View>
-
-                {batchSpecs.length > 1 ? (
-                  <View style={[styles.resultBox, { backgroundColor: palette.tintSoft }]}>
-                    <Text style={[styles.resultText, { color: palette.tint }]}>
-                      已识别 {batchSpecs.length} 条删帖参数，点击下方按钮将逐条尝试删除。
-                    </Text>
-                  </View>
                 ) : null}
-
-                <Text style={[styles.fieldLabel, { color: palette.labelSecondary }]}>
-                  房间 channelId
+              </View>
+              {shareTargets.length > 0 ? (
+                <Text style={[styles.clueSub, { color: palette.tint }]}>
+                  旧版默认转发频道：{shareTargets[0].serverName || shareTargets[0].channelId}
+                  （已置顶优先探查，共 {shareTargets.length} 个官方分享频道）
                 </Text>
+              ) : null}
+              {shareExpPoints.length > 0 ? (
+                <Text style={[styles.clueSub, { color: palette.labelSecondary }]}>
+                  经验流水检测到 {shareExpPoints.length} 个分享时间点（最近：
+                  {shareExpPoints
+                    .slice(0, 3)
+                    .map((p) => formatTimestamp(p.timeMs))
+                    .join('、')}
+                  ），探查时将自动直跳这些时间窗口。
+                </Text>
+              ) : (
+                <Text style={[styles.clueSub, { color: palette.labelTertiary }]}>
+                  纯只读查询历史消息（绝不往房间发消息）；大房通小房 403 自动略过，仅展示大小房均
+                  403 的疑似拉黑成员。
+                </Text>
+              )}
+              {localHintText ? (
+                <Text style={[styles.clueSub, { color: palette.labelSecondary }]}>
+                  {localHintText}
+                </Text>
+              ) : null}
+            </GlassSurface>
+
+            <GlassSegmented
+              options={scopeOptions}
+              value={scanScope}
+              onChange={(nextScope) => {
+                setScanScope(nextScope);
+                if (nextScope === 'single' && scanDepth === '100') {
+                  setScanDepth('1000');
+                }
+              }}
+              height={32}
+              labelFontSize={12}
+              frostedOnly
+            />
+
+            {/* 折叠式高级选项：各占整行，彻底避免小屏输入提示文字截断 */}
+            <TouchableOpacity
+              activeOpacity={0.78}
+              onPress={() => setAdvancedOpen((v) => !v)}
+              style={[styles.advancedToggle, { backgroundColor: palette.fill2 }]}
+            >
+              <MaterialCommunityIcons
+                name="tune-variant"
+                size={15}
+                color={overrideUid || customJumpTime ? palette.tint : palette.labelSecondary}
+              />
+              <Text
+                style={[
+                  styles.advancedToggleText,
+                  { color: overrideUid || customJumpTime ? palette.tint : palette.labelSecondary },
+                ]}
+              >
+                {overrideUid || customJumpTime
+                  ? `高级排查已启用（${[overrideUid ? `代查 ${overrideUid}` : '', customJumpTime ? `直跳 ${customJumpTime}` : ''].filter(Boolean).join(' · ')}）`
+                  : '高级排查：小号代查大号 / 指定历史时间直跳'}
+              </Text>
+              <MaterialCommunityIcons
+                name={advancedOpen ? 'chevron-up' : 'chevron-down'}
+                size={17}
+                color={palette.labelTertiary}
+              />
+            </TouchableOpacity>
+
+            {advancedOpen ? (
+              <View style={styles.advancedBox}>
                 <View
                   style={[
                     styles.inputBox,
@@ -1926,21 +1454,23 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                   ]}
                 >
                   <TextInput
-                    value={directChannelId}
-                    onChangeText={(v) => {
-                      setDirectChannelId(v);
-                      setBatchSpecs([]);
-                    }}
-                    placeholder="例如：12345678"
+                    value={overrideUid}
+                    onChangeText={setOverrideUid}
+                    placeholder={t('代查大号 UID（小号查拉黑房用）')}
                     placeholderTextColor={palette.labelTertiary}
                     style={[styles.textInput, { color: palette.label }]}
                     keyboardType="number-pad"
                   />
+                  {overrideUid ? (
+                    <TouchableOpacity onPress={() => setOverrideUid('')}>
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={15}
+                        color={palette.labelTertiary}
+                      />
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
-
-                <Text style={[styles.fieldLabel, { color: palette.labelSecondary }]}>
-                  消息 ID（msgIdClient）
-                </Text>
                 <View
                   style={[
                     styles.inputBox,
@@ -1948,77 +1478,551 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                   ]}
                 >
                   <TextInput
-                    value={directMsgId}
-                    onChangeText={(v) => {
-                      setDirectMsgId(v);
-                      setBatchSpecs([]);
-                    }}
-                    placeholder="转发消息的 msgidClient / uuid"
+                    value={customJumpTime}
+                    onChangeText={setCustomJumpTime}
+                    placeholder={t('直跳时间 2026-12-18 10:55')}
                     placeholderTextColor={palette.labelTertiary}
                     style={[styles.textInput, { color: palette.label }]}
                     autoCapitalize="none"
                     autoCorrect={false}
                   />
+                  {customJumpTime ? (
+                    <TouchableOpacity onPress={() => setCustomJumpTime('')}>
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={15}
+                        color={palette.labelTertiary}
+                      />
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
+              </View>
+            ) : null}
 
-                <Text style={[styles.fieldLabel, { color: palette.labelSecondary }]}>
-                  消息时间（毫秒时间戳或 YYYY-MM-DD HH:mm:ss）
-                </Text>
-                <View
-                  style={[
-                    styles.inputBox,
-                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                  ]}
-                >
-                  <TextInput
-                    value={directMsgTime}
-                    onChangeText={(v) => {
-                      setDirectMsgTime(v);
-                      setBatchSpecs([]);
-                    }}
-                    placeholder="例如：1797504057000"
-                    placeholderTextColor={palette.labelTertiary}
-                    style={[styles.textInput, { color: palette.label }]}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                </View>
-
-                <Button
-                  title={
-                    batchSpecs.length > 1
-                      ? t('批量尝试删除 ({count})', { count: batchSpecs.length })
-                      : t('尝试删除该转发消息')
-                  }
-                  variant="filled"
-                  loading={directBusy}
-                  onPress={() => void handleDirectDelete()}
-                />
-
-                {directResult ? (
-                  <View
-                    style={[
-                      styles.resultBox,
-                      {
-                        backgroundColor: directResult.ok
-                          ? palette.successSoft
-                          : palette.dangerSoft,
-                      },
-                    ]}
-                  >
-                    <Text
+            <View style={styles.depthSection}>
+              <View style={styles.depthPillsRow}>
+                {DEPTH_OPTIONS.map((opt) => {
+                  const active = scanDepth === opt.key;
+                  return (
+                    <ScalePressable
+                      key={opt.key}
+                      pressedScale={0.95}
+                      onPress={() => setScanDepth(opt.key)}
                       style={[
-                        styles.resultText,
-                        { color: directResult.ok ? palette.success : palette.danger },
+                        styles.depthPill,
+                        { backgroundColor: active ? palette.tintSoft : palette.fill2 },
                       ]}
                     >
-                      {directResult.text}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.depthPillText,
+                          { color: active ? palette.tint : palette.labelSecondary },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </ScalePressable>
+                  );
+                })}
+              </View>
+              <Text style={[styles.depthHint, { color: palette.labelTertiary }]}>
+                {DEPTH_OPTIONS.find((o) => o.key === scanDepth)?.hint}
+              </Text>
+            </View>
+
+            {scanScope === 'single' ? (
+              <>
+                <View
+                  style={[
+                    styles.inputBox,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="magnify" size={16} color={palette.labelTertiary} />
+                  <TextInput
+                    value={roomQuery}
+                    onChangeText={setRoomQuery}
+                    placeholder={t('搜索要扫描的成员房间（支持拼音首字母）')}
+                    placeholderTextColor={palette.labelTertiary}
+                    style={[styles.textInput, { color: palette.label }]}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  {roomQuery ? (
+                    <TouchableOpacity onPress={() => setRoomQuery('')}>
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={15}
+                        color={palette.labelTertiary}
+                      />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+
+                <View style={styles.roomChipsWrap}>
+                  {singleRoomCandidates.map(({ member }) => {
+                    const active = selectedRoom?.channelId === member.channelId;
+                    return (
+                      <ScalePressable
+                        key={String(member.channelId)}
+                        pressedScale={0.95}
+                        onPress={() => {
+                          setSelectedRoom(member);
+                          setDirectChannelId(String(member.channelId || ''));
+                        }}
+                        style={[
+                          styles.roomChip,
+                          { backgroundColor: active ? palette.tint : palette.fill2 },
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.roomChipText,
+                            { color: active ? palette.onTint : palette.label },
+                          ]}
+                        >
+                          {member.ownerName}
+                        </Text>
+                      </ScalePressable>
+                    );
+                  })}
+                </View>
+              </>
+            ) : null}
+
+            <View style={styles.actionRow}>
+              <Button
+                title={scanning ? t('停止扫描') : t('开始探查')}
+                variant={scanning ? 'tinted' : 'filled'}
+                onPress={() => {
+                  if (scanning) {
+                    cancelScanRef.current = true;
+                  } else {
+                    void handleStartScan();
+                  }
+                }}
+                style={styles.flex1}
+              />
+              {selectableItems.length > 0 ? (
+                isProxyMode ? (
+                  <Button
+                    title={t('复制删帖参数 ({count})', { count: selectedTargets.length })}
+                    variant="tinted"
+                    disabled={selectedTargets.length === 0}
+                    onPress={handleCopySelectedSpecs}
+                    style={styles.flex1}
+                  />
+                ) : (
+                  <Button
+                    title={t('删除已选 ({count})', { count: selectedTargets.length })}
+                    variant="tinted"
+                    loading={deletingSelected}
+                    disabled={selectedTargets.length === 0}
+                    onPress={handleDeleteSelected}
+                    style={styles.flex1}
+                  />
+                )
+              ) : null}
+            </View>
+
+            {scanStatus ? (
+              <Text style={[styles.statusLine, { color: palette.labelSecondary }]}>
+                {scanStatus}
+              </Text>
+            ) : null}
+
+            {blockedRooms.length > 0 ? (
+              <GlassSurface
+                radius={14}
+                role="card"
+                frostedOnly
+                style={[styles.hintCard, { backgroundColor: palette.warningSoft }]}
+              >
+                <Text style={[styles.hintCardText, { color: palette.warning }]}>
+                  检测到 {blockedRooms.length} 位成员大小房间均返回
+                  403（已自动过滤仅小房无权限的成员）。可切未拉黑的小号登录，在「高级排查」填入大号
+                  UID {selfUid || ''} 扫出后复制删帖参数再切回原号直删：
+                </Text>
+                <View style={styles.roomChipsWrap}>
+                  {blockedRooms.slice(0, 30).map((b) => (
+                    <ScalePressable
+                      key={b.channelId}
+                      pressedScale={0.95}
+                      onPress={() => {
+                        setDirectChannelId(b.channelId);
+                        setMode('direct');
+                      }}
+                      style={[styles.blockedChip, { backgroundColor: palette.surface }]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.blockedChipText, { color: palette.warning }]}
+                      >
+                        {b.roomName} · {b.channelId}
+                      </Text>
+                    </ScalePressable>
+                  ))}
+                </View>
+              </GlassSurface>
+            ) : null}
+
+            {otherShareCards.length > 0 ? (
+              <GlassSurface
+                radius={14}
+                role="card"
+                frostedOnly
+                style={[styles.otherCardsBox, { backgroundColor: palette.fill2 }]}
+              >
+                <TouchableOpacity
+                  activeOpacity={0.78}
+                  onPress={() => setOtherCardsOpen((v) => !v)}
+                  style={styles.otherCardsHeader}
+                >
+                  <Text style={[styles.otherCardsTitle, { color: palette.label }]}>
+                    全房扫到其他账号转发卡（{otherShareCards.length} 条）· 点击查看是谁发的
+                  </Text>
+                  <MaterialCommunityIcons
+                    name={otherCardsOpen ? 'chevron-up' : 'chevron-down'}
+                    size={17}
+                    color={palette.labelSecondary}
+                  />
+                </TouchableOpacity>
+                {otherCardsOpen ? (
+                  <View style={styles.otherCardsList}>
+                    {otherShareCards.map((card) => (
+                      <View
+                        key={`${card.channelId}:${card.msgIdClient}`}
+                        style={[styles.otherCardRow, { borderTopColor: palette.hairline }]}
+                      >
+                        <View style={styles.itemMain}>
+                          <Text style={[styles.otherCardMeta, { color: palette.labelSecondary }]}>
+                            {card.roomName} · {formatTimestamp(card.msgTime)} · 发件人：
+                            {card.senderName || '未知'}
+                            {card.senderUid ? ` (UID ${card.senderUid})` : ' (UID未携带)'}
+                          </Text>
+                          <Text
+                            numberOfLines={2}
+                            style={[styles.otherCardSummary, { color: palette.label }]}
+                          >
+                            {card.summary}
+                          </Text>
+                        </View>
+                        <ScalePressable
+                          pressedScale={0.94}
+                          onPress={() => {
+                            Clipboard.setString(formatDeleteSpecBatch([card]));
+                            showToast('已复制该条参数');
+                          }}
+                          style={[styles.miniPill, { backgroundColor: palette.surface }]}
+                        >
+                          <Text style={[styles.miniPillText, { color: palette.tint }]}>
+                            复制参数
+                          </Text>
+                        </ScalePressable>
+                      </View>
+                    ))}
                   </View>
                 ) : null}
-              </>
-            )}
-          </ScrollView>
+              </GlassSurface>
+            ) : null}
+
+            {selectableItems.length > 0 ? (
+              <View style={styles.selectBar}>
+                <TouchableOpacity
+                  onPress={handleToggleSelectAll}
+                  style={styles.selectAllBtn}
+                  activeOpacity={0.75}
+                >
+                  <MaterialCommunityIcons
+                    name={allSelected ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                    size={18}
+                    color={allSelected ? palette.tint : palette.labelTertiary}
+                  />
+                  <Text style={[styles.selectAllText, { color: palette.label }]}>
+                    {allSelected ? '取消全选' : '全选'}
+                  </Text>
+                </TouchableOpacity>
+                <View style={styles.selectRightRow}>
+                  {!isProxyMode && selectedTargets.length > 0 ? (
+                    <TouchableOpacity onPress={handleCopySelectedSpecs} activeOpacity={0.75}>
+                      <Text style={[styles.copyParamLink, { color: palette.tint }]}>复制参数</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <Text style={[styles.selectCountText, { color: palette.labelTertiary }]}>
+                    已选 {selectedTargets.length} / {selectableItems.length} 条
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
+            {foundItems.map((item) => {
+              const isSelectable = item.status === 'pending' || item.status === 'failed';
+              const itemKey = itemCompositeKey(item.channelId, item.msgIdClient);
+              const checked = isSelectable && selectedMsgIds.has(itemKey);
+              const isLiveCard = item.shareKind === 'SHARE_LIVE';
+              return (
+                <GlassSurface
+                  key={`${item.channelId}:${item.msgIdClient}`}
+                  radius={16}
+                  role="card"
+                  frostedOnly
+                  style={styles.itemCard}
+                >
+                  <TouchableOpacity
+                    disabled={!isSelectable}
+                    onPress={() => toggleSelectItem(item.channelId, item.msgIdClient)}
+                    style={styles.itemCheckWrap}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <MaterialCommunityIcons
+                      name={
+                        item.status === 'deleted'
+                          ? 'check-circle'
+                          : checked
+                            ? 'checkbox-marked'
+                            : 'checkbox-blank-outline'
+                      }
+                      size={20}
+                      color={
+                        item.status === 'deleted'
+                          ? palette.success
+                          : checked
+                            ? palette.tint
+                            : palette.labelTertiary
+                      }
+                    />
+                  </TouchableOpacity>
+                  <Pressable
+                    style={styles.itemMain}
+                    disabled={!isSelectable}
+                    onPress={() => toggleSelectItem(item.channelId, item.msgIdClient)}
+                  >
+                    <View style={styles.itemHeadRow}>
+                      <View style={[styles.roomTag, { backgroundColor: palette.tintSoft }]}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.roomTagText, { color: palette.tint }]}
+                        >
+                          {item.roomName}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.kindPill,
+                          {
+                            backgroundColor: isLiveCard ? palette.warningSoft : palette.fill2,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.kindPillText,
+                            {
+                              color: isLiveCard ? palette.warning : palette.labelSecondary,
+                            },
+                          ]}
+                        >
+                          {isLiveCard ? '直播/回放' : '帖子'}
+                        </Text>
+                      </View>
+                      <Text style={[styles.itemMeta, { color: palette.labelTertiary }]}>
+                        {formatTimestamp(item.msgTime)}
+                      </Text>
+                    </View>
+                    <Text numberOfLines={2} style={[styles.itemSummary, { color: palette.label }]}>
+                      {item.summary}
+                    </Text>
+                    {item.error ? (
+                      <Text style={[styles.itemError, { color: palette.danger }]}>
+                        {item.error}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                  {isProxyMode ? (
+                    <ScalePressable
+                      pressedScale={0.94}
+                      onPress={() => {
+                        Clipboard.setString(formatDeleteSpecBatch([item]));
+                        showToast('已复制该条删帖参数');
+                      }}
+                      style={[styles.itemBtn, { backgroundColor: palette.tintSoft }]}
+                    >
+                      <Text style={[styles.itemBtnText, { color: palette.tint }]}>复制</Text>
+                    </ScalePressable>
+                  ) : (
+                    <ScalePressable
+                      pressedScale={0.94}
+                      disabled={item.status === 'deleting' || item.status === 'deleted'}
+                      onPress={() => void deleteSingleItem(item)}
+                      style={[
+                        styles.itemBtn,
+                        {
+                          backgroundColor:
+                            item.status === 'deleted' ? palette.successSoft : palette.dangerSoft,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.itemBtnText,
+                          {
+                            color: item.status === 'deleted' ? palette.success : palette.danger,
+                          },
+                        ]}
+                      >
+                        {item.status === 'deleted'
+                          ? '已删'
+                          : item.status === 'deleting'
+                            ? '删除中'
+                            : t('删除')}
+                      </Text>
+                    </ScalePressable>
+                  )}
+                </GlassSurface>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <View style={styles.pasteRow}>
+              <View
+                style={[
+                  styles.inputBox,
+                  styles.flex1,
+                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                ]}
+              >
+                <TextInput
+                  value={pasteInput}
+                  onChangeText={applyPastedSpec}
+                  placeholder={t('粘贴小号复制的删帖参数（自动填入）')}
+                  placeholderTextColor={palette.labelTertiary}
+                  style={[styles.textInput, { color: palette.label }]}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              </View>
+              <ScalePressable
+                pressedScale={0.95}
+                onPress={() => void handlePasteFromClipboard()}
+                style={[styles.pasteBtn, { backgroundColor: palette.tintSoft }]}
+              >
+                <Text style={[styles.pasteBtnText, { color: palette.tint }]}>
+                  {t('从剪贴板粘贴')}
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {batchSpecs.length > 1 ? (
+              <View style={[styles.resultBox, { backgroundColor: palette.tintSoft }]}>
+                <Text style={[styles.resultText, { color: palette.tint }]}>
+                  已识别 {batchSpecs.length} 条删帖参数，点击下方按钮将逐条尝试删除。
+                </Text>
+              </View>
+            ) : null}
+
+            <Text style={[styles.fieldLabel, { color: palette.labelSecondary }]}>
+              房间 channelId
+            </Text>
+            <View
+              style={[
+                styles.inputBox,
+                { backgroundColor: palette.fill2, borderColor: palette.hairline },
+              ]}
+            >
+              <TextInput
+                value={directChannelId}
+                onChangeText={(v) => {
+                  setDirectChannelId(v);
+                  setBatchSpecs([]);
+                }}
+                placeholder="例如：12345678"
+                placeholderTextColor={palette.labelTertiary}
+                style={[styles.textInput, { color: palette.label }]}
+                keyboardType="number-pad"
+              />
+            </View>
+
+            <Text style={[styles.fieldLabel, { color: palette.labelSecondary }]}>
+              消息 ID（msgIdClient）
+            </Text>
+            <View
+              style={[
+                styles.inputBox,
+                { backgroundColor: palette.fill2, borderColor: palette.hairline },
+              ]}
+            >
+              <TextInput
+                value={directMsgId}
+                onChangeText={(v) => {
+                  setDirectMsgId(v);
+                  setBatchSpecs([]);
+                }}
+                placeholder="转发消息的 msgidClient / uuid"
+                placeholderTextColor={palette.labelTertiary}
+                style={[styles.textInput, { color: palette.label }]}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+
+            <Text style={[styles.fieldLabel, { color: palette.labelSecondary }]}>
+              消息时间（毫秒时间戳或 YYYY-MM-DD HH:mm:ss）
+            </Text>
+            <View
+              style={[
+                styles.inputBox,
+                { backgroundColor: palette.fill2, borderColor: palette.hairline },
+              ]}
+            >
+              <TextInput
+                value={directMsgTime}
+                onChangeText={(v) => {
+                  setDirectMsgTime(v);
+                  setBatchSpecs([]);
+                }}
+                placeholder="例如：1797504057000"
+                placeholderTextColor={palette.labelTertiary}
+                style={[styles.textInput, { color: palette.label }]}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+
+            <Button
+              title={
+                batchSpecs.length > 1
+                  ? t('批量尝试删除 ({count})', { count: batchSpecs.length })
+                  : t('尝试删除该转发消息')
+              }
+              variant="filled"
+              loading={directBusy}
+              onPress={() => void handleDirectDelete()}
+            />
+
+            {directResult ? (
+              <View
+                style={[
+                  styles.resultBox,
+                  {
+                    backgroundColor: directResult.ok ? palette.successSoft : palette.dangerSoft,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.resultText,
+                    { color: directResult.ok ? palette.success : palette.danger },
+                  ]}
+                >
+                  {directResult.text}
+                </Text>
+              </View>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
     </AppleBottomSheet>
   );
 }

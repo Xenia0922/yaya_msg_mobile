@@ -86,121 +86,117 @@ export default function DanmakuSettingsSheet({ visible, onClose, staticFeed = fa
       ]}
     >
       <View style={styles.header}>
-            <Text style={[typography.headline, { color: palette.label }]}>{t('弹幕设置')}</Text>
-            <TouchableOpacity
-              onPress={onClose}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              activeOpacity={0.7}
-              style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
-            >
-              <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
-            </TouchableOpacity>
-          </View>
+        <Text style={[typography.headline, { color: palette.label }]}>{t('弹幕设置')}</Text>
+        <TouchableOpacity
+          onPress={onClose}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          activeOpacity={0.7}
+          style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
+        >
+          <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+        </TouchableOpacity>
+      </View>
 
-          <ScrollView style={styles.body} showsVerticalScrollIndicator={false}>
-            <View style={styles.row}>
-              <Text style={[typography.subhead, { color: palette.label, fontWeight: '600' }]}>
-                {t('显示弹幕')}
-              </Text>
-              <GlassToggle
-                value={enabled}
-                onValueChange={(v) => {
-                  set({ enabled: v });
-                  if (staticFeed && v && !usePlayerStore.getState().danmakuOn)
-                    usePlayerStore.getState().toggleDanmaku();
-                }}
-                accessibilityLabel={t('显示弹幕')}
-              />
-            </View>
+      <ScrollView style={styles.body} showsVerticalScrollIndicator={false}>
+        <View style={styles.row}>
+          <Text style={[typography.subhead, { color: palette.label, fontWeight: '600' }]}>
+            {t('显示弹幕')}
+          </Text>
+          <GlassToggle
+            value={enabled}
+            onValueChange={(v) => {
+              set({ enabled: v });
+              if (staticFeed && v && !usePlayerStore.getState().danmakuOn)
+                usePlayerStore.getState().toggleDanmaku();
+            }}
+            accessibilityLabel={t('显示弹幕')}
+          />
+        </View>
 
-            {!staticFeed && (
-              <>
-                <Text style={[styles.section, { color: palette.labelTertiary }]}>
-                  {t('显示区域')}
-                </Text>
-                {chipRow(
-                  AREAS.map((a) => ({
-                    key: a.key,
-                    label: t(a.label),
-                    active: area === a.key,
-                    onPress: () => set({ area: a.key }),
-                  })),
-                )}
-
-                <Text style={[styles.section, { color: palette.labelTertiary }]}>
-                  {t('滚动速度')}
-                </Text>
-                {chipRow(
-                  SPEEDS.map((s) => ({
-                    key: s.label,
-                    label: t(s.label),
-                    active: speed === s.v,
-                    onPress: () => set({ speed: s.v }),
-                  })),
-                )}
-              </>
-            )}
-
-            {staticFeed && (
-              <>
-                <View style={styles.row}>
-                  <Text style={[typography.subhead, { color: palette.label, fontWeight: '600' }]}>
-                    {t('屏蔽礼物刷屏')}
-                  </Text>
-                  <GlassToggle
-                    value={hideGift}
-                    onValueChange={(v) => set({ hideGift: v })}
-                    accessibilityLabel={t('屏蔽礼物刷屏')}
-                  />
-                </View>
-
-                <Text style={[styles.section, { color: palette.labelTertiary }]}>
-                  {t('弹幕区高度')}
-                </Text>
-                {chipRow(
-                  FEED_HEIGHTS.map((h) => ({
-                    key: h.key,
-                    label: t(h.label),
-                    active: feedHeight === h.key,
-                    onPress: () => set({ feedHeight: h.key }),
-                  })),
-                )}
-              </>
-            )}
-
-            <Text style={[styles.section, { color: palette.labelTertiary }]}>{t('字号')}</Text>
+        {!staticFeed && (
+          <>
+            <Text style={[styles.section, { color: palette.labelTertiary }]}>{t('显示区域')}</Text>
             {chipRow(
-              SIZES.map((s) => ({
+              AREAS.map((a) => ({
+                key: a.key,
+                label: t(a.label),
+                active: area === a.key,
+                onPress: () => set({ area: a.key }),
+              })),
+            )}
+
+            <Text style={[styles.section, { color: palette.labelTertiary }]}>{t('滚动速度')}</Text>
+            {chipRow(
+              SPEEDS.map((s) => ({
                 key: s.label,
                 label: t(s.label),
-                active: Math.abs(fontSize - s.v) <= 1,
-                onPress: () => set({ fontSize: s.v }),
+                active: speed === s.v,
+                onPress: () => set({ speed: s.v }),
               })),
             )}
+          </>
+        )}
 
-            <Text style={[styles.section, { color: palette.labelTertiary }]}>{t('不透明度')}</Text>
-            {chipRow(
-              OPACITIES.map((o) => ({
-                key: o.label,
-                label: t(o.label),
-                active: opacity === o.v,
-                onPress: () => set({ opacity: o.v }),
-              })),
-            )}
-
-            <View style={styles.resetWrap}>
-              <Button
-                title={t('恢复默认')}
-                onPress={() => {
-                  reset();
-                  if (staticFeed && !usePlayerStore.getState().danmakuOn)
-                    usePlayerStore.getState().toggleDanmaku();
-                }}
-                variant="plain"
-                size="sm"
+        {staticFeed && (
+          <>
+            <View style={styles.row}>
+              <Text style={[typography.subhead, { color: palette.label, fontWeight: '600' }]}>
+                {t('屏蔽礼物刷屏')}
+              </Text>
+              <GlassToggle
+                value={hideGift}
+                onValueChange={(v) => set({ hideGift: v })}
+                accessibilityLabel={t('屏蔽礼物刷屏')}
               />
             </View>
-          </ScrollView>
+
+            <Text style={[styles.section, { color: palette.labelTertiary }]}>
+              {t('弹幕区高度')}
+            </Text>
+            {chipRow(
+              FEED_HEIGHTS.map((h) => ({
+                key: h.key,
+                label: t(h.label),
+                active: feedHeight === h.key,
+                onPress: () => set({ feedHeight: h.key }),
+              })),
+            )}
+          </>
+        )}
+
+        <Text style={[styles.section, { color: palette.labelTertiary }]}>{t('字号')}</Text>
+        {chipRow(
+          SIZES.map((s) => ({
+            key: s.label,
+            label: t(s.label),
+            active: Math.abs(fontSize - s.v) <= 1,
+            onPress: () => set({ fontSize: s.v }),
+          })),
+        )}
+
+        <Text style={[styles.section, { color: palette.labelTertiary }]}>{t('不透明度')}</Text>
+        {chipRow(
+          OPACITIES.map((o) => ({
+            key: o.label,
+            label: t(o.label),
+            active: opacity === o.v,
+            onPress: () => set({ opacity: o.v }),
+          })),
+        )}
+
+        <View style={styles.resetWrap}>
+          <Button
+            title={t('恢复默认')}
+            onPress={() => {
+              reset();
+              if (staticFeed && !usePlayerStore.getState().danmakuOn)
+                usePlayerStore.getState().toggleDanmaku();
+            }}
+            variant="plain"
+            size="sm"
+          />
+        </View>
+      </ScrollView>
     </AppleBottomSheet>
   );
 }

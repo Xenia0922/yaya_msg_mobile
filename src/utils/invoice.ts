@@ -358,9 +358,7 @@ export function resolveRecordCompanyName(
     return formatInvoiceCompanyName({ companyId: record.companyId }, configs, fallbackPrefix);
   }
   if (record.invoiceNo) {
-    const matchedOrder = orders.find(
-      (o) => String(o?.invoiceNo || '').trim() === record.invoiceNo,
-    );
+    const matchedOrder = orders.find((o) => String(o?.invoiceNo || '').trim() === record.invoiceNo);
     if (matchedOrder) {
       return formatInvoiceCompanyName(matchedOrder, configs, fallbackPrefix);
     }

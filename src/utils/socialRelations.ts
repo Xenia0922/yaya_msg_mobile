@@ -111,8 +111,7 @@ export function parseSocialRelationPage(
 
   for (const entry of rawList) {
     if (!entry || typeof entry !== 'object') continue;
-    const info =
-      entry.userInfo || entry.baseUserInfo || entry.baseInfo || entry.user || entry;
+    const info = entry.userInfo || entry.baseUserInfo || entry.baseInfo || entry.user || entry;
     const rawId =
       info?.userId ?? info?.id ?? entry?.userId ?? entry?.toSourceId ?? entry?.sourceId ?? '';
     const userId = String(rawId || '').trim();
@@ -227,8 +226,7 @@ export function applyFollowChangeToLists(
           : item,
       );
     } else {
-      const followedBy =
-        target.followedBy || followersList.some((item) => item.userId === uid);
+      const followedBy = target.followedBy || followersList.some((item) => item.userId === uid);
       updatedFollowing = [
         {
           ...target,

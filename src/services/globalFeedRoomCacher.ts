@@ -61,9 +61,7 @@ export interface GlobalFeedRoomCachedEvent {
 type GlobalFeedRoomCachedListener = (ev: GlobalFeedRoomCachedEvent) => void;
 const roomCachedListeners = new Set<GlobalFeedRoomCachedListener>();
 
-export function subscribeGlobalFeedRoomCached(
-  listener: GlobalFeedRoomCachedListener,
-): () => void {
+export function subscribeGlobalFeedRoomCached(listener: GlobalFeedRoomCachedListener): () => void {
   roomCachedListeners.add(listener);
   return () => {
     roomCachedListeners.delete(listener);
@@ -159,9 +157,7 @@ async function syncSingleFollowedRoom(
       let matchedRoom: Member | undefined;
       let fallbackByMid: Member | undefined;
       for (const m of members) {
-        const ids = [m.id, m.userId, m.memberId]
-          .map((v) => String(v || '').trim())
-          .filter(Boolean);
+        const ids = [m.id, m.userId, m.memberId].map((v) => String(v || '').trim()).filter(Boolean);
         for (const id of ids) allMemberIds.add(id);
         if (
           !matchedRoom &&
@@ -264,7 +260,9 @@ async function syncSingleFollowedRoom(
 
   // Remember newly discovered small room yklzId on the matched member
   if (members.length > 0 && channelId && channelId !== '0') {
-    const isBigRoomOfAnyMember = members.some((m) => String(m.channelId || '').trim() === channelId);
+    const isBigRoomOfAnyMember = members.some(
+      (m) => String(m.channelId || '').trim() === channelId,
+    );
     if (!isBigRoomOfAnyMember) {
       const matched = members.find((m) => {
         if (cleanMid) {

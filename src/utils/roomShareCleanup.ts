@@ -121,8 +121,7 @@ function getMsgParts(item: RoomMessageWire | Record<string, any> | null | undefi
     asObj(ext.bodys) ||
     asObj(ext.body) ||
     {};
-  const shareInfo =
-    asObj(rawBody.shareInfo) || asObj(ext.shareInfo) || asObj(rec.shareInfo) || {};
+  const shareInfo = asObj(rawBody.shareInfo) || asObj(ext.shareInfo) || asObj(rec.shareInfo) || {};
   return { rec, ext, body: rawBody, shareInfo };
 }
 
@@ -224,14 +223,16 @@ export function isSharePostRoomMessage(
     shareInfo.shareType,
     shareInfo.innerShareType,
   ]
-    .map((v) => String(v ?? '').trim().toUpperCase())
+    .map((v) =>
+      String(v ?? '')
+        .trim()
+        .toUpperCase(),
+    )
     .filter(Boolean);
 
   if (typeCandidates.some((t) => t === 'SHARE_POSTS' || t === 'SHARE_LIVE')) return true;
 
-  const jumpPath = String(
-    shareInfo.jumpPath ?? body.jumpPath ?? ext.jumpPath ?? rec.jumpPath ?? '',
-  )
+  const jumpPath = String(shareInfo.jumpPath ?? body.jumpPath ?? ext.jumpPath ?? rec.jumpPath ?? '')
     .trim()
     .toLowerCase();
   if (
@@ -320,9 +321,7 @@ export function extractRoomDeleteSpec(
   ).trim();
   const postMatch = jumpPath.match(/id=([^&\s]+)/i);
   const postId = postMatch ? postMatch[1] : '';
-  const rawType = String(
-    rec.msgType ?? ext.messageType ?? body.messageType ?? body.shareType ?? '',
-  )
+  const rawType = String(rec.msgType ?? ext.messageType ?? body.messageType ?? body.shareType ?? '')
     .trim()
     .toUpperCase();
   const shareKind: 'SHARE_POSTS' | 'SHARE_LIVE' =
@@ -424,7 +423,10 @@ export function parseDeleteSpecBatch(
 ): Array<{ channelId: string; msgIdClient: string; msgTime: number }> {
   const text = String(raw || '').trim();
   if (!text) return [];
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
   const out: Array<{ channelId: string; msgIdClient: string; msgTime: number }> = [];
   const seen = new Set<string>();
   for (const line of lines) {
@@ -523,7 +525,9 @@ export function filterSuspectedBlacklistedRooms(
           seen.add(bigCid);
           out.push({
             channelId: bigCid,
-            roomName: smallCid ? `${r.memberName}（大小房间均 403）` : `${r.memberName}（大房间 403）`,
+            roomName: smallCid
+              ? `${r.memberName}（大小房间均 403）`
+              : `${r.memberName}（大房间 403）`,
             reason: r.reason || '403',
           });
         }

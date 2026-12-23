@@ -189,401 +189,390 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
       ]}
     >
       <View style={styles.header}>
-            <View
-              style={[styles.headerSide, isYm && styles.headerSideHidden]}
-              pointerEvents={isYm ? 'none' : 'auto'}
-            >
-              <TouchableOpacity
-                style={[styles.navBtn, isAtMinYear && styles.navBtnDisabled]}
-                disabled={isYm || isAtMinYear}
-                onPress={() => setView((v) => clampCalendarMonth(v.year - 1, v.month))}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel={t('上一年')}
-              >
-                <MaterialCommunityIcons
-                  name="chevron-double-left"
-                  size={20}
-                  color={palette.label}
-                />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.navBtn, isAtMinMonth && styles.navBtnDisabled]}
-                disabled={isYm || isAtMinMonth}
-                onPress={() => setView((v) => clampCalendarMonth(v.year, v.month - 1))}
-                hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel={t('上个月')}
-              >
-                <MaterialCommunityIcons name="chevron-left" size={24} color={palette.label} />
-              </TouchableOpacity>
-            </View>
+        <View
+          style={[styles.headerSide, isYm && styles.headerSideHidden]}
+          pointerEvents={isYm ? 'none' : 'auto'}
+        >
+          <TouchableOpacity
+            style={[styles.navBtn, isAtMinYear && styles.navBtnDisabled]}
+            disabled={isYm || isAtMinYear}
+            onPress={() => setView((v) => clampCalendarMonth(v.year - 1, v.month))}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={t('上一年')}
+          >
+            <MaterialCommunityIcons name="chevron-double-left" size={20} color={palette.label} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.navBtn, isAtMinMonth && styles.navBtnDisabled]}
+            disabled={isYm || isAtMinMonth}
+            onPress={() => setView((v) => clampCalendarMonth(v.year, v.month - 1))}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={t('上个月')}
+          >
+            <MaterialCommunityIcons name="chevron-left" size={24} color={palette.label} />
+          </TouchableOpacity>
+        </View>
 
+        <TouchableOpacity
+          style={[styles.titleBtn, { backgroundColor: palette.fill2 }]}
+          onPress={() => {
+            if (isYm) {
+              setPickerMode('day');
+            } else {
+              setPickerYear(view.year);
+              setPickerMode('ym');
+            }
+          }}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={t('选择年月')}
+        >
+          <Text style={[styles.title, { color: palette.label }]} numberOfLines={1}>
+            {isYm
+              ? t('{year}年', { year: pickerYear })
+              : t('{year} 年 {month} 月', { year, month: month + 1 })}
+          </Text>
+          <MaterialCommunityIcons
+            name={isYm ? 'chevron-up' : 'chevron-down'}
+            size={18}
+            color={palette.tint}
+            style={styles.titleChevron}
+          />
+        </TouchableOpacity>
+
+        <View
+          style={[styles.headerSide, isYm && styles.headerSideHidden]}
+          pointerEvents={isYm ? 'none' : 'auto'}
+        >
+          <TouchableOpacity
+            style={[styles.navBtn, isAtCurrentMonth && styles.navBtnDisabled]}
+            disabled={isYm || isAtCurrentMonth}
+            onPress={() => setView((v) => clampCalendarMonth(v.year, v.month + 1))}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={t('下个月')}
+          >
+            <MaterialCommunityIcons name="chevron-right" size={24} color={palette.label} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.navBtn, isAtMaxYear && styles.navBtnDisabled]}
+            disabled={isYm || isAtMaxYear}
+            onPress={() => setView((v) => clampCalendarMonth(v.year + 1, v.month))}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={t('下一年')}
+          >
+            <MaterialCommunityIcons name="chevron-double-right" size={20} color={palette.label} />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <View style={styles.quickRow}>
+        {quickOptions.map((opt) => {
+          const active = Boolean(activeRangeKey && activeRangeKey === rangeKeyOf(opt.range));
+          return (
             <TouchableOpacity
-              style={[styles.titleBtn, { backgroundColor: palette.fill2 }]}
-              onPress={() => {
-                if (isYm) {
-                  setPickerMode('day');
-                } else {
-                  setPickerYear(view.year);
-                  setPickerMode('ym');
-                }
-              }}
-              activeOpacity={0.75}
-              accessibilityRole="button"
-              accessibilityLabel={t('选择年月')}
-            >
-              <Text style={[styles.title, { color: palette.label }]} numberOfLines={1}>
-                {isYm
-                  ? t('{year}年', { year: pickerYear })
-                  : t('{year} 年 {month} 月', { year, month: month + 1 })}
-              </Text>
-              <MaterialCommunityIcons
-                name={isYm ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color={palette.tint}
-                style={styles.titleChevron}
-              />
-            </TouchableOpacity>
-
-            <View
-              style={[styles.headerSide, isYm && styles.headerSideHidden]}
-              pointerEvents={isYm ? 'none' : 'auto'}
-            >
-              <TouchableOpacity
-                style={[styles.navBtn, isAtCurrentMonth && styles.navBtnDisabled]}
-                disabled={isYm || isAtCurrentMonth}
-                onPress={() => setView((v) => clampCalendarMonth(v.year, v.month + 1))}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel={t('下个月')}
-              >
-                <MaterialCommunityIcons name="chevron-right" size={24} color={palette.label} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.navBtn, isAtMaxYear && styles.navBtnDisabled]}
-                disabled={isYm || isAtMaxYear}
-                onPress={() => setView((v) => clampCalendarMonth(v.year + 1, v.month))}
-                hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel={t('下一年')}
-              >
-                <MaterialCommunityIcons
-                  name="chevron-double-right"
-                  size={20}
-                  color={palette.label}
-                />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={styles.quickRow}>
-            {quickOptions.map((opt) => {
-              const active = Boolean(activeRangeKey && activeRangeKey === rangeKeyOf(opt.range));
-              return (
-                <TouchableOpacity
-                  key={opt.key}
-                  style={[
-                    styles.quickChip,
-                    {
-                      backgroundColor: active ? palette.tintSoft : palette.fill2,
-                      borderColor: active ? palette.tint : palette.hairline,
-                    },
-                  ]}
-                  onPress={() => commitRange(opt.range)}
-                  activeOpacity={0.75}
-                  accessibilityRole="button"
-                  accessibilityLabel={opt.label}
-                >
-                  <Text
-                    style={[
-                      styles.quickChipText,
-                      { color: active ? palette.tint : palette.labelSecondary },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <View style={styles.hintRow}>
-            <Text
+              key={opt.key}
               style={[
-                styles.hintText,
-                { color: draftStart && !draftEnd ? palette.tint : palette.labelTertiary },
-              ]}
-              numberOfLines={1}
-            >
-              {hintText}
-            </Text>
-            <TouchableOpacity
-              style={[
-                styles.jumpMonthBtn,
-                isAtCurrentMonth && !isYm && styles.quickChipSubtle,
+                styles.quickChip,
                 {
-                  backgroundColor: palette.fill2,
-                  borderColor: palette.hairline,
+                  backgroundColor: active ? palette.tintSoft : palette.fill2,
+                  borderColor: active ? palette.tint : palette.hairline,
                 },
               ]}
-              disabled={isAtCurrentMonth && !isYm}
-              onPress={() => {
-                setView({ year: todayYear, month: todayMonth });
-                setPickerYear(todayYear);
-                setPickerMode('day');
-              }}
+              onPress={() => commitRange(opt.range)}
               activeOpacity={0.75}
               accessibilityRole="button"
-              accessibilityLabel={t('本月')}
+              accessibilityLabel={opt.label}
             >
               <Text
                 style={[
                   styles.quickChipText,
-                  {
-                    color:
-                      isAtCurrentMonth && !isYm ? palette.labelTertiary : palette.labelSecondary,
-                  },
+                  { color: active ? palette.tint : palette.labelSecondary },
                 ]}
                 numberOfLines={1}
               >
-                {t('本月')}
+                {opt.label}
               </Text>
             </TouchableOpacity>
-          </View>
+          );
+        })}
+      </View>
 
-          <View style={styles.body}>
-            {isYm ? (
-              <View style={styles.ymContainer}>
-                <View style={styles.yearScrollWrap}>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.yearScrollContent}
-                  >
-                    {years.map((y) => {
-                      const active = y === pickerYear;
-                      return (
-                        <TouchableOpacity
-                          key={y}
-                          style={[
-                            styles.yearChip,
-                            {
-                              backgroundColor: active ? palette.tint : palette.fill2,
-                              borderColor: active ? palette.tint : palette.hairline,
-                            },
-                          ]}
-                          onPress={() => setPickerYear(y)}
-                          activeOpacity={0.75}
-                          accessibilityRole="button"
-                          accessibilityLabel={t('{year}年', { year: y })}
-                        >
-                          <Text
-                            style={[
-                              styles.yearChipText,
-                              { color: active ? palette.onTint : palette.label },
-                            ]}
-                          >
-                            {y}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-                </View>
+      <View style={styles.hintRow}>
+        <Text
+          style={[
+            styles.hintText,
+            { color: draftStart && !draftEnd ? palette.tint : palette.labelTertiary },
+          ]}
+          numberOfLines={1}
+        >
+          {hintText}
+        </Text>
+        <TouchableOpacity
+          style={[
+            styles.jumpMonthBtn,
+            isAtCurrentMonth && !isYm && styles.quickChipSubtle,
+            {
+              backgroundColor: palette.fill2,
+              borderColor: palette.hairline,
+            },
+          ]}
+          disabled={isAtCurrentMonth && !isYm}
+          onPress={() => {
+            setView({ year: todayYear, month: todayMonth });
+            setPickerYear(todayYear);
+            setPickerMode('day');
+          }}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={t('本月')}
+        >
+          <Text
+            style={[
+              styles.quickChipText,
+              {
+                color: isAtCurrentMonth && !isYm ? palette.labelTertiary : palette.labelSecondary,
+              },
+            ]}
+            numberOfLines={1}
+          >
+            {t('本月')}
+          </Text>
+        </TouchableOpacity>
+      </View>
 
-                <View style={styles.monthGrid}>
-                  {MONTH_ROWS.map((monthRow, rIdx) => (
-                    <View key={rIdx} style={styles.monthRow}>
-                      {monthRow.map((m) => {
-                        const disabled = isFutureCalendarMonth(pickerYear, m, today);
-                        const isCurrentViewMonth = pickerYear === year && m === month;
-                        const isRealCurrentMonth = pickerYear === todayYear && m === todayMonth;
-                        return (
-                          <TouchableOpacity
-                            key={m}
-                            disabled={disabled}
-                            style={[
-                              styles.monthCell,
-                              disabled && styles.monthCellDisabled,
-                              {
-                                backgroundColor: isCurrentViewMonth
-                                  ? palette.tint
-                                  : isRealCurrentMonth
-                                    ? palette.tintSoft
-                                    : palette.fill2,
-                                borderColor: isCurrentViewMonth
-                                  ? palette.tint
-                                  : isRealCurrentMonth
-                                    ? palette.tint
-                                    : palette.hairline,
-                              },
-                            ]}
-                            onPress={() => {
-                              setView(clampCalendarMonth(pickerYear, m, today));
-                              setPickerMode('day');
-                            }}
-                            activeOpacity={0.75}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('{month}月', { month: m + 1 })}
-                          >
-                            <Text
-                              style={[
-                                styles.monthCellText,
-                                {
-                                  color: isCurrentViewMonth
-                                    ? palette.onTint
-                                    : isRealCurrentMonth
-                                      ? palette.tint
-                                      : palette.label,
-                                },
-                                (isCurrentViewMonth || isRealCurrentMonth) && styles.dayTextActive,
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {t('{month}月', { month: m + 1 })}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  ))}
-                </View>
-              </View>
-            ) : (
-              <>
-                <View style={styles.weekRow}>
-                  {weekdays.map((w) => (
-                    <Text key={w} style={[styles.week, { color: palette.labelTertiary }]}>
-                      {w}
-                    </Text>
-                  ))}
-                </View>
-                {rows.map((row, rIdx) => (
-                  <View key={rIdx} style={styles.gridRow}>
-                    {row.map((cell) => {
-                      const cellMs = new Date(cell.year, cell.month, cell.day).getTime();
-                      const isStartCap = Boolean(draftStart && cellMs === activeStartMs);
-                      const isEndCap = Boolean(draftStart && draftEnd && cellMs === activeEndMs);
-                      const isCap = isStartCap || isEndCap;
-                      const isInBetween =
-                        hasMultiDayBand && cellMs > activeStartMs && cellMs < activeEndMs;
-                      const isToday = cell.isToday;
-                      return (
-                        <TouchableOpacity
-                          key={cell.key}
-                          disabled={cell.isFuture}
-                          style={styles.dayCell}
-                          onPress={() => handleDayPress(new Date(cell.year, cell.month, cell.day))}
-                          activeOpacity={0.7}
-                          accessibilityRole="button"
-                          accessibilityLabel={cell.key}
-                        >
-                          {hasMultiDayBand && (isInBetween || isStartCap || isEndCap) ? (
-                            <View
-                              pointerEvents="none"
-                              style={[
-                                styles.rangeBand,
-                                isStartCap && !isEndCap && styles.rangeBandRight,
-                                isEndCap && !isStartCap && styles.rangeBandLeft,
-                                { backgroundColor: palette.tintSoft },
-                              ]}
-                            />
-                          ) : null}
-                          <View
-                            style={[
-                              styles.dayCircle,
-                              isCap
-                                ? { backgroundColor: palette.tint }
-                                : isInBetween
-                                  ? null
-                                  : isToday
-                                    ? { backgroundColor: palette.tintSoft }
-                                    : null,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.dayText,
-                                {
-                                  color: isCap
-                                    ? palette.onTint
-                                    : isInBetween
-                                      ? palette.tint
-                                      : isToday
-                                        ? palette.tint
-                                        : cell.inMonth
-                                          ? palette.label
-                                          : palette.labelTertiary,
-                                },
-                                !cell.inMonth &&
-                                  !isCap &&
-                                  !isInBetween &&
-                                  !isToday &&
-                                  styles.dayTextMuted,
-                                cell.isFuture && styles.dayTextFuture,
-                                (isCap || isToday || isInBetween) && styles.dayTextActive,
-                              ]}
-                            >
-                              {cell.day}
-                            </Text>
-                          </View>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                ))}
-              </>
-            )}
-          </View>
-
-          <View style={[styles.footer, { borderTopColor: palette.hairline }]}>
-            <TouchableOpacity
-              onPress={onClose}
-              style={styles.cancel}
-              accessibilityRole="button"
-              accessibilityLabel={t('取消')}
-            >
-              <Text style={[styles.cancelText, { color: palette.labelSecondary }]}>
-                {t('取消')}
-              </Text>
-            </TouchableOpacity>
-            <View style={styles.footerRight}>
-              {effectiveInitial && onClear ? (
-                <TouchableOpacity
-                  onPress={onClear}
-                  style={[styles.clearBtn, { backgroundColor: palette.fill2 }]}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('清除')}
-                >
-                  <Text style={[styles.cancelText, { color: palette.label }]}>{t('清除')}</Text>
-                </TouchableOpacity>
-              ) : null}
-              <TouchableOpacity
-                disabled={!draftStart}
-                onPress={() => {
-                  if (!draftStart) return;
-                  commitRange({ start: draftStart, end: draftEnd ?? draftStart });
-                }}
-                style={[
-                  styles.today,
-                  { backgroundColor: palette.tint },
-                  !draftStart && styles.confirmBtnDisabled,
-                ]}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={t('确定')}
+      <View style={styles.body}>
+        {isYm ? (
+          <View style={styles.ymContainer}>
+            <View style={styles.yearScrollWrap}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.yearScrollContent}
               >
-                <Text style={[styles.todayText, { color: palette.onTint }]}>{t('确定')}</Text>
-              </TouchableOpacity>
+                {years.map((y) => {
+                  const active = y === pickerYear;
+                  return (
+                    <TouchableOpacity
+                      key={y}
+                      style={[
+                        styles.yearChip,
+                        {
+                          backgroundColor: active ? palette.tint : palette.fill2,
+                          borderColor: active ? palette.tint : palette.hairline,
+                        },
+                      ]}
+                      onPress={() => setPickerYear(y)}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('{year}年', { year: y })}
+                    >
+                      <Text
+                        style={[
+                          styles.yearChipText,
+                          { color: active ? palette.onTint : palette.label },
+                        ]}
+                      >
+                        {y}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={styles.monthGrid}>
+              {MONTH_ROWS.map((monthRow, rIdx) => (
+                <View key={rIdx} style={styles.monthRow}>
+                  {monthRow.map((m) => {
+                    const disabled = isFutureCalendarMonth(pickerYear, m, today);
+                    const isCurrentViewMonth = pickerYear === year && m === month;
+                    const isRealCurrentMonth = pickerYear === todayYear && m === todayMonth;
+                    return (
+                      <TouchableOpacity
+                        key={m}
+                        disabled={disabled}
+                        style={[
+                          styles.monthCell,
+                          disabled && styles.monthCellDisabled,
+                          {
+                            backgroundColor: isCurrentViewMonth
+                              ? palette.tint
+                              : isRealCurrentMonth
+                                ? palette.tintSoft
+                                : palette.fill2,
+                            borderColor: isCurrentViewMonth
+                              ? palette.tint
+                              : isRealCurrentMonth
+                                ? palette.tint
+                                : palette.hairline,
+                          },
+                        ]}
+                        onPress={() => {
+                          setView(clampCalendarMonth(pickerYear, m, today));
+                          setPickerMode('day');
+                        }}
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('{month}月', { month: m + 1 })}
+                      >
+                        <Text
+                          style={[
+                            styles.monthCellText,
+                            {
+                              color: isCurrentViewMonth
+                                ? palette.onTint
+                                : isRealCurrentMonth
+                                  ? palette.tint
+                                  : palette.label,
+                            },
+                            (isCurrentViewMonth || isRealCurrentMonth) && styles.dayTextActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {t('{month}月', { month: m + 1 })}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ))}
             </View>
           </View>
+        ) : (
+          <>
+            <View style={styles.weekRow}>
+              {weekdays.map((w) => (
+                <Text key={w} style={[styles.week, { color: palette.labelTertiary }]}>
+                  {w}
+                </Text>
+              ))}
+            </View>
+            {rows.map((row, rIdx) => (
+              <View key={rIdx} style={styles.gridRow}>
+                {row.map((cell) => {
+                  const cellMs = new Date(cell.year, cell.month, cell.day).getTime();
+                  const isStartCap = Boolean(draftStart && cellMs === activeStartMs);
+                  const isEndCap = Boolean(draftStart && draftEnd && cellMs === activeEndMs);
+                  const isCap = isStartCap || isEndCap;
+                  const isInBetween =
+                    hasMultiDayBand && cellMs > activeStartMs && cellMs < activeEndMs;
+                  const isToday = cell.isToday;
+                  return (
+                    <TouchableOpacity
+                      key={cell.key}
+                      disabled={cell.isFuture}
+                      style={styles.dayCell}
+                      onPress={() => handleDayPress(new Date(cell.year, cell.month, cell.day))}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={cell.key}
+                    >
+                      {hasMultiDayBand && (isInBetween || isStartCap || isEndCap) ? (
+                        <View
+                          pointerEvents="none"
+                          style={[
+                            styles.rangeBand,
+                            isStartCap && !isEndCap && styles.rangeBandRight,
+                            isEndCap && !isStartCap && styles.rangeBandLeft,
+                            { backgroundColor: palette.tintSoft },
+                          ]}
+                        />
+                      ) : null}
+                      <View
+                        style={[
+                          styles.dayCircle,
+                          isCap
+                            ? { backgroundColor: palette.tint }
+                            : isInBetween
+                              ? null
+                              : isToday
+                                ? { backgroundColor: palette.tintSoft }
+                                : null,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.dayText,
+                            {
+                              color: isCap
+                                ? palette.onTint
+                                : isInBetween
+                                  ? palette.tint
+                                  : isToday
+                                    ? palette.tint
+                                    : cell.inMonth
+                                      ? palette.label
+                                      : palette.labelTertiary,
+                            },
+                            !cell.inMonth &&
+                              !isCap &&
+                              !isInBetween &&
+                              !isToday &&
+                              styles.dayTextMuted,
+                            cell.isFuture && styles.dayTextFuture,
+                            (isCap || isToday || isInBetween) && styles.dayTextActive,
+                          ]}
+                        >
+                          {cell.day}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ))}
+          </>
+        )}
+      </View>
+
+      <View style={[styles.footer, { borderTopColor: palette.hairline }]}>
+        <TouchableOpacity
+          onPress={onClose}
+          style={styles.cancel}
+          accessibilityRole="button"
+          accessibilityLabel={t('取消')}
+        >
+          <Text style={[styles.cancelText, { color: palette.labelSecondary }]}>{t('取消')}</Text>
+        </TouchableOpacity>
+        <View style={styles.footerRight}>
+          {effectiveInitial && onClear ? (
+            <TouchableOpacity
+              onPress={onClear}
+              style={[styles.clearBtn, { backgroundColor: palette.fill2 }]}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={t('清除')}
+            >
+              <Text style={[styles.cancelText, { color: palette.label }]}>{t('清除')}</Text>
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity
+            disabled={!draftStart}
+            onPress={() => {
+              if (!draftStart) return;
+              commitRange({ start: draftStart, end: draftEnd ?? draftStart });
+            }}
+            style={[
+              styles.today,
+              { backgroundColor: palette.tint },
+              !draftStart && styles.confirmBtnDisabled,
+            ]}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={t('确定')}
+          >
+            <Text style={[styles.todayText, { color: palette.onTint }]}>{t('确定')}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
     </AppleModalCard>
   );
 });

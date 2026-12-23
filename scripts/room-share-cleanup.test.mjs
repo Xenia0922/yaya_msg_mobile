@@ -213,7 +213,10 @@ assert.equal(isOwnRoomMessage(shareMsg, { userId: '123456' }), true);
 assert.equal(isOwnRoomMessage(shareMsg, { userId: '999999' }), false);
 assert.equal(isOwnRoomMessage(shareMsg, { userId: '0' }), false);
 assert.equal(
-  isOwnRoomMessage({ msgType: 'SHARE_POSTS', extInfo: JSON.stringify({ user: { userId: 0 } }) }, { userId: '0' }),
+  isOwnRoomMessage(
+    { msgType: 'SHARE_POSTS', extInfo: JSON.stringify({ user: { userId: 0 } }) },
+    { userId: '0' },
+  ),
   false,
 );
 assert.equal(isOwnRoomMessage(shareMsg, {}), false);

@@ -154,288 +154,274 @@ export function StarredMessagesModal({
         ]}
       >
         <View style={styles.header}>
-            <Text style={[styles.title, { color: palette.label }]}>{t('收藏夹')}</Text>
-            <View style={styles.headerRight}>
+          <Text style={[styles.title, { color: palette.label }]}>{t('收藏夹')}</Text>
+          <View style={styles.headerRight}>
+            <ScalePressable
+              pressedScale={0.95}
+              onPress={handleExportAll}
+              style={[styles.exportBtn, { backgroundColor: palette.tintSoft }]}
+            >
+              <MaterialCommunityIcons name="export-variant" size={14} color={palette.tint} />
+              <Text style={[styles.exportBtnText, { color: palette.tint }]}>{t('导出全部')}</Text>
+            </ScalePressable>
+            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <MaterialCommunityIcons name="close" size={22} color={palette.labelSecondary} />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={[styles.searchBox, { backgroundColor: palette.fill2 }]}>
+          <MaterialCommunityIcons name="magnify" size={17} color={palette.labelTertiary} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('搜索收藏、成员或语音转写…')}
+            placeholderTextColor={palette.labelTertiary}
+            style={[styles.searchInput, { color: palette.label }]}
+          />
+          {query ? (
+            <TouchableOpacity onPress={() => setQuery('')}>
+              <MaterialCommunityIcons name="close-circle" size={16} color={palette.labelTertiary} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        <View style={styles.filterRow}>
+          {(
+            [
+              { key: 'all', label: t('全部') },
+              { key: 'room', label: t('房间') },
+              { key: 'pm', label: t('私信') },
+              { key: 'voice', label: t('语音') },
+            ] as const
+          ).map((opt) => {
+            const active = sourceFilter === opt.key;
+            return (
               <ScalePressable
+                key={opt.key}
                 pressedScale={0.95}
-                onPress={handleExportAll}
-                style={[styles.exportBtn, { backgroundColor: palette.tintSoft }]}
+                onPress={() => setSourceFilter(opt.key)}
+                style={[
+                  styles.filterChip,
+                  {
+                    backgroundColor: active ? palette.tint : palette.fill2,
+                    borderColor: active ? palette.tint : palette.innerStroke,
+                  },
+                ]}
               >
-                <MaterialCommunityIcons name="export-variant" size={14} color={palette.tint} />
-                <Text style={[styles.exportBtnText, { color: palette.tint }]}>{t('导出全部')}</Text>
-              </ScalePressable>
-              <TouchableOpacity
-                onPress={onClose}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <MaterialCommunityIcons name="close" size={22} color={palette.labelSecondary} />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={[styles.searchBox, { backgroundColor: palette.fill2 }]}>
-            <MaterialCommunityIcons name="magnify" size={17} color={palette.labelTertiary} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={t('搜索收藏、成员或语音转写…')}
-              placeholderTextColor={palette.labelTertiary}
-              style={[styles.searchInput, { color: palette.label }]}
-            />
-            {query ? (
-              <TouchableOpacity onPress={() => setQuery('')}>
-                <MaterialCommunityIcons
-                  name="close-circle"
-                  size={16}
-                  color={palette.labelTertiary}
-                />
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          <View style={styles.filterRow}>
-            {(
-              [
-                { key: 'all', label: t('全部') },
-                { key: 'room', label: t('房间') },
-                { key: 'pm', label: t('私信') },
-                { key: 'voice', label: t('语音') },
-              ] as const
-            ).map((opt) => {
-              const active = sourceFilter === opt.key;
-              return (
-                <ScalePressable
-                  key={opt.key}
-                  pressedScale={0.95}
-                  onPress={() => setSourceFilter(opt.key)}
+                <Text
                   style={[
-                    styles.filterChip,
-                    {
-                      backgroundColor: active ? palette.tint : palette.fill2,
-                      borderColor: active ? palette.tint : palette.innerStroke,
-                    },
+                    styles.filterChipText,
+                    { color: active ? palette.onTint : palette.labelSecondary },
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      { color: active ? palette.onTint : palette.labelSecondary },
-                    ]}
-                  >
-                    {opt.label}
-                  </Text>
-                </ScalePressable>
-              );
-            })}
-          </View>
+                  {opt.label}
+                </Text>
+              </ScalePressable>
+            );
+          })}
+        </View>
 
-          {filtered.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <MaterialCommunityIcons
-                name={items.length > 0 ? 'filter-off-outline' : 'star-outline'}
-                size={34}
-                color={palette.labelTertiary}
-              />
-              <Text style={[styles.emptyText, { color: palette.labelTertiary }]}>
-                {items.length > 0
-                  ? t('当前筛选暂无收藏')
-                  : t('长按房间或私信消息点击「收藏」，即可保存至此')}
-              </Text>
-              {items.length > 0 ? (
-                <ScalePressable
-                  pressedScale={0.95}
-                  onPress={() => {
-                    setSourceFilter('all');
-                    setQuery('');
-                  }}
-                  style={[styles.exportBtn, { backgroundColor: palette.tintSoft }]}
+        {filtered.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <MaterialCommunityIcons
+              name={items.length > 0 ? 'filter-off-outline' : 'star-outline'}
+              size={34}
+              color={palette.labelTertiary}
+            />
+            <Text style={[styles.emptyText, { color: palette.labelTertiary }]}>
+              {items.length > 0
+                ? t('当前筛选暂无收藏')
+                : t('长按房间或私信消息点击「收藏」，即可保存至此')}
+            </Text>
+            {items.length > 0 ? (
+              <ScalePressable
+                pressedScale={0.95}
+                onPress={() => {
+                  setSourceFilter('all');
+                  setQuery('');
+                }}
+                style={[styles.exportBtn, { backgroundColor: palette.tintSoft }]}
+              >
+                <Text style={[styles.exportBtnText, { color: palette.tint }]}>{t('查看全部')}</Text>
+              </ScalePressable>
+            ) : null}
+          </View>
+        ) : (
+          <FlatList
+            data={filtered}
+            keyExtractor={(item: StarredMessage) => item.id}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.listContent}
+            renderItem={({ item }) => {
+              const playableVoiceUrl = item.voiceLocalUri || item.voiceUrl || '';
+              const asrKey = item.voiceUrl || item.voiceLocalUri || '';
+              const liveTranscript = asrKey ? asrTranscripts[asrKey]?.text || '' : '';
+              const effectiveTranscript = liveTranscript || item.voiceTranscript || '';
+              const copyBody = [item.text, effectiveTranscript].filter(Boolean).join('\n');
+              const showStaticTranscript = Boolean(
+                item.voiceTranscript && (!playableVoiceUrl || !liveTranscript),
+              );
+              const hasAnyMediaOrText = Boolean(
+                item.text ||
+                playableVoiceUrl ||
+                item.imageUrl ||
+                item.videoUrl ||
+                item.voiceTranscript,
+              );
+              const sourceTitle = formatStarredSourceLabel(item.roomName, item.senderName);
+              return (
+                <View
+                  style={[
+                    styles.card,
+                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                  ]}
                 >
-                  <Text style={[styles.exportBtnText, { color: palette.tint }]}>
-                    {t('查看全部')}
-                  </Text>
-                </ScalePressable>
-              ) : null}
-            </View>
-          ) : (
-            <FlatList
-              data={filtered}
-              keyExtractor={(item: StarredMessage) => item.id}
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="on-drag"
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={styles.listContent}
-              renderItem={({ item }) => {
-                const playableVoiceUrl = item.voiceLocalUri || item.voiceUrl || '';
-                const asrKey = item.voiceUrl || item.voiceLocalUri || '';
-                const liveTranscript = asrKey ? asrTranscripts[asrKey]?.text || '' : '';
-                const effectiveTranscript = liveTranscript || item.voiceTranscript || '';
-                const copyBody = [item.text, effectiveTranscript].filter(Boolean).join('\n');
-                const showStaticTranscript = Boolean(
-                  item.voiceTranscript && (!playableVoiceUrl || !liveTranscript),
-                );
-                const hasAnyMediaOrText = Boolean(
-                  item.text ||
-                    playableVoiceUrl ||
-                    item.imageUrl ||
-                    item.videoUrl ||
-                    item.voiceTranscript,
-                );
-                const sourceTitle = formatStarredSourceLabel(item.roomName, item.senderName);
-                return (
-                  <View
-                    style={[
-                      styles.card,
-                      { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
-                    ]}
-                  >
-                    <View style={styles.cardTop}>
-                      <View style={styles.cardTopLeft}>
-                        <Text
-                          style={[styles.cardSource, { color: palette.tint }]}
-                          numberOfLines={1}
-                        >
-                          {sourceTitle}
-                        </Text>
-                        {item.voiceLocalUri ? (
-                          <View
-                            style={[styles.cachedBadge, { backgroundColor: palette.tintSoft }]}
-                          >
-                            <MaterialCommunityIcons
-                              name="check-circle-outline"
-                              size={11}
-                              color={palette.tint}
-                            />
-                            <Text style={[styles.cachedBadgeText, { color: palette.tint }]}>
-                              {t('已缓存')}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text style={[styles.cardTime, { color: palette.labelTertiary }]}>
-                        {formatTimestamp(item.createdAt || item.starredAt)}
+                  <View style={styles.cardTop}>
+                    <View style={styles.cardTopLeft}>
+                      <Text style={[styles.cardSource, { color: palette.tint }]} numberOfLines={1}>
+                        {sourceTitle}
+                      </Text>
+                      {item.voiceLocalUri ? (
+                        <View style={[styles.cachedBadge, { backgroundColor: palette.tintSoft }]}>
+                          <MaterialCommunityIcons
+                            name="check-circle-outline"
+                            size={11}
+                            color={palette.tint}
+                          />
+                          <Text style={[styles.cachedBadgeText, { color: palette.tint }]}>
+                            {t('已缓存')}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={[styles.cardTime, { color: palette.labelTertiary }]}>
+                      {formatTimestamp(item.createdAt || item.starredAt)}
+                    </Text>
+                  </View>
+                  {item.text ? (
+                    <Text style={[styles.cardText, { color: palette.label }]}>{item.text}</Text>
+                  ) : null}
+                  {playableVoiceUrl ? (
+                    <VoiceMessageBar
+                      url={playableVoiceUrl}
+                      asrUrl={asrKey}
+                      duration={item.voiceDuration}
+                      fullWidth
+                      asrScene={item.source === 'pm' ? 'pm' : 'room'}
+                    />
+                  ) : null}
+                  {showStaticTranscript ? (
+                    <View style={[styles.transcriptBox, { borderLeftColor: palette.tint }]}>
+                      <Text style={[styles.transcriptText, { color: palette.labelSecondary }]}>
+                        {item.voiceTranscript}
                       </Text>
                     </View>
-                    {item.text ? (
-                      <Text style={[styles.cardText, { color: palette.label }]}>{item.text}</Text>
-                    ) : null}
-                    {playableVoiceUrl ? (
-                      <VoiceMessageBar
-                        url={playableVoiceUrl}
-                        asrUrl={asrKey}
-                        duration={item.voiceDuration}
-                        fullWidth
-                        asrScene={item.source === 'pm' ? 'pm' : 'room'}
+                  ) : null}
+                  {item.imageUrl ? (
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={() => setPreviewImage(item.imageUrl || '')}
+                      style={styles.imageThumbWrap}
+                    >
+                      <NetworkImage
+                        source={{ uri: item.imageUrl }}
+                        style={[styles.imageThumb, { backgroundColor: palette.fill3 }]}
+                        resizeMode="cover"
                       />
-                    ) : null}
-                    {showStaticTranscript ? (
-                      <View style={[styles.transcriptBox, { borderLeftColor: palette.tint }]}>
-                        <Text style={[styles.transcriptText, { color: palette.labelSecondary }]}>
-                          {item.voiceTranscript}
-                        </Text>
-                      </View>
-                    ) : null}
-                    {item.imageUrl ? (
-                      <TouchableOpacity
-                        activeOpacity={0.85}
-                        onPress={() => setPreviewImage(item.imageUrl || '')}
-                        style={styles.imageThumbWrap}
-                      >
-                        <NetworkImage
-                          source={{ uri: item.imageUrl }}
-                          style={[styles.imageThumb, { backgroundColor: palette.fill3 }]}
-                          resizeMode="cover"
-                        />
-                      </TouchableOpacity>
-                    ) : null}
-                    {item.videoUrl ? (
-                      <ScalePressable
-                        pressedScale={0.96}
-                        onPress={() => {
-                          if (item.videoUrl) void Linking.openURL(item.videoUrl).catch(() => {});
-                        }}
-                        style={[
-                          styles.videoPill,
-                          { backgroundColor: palette.fill3, borderColor: palette.innerStroke },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name="play-circle-outline"
-                          size={18}
-                          color={palette.tint}
-                        />
-                        <Text style={[styles.videoPillText, { color: palette.label }]}>
-                          {t('视频')}
-                        </Text>
-                      </ScalePressable>
-                    ) : null}
-                    {!hasAnyMediaOrText ? (
-                      <View style={[styles.fallbackPill, { backgroundColor: palette.fill3 }]}>
-                        <MaterialCommunityIcons
-                          name="file-outline"
-                          size={14}
-                          color={palette.labelTertiary}
-                        />
-                        <Text style={[styles.fallbackText, { color: palette.labelTertiary }]}>
-                          {t('媒体消息')}
-                        </Text>
-                      </View>
-                    ) : null}
-                    <View style={styles.cardActions}>
-                      {playableVoiceUrl ? (
-                        <ScalePressable
-                          pressedScale={0.94}
-                          onPress={() => handleSaveVoice(item)}
-                          style={[styles.cardBtn, { backgroundColor: palette.fill3 }]}
-                        >
-                          <MaterialCommunityIcons
-                            name="download-outline"
-                            size={13}
-                            color={palette.labelSecondary}
-                          />
-                          <Text style={[styles.cardBtnText, { color: palette.labelSecondary }]}>
-                            {t('保存')}
-                          </Text>
-                        </ScalePressable>
-                      ) : null}
-                      {copyBody ? (
-                        <ScalePressable
-                          pressedScale={0.94}
-                          onPress={() => {
-                            Clipboard.setString(copyBody);
-                            showToast(t('已复制'));
-                          }}
-                          style={[styles.cardBtn, { backgroundColor: palette.fill3 }]}
-                        >
-                          <MaterialCommunityIcons
-                            name="content-copy"
-                            size={13}
-                            color={palette.labelSecondary}
-                          />
-                          <Text style={[styles.cardBtnText, { color: palette.labelSecondary }]}>
-                            {t('复制')}
-                          </Text>
-                        </ScalePressable>
-                      ) : null}
+                    </TouchableOpacity>
+                  ) : null}
+                  {item.videoUrl ? (
+                    <ScalePressable
+                      pressedScale={0.96}
+                      onPress={() => {
+                        if (item.videoUrl) void Linking.openURL(item.videoUrl).catch(() => {});
+                      }}
+                      style={[
+                        styles.videoPill,
+                        { backgroundColor: palette.fill3, borderColor: palette.innerStroke },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="play-circle-outline"
+                        size={18}
+                        color={palette.tint}
+                      />
+                      <Text style={[styles.videoPillText, { color: palette.label }]}>
+                        {t('视频')}
+                      </Text>
+                    </ScalePressable>
+                  ) : null}
+                  {!hasAnyMediaOrText ? (
+                    <View style={[styles.fallbackPill, { backgroundColor: palette.fill3 }]}>
+                      <MaterialCommunityIcons
+                        name="file-outline"
+                        size={14}
+                        color={palette.labelTertiary}
+                      />
+                      <Text style={[styles.fallbackText, { color: palette.labelTertiary }]}>
+                        {t('媒体消息')}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View style={styles.cardActions}>
+                    {playableVoiceUrl ? (
                       <ScalePressable
                         pressedScale={0.94}
-                        onPress={() => void removeStar(item.id)}
-                        style={styles.cardBtn}
+                        onPress={() => handleSaveVoice(item)}
+                        style={[styles.cardBtn, { backgroundColor: palette.fill3 }]}
                       >
                         <MaterialCommunityIcons
-                          name="star-off-outline"
-                          size={14}
-                          color={palette.danger}
+                          name="download-outline"
+                          size={13}
+                          color={palette.labelSecondary}
                         />
-                        <Text style={[styles.cardBtnText, { color: palette.danger }]}>
-                          {t('移除')}
+                        <Text style={[styles.cardBtnText, { color: palette.labelSecondary }]}>
+                          {t('保存')}
                         </Text>
                       </ScalePressable>
-                    </View>
+                    ) : null}
+                    {copyBody ? (
+                      <ScalePressable
+                        pressedScale={0.94}
+                        onPress={() => {
+                          Clipboard.setString(copyBody);
+                          showToast(t('已复制'));
+                        }}
+                        style={[styles.cardBtn, { backgroundColor: palette.fill3 }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="content-copy"
+                          size={13}
+                          color={palette.labelSecondary}
+                        />
+                        <Text style={[styles.cardBtnText, { color: palette.labelSecondary }]}>
+                          {t('复制')}
+                        </Text>
+                      </ScalePressable>
+                    ) : null}
+                    <ScalePressable
+                      pressedScale={0.94}
+                      onPress={() => void removeStar(item.id)}
+                      style={styles.cardBtn}
+                    >
+                      <MaterialCommunityIcons
+                        name="star-off-outline"
+                        size={14}
+                        color={palette.danger}
+                      />
+                      <Text style={[styles.cardBtnText, { color: palette.danger }]}>
+                        {t('移除')}
+                      </Text>
+                    </ScalePressable>
                   </View>
-                );
-              }}
-            />
-          )}
+                </View>
+              );
+            }}
+          />
+        )}
       </AppleBottomSheet>
 
       <Modal

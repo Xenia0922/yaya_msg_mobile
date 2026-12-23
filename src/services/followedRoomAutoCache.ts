@@ -8,10 +8,7 @@ import {
 import { useMemberStore, useSettingsStore } from '../store';
 import type { Member } from '../types';
 import { readFollowedIdsCache } from './followedIds';
-import {
-  clearGlobalFeedRoomCacheQueue,
-  enqueueGlobalFeedRoomCache,
-} from './globalFeedRoomCacher';
+import { clearGlobalFeedRoomCacheQueue, enqueueGlobalFeedRoomCache } from './globalFeedRoomCacher';
 import {
   ingestExternalGlobalFeedItems,
   syncGlobalFeedHistorySnapshotOnce,
@@ -127,9 +124,7 @@ export function resolveFollowedRoomTargets(
     if (bigCid && bigCid !== '0') bigRoomOwnerSet.add(bigCid);
   }
 
-  const ordered = feedItems
-    .slice()
-    .sort((a, b) => (Number(b?.time) || 0) - (Number(a?.time) || 0));
+  const ordered = feedItems.slice().sort((a, b) => (Number(b?.time) || 0) - (Number(a?.time) || 0));
 
   const seenChannels = new Set<string>();
   const targets: FollowedRoomCacheTarget[] = [];
@@ -161,7 +156,12 @@ export function resolveFollowedRoomTargets(
     ) {
       const matchedBigCid = String(matched.channelId || '').trim();
       const matchedSmallCid = String(matched.yklzId || '').trim();
-      if (matchedBigCid && matchedBigCid !== '0' && matchedBigCid !== rawChannelId && !matchedSmallCid) {
+      if (
+        matchedBigCid &&
+        matchedBigCid !== '0' &&
+        matchedBigCid !== rawChannelId &&
+        !matchedSmallCid
+      ) {
         memberStore.updateMemberRoomIds(matchedBigCid, { yklzId: rawChannelId });
       }
     }

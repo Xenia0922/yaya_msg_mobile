@@ -716,8 +716,12 @@ export default function RealtimeNotifyScreen() {
       const canonicalId = canonicalMemberGroupId(undefined, m);
       if (!canonicalId || seen.has(canonicalId)) continue;
       seen.add(canonicalId);
-      const rawPinyin = String(m.pinyin || '').trim().toLowerCase();
-      const rawName = String(m.ownerName || '').trim().toLowerCase();
+      const rawPinyin = String(m.pinyin || '')
+        .trim()
+        .toLowerCase();
+      const rawName = String(m.ownerName || '')
+        .trim()
+        .toLowerCase();
       rows.push({
         member: m,
         canonicalId,
@@ -957,12 +961,7 @@ export default function RealtimeNotifyScreen() {
                         paused={!isScreenFocused || !isAppActive}
                       />
                     ) : (
-                      <View
-                        style={[
-                          styles.pillDot,
-                          { backgroundColor: palette.labelTertiary },
-                        ]}
-                      />
+                      <View style={[styles.pillDot, { backgroundColor: palette.labelTertiary }]} />
                     )}
                     <Text
                       style={[
@@ -1099,9 +1098,7 @@ export default function RealtimeNotifyScreen() {
                     ? ` · 待回复翻牌 ${runtime.pendingFlipCount}`
                     : ''}
                   {unreadPmCount != null ? ` · 未读私信 ${unreadPmCount}` : ''}
-                  {liveEnabled && ongoingLiveCount != null
-                    ? ` · 在播 ${ongoingLiveCount}`
-                    : ''}
+                  {liveEnabled && ongoingLiveCount != null ? ` · 在播 ${ongoingLiveCount}` : ''}
                   {lastReviveAt > 0 ? ` · 上次唤醒 ${formatCheckTime(lastReviveAt)}` : ''}
                 </Text>
 
@@ -1610,186 +1607,190 @@ export default function RealtimeNotifyScreen() {
             </View>
 
             <Section title="后台存活与系统权限体检" icon="shield-check-outline">
-                <CheckRow
-                  title="系统通知权限"
-                  subtitle="允许牙牙消息发送通知"
-                  ready={notifReady}
-                  readyLabel="已就绪"
-                  pendingLabel="待开启"
-                  onPress={() => void handleNotifPermissionPress()}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <CheckRow
-                  title="翻牌回复横幅弹窗"
-                  subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
-                  ready={flipChannelReady}
-                  readyLabel="已就绪"
-                  pendingLabel="待开启"
-                  onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_FLIP)}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <CheckRow
-                  title="私信消息横幅弹窗"
-                  subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
-                  ready={pmChannelReady}
-                  readyLabel="已就绪"
-                  pendingLabel="待开启"
-                  onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_PM)}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <CheckRow
-                  title="成员开播横幅弹窗"
-                  subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
-                  ready={liveChannelReady}
-                  readyLabel="已就绪"
-                  pendingLabel="待开启"
-                  onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_LIVE)}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <CheckRow
-                  title="房间发言横幅弹窗"
-                  subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
-                  ready={roomChannelReady}
-                  readyLabel="已就绪"
-                  pendingLabel="待开启"
-                  onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_ROOM)}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <CheckRow
-                  title="电池优化白名单"
-                  subtitle="防止手机锁屏省电后断开后台提醒"
-                  ready={batteryReady}
-                  readyLabel="已就绪"
-                  pendingLabel="待开启"
-                  onPress={() => void handleBatteryPress()}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <CheckRow
+                title="系统通知权限"
+                subtitle="允许牙牙消息发送通知"
+                ready={notifReady}
+                readyLabel="已就绪"
+                pendingLabel="待开启"
+                onPress={() => void handleNotifPermissionPress()}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <CheckRow
+                title="翻牌回复横幅弹窗"
+                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                ready={flipChannelReady}
+                readyLabel="已就绪"
+                pendingLabel="待开启"
+                onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_FLIP)}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <CheckRow
+                title="私信消息横幅弹窗"
+                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                ready={pmChannelReady}
+                readyLabel="已就绪"
+                pendingLabel="待开启"
+                onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_PM)}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <CheckRow
+                title="成员开播横幅弹窗"
+                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                ready={liveChannelReady}
+                readyLabel="已就绪"
+                pendingLabel="待开启"
+                onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_LIVE)}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <CheckRow
+                title="房间发言横幅弹窗"
+                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                ready={roomChannelReady}
+                readyLabel="已就绪"
+                pendingLabel="待开启"
+                onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_ROOM)}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <CheckRow
+                title="电池优化白名单"
+                subtitle="防止手机锁屏省电后断开后台提醒"
+                ready={batteryReady}
+                readyLabel="已就绪"
+                pendingLabel="待开启"
+                onPress={() => void handleBatteryPress()}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
 
-                <View style={styles.innerPad}>
-                  <Text style={[styles.checkTitle, { color: palette.label }]}>
-                    厂商自启动 / 后台运行设置（{brandLabel}）
-                  </Text>
-                  <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>
-                    不同手机品牌需额外开启「自启动」并设为「无限制后台运行」，防止切后台被杀进程。
-                  </Text>
-                  <View style={styles.oemBtnRow}>
-                    <ScalePressable
-                      onPress={async () => {
-                        const ok = await openOemAutostartSettings();
-                        if (!ok) showToast('未能直达自启动设置，请在系统手机管家中手动开启');
-                      }}
-                      disabled={!isNativeReady}
-                      pressedScale={0.96}
-                      style={[
-                        styles.actionBtn,
-                        {
-                          backgroundColor: palette.fill2,
-                          borderColor: palette.hairline,
-                          opacity: !isNativeReady ? 0.55 : 1,
-                        },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="rocket-launch-outline"
-                        size={15}
-                        color={palette.label}
-                      />
-                      <Text style={[styles.actionBtnText, { color: palette.label }]}>
-                        打开自启动设置
-                      </Text>
-                    </ScalePressable>
-                    <ScalePressable
-                      onPress={async () => {
-                        const ok = await openOemBatterySettings();
-                        if (!ok) showToast('未能打开后台耗电设置');
-                      }}
-                      disabled={!isNativeReady}
-                      pressedScale={0.96}
-                      style={[
-                        styles.actionBtn,
-                        {
-                          backgroundColor: palette.fill2,
-                          borderColor: palette.hairline,
-                          opacity: !isNativeReady ? 0.55 : 1,
-                        },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="battery-heart-outline"
-                        size={15}
-                        color={palette.label}
-                      />
-                      <Text style={[styles.actionBtnText, { color: palette.label }]}>
-                        打开后台耗电设置
-                      </Text>
-                    </ScalePressable>
-                  </View>
-                  <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                    提示：ColorOS / HyperOS / OriginOS 杀后台较严，建议同时开启「电池优化白名单 + 允许后台自启动/完全后台运行 + 隐藏后台卡片/多任务加锁」三件套。开启提醒后已自动内置 12 分钟防休眠心跳与 15 分钟系统持久化守护。
-                  </Text>
-                </View>
-
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <ToggleRow
-                  title="开机自动恢复提醒"
-                  note="重启手机后自动拉起实时监听服务"
-                  value={bootAutostart}
-                  onValueChange={(v) => void commitPatch({ yaya_realtime_push_boot_autostart: v })}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-                <ToggleRow
-                  title="隐藏后台卡片"
-                  note="在系统最近任务中隐藏本应用，避免清理后台时误划掉；返回请从桌面图标或通知栏进入"
-                  value={excludeFromRecents}
-                  onValueChange={(v) => {
-                    void commitPatch({ yaya_exclude_from_recents: v }, { skipSync: true, silent: true }).then(
-                      async (ok) => {
-                        if (!ok) return;
-                        await setExcludeFromRecents(v);
-                        showToast(
-                          v
-                            ? '已隐藏后台卡片，返回应用请从桌面图标或通知栏进入'
-                            : '已恢复在最近任务中显示',
-                        );
+              <View style={styles.innerPad}>
+                <Text style={[styles.checkTitle, { color: palette.label }]}>
+                  厂商自启动 / 后台运行设置（{brandLabel}）
+                </Text>
+                <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>
+                  不同手机品牌需额外开启「自启动」并设为「无限制后台运行」，防止切后台被杀进程。
+                </Text>
+                <View style={styles.oemBtnRow}>
+                  <ScalePressable
+                    onPress={async () => {
+                      const ok = await openOemAutostartSettings();
+                      if (!ok) showToast('未能直达自启动设置，请在系统手机管家中手动开启');
+                    }}
+                    disabled={!isNativeReady}
+                    pressedScale={0.96}
+                    style={[
+                      styles.actionBtn,
+                      {
+                        backgroundColor: palette.fill2,
+                        borderColor: palette.hairline,
+                        opacity: !isNativeReady ? 0.55 : 1,
                       },
-                    );
-                  }}
-                />
-                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
-
-                <View style={styles.innerPad}>
-                  <Text style={[styles.checkTitle, { color: palette.label }]}>
-                    多任务卡片加锁提示
-                  </Text>
-                  <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>
-                    打开手机最近任务界面，下拉或长按「牙牙消息」卡片点击锁图标锁定后台，可防止一键清理时被强杀。
-                  </Text>
-                  <View style={styles.testBtnWrap}>
-                    <ScalePressable
-                      onPress={() => void handleSendTest()}
-                      disabled={sendingTest || !isNativeReady}
-                      pressedScale={0.96}
-                      style={[
-                        styles.actionBtn,
-                        {
-                          backgroundColor: palette.tintSoft,
-                          borderColor: palette.tintBorder,
-                          opacity: sendingTest || !isNativeReady ? 0.55 : 1,
-                        },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="bell-check-outline"
-                        size={15}
-                        color={palette.tint}
-                      />
-                      <Text style={[styles.actionBtnText, { color: palette.tint }]}>
-                        {sendingTest ? '发送中…' : '发送测试弹窗'}
-                      </Text>
-                    </ScalePressable>
-                  </View>
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="rocket-launch-outline"
+                      size={15}
+                      color={palette.label}
+                    />
+                    <Text style={[styles.actionBtnText, { color: palette.label }]}>
+                      打开自启动设置
+                    </Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    onPress={async () => {
+                      const ok = await openOemBatterySettings();
+                      if (!ok) showToast('未能打开后台耗电设置');
+                    }}
+                    disabled={!isNativeReady}
+                    pressedScale={0.96}
+                    style={[
+                      styles.actionBtn,
+                      {
+                        backgroundColor: palette.fill2,
+                        borderColor: palette.hairline,
+                        opacity: !isNativeReady ? 0.55 : 1,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="battery-heart-outline"
+                      size={15}
+                      color={palette.label}
+                    />
+                    <Text style={[styles.actionBtnText, { color: palette.label }]}>
+                      打开后台耗电设置
+                    </Text>
+                  </ScalePressable>
                 </View>
-              </Section>
+                <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                  提示：ColorOS / HyperOS / OriginOS 杀后台较严，建议同时开启「电池优化白名单 +
+                  允许后台自启动/完全后台运行 +
+                  隐藏后台卡片/多任务加锁」三件套。开启提醒后已自动内置 12 分钟防休眠心跳与 15
+                  分钟系统持久化守护。
+                </Text>
+              </View>
+
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <ToggleRow
+                title="开机自动恢复提醒"
+                note="重启手机后自动拉起实时监听服务"
+                value={bootAutostart}
+                onValueChange={(v) => void commitPatch({ yaya_realtime_push_boot_autostart: v })}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <ToggleRow
+                title="隐藏后台卡片"
+                note="在系统最近任务中隐藏本应用，避免清理后台时误划掉；返回请从桌面图标或通知栏进入"
+                value={excludeFromRecents}
+                onValueChange={(v) => {
+                  void commitPatch(
+                    { yaya_exclude_from_recents: v },
+                    { skipSync: true, silent: true },
+                  ).then(async (ok) => {
+                    if (!ok) return;
+                    await setExcludeFromRecents(v);
+                    showToast(
+                      v
+                        ? '已隐藏后台卡片，返回应用请从桌面图标或通知栏进入'
+                        : '已恢复在最近任务中显示',
+                    );
+                  });
+                }}
+              />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+
+              <View style={styles.innerPad}>
+                <Text style={[styles.checkTitle, { color: palette.label }]}>
+                  多任务卡片加锁提示
+                </Text>
+                <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>
+                  打开手机最近任务界面，下拉或长按「牙牙消息」卡片点击锁图标锁定后台，可防止一键清理时被强杀。
+                </Text>
+                <View style={styles.testBtnWrap}>
+                  <ScalePressable
+                    onPress={() => void handleSendTest()}
+                    disabled={sendingTest || !isNativeReady}
+                    pressedScale={0.96}
+                    style={[
+                      styles.actionBtn,
+                      {
+                        backgroundColor: palette.tintSoft,
+                        borderColor: palette.tintBorder,
+                        opacity: sendingTest || !isNativeReady ? 0.55 : 1,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="bell-check-outline"
+                      size={15}
+                      color={palette.tint}
+                    />
+                    <Text style={[styles.actionBtnText, { color: palette.tint }]}>
+                      {sendingTest ? '发送中…' : '发送测试弹窗'}
+                    </Text>
+                  </ScalePressable>
+                </View>
+              </View>
+            </Section>
           </>
         ) : null}
       </ScrollView>

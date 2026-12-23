@@ -122,11 +122,7 @@ const SocialRelationRow = React.memo(function SocialRelationRow({
       >
         <View style={[styles.avatarWrap, { backgroundColor: palette.fill2 }]}>
           {item.avatar ? (
-            <NetworkImage
-              source={{ uri: item.avatar }}
-              style={styles.avatarImg}
-              thumbnail={96}
-            />
+            <NetworkImage source={{ uri: item.avatar }} style={styles.avatarImg} thumbnail={96} />
           ) : (
             <MaterialCommunityIcons name="account" size={22} color={palette.labelTertiary} />
           )}
@@ -437,10 +433,7 @@ export default function SocialRelationsScreen() {
         targetTab === 'following'
           ? await pocketApi.getFollowingList(cursor, PAGE_SIZE)
           : await pocketApi.getFollowersList(cursor, PAGE_SIZE);
-      if (
-        seq !== reqSeqRef.current ||
-        useSettingsStore.getState().settings.p48Token !== reqToken
-      ) {
+      if (seq !== reqSeqRef.current || useSettingsStore.getState().settings.p48Token !== reqToken) {
         return;
       }
       const parsed = parseSocialRelationPage(res, targetTab, memberIdSet);
@@ -457,10 +450,7 @@ export default function SocialRelationsScreen() {
         updateCache({ followersList: merged, followersNext: nextCursor });
       }
     } catch (e: any) {
-      if (
-        seq === reqSeqRef.current &&
-        useSettingsStore.getState().settings.p48Token === reqToken
-      ) {
+      if (seq === reqSeqRef.current && useSettingsStore.getState().settings.p48Token === reqToken) {
         showToast(errorMessage(e) || translate('加载更多失败'), 'error');
       }
     } finally {

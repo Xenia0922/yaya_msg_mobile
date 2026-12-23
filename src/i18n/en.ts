@@ -2629,7 +2629,8 @@ export const en: Record<string, string> = {
   '正在更新档案…': 'Updating profile…',
   重命名: 'Rename',
   隐藏后台卡片: 'Hide from Recents',
-  '在系统最近任务中隐藏，防清理后台时误划掉': 'Hide from system Recents to prevent accidental swipe-away',
+  '在系统最近任务中隐藏，防清理后台时误划掉':
+    'Hide from system Recents to prevent accidental swipe-away',
   '已隐藏后台卡片，返回应用请从桌面图标或通知栏进入':
     'Hidden from Recents. Return via home icon or notification.',
   已恢复在最近任务中显示: 'Restored in system Recents',

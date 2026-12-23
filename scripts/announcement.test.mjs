@@ -123,7 +123,8 @@ assert.equal(
   };
   const oldKey = buildAnnouncementSeenKey(oldNotice);
   assert.equal(
-    evaluateAnnouncement(oldNotice, { appVersion: '2.13.3', seenCounts: { [oldKey]: 1 } }).shouldShow,
+    evaluateAnnouncement(oldNotice, { appVersion: '2.13.3', seenCounts: { [oldKey]: 1 } })
+      .shouldShow,
     false,
   );
   const reset = evaluateAnnouncement(newNotice, {
@@ -153,7 +154,9 @@ assert.equal(
 
 // 8. Legacy seenIds migration
 {
-  const migrated = parseAnnouncementSeenStorage(JSON.stringify(['legacy-a', 'legacy-b@2026-01-01']));
+  const migrated = parseAnnouncementSeenStorage(
+    JSON.stringify(['legacy-a', 'legacy-b@2026-01-01']),
+  );
   assert.deepEqual([...migrated.seenIds], ['legacy-a', 'legacy-b@2026-01-01']);
   assert.deepEqual({ ...migrated.seenCounts }, { 'legacy-a': 1, 'legacy-b@2026-01-01': 1 });
 

@@ -764,9 +764,7 @@ export default function MusicLibraryScreen() {
         showToast(t('已移除该歌曲缓存'));
         return;
       }
-      const res = await useMusicCacheStore
-        .getState()
-        .cacheUrls([url], getMusicHeadersForUrl(url));
+      const res = await useMusicCacheStore.getState().cacheUrls([url], getMusicHeadersForUrl(url));
       if (res.queued > 0) {
         showToast(t('正在离线缓存…'));
       } else {

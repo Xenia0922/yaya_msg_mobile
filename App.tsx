@@ -1082,10 +1082,17 @@ function MusicForegroundBridge({
             startRadioForeground({
               title: latestTrack?.title || track?.title || '音乐',
               cover: finalCover,
-              artist: String((latestTrack as any)?.artist || (track as any)?.artist || (track as any)?.groupLabel || ''),
+              artist: String(
+                (latestTrack as any)?.artist ||
+                  (track as any)?.artist ||
+                  (track as any)?.groupLabel ||
+                  '',
+              ),
               album: String((latestTrack as any)?.album || (track as any)?.album || ''),
               lyric: String(
-                (latest.lyrics && latest.lyrics[currentLyricIndex(latest.lyrics, latest.position)]?.text) || '',
+                (latest.lyrics &&
+                  latest.lyrics[currentLyricIndex(latest.lyrics, latest.position)]?.text) ||
+                  '',
               ),
               isPlaying: false,
               position: latest.position,
@@ -1708,7 +1715,8 @@ export default function App() {
                       activeOpacity={0.82}
                       style={[anStyles.btn, anStyles.btnPrimary, { backgroundColor: palette.tint }]}
                       onPress={() => {
-                        if (announceModal?.link) Linking.openURL(announceModal.link).catch(() => {});
+                        if (announceModal?.link)
+                          Linking.openURL(announceModal.link).catch(() => {});
                       }}
                     >
                       <Text style={anStyles.btnText} numberOfLines={1}>

@@ -595,7 +595,9 @@ export default function AccountCenterScreen() {
         await saveSettings({ yaya_auto_area48_experience_enabled: next });
         showToast(t('设置已保存'));
       } catch (e: any) {
-        if (Boolean(useSettingsStore.getState().settings.yaya_auto_area48_experience_enabled) === next) {
+        if (
+          Boolean(useSettingsStore.getState().settings.yaya_auto_area48_experience_enabled) === next
+        ) {
           setSettings({ yaya_auto_area48_experience_enabled: prev });
         }
         showToast(t('保存失败：{msg}', { msg: e?.message || String(e) }), 'error');
@@ -1153,11 +1155,7 @@ export default function AccountCenterScreen() {
                     ))}
                   </GlassSurface>
                 ) : !loading ? (
-                  <EmptyState
-                    icon="receipt"
-                    title={t('暂无账单记录')}
-                    style={styles.emptyBox}
-                  />
+                  <EmptyState icon="receipt" title={t('暂无账单记录')} style={styles.emptyBox} />
                 ) : null}
 
                 {activeHasMore ? (
@@ -1403,10 +1401,7 @@ export default function AccountCenterScreen() {
       </ScrollView>
 
       {shareCleanupOpen ? (
-        <RoomShareCleanupModal
-          visible
-          onClose={() => setShareCleanupOpen(false)}
-        />
+        <RoomShareCleanupModal visible onClose={() => setShareCleanupOpen(false)} />
       ) : null}
     </View>
   );

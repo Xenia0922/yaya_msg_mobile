@@ -135,7 +135,11 @@ export async function hydrateR2MusicConfig(): Promise<EffectiveR2MusicHeaders> {
 
 async function fetchRemoteConfigFromUrl(url: string): Promise<R2MusicHeaderConfig | null> {
   const sep = url.includes('?') ? '&' : '?';
-  const resp = await fetchWithTimeout(`${url}${sep}t=${Date.now()}`, {}, R2_MUSIC_CONFIG_TIMEOUT_MS);
+  const resp = await fetchWithTimeout(
+    `${url}${sep}t=${Date.now()}`,
+    {},
+    R2_MUSIC_CONFIG_TIMEOUT_MS,
+  );
   if (!resp.ok) return null;
   const text = await resp.text();
   if (!text) return null;

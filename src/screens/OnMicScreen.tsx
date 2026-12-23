@@ -1,13 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NetworkImage } from '../components/NetworkImage';
-import {
-  AppState,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { AppState, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { usePalette, fontFamily } from '../theme';
@@ -774,10 +767,7 @@ export default function OnMicScreen() {
                 {t('当前 {n} 位在麦', { n: entries.length })}
               </Text>
               {scanning ? (
-                <Text
-                  style={[styles.freshText, { color: palette.tint }]}
-                  numberOfLines={1}
-                >
+                <Text style={[styles.freshText, { color: palette.tint }]} numberOfLines={1}>
                   {scanTotal > 0
                     ? ` · ${Math.min(scanDone, scanTotal)}/${progressTotal}`
                     : progressTotal > 0

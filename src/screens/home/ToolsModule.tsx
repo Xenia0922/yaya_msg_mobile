@@ -76,10 +76,7 @@ export default React.memo(function ToolsModule({
         onAction={canToggle ? toggleExpanded : undefined}
       />
       <FadeInView delay={0} duration={260}>
-        <Reanimated.View
-          layout={reduceMotion ? undefined : GRID_LAYOUT}
-          style={styles.toolGrid}
-        >
+        <Reanimated.View layout={reduceMotion ? undefined : GRID_LAYOUT} style={styles.toolGrid}>
           {rows.map((row, rowIdx) => (
             <Reanimated.View
               key={rowIdx}

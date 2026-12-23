@@ -1034,7 +1034,9 @@ export default function InvoiceScreen() {
                 <Text
                   style={[
                     styles.invoiceNoText,
-                    { color: recordByNo.has(item.invoiceNo) ? palette.tint : palette.labelSecondary },
+                    {
+                      color: recordByNo.has(item.invoiceNo) ? palette.tint : palette.labelSecondary,
+                    },
                   ]}
                   numberOfLines={1}
                 >
@@ -1185,11 +1187,7 @@ export default function InvoiceScreen() {
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   style={[styles.pdfChip, { backgroundColor: palette.tintSoft }]}
                 >
-                  <MaterialCommunityIcons
-                    name="file-pdf-box"
-                    size={13}
-                    color={palette.tint}
-                  />
+                  <MaterialCommunityIcons name="file-pdf-box" size={13} color={palette.tint} />
                   <Text style={[styles.pdfChipText, { color: palette.tint }]}>
                     {t('查看电子发票')}
                   </Text>
@@ -1549,10 +1547,7 @@ export default function InvoiceScreen() {
                 data={visibleRecords}
                 keyExtractor={(item, idx) => item.invoiceNo || item.invoiceId || `${idx}`}
                 renderItem={renderRecord}
-                contentContainerStyle={[
-                  styles.listContent,
-                  { paddingBottom: bottomInset + 16 },
-                ]}
+                contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset + 16 }]}
                 refreshControl={
                   <RefreshControl
                     refreshing={recordsRefreshing}
@@ -1844,214 +1839,215 @@ export default function InvoiceScreen() {
             animationType="fade"
             onRequestClose={() => setActiveRecord(null)}
           >
-          <Pressable style={styles.modalBackdrop} onPress={() => setActiveRecord(null)}>
-            <Pressable onPress={(e) => e.stopPropagation()} style={styles.detailModalOuter}>
-              <GlassSurface
-                radius={22}
-                role="card"
-                frostedOnly
-                style={[styles.modalCard, { borderColor: palette.innerStroke }]}
-              >
-                {activeRecord ? (
-                  <ScrollView
-                    showsVerticalScrollIndicator={false}
-                    style={styles.detailScroll}
-                  >
-                    <View style={styles.detailHeader}>
-                      <Text style={[styles.detailHeading, { color: palette.label }]}>
-                        {t('开票详情')}
-                      </Text>
-                      <Pressable
-                        onPress={() => setActiveRecord(null)}
-                        hitSlop={10}
-                        accessibilityRole="button"
-                      >
-                        <MaterialCommunityIcons
-                          name="close"
-                          size={20}
-                          color={palette.labelSecondary}
-                        />
-                      </Pressable>
-                    </View>
-
-                    <View style={[styles.detailList, { borderColor: palette.hairline }]}>
-                      <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                        <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                          {t('开票金额')}
+            <Pressable style={styles.modalBackdrop} onPress={() => setActiveRecord(null)}>
+              <Pressable onPress={(e) => e.stopPropagation()} style={styles.detailModalOuter}>
+                <GlassSurface
+                  radius={22}
+                  role="card"
+                  frostedOnly
+                  style={[styles.modalCard, { borderColor: palette.innerStroke }]}
+                >
+                  {activeRecord ? (
+                    <ScrollView showsVerticalScrollIndicator={false} style={styles.detailScroll}>
+                      <View style={styles.detailHeader}>
+                        <Text style={[styles.detailHeading, { color: palette.label }]}>
+                          {t('开票详情')}
                         </Text>
-                        <Text style={[styles.detailAmountVal, { color: palette.tint }]}>
-                          ¥{activeRecord.totalFee}
-                        </Text>
-                      </View>
-                      <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                        <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                          {t('开票状态')}
-                        </Text>
-                        <Text style={[styles.detailVal, { color: palette.label }]}>
-                          {activeRecord.invoiceStatus}
-                        </Text>
-                      </View>
-                      {activeRecord.buyerName ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('发票抬头')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {activeRecord.buyerName}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {activeRecord.buyerTaxNo ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('纳税人识别号')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {activeRecord.buyerTaxNo}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {resolveRecordCompanyName(activeRecord, orders, configs, t('主体')) ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('开票主体')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {resolveRecordCompanyName(activeRecord, orders, configs, t('主体'))}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {activeRecord.applyTime ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('申请时间')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {activeRecord.applyTime}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {activeRecord.successTime ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('开票时间')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {activeRecord.successTime}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {activeRecord.invoiceNo ? (
                         <Pressable
-                          onPress={() => copyInvoiceNo(activeRecord.invoiceNo)}
-                          style={[styles.detailRow, { borderBottomColor: palette.hairline }]}
+                          onPress={() => setActiveRecord(null)}
+                          hitSlop={10}
+                          accessibilityRole="button"
                         >
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('开票单号')}
-                          </Text>
-                          <View style={styles.detailCopyVal}>
-                            <Text style={[styles.detailVal, { color: palette.label }]}>
-                              {activeRecord.invoiceNo}
-                            </Text>
-                            <MaterialCommunityIcons
-                              name="content-copy"
-                              size={13}
-                              color={palette.tint}
-                            />
-                          </View>
+                          <MaterialCommunityIcons
+                            name="close"
+                            size={20}
+                            color={palette.labelSecondary}
+                          />
                         </Pressable>
-                      ) : null}
-                      {activeRecord.notifyEmail ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('接收邮箱')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {activeRecord.notifyEmail}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {activeRecord.notifyMobile ? (
-                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
-                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
-                            {t('手机号')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.label }]}>
-                            {activeRecord.notifyMobile}
-                          </Text>
-                        </View>
-                      ) : null}
-                      {activeRecord.failReason || activeRecord.statusKind === 'failed' ? (
-                        <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
-                          <Text style={[styles.detailKey, { color: palette.danger }]}>
-                            {t('备注说明')}
-                          </Text>
-                          <Text style={[styles.detailVal, { color: palette.danger }]}>
-                            {activeRecord.failReason ||
-                              t('服务端未返回失败原因（可能为开票主体通道异常，关联订单暂被锁定，请联系口袋48客服处理）')}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
+                      </View>
 
-                    {activeRecordOrders.length > 0 ? (
-                      <View style={styles.linkedOrdersWrap}>
-                        <Text style={[styles.linkedOrdersTitle, { color: palette.labelSecondary }]}>
-                          {t('关联订单 ({count})', { count: activeRecordOrders.length })}
-                        </Text>
-                        {activeRecordOrders.map((o) => (
-                          <View
-                            key={o.dataId}
-                            style={[styles.linkedOrderRow, { backgroundColor: palette.fill2 }]}
-                          >
-                            <Text
-                              style={[styles.linkedOrderName, { color: palette.label }]}
-                              numberOfLines={1}
-                            >
-                              {o.goodsName} · {o.tradeTime}
+                      <View style={[styles.detailList, { borderColor: palette.hairline }]}>
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('开票金额')}
+                          </Text>
+                          <Text style={[styles.detailAmountVal, { color: palette.tint }]}>
+                            ¥{activeRecord.totalFee}
+                          </Text>
+                        </View>
+                        <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                          <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                            {t('开票状态')}
+                          </Text>
+                          <Text style={[styles.detailVal, { color: palette.label }]}>
+                            {activeRecord.invoiceStatus}
+                          </Text>
+                        </View>
+                        {activeRecord.buyerName ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('发票抬头')}
                             </Text>
-                            <Text style={[styles.linkedOrderFee, { color: palette.label }]}>
-                              ¥{o.totalFee}
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.buyerName}
                             </Text>
                           </View>
-                        ))}
+                        ) : null}
+                        {activeRecord.buyerTaxNo ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('纳税人识别号')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.buyerTaxNo}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {resolveRecordCompanyName(activeRecord, orders, configs, t('主体')) ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('开票主体')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {resolveRecordCompanyName(activeRecord, orders, configs, t('主体'))}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {activeRecord.applyTime ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('申请时间')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.applyTime}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {activeRecord.successTime ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('开票时间')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.successTime}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {activeRecord.invoiceNo ? (
+                          <Pressable
+                            onPress={() => copyInvoiceNo(activeRecord.invoiceNo)}
+                            style={[styles.detailRow, { borderBottomColor: palette.hairline }]}
+                          >
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('开票单号')}
+                            </Text>
+                            <View style={styles.detailCopyVal}>
+                              <Text style={[styles.detailVal, { color: palette.label }]}>
+                                {activeRecord.invoiceNo}
+                              </Text>
+                              <MaterialCommunityIcons
+                                name="content-copy"
+                                size={13}
+                                color={palette.tint}
+                              />
+                            </View>
+                          </Pressable>
+                        ) : null}
+                        {activeRecord.notifyEmail ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('接收邮箱')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.notifyEmail}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {activeRecord.notifyMobile ? (
+                          <View style={[styles.detailRow, { borderBottomColor: palette.hairline }]}>
+                            <Text style={[styles.detailKey, { color: palette.labelSecondary }]}>
+                              {t('手机号')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.label }]}>
+                              {activeRecord.notifyMobile}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {activeRecord.failReason || activeRecord.statusKind === 'failed' ? (
+                          <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                            <Text style={[styles.detailKey, { color: palette.danger }]}>
+                              {t('备注说明')}
+                            </Text>
+                            <Text style={[styles.detailVal, { color: palette.danger }]}>
+                              {activeRecord.failReason ||
+                                t(
+                                  '服务端未返回失败原因（可能为开票主体通道异常，关联订单暂被锁定，请联系口袋48客服处理）',
+                                )}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
-                    ) : null}
 
-                    {activeRecord.invoicePdfUrl ? (
-                      <View style={styles.detailActionCol}>
-                        <Button
-                          title={t('查看 / 下载电子发票 (PDF)')}
-                          onPress={() => void openPdfUrl(activeRecord.invoicePdfUrl)}
-                          variant="filled"
-                          size="md"
-                          fullWidth
-                        />
-                        <Button
-                          title={t('复制电子发票链接')}
-                          onPress={() => copyPdfUrl(activeRecord.invoicePdfUrl)}
-                          variant="tinted"
-                          size="sm"
-                          fullWidth
-                        />
-                      </View>
-                    ) : activeRecord.invoiceNo ? (
-                      <View style={styles.detailActionCol}>
-                        <Button
-                          title={t('复制发票号')}
-                          onPress={() => copyInvoiceNo(activeRecord.invoiceNo)}
-                          variant="tinted"
-                          size="sm"
-                          fullWidth
-                        />
-                      </View>
-                    ) : null}
-                  </ScrollView>
-                ) : null}
-              </GlassSurface>
+                      {activeRecordOrders.length > 0 ? (
+                        <View style={styles.linkedOrdersWrap}>
+                          <Text
+                            style={[styles.linkedOrdersTitle, { color: palette.labelSecondary }]}
+                          >
+                            {t('关联订单 ({count})', { count: activeRecordOrders.length })}
+                          </Text>
+                          {activeRecordOrders.map((o) => (
+                            <View
+                              key={o.dataId}
+                              style={[styles.linkedOrderRow, { backgroundColor: palette.fill2 }]}
+                            >
+                              <Text
+                                style={[styles.linkedOrderName, { color: palette.label }]}
+                                numberOfLines={1}
+                              >
+                                {o.goodsName} · {o.tradeTime}
+                              </Text>
+                              <Text style={[styles.linkedOrderFee, { color: palette.label }]}>
+                                ¥{o.totalFee}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {activeRecord.invoicePdfUrl ? (
+                        <View style={styles.detailActionCol}>
+                          <Button
+                            title={t('查看 / 下载电子发票 (PDF)')}
+                            onPress={() => void openPdfUrl(activeRecord.invoicePdfUrl)}
+                            variant="filled"
+                            size="md"
+                            fullWidth
+                          />
+                          <Button
+                            title={t('复制电子发票链接')}
+                            onPress={() => copyPdfUrl(activeRecord.invoicePdfUrl)}
+                            variant="tinted"
+                            size="sm"
+                            fullWidth
+                          />
+                        </View>
+                      ) : activeRecord.invoiceNo ? (
+                        <View style={styles.detailActionCol}>
+                          <Button
+                            title={t('复制发票号')}
+                            onPress={() => copyInvoiceNo(activeRecord.invoiceNo)}
+                            variant="tinted"
+                            size="sm"
+                            fullWidth
+                          />
+                        </View>
+                      ) : null}
+                    </ScrollView>
+                  ) : null}
+                </GlassSurface>
+              </Pressable>
             </Pressable>
-          </Pressable>
-        </Modal>
+          </Modal>
         ) : null}
 
         {monthPickerOpen ? (
@@ -2061,88 +2057,93 @@ export default function InvoiceScreen() {
             animationType="fade"
             onRequestClose={() => setMonthPickerOpen(false)}
           >
-          <Pressable style={styles.modalBackdrop} onPress={() => setMonthPickerOpen(false)}>
-            <Pressable onPress={(e) => e.stopPropagation()} style={styles.modalCardOuter}>
-              <GlassSurface
-                radius={22}
-                role="card"
-                frostedOnly
-                style={[styles.modalCard, { borderColor: palette.innerStroke }]}
-              >
-                <View style={styles.modalYearRow}>
-                  <Pressable
-                    onPress={() => setPickerYear((y) => Math.max(MIN_YEAR, y - 1))}
-                    disabled={pickerYear <= MIN_YEAR}
-                    hitSlop={8}
-                    style={[
-                      styles.monthArrowBtn,
-                      {
-                        backgroundColor: palette.fill2,
-                        opacity: pickerYear <= MIN_YEAR ? 0.35 : 1,
-                      },
-                    ]}
-                  >
-                    <MaterialCommunityIcons name="chevron-left" size={18} color={palette.label} />
-                  </Pressable>
-                  <Text style={[styles.modalYearText, { color: palette.label }]}>
-                    {`${pickerYear}年`}
-                  </Text>
-                  <Pressable
-                    onPress={() => setPickerYear((y) => Math.min(currentYear, y + 1))}
-                    disabled={pickerYear >= currentYear}
-                    hitSlop={8}
-                    style={[
-                      styles.monthArrowBtn,
-                      {
-                        backgroundColor: palette.fill2,
-                        opacity: pickerYear >= currentYear ? 0.35 : 1,
-                      },
-                    ]}
-                  >
-                    <MaterialCommunityIcons name="chevron-right" size={18} color={palette.label} />
-                  </Pressable>
-                </View>
+            <Pressable style={styles.modalBackdrop} onPress={() => setMonthPickerOpen(false)}>
+              <Pressable onPress={(e) => e.stopPropagation()} style={styles.modalCardOuter}>
+                <GlassSurface
+                  radius={22}
+                  role="card"
+                  frostedOnly
+                  style={[styles.modalCard, { borderColor: palette.innerStroke }]}
+                >
+                  <View style={styles.modalYearRow}>
+                    <Pressable
+                      onPress={() => setPickerYear((y) => Math.max(MIN_YEAR, y - 1))}
+                      disabled={pickerYear <= MIN_YEAR}
+                      hitSlop={8}
+                      style={[
+                        styles.monthArrowBtn,
+                        {
+                          backgroundColor: palette.fill2,
+                          opacity: pickerYear <= MIN_YEAR ? 0.35 : 1,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons name="chevron-left" size={18} color={palette.label} />
+                    </Pressable>
+                    <Text style={[styles.modalYearText, { color: palette.label }]}>
+                      {`${pickerYear}年`}
+                    </Text>
+                    <Pressable
+                      onPress={() => setPickerYear((y) => Math.min(currentYear, y + 1))}
+                      disabled={pickerYear >= currentYear}
+                      hitSlop={8}
+                      style={[
+                        styles.monthArrowBtn,
+                        {
+                          backgroundColor: palette.fill2,
+                          opacity: pickerYear >= currentYear ? 0.35 : 1,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="chevron-right"
+                        size={18}
+                        color={palette.label}
+                      />
+                    </Pressable>
+                  </View>
 
-                <View style={styles.monthGrid}>
-                  {Array.from({ length: 12 }, (_, idx) => {
-                    const m = idx + 1;
-                    const ym = `${pickerYear}-${String(m).padStart(2, '0')}`;
-                    const isFuture =
-                      pickerYear > currentYear || (pickerYear === currentYear && m > currentMonth);
-                    const isActive = ym === selectedMonth;
-                    return (
-                      <Pressable
-                        key={ym}
-                        disabled={isFuture}
-                        onPress={() => {
-                          setSelectedMonth(ym);
-                          setMonthMode('month');
-                          setMonthPickerOpen(false);
-                        }}
-                        style={[
-                          styles.monthGridItem,
-                          {
-                            backgroundColor: isActive ? palette.tint : palette.fill2,
-                            opacity: isFuture ? 0.35 : 1,
-                          },
-                        ]}
-                      >
-                        <Text
+                  <View style={styles.monthGrid}>
+                    {Array.from({ length: 12 }, (_, idx) => {
+                      const m = idx + 1;
+                      const ym = `${pickerYear}-${String(m).padStart(2, '0')}`;
+                      const isFuture =
+                        pickerYear > currentYear ||
+                        (pickerYear === currentYear && m > currentMonth);
+                      const isActive = ym === selectedMonth;
+                      return (
+                        <Pressable
+                          key={ym}
+                          disabled={isFuture}
+                          onPress={() => {
+                            setSelectedMonth(ym);
+                            setMonthMode('month');
+                            setMonthPickerOpen(false);
+                          }}
                           style={[
-                            styles.monthGridText,
-                            { color: isActive ? palette.onTint : palette.label },
+                            styles.monthGridItem,
+                            {
+                              backgroundColor: isActive ? palette.tint : palette.fill2,
+                              opacity: isFuture ? 0.35 : 1,
+                            },
                           ]}
                         >
-                          {`${m}月`}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </GlassSurface>
+                          <Text
+                            style={[
+                              styles.monthGridText,
+                              { color: isActive ? palette.onTint : palette.label },
+                            ]}
+                          >
+                            {`${m}月`}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </GlassSurface>
+              </Pressable>
             </Pressable>
-          </Pressable>
-        </Modal>
+          </Modal>
         ) : null}
       </View>
     </KeyboardAvoidingView>

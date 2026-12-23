@@ -573,7 +573,9 @@ export async function deleteRoomMessage(params: {
   fromAccount?: string;
 }): Promise<void> {
   const providedAccId = String(params.fromAccount || '').trim();
-  const knownSelfAccId = String(peekNimCredentials()?.accid || qchatLastRequestedAccid || '').trim();
+  const knownSelfAccId = String(
+    peekNimCredentials()?.accid || qchatLastRequestedAccid || '',
+  ).trim();
   let accId = '';
   if (providedAccId && knownSelfAccId && providedAccId === knownSelfAccId) {
     accId = providedAccId;

@@ -1588,7 +1588,9 @@ const RoomChatRow = React.memo(function RoomChatRow({
         payload?.giftReplyInfo?.replyGiftInfo ||
         extPayload?.giftInfo ||
         (item as WireRecord)?.giftInfo ||
-        (payload?.giftName || payload?.giftId || payload?.giftNum ? payload : null)) as WireRecord | null)
+        (payload?.giftName || payload?.giftId || payload?.giftNum
+          ? payload
+          : null)) as WireRecord | null)
     : null;
   const giftCostLabel = (() => {
     if (!gift) return '';
@@ -6382,7 +6384,8 @@ export default function FollowedRoomsScreen() {
             });
           }
         }
-        const rawNextTime = usedQChatSource && qchatMeta ? qchatMeta.nextTime : getNextTime(res, list);
+        const rawNextTime =
+          usedQChatSource && qchatMeta ? qchatMeta.nextTime : getNextTime(res, list);
         const freshNextTime =
           usedQChatSource && qchatMeta
             ? qchatMeta.hasMore
@@ -6391,8 +6394,7 @@ export default function FollowedRoomsScreen() {
             : rawNextTime > 0 && list.length > 0
               ? rawNextTime
               : 0;
-        const freshHasMore =
-          usedQChatSource && qchatMeta ? qchatMeta.hasMore : freshNextTime > 0;
+        const freshHasMore = usedQChatSource && qchatMeta ? qchatMeta.hasMore : freshNextTime > 0;
         let finalMessages = sorted;
         let finalNextTime = freshNextTime;
         let finalHasMore = freshHasMore;
@@ -6509,8 +6511,7 @@ export default function FollowedRoomsScreen() {
       } catch (error) {
         networkResolved = true;
         if (openSeq !== roomSeqRef.current || activeChannelRef.current !== channelId) return;
-        const isGateErr =
-          isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error);
+        const isGateErr = isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error);
         const allowQChatFallback =
           !triedQChatInOpen &&
           isValidQChatIdPair(room.serverId, channelId) &&
@@ -6814,8 +6815,7 @@ export default function FollowedRoomsScreen() {
           return commitPage(visible, list.length, rawNextTime, false);
         } catch (error) {
           const errMsg = errorMessage(error);
-          const isGateErr =
-            isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error);
+          const isGateErr = isRoomPermissionDeniedError(error) || isRoomChannelMissingError(error);
           if (
             canUseQChat &&
             !useQChatPaging &&
@@ -7409,8 +7409,7 @@ export default function FollowedRoomsScreen() {
         return merged;
       });
     } catch (err) {
-      const isGateErr =
-        isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err);
+      const isGateErr = isRoomPermissionDeniedError(err) || isRoomChannelMissingError(err);
       if (
         canUseQChat &&
         !useQChatRefresh &&
@@ -7424,7 +7423,11 @@ export default function FollowedRoomsScreen() {
             endTime: 0,
             limit: Math.max(ROOM_REFRESH_LIMIT, 40),
           });
-          if (qc.list.length > 0 && seq === roomSeqRef.current && activeChannelRef.current === channelId) {
+          if (
+            qc.list.length > 0 &&
+            seq === roomSeqRef.current &&
+            activeChannelRef.current === channelId
+          ) {
             setRoomMessages((prev) => {
               if (activeChannelRef.current !== channelId) return prev;
               const merged = mergeMessages(prev, qc.list);
@@ -9052,7 +9055,13 @@ export default function FollowedRoomsScreen() {
       .map((row) => {
         const item = row.item as RoomMessageWire;
         const room = selectedRoom as Member;
-        const role = resolveRoomMessageRole(item, room, showFanMessages, currentUserId, memberIdSet);
+        const role = resolveRoomMessageRole(
+          item,
+          room,
+          showFanMessages,
+          currentUserId,
+          memberIdSet,
+        );
         const mine = role === 'mine';
         const sec = Number(item?.msgTime || item?.ctime || item?.timestamp || 0);
         const ms = sec > 1e12 ? sec : sec * 1000;
@@ -10603,7 +10612,10 @@ export default function FollowedRoomsScreen() {
                     chromeHidden={inRoomSystemPip}
                     dockTopExtra={roomPlayer.isLive && roomAnnouncement ? 36 : 0}
                     topControlsSlot={
-                      roomPlayer.isLive && roomAnnouncement && !roomAnnounceOpen && !inRoomSystemPip ? (
+                      roomPlayer.isLive &&
+                      roomAnnouncement &&
+                      !roomAnnounceOpen &&
+                      !inRoomSystemPip ? (
                         <TouchableOpacity
                           {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
                           style={[styles.roomAnnounceBadge, { top: insets.top + 52 }]}

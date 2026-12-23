@@ -163,261 +163,257 @@ export function BackupRestoreModal({
       ]}
     >
       <View style={styles.header}>
-            <Text style={[styles.title, { color: palette.label }]}>{t('配置备份与恢复')}</Text>
-            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <MaterialCommunityIcons name="close" size={22} color={palette.labelSecondary} />
-            </TouchableOpacity>
-          </View>
+        <Text style={[styles.title, { color: palette.label }]}>{t('配置备份与恢复')}</Text>
+        <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <MaterialCommunityIcons name="close" size={22} color={palette.labelSecondary} />
+        </TouchableOpacity>
+      </View>
 
-          <GlassSegmented
-            options={[
-              { key: 'export', label: t('导出备份') },
-              { key: 'restore', label: t('恢复备份') },
-            ]}
-            value={tab}
-            onChange={(k) => setTab(k as 'export' | 'restore')}
-            height={34}
-            frostedOnly
-          />
+      <GlassSegmented
+        options={[
+          { key: 'export', label: t('导出备份') },
+          { key: 'restore', label: t('恢复备份') },
+        ]}
+        value={tab}
+        onChange={(k) => setTab(k as 'export' | 'restore')}
+        height={34}
+        frostedOnly
+      />
 
-          <ScrollView
-            style={styles.bodyScroll}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-          >
-            {tab === 'export' ? (
-              <View style={styles.tabContent}>
-                <Text style={[styles.desc, { color: palette.labelSecondary }]}>
-                  {t(
-                    '打包偏好设置、自定义软件名、置顶与推单分组、消息收藏与近期观看进度，便于换机迁移。',
-                  )}
+      <ScrollView
+        style={styles.bodyScroll}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
+        {tab === 'export' ? (
+          <View style={styles.tabContent}>
+            <Text style={[styles.desc, { color: palette.labelSecondary }]}>
+              {t(
+                '打包偏好设置、自定义软件名、置顶与推单分组、消息收藏与近期观看进度，便于换机迁移。',
+              )}
+            </Text>
+
+            <View
+              style={[
+                styles.previewBox,
+                { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+              ]}
+            >
+              <Text style={[styles.previewDetail, { color: palette.labelSecondary }]}>
+                {t('分组 {groups} · 收藏 {starred} · 转写 {transcripts}', {
+                  groups: groupsCount,
+                  starred: starredCount,
+                  transcripts: includeTranscripts ? transcriptCount : 0,
+                })}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.toggleCard,
+                { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+              ]}
+            >
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.toggleTitle, { color: palette.label }]}>
+                  {t('包含语音转写缓存')}
                 </Text>
+                <Text style={[styles.toggleSub, { color: palette.labelTertiary }]}>
+                  {t('保留近期最多 500 条语音识别结果')}
+                </Text>
+              </View>
+              <GlassToggle value={includeTranscripts} onValueChange={setIncludeTranscripts} />
+            </View>
 
+            <View
+              style={[
+                styles.toggleCard,
+                { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+              ]}
+            >
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.toggleTitle, { color: palette.label }]}>
+                  {t('加密包含账号凭证')}
+                </Text>
+                <Text style={[styles.toggleSub, { color: palette.labelTertiary }]}>
+                  {t('默认不导出登录态；开启后使用 AES-256-GCM 口令加密')}
+                </Text>
+              </View>
+              <GlassToggle value={includeSecrets} onValueChange={setIncludeSecrets} />
+            </View>
+
+            {includeSecrets ? (
+              <TextInput
+                value={exportPassphrase}
+                onChangeText={setExportPassphrase}
+                placeholder={t('设置加密口令（至少 6 位，恢复时需填写）')}
+                placeholderTextColor={palette.labelTertiary}
+                secureTextEntry
+                style={[
+                  styles.passInput,
+                  {
+                    color: palette.label,
+                    backgroundColor: palette.fill2,
+                    borderColor: palette.innerStroke,
+                  },
+                ]}
+              />
+            ) : null}
+
+            <View style={styles.actionRow}>
+              <ScalePressable
+                pressedScale={0.96}
+                disabled={busy}
+                onPress={() => void handleExport('copy')}
+                style={[styles.secondaryBtn, { backgroundColor: palette.fill2 }]}
+              >
+                <MaterialCommunityIcons name="content-copy" size={16} color={palette.label} />
+                <Text style={[styles.secondaryBtnText, { color: palette.label }]}>
+                  {t('复制文本')}
+                </Text>
+              </ScalePressable>
+              <ScalePressable
+                pressedScale={0.96}
+                disabled={busy}
+                onPress={() => void handleExport('file')}
+                style={[styles.primaryBtn, { backgroundColor: palette.tint }]}
+              >
+                {busy ? (
+                  <ActivityIndicator size="small" color={palette.onTint} />
+                ) : (
+                  <MaterialCommunityIcons
+                    name="file-export-outline"
+                    size={17}
+                    color={palette.onTint}
+                  />
+                )}
+                <Text style={[styles.primaryBtnText, { color: palette.onTint }]}>
+                  {t('导出备份文件')}
+                </Text>
+              </ScalePressable>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.tabContent}>
+            <View style={styles.pasteRow}>
+              <Text style={[styles.desc, { color: palette.labelSecondary, flex: 1 }]}>
+                {t('粘贴备份 JSON 内容即可还原全部本地设置与收藏：')}
+              </Text>
+              <ScalePressable
+                pressedScale={0.95}
+                onPress={() => void handlePasteClipboard()}
+                style={[styles.pasteBtn, { backgroundColor: palette.tintSoft }]}
+              >
+                <Text style={[styles.pasteBtnText, { color: palette.tint }]}>
+                  {t('从剪贴板粘贴')}
+                </Text>
+              </ScalePressable>
+              {restoreInput ? (
+                <ScalePressable
+                  pressedScale={0.95}
+                  onPress={() => {
+                    setRestoreInput('');
+                    setRestorePassphrase('');
+                  }}
+                  style={[styles.pasteBtn, { backgroundColor: palette.fill2 }]}
+                >
+                  <Text style={[styles.pasteBtnText, { color: palette.labelSecondary }]}>
+                    {t('清空')}
+                  </Text>
+                </ScalePressable>
+              ) : null}
+            </View>
+
+            <TextInput
+              value={restoreInput}
+              onChangeText={setRestoreInput}
+              multiline
+              placeholder={t('在此粘贴以 {"format":"yaya-backup"... 开头的备份内容')}
+              placeholderTextColor={palette.labelTertiary}
+              textAlignVertical="top"
+              style={[
+                styles.jsonInput,
+                {
+                  color: palette.label,
+                  backgroundColor: palette.fill2,
+                  borderColor: palette.innerStroke,
+                },
+              ]}
+            />
+
+            {parsedPreview ? (
+              parsedPreview.ok ? (
                 <View
                   style={[
                     styles.previewBox,
-                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                    { backgroundColor: palette.fill2, borderColor: palette.tint },
                   ]}
                 >
+                  <Text style={[styles.previewTitle, { color: palette.tint }]}>
+                    {t('已识别备份 · {time}', {
+                      time: parsedPreview.data.exportedAt
+                        ? formatTimestamp(parsedPreview.data.exportedAt)
+                        : '--',
+                    })}
+                  </Text>
                   <Text style={[styles.previewDetail, { color: palette.labelSecondary }]}>
                     {t('分组 {groups} · 收藏 {starred} · 转写 {transcripts}', {
-                      groups: groupsCount,
-                      starred: starredCount,
-                      transcripts: includeTranscripts ? transcriptCount : 0,
+                      groups: parsedPreview.data.groups,
+                      starred: parsedPreview.data.starred,
+                      transcripts: parsedPreview.data.transcripts,
                     })}
                   </Text>
                 </View>
+              ) : (
+                <Text style={[styles.previewErr, { color: palette.danger }]}>
+                  {parsedPreview.error}
+                </Text>
+              )
+            ) : null}
 
-                <View
-                  style={[
-                    styles.toggleCard,
-                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
-                  ]}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[styles.toggleTitle, { color: palette.label }]}>
-                      {t('包含语音转写缓存')}
-                    </Text>
-                    <Text style={[styles.toggleSub, { color: palette.labelTertiary }]}>
-                      {t('保留近期最多 500 条语音识别结果')}
-                    </Text>
-                  </View>
-                  <GlassToggle value={includeTranscripts} onValueChange={setIncludeTranscripts} />
-                </View>
+            {parsedPreview?.ok && parsedPreview.data.hasEncryptedSecrets ? (
+              <TextInput
+                value={restorePassphrase}
+                onChangeText={setRestorePassphrase}
+                placeholder={t('该备份含加密凭证，请输入口令解锁')}
+                placeholderTextColor={palette.labelTertiary}
+                secureTextEntry
+                style={[
+                  styles.passInput,
+                  {
+                    color: palette.label,
+                    backgroundColor: palette.fill2,
+                    borderColor: palette.innerStroke,
+                  },
+                ]}
+              />
+            ) : null}
 
-                <View
-                  style={[
-                    styles.toggleCard,
-                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
-                  ]}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[styles.toggleTitle, { color: palette.label }]}>
-                      {t('加密包含账号凭证')}
-                    </Text>
-                    <Text style={[styles.toggleSub, { color: palette.labelTertiary }]}>
-                      {t('默认不导出登录态；开启后使用 AES-256-GCM 口令加密')}
-                    </Text>
-                  </View>
-                  <GlassToggle value={includeSecrets} onValueChange={setIncludeSecrets} />
-                </View>
-
-                {includeSecrets ? (
-                  <TextInput
-                    value={exportPassphrase}
-                    onChangeText={setExportPassphrase}
-                    placeholder={t('设置加密口令（至少 6 位，恢复时需填写）')}
-                    placeholderTextColor={palette.labelTertiary}
-                    secureTextEntry
-                    style={[
-                      styles.passInput,
-                      {
-                        color: palette.label,
-                        backgroundColor: palette.fill2,
-                        borderColor: palette.innerStroke,
-                      },
-                    ]}
-                  />
-                ) : null}
-
-                <View style={styles.actionRow}>
-                  <ScalePressable
-                    pressedScale={0.96}
-                    disabled={busy}
-                    onPress={() => void handleExport('copy')}
-                    style={[styles.secondaryBtn, { backgroundColor: palette.fill2 }]}
-                  >
-                    <MaterialCommunityIcons name="content-copy" size={16} color={palette.label} />
-                    <Text style={[styles.secondaryBtnText, { color: palette.label }]}>
-                      {t('复制文本')}
-                    </Text>
-                  </ScalePressable>
-                  <ScalePressable
-                    pressedScale={0.96}
-                    disabled={busy}
-                    onPress={() => void handleExport('file')}
-                    style={[styles.primaryBtn, { backgroundColor: palette.tint }]}
-                  >
-                    {busy ? (
-                      <ActivityIndicator size="small" color={palette.onTint} />
-                    ) : (
-                      <MaterialCommunityIcons
-                        name="file-export-outline"
-                        size={17}
-                        color={palette.onTint}
-                      />
-                    )}
-                    <Text style={[styles.primaryBtnText, { color: palette.onTint }]}>
-                      {t('导出备份文件')}
-                    </Text>
-                  </ScalePressable>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.tabContent}>
-                <View style={styles.pasteRow}>
-                  <Text style={[styles.desc, { color: palette.labelSecondary, flex: 1 }]}>
-                    {t('粘贴备份 JSON 内容即可还原全部本地设置与收藏：')}
-                  </Text>
-                  <ScalePressable
-                    pressedScale={0.95}
-                    onPress={() => void handlePasteClipboard()}
-                    style={[styles.pasteBtn, { backgroundColor: palette.tintSoft }]}
-                  >
-                    <Text style={[styles.pasteBtnText, { color: palette.tint }]}>
-                      {t('从剪贴板粘贴')}
-                    </Text>
-                  </ScalePressable>
-                  {restoreInput ? (
-                    <ScalePressable
-                      pressedScale={0.95}
-                      onPress={() => {
-                        setRestoreInput('');
-                        setRestorePassphrase('');
-                      }}
-                      style={[styles.pasteBtn, { backgroundColor: palette.fill2 }]}
-                    >
-                      <Text style={[styles.pasteBtnText, { color: palette.labelSecondary }]}>
-                        {t('清空')}
-                      </Text>
-                    </ScalePressable>
-                  ) : null}
-                </View>
-
-                <TextInput
-                  value={restoreInput}
-                  onChangeText={setRestoreInput}
-                  multiline
-                  placeholder={t('在此粘贴以 {"format":"yaya-backup"... 开头的备份内容')}
-                  placeholderTextColor={palette.labelTertiary}
-                  textAlignVertical="top"
-                  style={[
-                    styles.jsonInput,
-                    {
-                      color: palette.label,
-                      backgroundColor: palette.fill2,
-                      borderColor: palette.innerStroke,
-                    },
-                  ]}
-                />
-
-                {parsedPreview ? (
-                  parsedPreview.ok ? (
-                    <View
-                      style={[
-                        styles.previewBox,
-                        { backgroundColor: palette.fill2, borderColor: palette.tint },
-                      ]}
-                    >
-                      <Text style={[styles.previewTitle, { color: palette.tint }]}>
-                        {t('已识别备份 · {time}', {
-                          time: parsedPreview.data.exportedAt
-                            ? formatTimestamp(parsedPreview.data.exportedAt)
-                            : '--',
-                        })}
-                      </Text>
-                      <Text style={[styles.previewDetail, { color: palette.labelSecondary }]}>
-                        {t('分组 {groups} · 收藏 {starred} · 转写 {transcripts}', {
-                          groups: parsedPreview.data.groups,
-                          starred: parsedPreview.data.starred,
-                          transcripts: parsedPreview.data.transcripts,
-                        })}
-                      </Text>
-                    </View>
-                  ) : (
-                    <Text style={[styles.previewErr, { color: palette.danger }]}>
-                      {parsedPreview.error}
-                    </Text>
-                  )
-                ) : null}
-
-                {parsedPreview?.ok && parsedPreview.data.hasEncryptedSecrets ? (
-                  <TextInput
-                    value={restorePassphrase}
-                    onChangeText={setRestorePassphrase}
-                    placeholder={t('该备份含加密凭证，请输入口令解锁')}
-                    placeholderTextColor={palette.labelTertiary}
-                    secureTextEntry
-                    style={[
-                      styles.passInput,
-                      {
-                        color: palette.label,
-                        backgroundColor: palette.fill2,
-                        borderColor: palette.innerStroke,
-                      },
-                    ]}
-                  />
-                ) : null}
-
-                <ScalePressable
-                  pressedScale={0.96}
-                  disabled={busy || !parsedPreview?.ok}
-                  onPress={() => void handleRestore()}
-                  style={[
-                    styles.primaryBtn,
-                    styles.restoreConfirmBtn,
-                    {
-                      backgroundColor: palette.tint,
-                      opacity: busy || !parsedPreview?.ok ? 0.55 : 1,
-                    },
-                  ]}
-                >
-                  {busy ? (
-                    <ActivityIndicator size="small" color={palette.onTint} />
-                  ) : (
-                    <MaterialCommunityIcons
-                      name="backup-restore"
-                      size={18}
-                      color={palette.onTint}
-                    />
-                  )}
-                  <Text style={[styles.primaryBtnText, { color: palette.onTint }]}>
-                    {t('立即恢复')}
-                  </Text>
-                </ScalePressable>
-              </View>
-            )}
+            <ScalePressable
+              pressedScale={0.96}
+              disabled={busy || !parsedPreview?.ok}
+              onPress={() => void handleRestore()}
+              style={[
+                styles.primaryBtn,
+                styles.restoreConfirmBtn,
+                {
+                  backgroundColor: palette.tint,
+                  opacity: busy || !parsedPreview?.ok ? 0.55 : 1,
+                },
+              ]}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color={palette.onTint} />
+              ) : (
+                <MaterialCommunityIcons name="backup-restore" size={18} color={palette.onTint} />
+              )}
+              <Text style={[styles.primaryBtnText, { color: palette.onTint }]}>
+                {t('立即恢复')}
+              </Text>
+            </ScalePressable>
+          </View>
+        )}
       </ScrollView>
     </AppleBottomSheet>
   );

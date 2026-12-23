@@ -1035,326 +1035,329 @@ function FullScreenPlayerInner({
         />
 
         <View style={styles.page} {...panResponder.panHandlers}>
-        <View style={[styles.topBar, { paddingTop: topBarPadTop }]}>
-          <ScalePressable
-            onPress={onClose}
-            pressedScale={0.88}
-            accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
-            style={styles.topBtn}
-          >
-            <Icon name="chevron-down" size={28} color="#FFFFFF" />
-          </ScalePressable>
-
-          <View style={styles.modeSegPill}>
-            <Pressable
-              onPress={() => setShowLyrics(false)}
-              style={[styles.modeSegTab, !showLyrics && styles.modeSegTabActive]}
-            >
-              <Text style={[styles.modeSegText, !showLyrics && styles.modeSegTextActive]}>
-                {t('歌曲')}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setShowLyrics(true)}
-              style={[styles.modeSegTab, showLyrics && styles.modeSegTabActive]}
-            >
-              <Text style={[styles.modeSegText, showLyrics && styles.modeSegTextActive]}>
-                {t('歌词')}
-              </Text>
-            </Pressable>
-          </View>
-
-          {showLyrics ? (
+          <View style={[styles.topBar, { paddingTop: topBarPadTop }]}>
             <ScalePressable
-              onPress={() => {
-                if (trackFavId) toggleFavorite(trackFavId, track);
-              }}
-              pressedScale={0.82}
-              accessibilityRole="button"
-              accessibilityLabel={isFav ? t('已收藏') : t('收藏')}
-              style={[styles.topBtn, isFav && { backgroundColor: 'rgba(255,77,109,0.20)' }]}
-            >
-              <Icon
-                name={isFav ? 'heart' : 'heart-outline'}
-                size={22}
-                color={isFav ? '#FF4D6D' : 'rgba(255,255,255,0.82)'}
-              />
-            </ScalePressable>
-          ) : (
-            <View style={styles.topBtn} />
-          )}
-        </View>
-
-        <Animated.View
-          style={[
-            styles.bodyStage,
-            { opacity: viewFadeAnim, transform: [{ translateY: viewFadeShift }] },
-          ]}
-        >
-          {showLyrics ? (
-            <FullScreenLyricsPanel
-              lyrics={lyrics}
-              lyricSize={lyricSize}
-              lyricOffset={lyricOffset}
-              onDecreaseSize={decLyricSize}
-              onIncreaseSize={incLyricSize}
-              onAdjustOffset={handleAdjustLyricOffset}
-              onResetOffset={handleResetLyricOffset}
-            />
-          ) : (
-            <View style={[styles.songBody, isCompactH && styles.songBodyCompact]}>
-              <View style={styles.coverStage} {...coverSwipeResponder.panHandlers}>
-                <Animated.View
-                  style={[
-                    styles.coverCard,
-                    {
-                      width: coverSize,
-                      height: coverSize,
-                      transform: [
-                        { translateX: coverDragX },
-                        { rotate: coverRotate },
-                        { scale: coverScale },
-                      ],
-                    },
-                  ]}
-                >
-                  <CoverArt
-                    uri={coverUri || undefined}
-                    title={track.title || '♪'}
-                    size={coverSize}
-                    borderRadius={22}
-                    thumbnail={540}
-                  />
-                </Animated.View>
-              </View>
-
-              <View style={styles.trackMetaRow}>
-                <View style={styles.trackMetaTexts}>
-                  <Text numberOfLines={1} style={styles.trackTitle}>
-                    {track.title || t('未知')}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.trackSub}>
-                    {formatTrackSubtitle(track) || t('官方音乐')}
-                  </Text>
-                </View>
-                <ScalePressable
-                  onPress={() => {
-                    if (trackFavId) toggleFavorite(trackFavId, track);
-                  }}
-                  pressedScale={0.82}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel={isFav ? t('已收藏') : t('收藏')}
-                  style={[styles.favHeartBtn, isFav && { backgroundColor: 'rgba(255,77,109,0.18)' }]}
-                >
-                  <Icon
-                    name={isFav ? 'heart' : 'heart-outline'}
-                    size={23}
-                    color={isFav ? '#FF4D6D' : 'rgba(255,255,255,0.78)'}
-                  />
-                </ScalePressable>
-              </View>
-
-              <FullScreenLyricPreview
-                lyrics={lyrics}
-                lyricOffset={lyricOffset}
-                emptyText={t('暂无歌词')}
-                onPress={() => setShowLyrics(true)}
-              />
-            </View>
-          )}
-        </Animated.View>
-
-        <View style={[styles.ctrlWrap, { paddingBottom: ctrlPadBottom }]}>
-          <FullScreenProgressBar
-            tintColor={palette.tint}
-            bufferingText={t('正在缓冲…')}
-            compact={isCompactH}
-          />
-
-          <View style={styles.btnRow}>
-            <ScalePressable
-              onPress={() => MusicEngine.cycleMode()}
+              onPress={onClose}
               pressedScale={0.88}
-              hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={t('播放模式')}
-              style={styles.sideCtrlBtn}
+              accessibilityLabel={t('关闭')}
+              style={styles.topBtn}
             >
-              <Icon
-                name={
-                  playMode === 'single'
-                    ? 'repeat-once'
-                    : playMode === 'random'
-                      ? 'shuffle-variant'
-                      : 'repeat'
-                }
-                size={23}
-                color={playMode === 'sequential' ? 'rgba(255,255,255,0.76)' : palette.tint}
-              />
+              <Icon name="chevron-down" size={28} color="#FFFFFF" />
             </ScalePressable>
 
-            <ScalePressable
-              onPress={() => {
-                void MusicEngine.prev().catch(() => {});
-              }}
-              pressedScale={0.88}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={t('上一首')}
-              style={styles.transportBtn}
-            >
-              <Icon name="skip-previous" size={34} color="#FFFFFF" />
-            </ScalePressable>
-
-            <ScalePressable
-              onPress={() => {
-                try {
-                  if (isLoading) {
-                    MusicEngine.stop();
-                    return;
-                  }
-                  if (useMusicPlayerStore.getState().playbackState === 'error') {
-                    void MusicEngine.resume();
-                    return;
-                  }
-                  MusicEngine.togglePause();
-                } catch {}
-              }}
-              pressedScale={0.92}
-              accessibilityRole="button"
-              accessibilityLabel={isLoading ? t('取消') : isPlaying ? t('暂停') : t('播放')}
-              style={[styles.playBtn, { backgroundColor: palette.tint }]}
-            >
-              {isLoading ? (
-                <ActivityIndicator size="small" color={palette.onTint} />
-              ) : (
-                <Icon name={isPlaying ? 'pause' : 'play'} size={34} color={palette.onTint} />
-              )}
-            </ScalePressable>
-
-            <ScalePressable
-              onPress={() => {
-                void MusicEngine.next().catch(() => {});
-              }}
-              pressedScale={0.88}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={t('下一首')}
-              style={styles.transportBtn}
-            >
-              <Icon name="skip-next" size={34} color="#FFFFFF" />
-            </ScalePressable>
-
-            <ScalePressable
-              onPress={() => setShowQueue(true)}
-              pressedScale={0.88}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={t('播放列表（{count}）', { count: queue.length })}
-              style={styles.sideCtrlBtn}
-            >
-              <Icon name="playlist-music" size={24} color="rgba(255,255,255,0.82)" />
-            </ScalePressable>
-          </View>
-
-          <View style={[styles.utilityRow, isCompactH && styles.utilityRowCompact]}>
-            <ScalePressable
-              onPress={() => {
-                const nextSp = nextPlaybackSpeed(speed);
-                useMusicPlayerStore.getState().setSpeed(nextSp);
-              }}
-              pressedScale={0.94}
-              style={[styles.utilPill, Math.abs(speed - 1.0) > 0.05 && styles.utilPillActive]}
-            >
-              <Icon
-                name="speedometer"
-                size={15}
-                color={Math.abs(speed - 1.0) > 0.05 ? palette.tint : 'rgba(255,255,255,0.72)'}
-              />
-              <Text
-                style={
-                  Math.abs(speed - 1.0) > 0.05 ? styles.utilPillTextActive : styles.utilPillText
-                }
+            <View style={styles.modeSegPill}>
+              <Pressable
+                onPress={() => setShowLyrics(false)}
+                style={[styles.modeSegTab, !showLyrics && styles.modeSegTabActive]}
               >
-                {`${speed}x`}
-              </Text>
-            </ScalePressable>
+                <Text style={[styles.modeSegText, !showLyrics && styles.modeSegTextActive]}>
+                  {t('歌曲')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setShowLyrics(true)}
+                style={[styles.modeSegTab, showLyrics && styles.modeSegTabActive]}
+              >
+                <Text style={[styles.modeSegText, showLyrics && styles.modeSegTextActive]}>
+                  {t('歌词')}
+                </Text>
+              </Pressable>
+            </View>
 
-            <ScalePressable
-              onPress={() => setShowSleepSheet(true)}
-              pressedScale={0.94}
-              style={[styles.utilPill, hasSleep && styles.utilPillActive]}
-            >
-              <Icon
-                name="timer-outline"
-                size={15}
-                color={hasSleep ? palette.tint : 'rgba(255,255,255,0.72)'}
-              />
-              <SleepCountdownBadge
-                sleepTimerEndAt={sleepTimerEndAt}
-                sleepAfterTrack={sleepAfterTrack}
-              />
-            </ScalePressable>
-
-            {Platform.OS === 'android' ? (
+            {showLyrics ? (
               <ScalePressable
-                onPress={async () => {
-                  let targetUrl = currentPlayUrl;
-                  if (!targetUrl && track) {
-                    targetUrl = (await MusicEngine.resolvePlayUrl(track)) || '';
-                  }
-                  if (!targetUrl) {
-                    showToast(t('当前无法获取歌曲地址'));
-                    return;
-                  }
-                  if (useMusicCacheStore.getState().fullyCachedSet.has(targetUrl)) {
-                    showToast(t('该歌曲已离线缓存'));
-                    return;
-                  }
-                  const res = await useMusicCacheStore
-                    .getState()
-                    .cacheUrls([targetUrl], getMusicHeadersForUrl(targetUrl));
-                  showToast(res.queued > 0 ? t('正在离线缓存…') : t('该歌曲已在缓存中'));
+                onPress={() => {
+                  if (trackFavId) toggleFavorite(trackFavId, track);
                 }}
-                pressedScale={0.94}
-                style={[styles.utilPill, isTrackCached && styles.utilPillActive]}
+                pressedScale={0.82}
+                accessibilityRole="button"
+                accessibilityLabel={isFav ? t('已收藏') : t('收藏')}
+                style={[styles.topBtn, isFav && { backgroundColor: 'rgba(255,77,109,0.20)' }]}
+              >
+                <Icon
+                  name={isFav ? 'heart' : 'heart-outline'}
+                  size={22}
+                  color={isFav ? '#FF4D6D' : 'rgba(255,255,255,0.82)'}
+                />
+              </ScalePressable>
+            ) : (
+              <View style={styles.topBtn} />
+            )}
+          </View>
+
+          <Animated.View
+            style={[
+              styles.bodyStage,
+              { opacity: viewFadeAnim, transform: [{ translateY: viewFadeShift }] },
+            ]}
+          >
+            {showLyrics ? (
+              <FullScreenLyricsPanel
+                lyrics={lyrics}
+                lyricSize={lyricSize}
+                lyricOffset={lyricOffset}
+                onDecreaseSize={decLyricSize}
+                onIncreaseSize={incLyricSize}
+                onAdjustOffset={handleAdjustLyricOffset}
+                onResetOffset={handleResetLyricOffset}
+              />
+            ) : (
+              <View style={[styles.songBody, isCompactH && styles.songBodyCompact]}>
+                <View style={styles.coverStage} {...coverSwipeResponder.panHandlers}>
+                  <Animated.View
+                    style={[
+                      styles.coverCard,
+                      {
+                        width: coverSize,
+                        height: coverSize,
+                        transform: [
+                          { translateX: coverDragX },
+                          { rotate: coverRotate },
+                          { scale: coverScale },
+                        ],
+                      },
+                    ]}
+                  >
+                    <CoverArt
+                      uri={coverUri || undefined}
+                      title={track.title || '♪'}
+                      size={coverSize}
+                      borderRadius={22}
+                      thumbnail={540}
+                    />
+                  </Animated.View>
+                </View>
+
+                <View style={styles.trackMetaRow}>
+                  <View style={styles.trackMetaTexts}>
+                    <Text numberOfLines={1} style={styles.trackTitle}>
+                      {track.title || t('未知')}
+                    </Text>
+                    <Text numberOfLines={1} style={styles.trackSub}>
+                      {formatTrackSubtitle(track) || t('官方音乐')}
+                    </Text>
+                  </View>
+                  <ScalePressable
+                    onPress={() => {
+                      if (trackFavId) toggleFavorite(trackFavId, track);
+                    }}
+                    pressedScale={0.82}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={isFav ? t('已收藏') : t('收藏')}
+                    style={[
+                      styles.favHeartBtn,
+                      isFav && { backgroundColor: 'rgba(255,77,109,0.18)' },
+                    ]}
+                  >
+                    <Icon
+                      name={isFav ? 'heart' : 'heart-outline'}
+                      size={23}
+                      color={isFav ? '#FF4D6D' : 'rgba(255,255,255,0.78)'}
+                    />
+                  </ScalePressable>
+                </View>
+
+                <FullScreenLyricPreview
+                  lyrics={lyrics}
+                  lyricOffset={lyricOffset}
+                  emptyText={t('暂无歌词')}
+                  onPress={() => setShowLyrics(true)}
+                />
+              </View>
+            )}
+          </Animated.View>
+
+          <View style={[styles.ctrlWrap, { paddingBottom: ctrlPadBottom }]}>
+            <FullScreenProgressBar
+              tintColor={palette.tint}
+              bufferingText={t('正在缓冲…')}
+              compact={isCompactH}
+            />
+
+            <View style={styles.btnRow}>
+              <ScalePressable
+                onPress={() => MusicEngine.cycleMode()}
+                pressedScale={0.88}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('播放模式')}
+                style={styles.sideCtrlBtn}
               >
                 <Icon
                   name={
-                    isTrackCached
-                      ? 'check-circle'
-                      : isTrackCaching
-                        ? 'progress-download'
-                        : 'cloud-download-outline'
+                    playMode === 'single'
+                      ? 'repeat-once'
+                      : playMode === 'random'
+                        ? 'shuffle-variant'
+                        : 'repeat'
                   }
-                  size={15}
-                  color={
-                    isTrackCached
-                      ? '#34C759'
-                      : isTrackCaching
-                        ? palette.tint
-                        : 'rgba(255,255,255,0.72)'
-                  }
+                  size={23}
+                  color={playMode === 'sequential' ? 'rgba(255,255,255,0.76)' : palette.tint}
                 />
-                <Text style={isTrackCached ? styles.utilPillTextActive : styles.utilPillText}>
-                  {isTrackCached ? t('已缓存') : isTrackCaching ? t('缓存中') : t('缓存')}
+              </ScalePressable>
+
+              <ScalePressable
+                onPress={() => {
+                  void MusicEngine.prev().catch(() => {});
+                }}
+                pressedScale={0.88}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('上一首')}
+                style={styles.transportBtn}
+              >
+                <Icon name="skip-previous" size={34} color="#FFFFFF" />
+              </ScalePressable>
+
+              <ScalePressable
+                onPress={() => {
+                  try {
+                    if (isLoading) {
+                      MusicEngine.stop();
+                      return;
+                    }
+                    if (useMusicPlayerStore.getState().playbackState === 'error') {
+                      void MusicEngine.resume();
+                      return;
+                    }
+                    MusicEngine.togglePause();
+                  } catch {}
+                }}
+                pressedScale={0.92}
+                accessibilityRole="button"
+                accessibilityLabel={isLoading ? t('取消') : isPlaying ? t('暂停') : t('播放')}
+                style={[styles.playBtn, { backgroundColor: palette.tint }]}
+              >
+                {isLoading ? (
+                  <ActivityIndicator size="small" color={palette.onTint} />
+                ) : (
+                  <Icon name={isPlaying ? 'pause' : 'play'} size={34} color={palette.onTint} />
+                )}
+              </ScalePressable>
+
+              <ScalePressable
+                onPress={() => {
+                  void MusicEngine.next().catch(() => {});
+                }}
+                pressedScale={0.88}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('下一首')}
+                style={styles.transportBtn}
+              >
+                <Icon name="skip-next" size={34} color="#FFFFFF" />
+              </ScalePressable>
+
+              <ScalePressable
+                onPress={() => setShowQueue(true)}
+                pressedScale={0.88}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('播放列表（{count}）', { count: queue.length })}
+                style={styles.sideCtrlBtn}
+              >
+                <Icon name="playlist-music" size={24} color="rgba(255,255,255,0.82)" />
+              </ScalePressable>
+            </View>
+
+            <View style={[styles.utilityRow, isCompactH && styles.utilityRowCompact]}>
+              <ScalePressable
+                onPress={() => {
+                  const nextSp = nextPlaybackSpeed(speed);
+                  useMusicPlayerStore.getState().setSpeed(nextSp);
+                }}
+                pressedScale={0.94}
+                style={[styles.utilPill, Math.abs(speed - 1.0) > 0.05 && styles.utilPillActive]}
+              >
+                <Icon
+                  name="speedometer"
+                  size={15}
+                  color={Math.abs(speed - 1.0) > 0.05 ? palette.tint : 'rgba(255,255,255,0.72)'}
+                />
+                <Text
+                  style={
+                    Math.abs(speed - 1.0) > 0.05 ? styles.utilPillTextActive : styles.utilPillText
+                  }
+                >
+                  {`${speed}x`}
                 </Text>
               </ScalePressable>
-            ) : null}
 
-            {Platform.OS === 'ios' && isIosAirPlayAvailable ? (
-              <View style={styles.airPlayPill}>
-                <IosAirPlayButton
-                  tintColorHex="#FFFFFF"
-                  activeTintColorHex={palette.tint}
-                  style={styles.airPlayPicker}
+              <ScalePressable
+                onPress={() => setShowSleepSheet(true)}
+                pressedScale={0.94}
+                style={[styles.utilPill, hasSleep && styles.utilPillActive]}
+              >
+                <Icon
+                  name="timer-outline"
+                  size={15}
+                  color={hasSleep ? palette.tint : 'rgba(255,255,255,0.72)'}
                 />
-              </View>
-            ) : null}
+                <SleepCountdownBadge
+                  sleepTimerEndAt={sleepTimerEndAt}
+                  sleepAfterTrack={sleepAfterTrack}
+                />
+              </ScalePressable>
+
+              {Platform.OS === 'android' ? (
+                <ScalePressable
+                  onPress={async () => {
+                    let targetUrl = currentPlayUrl;
+                    if (!targetUrl && track) {
+                      targetUrl = (await MusicEngine.resolvePlayUrl(track)) || '';
+                    }
+                    if (!targetUrl) {
+                      showToast(t('当前无法获取歌曲地址'));
+                      return;
+                    }
+                    if (useMusicCacheStore.getState().fullyCachedSet.has(targetUrl)) {
+                      showToast(t('该歌曲已离线缓存'));
+                      return;
+                    }
+                    const res = await useMusicCacheStore
+                      .getState()
+                      .cacheUrls([targetUrl], getMusicHeadersForUrl(targetUrl));
+                    showToast(res.queued > 0 ? t('正在离线缓存…') : t('该歌曲已在缓存中'));
+                  }}
+                  pressedScale={0.94}
+                  style={[styles.utilPill, isTrackCached && styles.utilPillActive]}
+                >
+                  <Icon
+                    name={
+                      isTrackCached
+                        ? 'check-circle'
+                        : isTrackCaching
+                          ? 'progress-download'
+                          : 'cloud-download-outline'
+                    }
+                    size={15}
+                    color={
+                      isTrackCached
+                        ? '#34C759'
+                        : isTrackCaching
+                          ? palette.tint
+                          : 'rgba(255,255,255,0.72)'
+                    }
+                  />
+                  <Text style={isTrackCached ? styles.utilPillTextActive : styles.utilPillText}>
+                    {isTrackCached ? t('已缓存') : isTrackCaching ? t('缓存中') : t('缓存')}
+                  </Text>
+                </ScalePressable>
+              ) : null}
+
+              {Platform.OS === 'ios' && isIosAirPlayAvailable ? (
+                <View style={styles.airPlayPill}>
+                  <IosAirPlayButton
+                    tintColorHex="#FFFFFF"
+                    activeTintColorHex={palette.tint}
+                    style={styles.airPlayPicker}
+                  />
+                </View>
+              ) : null}
+            </View>
           </View>
-        </View>
         </View>
       </Animated.View>
 

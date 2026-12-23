@@ -774,7 +774,11 @@ const ingested1 = globalFeedMod.ingestExternalGlobalFeedItems(
 assert.equal(ingested1.length, 2);
 const smallItem = ingested1.find((it) => it.id === 'spool-small-1');
 assert.ok(smallItem);
-assert.equal(smallItem.channelId, '7001', 'must preserve small room yklzId instead of member.channelId');
+assert.equal(
+  smallItem.channelId,
+  '7001',
+  'must preserve small room yklzId instead of member.channelId',
+);
 assert.equal(smallItem.memberName, '测试甲', 'should strip group prefix for real member name');
 assert.equal(smallItem.memberId, '101');
 assert.equal(smallItem.avatar, 'https://example.com/a.jpg');

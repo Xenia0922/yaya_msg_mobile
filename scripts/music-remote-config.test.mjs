@@ -123,7 +123,10 @@ function createHarness(opts = {}) {
 
 test('sanitizeMusicHeaderValue strips CR/LF/control chars and enforces maxLen', () => {
   const { mod } = createHarness();
-  assert.equal(mod.sanitizeMusicHeaderValue('  abc\r\nX-Evil: 1\0\x1f\x7fdef  ', 200), 'abcX-Evil: 1def');
+  assert.equal(
+    mod.sanitizeMusicHeaderValue('  abc\r\nX-Evil: 1\0\x1f\x7fdef  ', 200),
+    'abcX-Evil: 1def',
+  );
   assert.equal(mod.sanitizeMusicHeaderValue('a'.repeat(250), 200).length, 200);
   assert.equal(mod.sanitizeMusicHeaderValue('b'.repeat(300), 256).length, 256);
   assert.equal(mod.sanitizeMusicHeaderValue(null, 200), '');

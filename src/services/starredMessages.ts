@@ -100,10 +100,7 @@ async function deleteLocalFileQuietly(uri?: string): Promise<void> {
   } catch {}
 }
 
-export async function cacheStarredVoiceFile(
-  id: string,
-  voiceUrl: string,
-): Promise<string | null> {
+export async function cacheStarredVoiceFile(id: string, voiceUrl: string): Promise<string | null> {
   const cleanUrl = String(voiceUrl || '').trim();
   if (!STARRED_MEDIA_DIR || !/^https?:\/\//i.test(cleanUrl)) return null;
   const inflight = activeVoiceDownloads.get(id);

@@ -222,10 +222,12 @@ test('mergeGiftPriceSnapshot keeps base unchanged when nothing changes and flags
   assert.equal(stick.cost, 8);
   assert.equal(stick.source, 'official');
   assert.equal(stick.requiresDateReview, true);
-  assert.deepEqual(
-    plain(updated.prices.find((p) => p.id === '999')),
-    { id: '999', name: '宇宙蛋糕', cost: 520, source: 'official' },
-  );
+  assert.deepEqual(plain(updated.prices.find((p) => p.id === '999')), {
+    id: '999',
+    name: '宇宙蛋糕',
+    cost: 520,
+    source: 'official',
+  });
 });
 
 test('resolveGiftUnitCostFromSnapshot prioritizes id+name, unique id, exact name, then seed fallback', () => {
@@ -242,20 +244,38 @@ test('resolveGiftUnitCostFromSnapshot prioritizes id+name, unique id, exact name
   };
 
   // Exact id + name
-  assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftId: '10', giftName: '星辰Pro' }), 800);
+  assert.equal(
+    giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftId: '10', giftName: '星辰Pro' }),
+    800,
+  );
   // Ambiguous id with unknown name -> null
-  assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftId: '10', giftName: '未知' }), null);
+  assert.equal(
+    giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftId: '10', giftName: '未知' }),
+    null,
+  );
   // Unique id
-  assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { id: '30', name: '改名后' }), 250);
+  assert.equal(
+    giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { id: '30', name: '改名后' }),
+    250,
+  );
   // Exact unique name
-  assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftName: '唯一名称礼物' }), 320);
+  assert.equal(
+    giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftName: '唯一名称礼物' }),
+    320,
+  );
   // Ambiguous name with conflicting costs -> null
   assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftName: '独角兽' }), null);
   // Fallback to POCKET_GIFT_DATA
-  assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftId: '12', giftName: '鸡腿' }), 10);
+  assert.equal(
+    giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftId: '12', giftName: '鸡腿' }),
+    10,
+  );
   assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftName: '荧光棒' }), 5);
   // Scoring gift returns null
-  assert.equal(giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftName: '应援票', money: 1 }), null);
+  assert.equal(
+    giftPricing.resolveGiftUnitCostFromSnapshot(snapshot, { giftName: '应援票', money: 1 }),
+    null,
+  );
 });
 
 test('syncGiftPriceCatalog merges remote + official in parallel, deduplicates inflight, persists, and respects 1h TTL', async () => {

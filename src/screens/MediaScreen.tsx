@@ -1046,9 +1046,9 @@ export default function MediaScreen() {
             } catch {}
           }
           if (!isLive && tabRef.current !== 'vod') {
-          setTab('vod');
-          setHasMore(loadedOnceRef.current.vod ? hasMoreByTabRef.current.vod : true);
-        }
+            setTab('vod');
+            setHasMore(loadedOnceRef.current.vod ? hasMoreByTabRef.current.vod : true);
+          }
           return;
         }
         if (!lid) return;
@@ -1825,9 +1825,7 @@ export default function MediaScreen() {
     try {
       const detail = await pocketApi.getLiveOne(liveId).catch(() => null);
       if (reqSeq !== playRequestRef.current) return;
-      const detail2 = !detail
-        ? await pocketApi.getOpenLiveOne(liveId).catch(() => null)
-        : null;
+      const detail2 = !detail ? await pocketApi.getOpenLiveOne(liveId).catch(() => null) : null;
       if (reqSeq !== playRequestRef.current) return;
       const d = (detail || detail2 || {}) as any;
       const annText = String(
@@ -1890,9 +1888,7 @@ export default function MediaScreen() {
       const favState = useVodFavoritesStore.getState();
       if (!favState.hydrated || favState.accountKey !== favAccountKey) {
         setRefreshing(true);
-        void favState
-          .hydrateForAccount(favAccountKey)
-          .finally(() => setRefreshing(false));
+        void favState.hydrateForAccount(favAccountKey).finally(() => setRefreshing(false));
       } else {
         setRefreshing(false);
       }
@@ -1915,10 +1911,7 @@ export default function MediaScreen() {
     [navigation],
   );
   const handleOpenCalendar = useCallback(() => startTransition(() => setShowCalendar(true)), []);
-  const handleToggleSearch = useCallback(
-    () => startTransition(() => setShowSearch((v) => !v)),
-    [],
-  );
+  const handleToggleSearch = useCallback(() => startTransition(() => setShowSearch((v) => !v)), []);
   const downloadBadge =
     activeDownloadCount > 9 ? '9+' : activeDownloadCount > 0 ? activeDownloadCount : undefined;
   const headerRight = useMemo(
@@ -2559,9 +2552,7 @@ export default function MediaScreen() {
             <MediaGridCard
               item={item.left}
               isVod
-              isFavorited={
-                item.left ? vodFavoriteIds.has(String(item.left.liveId || '')) : false
-              }
+              isFavorited={item.left ? vodFavoriteIds.has(String(item.left.liveId || '')) : false}
               cardSize={gridCardSize}
               palette={palette}
               t={t}
@@ -2572,9 +2563,7 @@ export default function MediaScreen() {
             <MediaGridCard
               item={item.right}
               isVod
-              isFavorited={
-                item.right ? vodFavoriteIds.has(String(item.right.liveId || '')) : false
-              }
+              isFavorited={item.right ? vodFavoriteIds.has(String(item.right.liveId || '')) : false}
               cardSize={gridCardSize}
               palette={palette}
               t={t}
@@ -3902,10 +3891,7 @@ const MediaGridCard = React.memo(function MediaGridCard({
                     accessibilityRole="button"
                     accessibilityLabel={isFavorited ? t('取消收藏') : t('收藏')}
                     accessibilityState={{ selected: isFavorited }}
-                    style={[
-                      styles.cardFavBtn,
-                      isFavorited ? styles.cardFavBtnActive : null,
-                    ]}
+                    style={[styles.cardFavBtn, isFavorited ? styles.cardFavBtnActive : null]}
                   >
                     <MaterialCommunityIcons
                       name={isFavorited ? 'heart' : 'heart-outline'}

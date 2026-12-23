@@ -222,7 +222,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
             styles.input,
             { color: tone.primary, backgroundColor: tone.fieldBg, borderColor: tone.fieldBorder },
             pocket && styles.pocketInput,
-            (draft || sending) ? styles.inputWithAccessory : null,
+            draft || sending ? styles.inputWithAccessory : null,
           ]}
           value={draft}
           onChangeText={setDraft}

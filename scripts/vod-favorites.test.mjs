@@ -23,7 +23,10 @@ function createAsyncStorageMock(initial = {}) {
 }
 
 function loadVodFavoritesStore(storageMock = createAsyncStorageMock()) {
-  const source = readFileSync(new URL('../src/store/vodFavoritesStore.ts', import.meta.url), 'utf8');
+  const source = readFileSync(
+    new URL('../src/store/vodFavoritesStore.ts', import.meta.url),
+    'utf8',
+  );
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -220,11 +223,7 @@ const parsed = parseVodFavoritesStorage(
   JSON.stringify({
     version: 1,
     accounts: {
-      guest: [
-        { liveId: '1', title: 'A' },
-        { liveId: '1', title: 'dup' },
-        { title: 'missing' },
-      ],
+      guest: [{ liveId: '1', title: 'A' }, { liveId: '1', title: 'dup' }, { title: 'missing' }],
     },
   }),
 );

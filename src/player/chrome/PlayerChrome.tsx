@@ -1504,34 +1504,36 @@ export function PlayerChrome({
           </TouchableOpacity>
         </Animated.View>
       ) : null}
-      {pocket && danmakuOn && danmakuEnabled && !cardMode && pocketComments.length ? (() => {
-        const pocketCommentBottom =
-          Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift;
-        const dockedCommentTop =
-          dockedVideoBottom != null
-            ? Math.min(
-                dockedVideoBottom + 44,
-                Math.max(insets.top + 60, screenH - pocketCommentBottom - 120),
-              )
-            : undefined;
-        return (
-          <PocketCommentFeed
-            key={source.liveId || source.url}
-            comments={pocketComments}
-            hasCommentPress={Boolean(pocket.onCommentPress)}
-            onCommentPress={handlePocketCommentPress}
-            hideEnter={hideEnter}
-            hideGift={danmakuHideGift}
-            feedHeight={danmakuFeedHeight}
-            topOverride={dockedCommentTop}
-            fontSize={danmakuFontSize}
-            opacity={danmakuOpacity}
-            left={Math.max(12, insets.left)}
-            right={Math.max(12, insets.right)}
-            bottom={pocketCommentBottom}
-          />
-        );
-      })() : null}
+      {pocket && danmakuOn && danmakuEnabled && !cardMode && pocketComments.length
+        ? (() => {
+            const pocketCommentBottom =
+              Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift;
+            const dockedCommentTop =
+              dockedVideoBottom != null
+                ? Math.min(
+                    dockedVideoBottom + 44,
+                    Math.max(insets.top + 60, screenH - pocketCommentBottom - 120),
+                  )
+                : undefined;
+            return (
+              <PocketCommentFeed
+                key={source.liveId || source.url}
+                comments={pocketComments}
+                hasCommentPress={Boolean(pocket.onCommentPress)}
+                onCommentPress={handlePocketCommentPress}
+                hideEnter={hideEnter}
+                hideGift={danmakuHideGift}
+                feedHeight={danmakuFeedHeight}
+                topOverride={dockedCommentTop}
+                fontSize={danmakuFontSize}
+                opacity={danmakuOpacity}
+                left={Math.max(12, insets.left)}
+                right={Math.max(12, insets.right)}
+                bottom={pocketCommentBottom}
+              />
+            );
+          })()
+        : null}
       {!cardMode ? (
         <View style={StyleSheet.absoluteFill} pointerEvents={controlsVisible ? 'box-none' : 'none'}>
           <Animated.View pointerEvents="none" style={{ opacity: controlsOpacity }}>

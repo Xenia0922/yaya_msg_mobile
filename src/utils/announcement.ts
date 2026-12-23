@@ -136,7 +136,9 @@ function parseTimestampMs(raw: string | undefined | null): number | null {
 }
 
 /** 解析本地持久化记录，自动将旧版 seenIds 数组迁移至 seenCounts。 */
-export function parseAnnouncementSeenStorage(raw: string | null | undefined): AnnouncementSeenState {
+export function parseAnnouncementSeenStorage(
+  raw: string | null | undefined,
+): AnnouncementSeenState {
   const empty: AnnouncementSeenState = { seenIds: [], seenCounts: {} };
   if (!raw) return empty;
   try {
@@ -188,8 +190,11 @@ export function evaluateAnnouncement(
   const seenKey = buildAnnouncementSeenKey(notice);
   const maxShows = resolveMaxShows(notice);
   const countFromMap = seenKey ? Number(context.seenCounts?.[seenKey] || 0) : 0;
-  const normalizedMapCount = Number.isFinite(countFromMap) && countFromMap > 0 ? Math.floor(countFromMap) : 0;
-  const hasLegacyId = Boolean(seenKey && Array.isArray(context.seenIds) && context.seenIds.includes(seenKey));
+  const normalizedMapCount =
+    Number.isFinite(countFromMap) && countFromMap > 0 ? Math.floor(countFromMap) : 0;
+  const hasLegacyId = Boolean(
+    seenKey && Array.isArray(context.seenIds) && context.seenIds.includes(seenKey),
+  );
   const shownCount = Math.max(normalizedMapCount, hasLegacyId ? 1 : 0);
 
   if (!notice || typeof notice !== 'object' || notice.show !== true || !seenKey) {
@@ -220,12 +225,20 @@ export function evaluateAnnouncement(
   }
 
   const minVersion = String(notice.minVersion || '').trim();
-  if (minVersion && parseNumericVersion(minVersion) && compareVersions(context.appVersion, minVersion) < 0) {
+  if (
+    minVersion &&
+    parseNumericVersion(minVersion) &&
+    compareVersions(context.appVersion, minVersion) < 0
+  ) {
     return { shouldShow: false, seenKey, maxShows, shownCount };
   }
 
   const maxVersion = String(notice.maxVersion || '').trim();
-  if (maxVersion && parseNumericVersion(maxVersion) && compareVersions(context.appVersion, maxVersion) > 0) {
+  if (
+    maxVersion &&
+    parseNumericVersion(maxVersion) &&
+    compareVersions(context.appVersion, maxVersion) > 0
+  ) {
     return { shouldShow: false, seenKey, maxShows, shownCount };
   }
 
