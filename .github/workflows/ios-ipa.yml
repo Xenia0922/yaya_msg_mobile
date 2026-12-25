@@ -25,6 +25,12 @@ jobs:
       - name: Install JS dependencies
         run: npm ci --no-audit --no-fund --legacy-peer-deps
 
+      - name: Select build channel
+        env:
+          YAYA_R2_MUSIC_UA: ${{ secrets.YAYA_R2_MUSIC_UA }}
+          YAYA_R2_MUSIC_REFERER: ${{ secrets.YAYA_R2_MUSIC_REFERER }}
+        run: node scripts/write-build-channel.js
+
       - name: Prebuild iOS Xcode project
         run: CI=1 npx expo prebuild --platform ios --clean --no-install
 

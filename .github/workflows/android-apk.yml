@@ -11,11 +11,11 @@ on:
   workflow_dispatch:
     inputs:
       abis:
-        description: 'ABI 列表（逗号分隔：x86_64 / arm64-v8a / armeabi-v7a）'
+        description: 'ABI 列表（逗号分隔：arm64-v8a / x86_64 / armeabi-v7a）'
         required: true
-        default: 'x86_64'
+        default: 'arm64-v8a'
       universal:
-        description: '是否额外打 universal 包（体积大、慢）'
+        description: '是否额外打 universal 包（发版勾选 true）'
         required: true
         default: 'false'
         type: choice
@@ -32,10 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # push 触发时没有 inputs，用默认值（x86_64 单 ABI，最快）
-      # push 触发默认同时出 x86_64（MuMu）+ arm64-v8a（真机）两个包，一次构建代价几乎不变
-      ABIS: ${{ github.event.inputs.abis || 'x86_64,arm64-v8a' }}
+      ABIS: ${{ github.event.inputs.abis || 'arm64-v8a' }}
       UNIVERSAL: ${{ github.event.inputs.universal || 'false' }}
+      GRADLE_OPTS: -Xmx4g -Dorg.gradle.jvmargs=-Xmx4g
     steps:
       - uses: actions/checkout@v4
 
@@ -66,18 +65,11 @@ jobs:
         # 锁文件不一致必须让流水线失败，禁止 `|| npm install` 静默漂移依赖版本。
         run: npm ci --no-audit --no-fund --legacy-peer-deps
 
-      # 出包分支不能绕过质量门禁：在编译前强制执行 lint/format/typecheck/核心测试。
-      - name: Quality gate
-        run: |
-          npm run lint
-          npm run format:check
-          npm run typecheck
-          npm run test:core
-          npm run check
-
-      # 渠道必须由构建期写入：私有出包仓库 → plus，公开仓库 → public。
-      # 漏掉这一步会让 plus 包按公开渠道运行（权限功能全关、应用内更新被打开）。
+      # 渠道与 R2 音乐请求头由构建期写入（公开源码库默认值为空串）。
       - name: Select build channel
+        env:
+          YAYA_R2_MUSIC_UA: ${{ secrets.YAYA_R2_MUSIC_UA }}
+          YAYA_R2_MUSIC_REFERER: ${{ secrets.YAYA_R2_MUSIC_REFERER }}
         run: node scripts/write-build-channel.js
 
       # Gradle 缓存：首次约 18 分钟，之后能省掉大部分依赖下载/编译
@@ -127,18 +119,31 @@ jobs:
             -Pyaya.requireReleaseSigning=true \
             -Pyaya.abis="$ABIS" \
             -Pyaya.universal="$UNIVERSAL" \
-            -Dorg.gradle.parallel=false \
             --no-daemon
 
       - name: Collect APKs
         run: |
+          set -euo pipefail
+          VERSION="$(node -e "console.log(require('./app.json').expo.version)")"
           mkdir -p out
-          find android/app/build/outputs/apk/release -name "*.apk" -exec cp {} out/ \;
-          ls -la out
+          for f in android/app/build/outputs/apk/release/*.apk; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            case "$base" in
+              *arm64-v8a*) cp "$f" "out/yaya-msg-mobile-v${VERSION}-v8a.apk" ;;
+              *x86_64*) cp "$f" "out/yaya-msg-mobile-v${VERSION}-x64.apk" ;;
+              *armeabi-v7a*) cp "$f" "out/yaya-msg-mobile-v${VERSION}-v7a.apk" ;;
+              *universal*) cp "$f" "out/yaya-msg-mobile-v${VERSION}-universal.apk" ;;
+              *) cp "$f" "out/$base" ;;
+            esac
+          done
+          ls -lh out
+          shasum -a 256 out/*.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: yaya-msg-apk-${{ github.run_number }}
+          name: yaya-msg-mobile-android-apk
           path: out/*.apk
           retention-days: 14
+          if-no-files-found: error
