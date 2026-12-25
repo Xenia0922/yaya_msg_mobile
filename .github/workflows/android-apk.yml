@@ -98,21 +98,120 @@ jobs:
       - name: Restore release keystore
         env:
           RELEASE_STORE_BASE64: ${{ secrets.RELEASE_STORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           if [ -z "$RELEASE_STORE_BASE64" ]; then
             echo "::error::RELEASE_STORE_BASE64 secret is required; refusing to build a debug-signed/unsigned release APK."
             exit 1
           fi
-          echo "$RELEASE_STORE_BASE64" | base64 --decode > android/app/release.keystore
-          echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/android/app/release.keystore" >> "$GITHUB_ENV"
+          node <<'EOF'
+          const fs = require('fs');
+          const raw = process.env.RELEASE_STORE_BASE64 || '';
+          const hadBom = raw.startsWith('\uFEFF');
+          const hadPem = /-----BEGIN [A-Z0-9 ]+-----/i.test(raw);
+          let b64 = raw
+            .replace(/^\uFEFF/, '')
+            .replace(/^[ \t]*-----(?:BEGIN|END) [A-Z0-9 ]+-----[ \t]*\r?$/gim, '')
+            .trim()
+            .replace(/^(['"])([\s\S]*)\1$/, '$2')
+            .replace(/\s+/g, '')
+            .replace(/-/g, '+')
+            .replace(/_/g, '/');
+          if (b64.length % 4 === 2) b64 += '==';
+          else if (b64.length % 4 === 3) b64 += '=';
+          if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+            const invalidCount = (b64.match(/[^A-Za-z0-9+/=]/g) || []).length;
+            console.error(
+              `::error::RELEASE_STORE_BASE64 is not valid Base64 (rawLen=${raw.length}, cleanedLen=${b64.length}, mod4=${b64.length % 4}, invalidChars=${invalidCount}, hadPem=${hadPem}, hadBom=${hadBom}).`
+            );
+            process.exit(1);
+          }
+          const buf = Buffer.from(b64, 'base64');
+          if (buf.length === 0) {
+            console.error('::error::Decoded release.keystore is empty.');
+            process.exit(1);
+          }
+          fs.writeFileSync('android/app/release.keystore', buf);
+          const isJks = buf.length >= 4 && buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfe && buf[3] === 0xed;
+          console.log(`Restored android/app/release.keystore (${buf.length} bytes, format=${isJks ? 'JKS' : 'PKCS12/other'}, hadPem=${hadPem}, hadBom=${hadBom})`);
+          EOF
+          node <<'EOF'
+          const fs = require('fs');
+          const { spawnSync } = require('child_process');
+          const rawStorePwd = process.env.RELEASE_STORE_PASSWORD || '';
+          const rawAlias = process.env.RELEASE_KEY_ALIAS || '';
+          const rawKeyPwd = process.env.RELEASE_KEY_PASSWORD || '';
+          if (!rawStorePwd || !rawAlias || !rawKeyPwd) {
+            console.error('::error::RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD secrets are required.');
+            process.exit(1);
+          }
+          const stripCrLf = (s) => s.replace(/^\uFEFF/, '').replace(/[\r\n]+$/g, '');
+          const trimAll = (s) => s.replace(/^\uFEFF/, '').trim();
+          const modes = [
+            { name: 'exact', fn: (s) => s },
+            { name: 'strip-crlf', fn: stripCrLf },
+            { name: 'trim', fn: trimAll },
+          ];
+          let matched = null;
+          let lastOut = '';
+          const tried = new Set();
+          for (const mode of modes) {
+            const storePwd = mode.fn(rawStorePwd);
+            const alias = mode.fn(rawAlias);
+            const keyPwd = mode.fn(rawKeyPwd);
+            const key = `${storePwd}\0${alias}`;
+            if (tried.has(key) || !storePwd || !alias || !keyPwd) continue;
+            tried.add(key);
+            const res = spawnSync(
+              'keytool',
+              ['-list', '-keystore', 'android/app/release.keystore', '-storepass:env', 'KS_PWD', '-alias', alias],
+              { env: { ...process.env, KS_PWD: storePwd }, encoding: 'utf8' }
+            );
+            if (res.status === 0) {
+              matched = { mode: mode.name, storePwd, alias, keyPwd };
+              break;
+            }
+            lastOut = `${res.stdout || ''}${res.stderr || ''}`.trim();
+          }
+          if (!matched) {
+            if (lastOut) console.log(lastOut);
+            const probe = spawnSync('keytool', ['-list', '-keystore', 'android/app/release.keystore'], {
+              input: '\n',
+              encoding: 'utf8',
+            });
+            const intact = probe.status === 0;
+            console.error(
+              `::error::Release keystore verification failed (keystoreBinaryIntact=${intact}). ${
+                intact
+                  ? 'Keystore decoded cleanly; RELEASE_STORE_PASSWORD or RELEASE_KEY_ALIAS does not match this keystore.'
+                  : 'Decoded keystore file appears corrupted; re-encode and re-upload RELEASE_STORE_BASE64.'
+              }`
+            );
+            process.exit(1);
+          }
+          if (matched.mode !== 'exact') {
+            console.log(`::warning::Normalized signing secrets (${matched.mode}); consider re-saving secrets without trailing newline/whitespace.`);
+          }
+          for (const secretVal of [matched.storePwd, matched.alias, matched.keyPwd]) {
+            console.log(`::add-mask::${secretVal}`);
+          }
+          const ghEnv = process.env.GITHUB_ENV;
+          fs.appendFileSync(
+            ghEnv,
+            `RELEASE_STORE_FILE=${process.env.GITHUB_WORKSPACE}/android/app/release.keystore\n` +
+              `RELEASE_STORE_PASSWORD=${matched.storePwd}\n` +
+              `RELEASE_KEY_ALIAS=${matched.alias}\n` +
+              `RELEASE_KEY_PASSWORD=${matched.keyPwd}\n`
+          );
+          console.log(`Release keystore verified (mode=${matched.mode}).`);
+          EOF
 
       - name: Assemble release APK
         working-directory: android
         env:
           NODE_ENV: production
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleRelease \
