@@ -3,7 +3,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  TouchableOpacity,
   View,
   type StyleProp,
   type ViewProps,
@@ -14,6 +13,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette } from '../theme';
 import { useBlurTarget, useIsInsideBlurTarget } from './BlurTarget';
+import { ScalePressable } from './Motion';
 import {
   isOfficialIosLiquidGlassSupported,
   NativeIosLiquidGlassView,
@@ -41,6 +41,119 @@ interface Material {
 }
 
 const HIGHLIGHT_LOCATIONS = [0, 0.42, 1] as const;
+
+const HIGHLIGHT_COLORS_CACHE = new Map<string, readonly [string, string, string]>();
+function getSpecularHighlightColors(
+  isDark: boolean,
+  highlight: number,
+): readonly [string, string, string] {
+  const key = `${isDark ? 'd' : 'l'}:${highlight}`;
+  let cached = HIGHLIGHT_COLORS_CACHE.get(key);
+  if (!cached) {
+    cached = isDark
+      ? [`rgba(255,255,255,${highlight})`, 'rgba(255,255,255,0.03)', 'rgba(255,255,255,0)']
+      : [`rgba(255,255,255,${highlight})`, 'rgba(255,255,255,0.12)', 'rgba(255,255,255,0)'];
+    HIGHLIGHT_COLORS_CACHE.set(key, cached);
+  }
+  return cached;
+}
+
+const GlassBackdropLayers = React.memo(function GlassBackdropLayers({
+  useOfficialIosGlass,
+  effectiveFrostedOnly,
+  blurTarget,
+  radius,
+  role,
+  interactive,
+  isDark,
+  tintColor,
+  intensity,
+  blurTint,
+  reduction,
+  fillColor,
+  strokeWidth,
+  strokeColor,
+  showSpecularHighlight,
+  highlight,
+}: {
+  useOfficialIosGlass: boolean;
+  effectiveFrostedOnly: boolean;
+  blurTarget: React.RefObject<View | null> | null;
+  radius: number;
+  role: GlassRole;
+  interactive: boolean;
+  isDark: boolean;
+  tintColor?: string;
+  intensity: number;
+  blurTint: BlurTint;
+  reduction: number;
+  fillColor: string;
+  strokeWidth: number;
+  strokeColor: string;
+  showSpecularHighlight: boolean;
+  highlight: number;
+}) {
+  const highlightColors = showSpecularHighlight
+    ? getSpecularHighlightColors(isDark, highlight)
+    : null;
+  const officialTransparent = useOfficialIosGlass && isOfficialIosLiquidGlassSupported;
+
+  return (
+    <>
+      {useOfficialIosGlass && NativeIosLiquidGlassView ? (
+        <NativeIosLiquidGlassView
+          pointerEvents="none"
+          cornerRadius={radius}
+          glassStyle={role === 'dock' || role === 'bar' || role === 'header' ? 'regular' : 'clear'}
+          interactive={interactive}
+          isDark={isDark}
+          tintColorHex={tintColor || ''}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : !effectiveFrostedOnly ? (
+        <BlurView
+          pointerEvents="none"
+          blurTarget={blurTarget ?? undefined}
+          intensity={intensity}
+          tint={blurTint}
+          blurMethod={Platform.OS === 'android' ? 'dimezisBlurViewSdk31Plus' : undefined}
+          blurReductionFactor={reduction}
+          style={[StyleSheet.absoluteFill, { borderRadius: radius, borderCurve: 'continuous' }]}
+        />
+      ) : null}
+
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          officialTransparent
+            ? {
+                borderRadius: radius,
+                borderCurve: 'continuous',
+                backgroundColor: 'transparent',
+                overflow: 'hidden',
+              }
+            : {
+                borderRadius: radius,
+                borderCurve: 'continuous',
+                backgroundColor: fillColor,
+                borderWidth: strokeWidth,
+                borderColor: strokeColor,
+                overflow: 'hidden',
+              },
+        ]}
+      >
+        {highlightColors ? (
+          <LinearGradient
+            colors={highlightColors}
+            locations={HIGHLIGHT_LOCATIONS}
+            style={StyleSheet.absoluteFill}
+          />
+        ) : null}
+      </View>
+    </>
+  );
+});
 
 const BLUR_REDUCTION = Platform.OS === 'android' ? 12 : 4;
 const CHROME_BLUR_REDUCTION = Platform.OS === 'android' ? 10 : 4;
@@ -196,7 +309,7 @@ export function GlassSurface({
   onPress,
   onLongPress,
   activeOpacity,
-  pressedScale: _pressedScale,
+  pressedScale,
   disabled,
   style,
   children,
@@ -280,71 +393,24 @@ export function GlassSurface({
     !(useOfficialIosGlass && isOfficialIosLiquidGlassSupported) &&
     (isLiveGlassRole || !(Platform.OS === 'android' && effectiveFrostedOnly));
   const backdropLayers = (
-    <>
-      {useOfficialIosGlass && NativeIosLiquidGlassView ? (
-        <NativeIosLiquidGlassView
-          pointerEvents="none"
-          cornerRadius={r}
-          glassStyle={role === 'dock' || role === 'bar' || role === 'header' ? 'regular' : 'clear'}
-          interactive={Boolean(onPress || onLongPress || role === 'dock' || role === 'header')}
-          isDark={isDark}
-          tintColorHex={tintColor || ''}
-          style={StyleSheet.absoluteFill}
-        />
-      ) : !effectiveFrostedOnly ? (
-        <BlurView
-          pointerEvents="none"
-          blurTarget={blurTarget ?? undefined}
-          intensity={intensity ?? m.intensity}
-          tint={m.blurTint}
-          blurMethod={Platform.OS === 'android' ? 'dimezisBlurViewSdk31Plus' : undefined}
-          blurReductionFactor={m.reduction}
-          style={[StyleSheet.absoluteFill, { borderRadius: r, borderCurve: 'continuous' }]}
-        />
-      ) : null}
-
-      <View
-        pointerEvents="none"
-        style={[
-          StyleSheet.absoluteFill,
-          useOfficialIosGlass && isOfficialIosLiquidGlassSupported
-            ? {
-                borderRadius: r,
-                borderCurve: 'continuous',
-                backgroundColor: 'transparent',
-                overflow: 'hidden',
-              }
-            : {
-                borderRadius: r,
-                borderCurve: 'continuous',
-                backgroundColor: fillColor,
-                borderWidth: strokeWidth,
-                borderColor: strokeColor,
-                overflow: 'hidden',
-              },
-        ]}
-      >
-        {showSpecularHighlight ? (
-          <LinearGradient
-            colors={
-              isDark
-                ? [
-                    `rgba(255,255,255,${m.highlight})`,
-                    'rgba(255,255,255,0.03)',
-                    'rgba(255,255,255,0)',
-                  ]
-                : [
-                    `rgba(255,255,255,${m.highlight})`,
-                    'rgba(255,255,255,0.12)',
-                    'rgba(255,255,255,0)',
-                  ]
-            }
-            locations={HIGHLIGHT_LOCATIONS}
-            style={StyleSheet.absoluteFill}
-          />
-        ) : null}
-      </View>
-    </>
+    <GlassBackdropLayers
+      useOfficialIosGlass={useOfficialIosGlass}
+      effectiveFrostedOnly={effectiveFrostedOnly}
+      blurTarget={blurTarget}
+      radius={r}
+      role={role}
+      interactive={Boolean(onPress || onLongPress || role === 'dock' || role === 'header')}
+      isDark={isDark}
+      tintColor={tintColor}
+      intensity={intensity ?? m.intensity}
+      blurTint={m.blurTint}
+      reduction={m.reduction}
+      fillColor={fillColor}
+      strokeWidth={strokeWidth}
+      strokeColor={strokeColor}
+      showSpecularHighlight={showSpecularHighlight}
+      highlight={m.highlight}
+    />
   );
 
   const inner = (
@@ -357,16 +423,17 @@ export function GlassSurface({
   if ((onPress || onLongPress) && !asBackground) {
     if (activeOpacity != null) {
       return (
-        <TouchableOpacity
+        <ScalePressable
           style={outerBoxStyle}
           onPress={onPress}
           onLongPress={onLongPress}
           activeOpacity={activeOpacity}
+          pressedScale={pressedScale}
           disabled={disabled}
           {...(rest as any)}
         >
           {inner}
-        </TouchableOpacity>
+        </ScalePressable>
       );
     }
     return (

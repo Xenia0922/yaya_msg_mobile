@@ -1,20 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Modal, ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Share, StyleSheet, Text, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { showDialog } from '../components/AppDialog';
 import { useUiStore } from '../store';
 import { useI18n } from '../i18n';
 import { usePalette, radii, spacing, fontFamily } from '../theme';
 import { typography } from '../theme/typography';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
+import { AppleBottomSheet } from './AppleSheet';
+import { FadeInView, ScalePressable } from './Motion';
+import { PerfFlatList } from './PerfFlatList';
 import { Pill } from './Pill';
-import { CenterSpinner } from './Loaders';
 import {
   clearLog,
   exportLogText,
-  getLogCounts,
   getLogEntries,
-  LogLevel,
+  type LogEntry,
+  type LogLevel,
 } from '../utils/runtimeLog';
 
 type FilterKey = 'all' | LogLevel;
@@ -41,7 +45,7 @@ function levelStyle(
     default:
       return {
         accent: palette.labelTertiary,
-        badgeBg: palette.fill2,
+        badgeBg: palette.fill1,
         badgeFg: palette.labelSecondary,
       };
   }
@@ -52,6 +56,55 @@ function fmtTime(t: number): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
+
+const logKeyExtractor = (item: LogEntry) => item.id;
+
+const LogEntryRow = React.memo(function LogEntryRow({
+  entry,
+  palette,
+  onCopyEntry,
+}: {
+  entry: LogEntry;
+  palette: ReturnType<typeof usePalette>;
+  onCopyEntry: (entry: LogEntry) => void;
+}) {
+  const lvStyle = levelStyle(entry.level, palette);
+  return (
+    <ScalePressable
+      pressedScale={0.985}
+      style={[
+        styles.row,
+        {
+          backgroundColor: palette.surfaceMuted,
+          borderLeftColor: lvStyle.accent,
+        },
+      ]}
+      onLongPress={() => onCopyEntry(entry)}
+      activeOpacity={0.8}
+      hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+    >
+      <View style={styles.rowTop}>
+        <Text style={[styles.time, { color: palette.labelTertiary }]}>{fmtTime(entry.t)}</Text>
+        <View style={[styles.badge, { backgroundColor: lvStyle.badgeBg }]}>
+          <Text style={[styles.badgeText, { color: lvStyle.badgeFg }]}>
+            {entry.level.toUpperCase()}
+          </Text>
+        </View>
+        {entry.ctx ? (
+          <Text style={[styles.ctx, { color: palette.labelTertiary }]} numberOfLines={1}>
+            {entry.ctx}
+          </Text>
+        ) : null}
+      </View>
+      <Text style={[typography.subhead, styles.msg, { color: palette.label }]}>{entry.msg}</Text>
+      {entry.stack ? (
+        <Text style={[styles.stack, { color: palette.labelTertiary }]} numberOfLines={6}>
+          {entry.stack}
+        </Text>
+      ) : null}
+    </ScalePressable>
+  );
+});
 
 export default function RuntimeLogViewer({
   visible,
@@ -74,39 +127,74 @@ export default function RuntimeLogViewer({
     }
   }, [visible]);
 
-  const counts = getLogCounts();
+  const counts = useMemo<Record<LogLevel, number>>(() => {
+    const next: Record<LogLevel, number> = { info: 0, warn: 0, error: 0, crash: 0 };
+    for (const e of entries) {
+      next[e.level] = (next[e.level] || 0) + 1;
+    }
+    return next;
+  }, [entries]);
 
   const filtered = useMemo(() => {
     if (filter === 'all') return entries;
     return entries.filter((e) => e.level === filter);
   }, [entries, filter]);
 
-  const refresh = () => setEntries(getLogEntries());
+  const refresh = () => {
+    hapticSelection();
+    setEntries(getLogEntries());
+  };
 
   const onCopy = () => {
     const text = exportLogText(filtered);
     Clipboard.setString(text);
+    hapticSuccess();
     showToast(t('已复制 {count} 条日志', { count: filtered.length }));
   };
 
   const onShare = () => {
+    hapticSelection();
     const text = exportLogText(filtered);
-    Share.share({ title: t('牙牙消息运行日志'), message: text }).catch(() =>
-      showToast(t('分享失败')),
-    );
+    Share.share({ title: t('牙牙消息运行日志'), message: text })
+      .then(() => {
+        hapticSuccess();
+      })
+      .catch(() => showToast(t('分享失败')));
   };
 
-  const onCopyEntry = (entry: any) => {
-    const lines = [
-      `[${fmtTime(entry.t)}] [${entry.level.toUpperCase()}]${entry.ctx ? ` [${entry.ctx}]` : ''}`,
-      entry.msg,
-      entry.stack ? `\n${entry.stack}` : '',
-    ].filter(Boolean);
-    Clipboard.setString(lines.join('\n'));
-    showToast(t('已复制该条日志'));
-  };
+  const onCopyEntry = useCallback(
+    (entry: LogEntry) => {
+      const lines = [
+        `[${fmtTime(entry.t)}] [${entry.level.toUpperCase()}]${entry.ctx ? ` [${entry.ctx}]` : ''}`,
+        entry.msg,
+        entry.stack ? `\n${entry.stack}` : '',
+      ].filter(Boolean);
+      Clipboard.setString(lines.join('\n'));
+      hapticSuccess();
+      showToast(t('已复制该条日志'));
+    },
+    [showToast, t],
+  );
+
+  const renderLogItem = useCallback(
+    ({ item }: { item: LogEntry }) => (
+      <LogEntryRow entry={item} palette={palette} onCopyEntry={onCopyEntry} />
+    ),
+    [onCopyEntry, palette],
+  );
+
+  const emptyComponent = useMemo(
+    () => (
+      <FadeInView style={styles.emptyBox} distance={8} duration={180}>
+        <MaterialCommunityIcons name="text-box-outline" size={34} color={palette.labelTertiary} />
+        <Text style={[typography.subhead, { color: palette.labelTertiary }]}>{t('暂无记录')}</Text>
+      </FadeInView>
+    ),
+    [palette.labelTertiary, t],
+  );
 
   const onClear = () => {
+    hapticSelection();
     showDialog(t('清空运行日志'), t('将删除本地保存的全部运行记录，确认？'), [
       { text: t('取消'), style: 'cancel' },
       {
@@ -122,167 +210,134 @@ export default function RuntimeLogViewer({
   };
 
   return (
-    <Modal
+    <AppleBottomSheet
       visible={visible}
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      radius={26}
+      sheetStyle={[styles.sheet, { backgroundColor: palette.surfaceElevated }]}
     >
-      <View style={[styles.container, { backgroundColor: palette.background }]}>
-        <View
-          style={[
-            styles.header,
-            {
-              backgroundColor: palette.surface,
-              borderBottomColor: palette.hairline,
-              paddingTop: Math.max(insets.top + 10, 20),
-            },
-          ]}
+      <View
+        style={[
+          styles.header,
+          {
+            backgroundColor: palette.surfaceElevated,
+            borderBottomColor: palette.hairline,
+          },
+        ]}
+      >
+        <Text style={[typography.title3, { color: palette.label }]}>{t('运行日志')}</Text>
+        <ScalePressable
+          pressedScale={0.95}
+          onPress={() => {
+            hapticSelection();
+            onClose();
+          }}
+          style={styles.closeBtn}
+          activeOpacity={0.6}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          accessibilityLabel={t('关闭')}
         >
-          <Text style={[typography.title3, { color: palette.label }]}>{t('运行日志')}</Text>
-          <TouchableOpacity
-            onPress={onClose}
-            style={styles.closeBtn}
-            activeOpacity={0.6}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          >
-            <Text style={[typography.subhead, { color: palette.tint, fontWeight: '700' }]}>
-              {t('关闭')}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        <View
-          style={[
-            styles.filterRow,
-            { backgroundColor: palette.surface, borderBottomColor: palette.hairline },
-          ]}
-        >
-          {LEVELS.map((lv) => {
-            const c = lv.key === 'all' ? entries.length : counts[lv.key as LogLevel];
-            const active = filter === lv.key;
-            return (
-              <Pill
-                key={lv.key}
-                label={`${t(lv.label)} ${c}`}
-                selected={active}
-                onPress={() => setFilter(lv.key)}
-              />
-            );
-          })}
-        </View>
-
-        <ScrollView
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator
-        >
-          {filtered.length === 0 ? (
-            <CenterSpinner text={t('暂无记录')} style={{ marginTop: 60 }} />
-          ) : (
-            filtered.map((e) => {
-              const lvStyle = levelStyle(e.level, palette);
-              return (
-                <TouchableOpacity
-                  key={e.id}
-                  style={[
-                    styles.row,
-                    {
-                      backgroundColor: palette.surface,
-                      borderLeftColor: lvStyle.accent,
-                    },
-                  ]}
-                  onLongPress={() => onCopyEntry(e)}
-                  activeOpacity={0.8}
-                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
-                >
-                  <View style={styles.rowTop}>
-                    <Text style={[styles.time, { color: palette.labelTertiary }]}>
-                      {fmtTime(e.t)}
-                    </Text>
-                    <View style={[styles.badge, { backgroundColor: lvStyle.badgeBg }]}>
-                      <Text style={[styles.badgeText, { color: lvStyle.badgeFg }]}>
-                        {e.level.toUpperCase()}
-                      </Text>
-                    </View>
-                    {e.ctx ? (
-                      <Text
-                        style={[styles.ctx, { color: palette.labelTertiary }]}
-                        numberOfLines={1}
-                      >
-                        {e.ctx}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text style={[typography.subhead, styles.msg, { color: palette.label }]}>
-                    {e.msg}
-                  </Text>
-                  {e.stack ? (
-                    <Text
-                      style={[styles.stack, { color: palette.labelTertiary }]}
-                      numberOfLines={6}
-                    >
-                      {e.stack}
-                    </Text>
-                  ) : null}
-                </TouchableOpacity>
-              );
-            })
-          )}
-        </ScrollView>
-
-        <View
-          style={[
-            styles.toolbar,
-            {
-              backgroundColor: palette.surface,
-              borderTopColor: palette.hairline,
-              paddingBottom: Math.max(insets.bottom + 8, 12),
-            },
-          ]}
-        >
-          <TouchableOpacity
-            style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
-            onPress={refresh}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.toolText, { color: palette.label }]}>{t('刷新')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
-            onPress={onCopy}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.toolText, { color: palette.label }]}>{t('复制')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
-            onPress={onShare}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.toolText, { color: palette.label }]}>{t('分享')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.toolBtn, { backgroundColor: palette.tintSoft }]}
-            onPress={onClear}
-            activeOpacity={0.7}
-          >
-            <Text style={[styles.toolText, { color: palette.danger }]}>{t('清空')}</Text>
-          </TouchableOpacity>
-        </View>
+          <Text style={[typography.subhead, { color: palette.tint, fontWeight: '700' }]}>
+            {t('关闭')}
+          </Text>
+        </ScalePressable>
       </View>
-    </Modal>
+
+      <View
+        style={[
+          styles.filterRow,
+          { backgroundColor: palette.surfaceElevated, borderBottomColor: palette.hairline },
+        ]}
+      >
+        {LEVELS.map((lv) => {
+          const c = lv.key === 'all' ? entries.length : counts[lv.key as LogLevel];
+          const active = filter === lv.key;
+          return (
+            <Pill
+              key={lv.key}
+              label={`${t(lv.label)} ${c}`}
+              selected={active}
+              onPress={() => {
+                hapticSelection();
+                setFilter(lv.key);
+              }}
+            />
+          );
+        })}
+      </View>
+
+      <PerfFlatList
+        style={styles.list}
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator
+        data={filtered}
+        keyExtractor={logKeyExtractor}
+        renderItem={renderLogItem}
+        ListEmptyComponent={emptyComponent}
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={7}
+      />
+
+      <View
+        style={[
+          styles.toolbar,
+          {
+            backgroundColor: palette.surfaceElevated,
+            borderTopColor: palette.hairline,
+            paddingBottom: Math.max(insets.bottom + 8, 14),
+          },
+        ]}
+      >
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
+          onPress={refresh}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.toolText, { color: palette.label }]}>{t('刷新')}</Text>
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
+          onPress={onCopy}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.toolText, { color: palette.label }]}>{t('复制')}</Text>
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
+          onPress={onShare}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.toolText, { color: palette.label }]}>{t('分享')}</Text>
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.toolBtn, { backgroundColor: palette.tintSoft }]}
+          onPress={onClear}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.toolText, { color: palette.danger }]}>{t('清空')}</Text>
+        </ScalePressable>
+      </View>
+    </AppleBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  sheet: {
+    height: '88%',
+    maxHeight: '88%',
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.md,
+    paddingTop: 2,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -296,7 +351,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   list: { flex: 1 },
-  listContent: { padding: spacing.sm, paddingBottom: 24 },
+  listContent: { padding: spacing.sm, paddingBottom: 24, flexGrow: 1 },
+  emptyBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 56,
+    gap: 10,
+  },
   row: {
     borderRadius: radii.sm,
     borderCurve: 'continuous',

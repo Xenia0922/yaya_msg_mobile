@@ -1,7 +1,6 @@
 import React from 'react';
 import {
-  Animated,
-  Easing,
+  AppState,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,6 +9,17 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import Reanimated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 
 export interface MarqueeTextProps {
   text: string;
@@ -31,9 +41,20 @@ export function MarqueeText({
   pause = 900,
   gap = 28,
 }: MarqueeTextProps) {
+  const { reduceMotion } = useAccessibilityPrefs();
   const [boxW, setBoxW] = React.useState(0);
   const [textW, setTextW] = React.useState(0);
-  const x = React.useRef(new Animated.Value(0)).current;
+  const [appActive, setAppActive] = React.useState(() => AppState.currentState === 'active');
+  const x = useSharedValue(0);
+
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
 
   const estW = React.useMemo(() => {
     if (textW > 0) return textW;
@@ -47,36 +68,45 @@ export function MarqueeText({
 
   const clamped = textW > 0 && boxW > 0 && Math.abs(textW - boxW) <= 1.5;
   const useW = textW > 0 && !clamped ? textW : Math.max(textW, estW);
-  const overflow = boxW > 0 && useW > boxW + 2;
+  const overflow = !reduceMotion && boxW > 0 && useW > boxW + 2;
+  const shouldAnimate = overflow && appActive && !reduceMotion;
 
   React.useEffect(() => {
-    if (!overflow) {
-      x.stopAnimation();
-      x.setValue(0);
+    if (!shouldAnimate) {
+      cancelAnimation(x);
+      x.value = 0;
       return undefined;
     }
     const dist = useW - boxW + gap;
     const duration = Math.max(1200, Math.round((dist / Math.max(8, speed)) * 1000));
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.delay(pause),
-        Animated.timing(x, {
-          toValue: -dist,
-          duration,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        }),
-        Animated.delay(280),
-        Animated.timing(x, { toValue: 0, duration: 0, useNativeDriver: true }),
-      ]),
+    cancelAnimation(x);
+    x.value = 0;
+    x.value = withRepeat(
+      withSequence(
+        withDelay(pause, withTiming(-dist, { duration, easing: Easing.linear })),
+        withDelay(280, withTiming(0, { duration: 0 })),
+      ),
+      -1,
+      false,
     );
-    loop.start();
-    return () => loop.stop();
-  }, [overflow, useW, boxW, gap, speed, pause, x]);
+    return () => {
+      cancelAnimation(x);
+    };
+  }, [shouldAnimate, useW, boxW, gap, speed, pause, text, x]);
 
-  React.useEffect(() => {
-    x.setValue(0);
-  }, [text, x]);
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: x.value }],
+  }));
+
+  if (reduceMotion) {
+    return (
+      <View style={[styles.box, containerStyle]}>
+        <Text numberOfLines={1} ellipsizeMode="tail" style={[style, styles.text]}>
+          {text}
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View
@@ -102,7 +132,7 @@ export function MarqueeText({
         </Text>
       </ScrollView>
 
-      <Animated.View style={[styles.row, { transform: [{ translateX: x }] }]}>
+      <Reanimated.View style={[styles.row, rowStyle]}>
         <Text numberOfLines={1} ellipsizeMode="clip" style={[style, styles.text]}>
           {text}
         </Text>
@@ -115,7 +145,7 @@ export function MarqueeText({
             {text}
           </Text>
         ) : null}
-      </Animated.View>
+      </Reanimated.View>
     </View>
   );
 }

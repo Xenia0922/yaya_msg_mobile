@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   ActivityIndicator,
-  InteractionManager,
   Linking,
   Platform,
   Pressable,
@@ -9,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { runWhenIdle } from '../utils/idle';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library';
@@ -230,7 +230,7 @@ export default function RechargeScreen() {
 
   useEffect(() => {
     mountedRef.current = true;
-    const task = InteractionManager.runAfterInteractions(() => {
+    const task = runWhenIdle(() => {
       if (!mountedRef.current) return;
       setWebReady(true);
       armSlowTimer();

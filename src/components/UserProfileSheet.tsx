@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { AppleBottomSheet } from './AppleSheet';
 import { NetworkImage } from './NetworkImage';
 import { ScalePressable } from './Motion';
 import { Palettes, usePalette, fontFamily } from '../theme';
@@ -9,6 +10,7 @@ import { useI18n } from '../i18n';
 import { useSettingsStore, useUiStore } from '../store';
 import { mutateFollowedIdShared } from '../services/pocketSharedData';
 import { normalizeUrl, pickText, errorMessage } from '../utils/data';
+import { hapticSelection } from '../utils/haptics';
 import pocketApi from '../api/pocket48';
 
 export interface UserProfileTarget {
@@ -272,10 +274,10 @@ export function UserProfileSheet({
   useEffect(() => {
     if (!visible) {
       seqRef.current += 1;
-      setCard(null);
       return;
     }
     if (target) load(target);
+    else setCard(null);
   }, [visible, target, load]);
 
   const toggleFollow = useCallback(async () => {
@@ -318,196 +320,179 @@ export function UserProfileSheet({
     !!(target?.member || target?.memberId || card?.isMember || card?.detail?.isStar);
 
   return (
-    <Modal
+    <AppleBottomSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.42)"
+      radius={24}
+      handleColor={p.fill3}
+      sheetStyle={[
+        styles.panel,
+        {
+          backgroundColor: sheetBg,
+          borderTopColor: p.hairline,
+          paddingBottom: Math.max(20, insets.bottom + 14),
+        },
+      ]}
     >
-      <TouchableOpacity style={styles.shade} activeOpacity={1} onPress={onClose}>
-        <TouchableOpacity activeOpacity={1} onPress={() => {}} style={styles.wrap}>
+      <View style={styles.head}>
+        {cardAvatar ? (
+          <NetworkImage
+            source={{ uri: cardAvatar }}
+            style={[styles.avatar, { backgroundColor: p.fill2 }]}
+            fallbackIcon="account"
+            thumbnail={160}
+          />
+        ) : (
           <View
             style={[
-              styles.panel,
+              styles.avatar,
               {
-                backgroundColor: sheetBg,
-                borderTopColor: p.hairline,
-                paddingBottom: Math.max(20, insets.bottom + 14),
+                backgroundColor: p.fill2,
+                alignItems: 'center',
+                justifyContent: 'center',
               },
             ]}
           >
-            <View style={styles.handleWrap}>
-              <View style={[styles.handle, { backgroundColor: p.fill3 }]} />
-            </View>
-
-            <View style={styles.head}>
-              {cardAvatar ? (
-                <NetworkImage
-                  source={{ uri: cardAvatar }}
-                  style={[styles.avatar, { backgroundColor: p.fill2 }]}
-                  fallbackIcon="account"
-                  thumbnail={160}
-                />
-              ) : (
-                <View
-                  style={[
-                    styles.avatar,
-                    {
-                      backgroundColor: p.fill2,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    },
-                  ]}
-                >
-                  <MaterialCommunityIcons name="account" size={30} color={p.labelTertiary} />
-                </View>
-              )}
-              <View style={styles.titleWrap}>
-                <Text style={[styles.name, { color: p.label }]} numberOfLines={1}>
-                  {cardName}
-                </Text>
-                <Text style={[styles.meta, { color: p.labelSecondary }]} numberOfLines={1}>
-                  {card?.id && /^\d+$/.test(card.id) ? `${t('用户 ID')}：${card.id}` : ''}
-                  {card?.detail?.level
-                    ? ` · ${t('等级 {level}', { level: card.detail.level })}`
-                    : ''}
-                </Text>
-                {card?.isMember || card?.detail?.team || card?.detail?.period ? (
-                  <Text style={[styles.meta, { color: p.tint }]} numberOfLines={1}>
-                    {[
-                      card?.isMember ? t('成员') : '',
-                      card?.detail?.team || '',
-                      card?.detail?.period || '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
-                ) : null}
-              </View>
-              <ScalePressable
-                onPress={onClose}
-                pressedScale={0.92}
-                activeOpacity={0.8}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                accessibilityRole="button"
-                accessibilityLabel={t('关闭')}
-                style={[styles.closeBtn, { backgroundColor: p.fill2 }]}
-              >
-                <MaterialCommunityIcons name="close" size={18} color={p.labelSecondary} />
-              </ScalePressable>
-            </View>
-
-            {card?.error ? (
-              <View style={[styles.notice, { backgroundColor: p.fill2 }]}>
-                <Text style={[styles.tip, { color: p.labelSecondary }]}>{card.error}</Text>
-              </View>
-            ) : null}
-            {card?.detail?.signature ? (
-              <View style={[styles.notice, { backgroundColor: p.fill2 }]}>
-                <Text style={[styles.tip, { color: p.labelSecondary }]}>
-                  {card.detail.signature}
-                </Text>
-              </View>
-            ) : null}
-
-            <View style={styles.actions}>
-              <ScalePressable
-                style={[
-                  styles.btn,
-                  {
-                    backgroundColor: card?.following ? p.fill2 : p.tint,
-                    opacity: canFollow ? 1 : 0.5,
-                  },
-                ]}
-                pressedScale={0.95}
-                activeOpacity={0.85}
-                disabled={!card || card.followBusy || !canFollow}
-                onPress={() => void toggleFollow()}
-              >
-                <MaterialCommunityIcons
-                  name={card?.following ? 'account-check' : 'account-plus'}
-                  size={15}
-                  color={card?.following ? p.labelSecondary : p.onTint}
-                />
-                <Text
-                  style={[styles.btnText, { color: card?.following ? p.labelSecondary : p.onTint }]}
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
-                  maxFontSizeMultiplier={1.15}
-                >
-                  {card?.mutual ? t('互相关注') : card?.following ? t('已关注') : t('关注')}
-                </Text>
-              </ScalePressable>
-              <ScalePressable
-                style={[styles.btn, { backgroundColor: p.fill2, opacity: canFollow ? 1 : 0.5 }]}
-                pressedScale={0.95}
-                activeOpacity={0.85}
-                disabled={!canFollow}
-                onPress={() => card && canFollow && onOpenChat?.({ id: card.id, name: cardName })}
-              >
-                <MaterialCommunityIcons name="message-text-outline" size={15} color={p.tint} />
-                <Text
-                  style={[styles.btnText, { color: p.tint }]}
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
-                  maxFontSizeMultiplier={1.15}
-                >
-                  {t('私信')}
-                </Text>
-              </ScalePressable>
-              {canOpenMemberPage ? (
-                <ScalePressable
-                  style={[styles.btn, { backgroundColor: p.fill2 }]}
-                  pressedScale={0.95}
-                  activeOpacity={0.85}
-                  onPress={() =>
-                    onOpenMemberPage?.({
-                      memberId: memberPageId,
-                      name: cardName,
-                      avatar: cardAvatar,
-                      member: target?.member,
-                    })
-                  }
-                >
-                  <MaterialCommunityIcons
-                    name="card-account-details-outline"
-                    size={15}
-                    color={p.label}
-                  />
-                  <Text
-                    style={[styles.btnText, { color: p.label }]}
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                    maxFontSizeMultiplier={1.15}
-                  >
-                    {t('成员档案')}
-                  </Text>
-                </ScalePressable>
-              ) : null}
-            </View>
+            <MaterialCommunityIcons name="account" size={30} color={p.labelTertiary} />
           </View>
-        </TouchableOpacity>
-      </TouchableOpacity>
-    </Modal>
+        )}
+        <View style={styles.titleWrap}>
+          <Text style={[styles.name, { color: p.label }]} numberOfLines={1}>
+            {cardName}
+          </Text>
+          <Text style={[styles.meta, { color: p.labelSecondary }]} numberOfLines={1}>
+            {card?.id && /^\d+$/.test(card.id) ? `${t('用户 ID')}：${card.id}` : ''}
+            {card?.detail?.level ? ` · ${t('等级 {level}', { level: card.detail.level })}` : ''}
+          </Text>
+          {card?.isMember || card?.detail?.team || card?.detail?.period ? (
+            <Text style={[styles.meta, { color: p.tint }]} numberOfLines={1}>
+              {[
+                card?.isMember ? t('成员') : '',
+                card?.detail?.team || '',
+                card?.detail?.period || '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          ) : null}
+        </View>
+        <ScalePressable
+          onPress={() => {
+            hapticSelection();
+            onClose();
+          }}
+          pressedScale={0.92}
+          activeOpacity={0.8}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel={t('关闭')}
+          style={[styles.closeBtn, { backgroundColor: p.fill2 }]}
+        >
+          <MaterialCommunityIcons name="close" size={18} color={p.labelSecondary} />
+        </ScalePressable>
+      </View>
+
+      {card?.error ? (
+        <View style={[styles.notice, { backgroundColor: p.fill2 }]}>
+          <Text style={[styles.tip, { color: p.labelSecondary }]}>{card.error}</Text>
+        </View>
+      ) : null}
+      {card?.detail?.signature ? (
+        <View style={[styles.notice, { backgroundColor: p.fill2 }]}>
+          <Text style={[styles.tip, { color: p.labelSecondary }]}>{card.detail.signature}</Text>
+        </View>
+      ) : null}
+
+      <View style={styles.actions}>
+        <ScalePressable
+          style={[
+            styles.btn,
+            {
+              backgroundColor: card?.following ? p.fill2 : p.tint,
+              opacity: canFollow ? 1 : 0.5,
+            },
+          ]}
+          pressedScale={0.95}
+          activeOpacity={0.85}
+          disabled={!card || card.followBusy || !canFollow}
+          onPress={() => {
+            hapticSelection();
+            void toggleFollow();
+          }}
+        >
+          <MaterialCommunityIcons
+            name={card?.following ? 'account-check' : 'account-plus'}
+            size={15}
+            color={card?.following ? p.labelSecondary : p.onTint}
+          />
+          <Text
+            style={[styles.btnText, { color: card?.following ? p.labelSecondary : p.onTint }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            maxFontSizeMultiplier={1.15}
+          >
+            {card?.mutual ? t('互相关注') : card?.following ? t('已关注') : t('关注')}
+          </Text>
+        </ScalePressable>
+        <ScalePressable
+          style={[styles.btn, { backgroundColor: p.fill2, opacity: canFollow ? 1 : 0.5 }]}
+          pressedScale={0.95}
+          activeOpacity={0.85}
+          disabled={!canFollow}
+          onPress={() => {
+            if (!card || !canFollow) return;
+            hapticSelection();
+            onOpenChat?.({ id: card.id, name: cardName });
+          }}
+        >
+          <MaterialCommunityIcons name="message-text-outline" size={15} color={p.tint} />
+          <Text
+            style={[styles.btnText, { color: p.tint }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            maxFontSizeMultiplier={1.15}
+          >
+            {t('私信')}
+          </Text>
+        </ScalePressable>
+        {canOpenMemberPage ? (
+          <ScalePressable
+            style={[styles.btn, { backgroundColor: p.fill2 }]}
+            pressedScale={0.95}
+            activeOpacity={0.85}
+            onPress={() => {
+              hapticSelection();
+              onOpenMemberPage?.({
+                memberId: memberPageId,
+                name: cardName,
+                avatar: cardAvatar,
+                member: target?.member,
+              });
+            }}
+          >
+            <MaterialCommunityIcons name="card-account-details-outline" size={15} color={p.label} />
+            <Text
+              style={[styles.btnText, { color: p.label }]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.15}
+            >
+              {t('成员档案')}
+            </Text>
+          </ScalePressable>
+        ) : null}
+      </View>
+    </AppleBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  shade: { flex: 1, backgroundColor: 'rgba(0,0,0,0.42)', justifyContent: 'flex-end' },
-  wrap: { width: '100%' },
   panel: {
     width: '100%',
     paddingHorizontal: 20,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderCurve: 'continuous',
     borderTopWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
   },
-  handleWrap: { alignItems: 'center', paddingTop: 10, paddingBottom: 6 },
-  handle: { width: 38, height: 4, borderRadius: 2, borderCurve: 'continuous' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 4 },
   avatar: { width: 56, height: 56, borderRadius: 28, borderCurve: 'continuous' },
   titleWrap: { flex: 1, minWidth: 0 },

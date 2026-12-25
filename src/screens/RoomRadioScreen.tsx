@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
+  AppState,
   Keyboard,
   Platform,
   ScrollView,
@@ -10,7 +9,23 @@ import {
   Text,
   View,
 } from 'react-native';
-import { NavigationProp, RouteProp, useNavigation, useRoute } from '@react-navigation/native';
+import Reanimated, {
+  Easing as REasing,
+  cancelAnimation,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import {
+  NavigationProp,
+  RouteProp,
+  useIsFocused,
+  useNavigation,
+  useRoute,
+} from '@react-navigation/native';
 import Video from 'react-native-video';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import ScreenHeader from '../components/ScreenHeader';
@@ -50,9 +65,11 @@ import { useOnMicStore } from '../store/onMicStore';
 import { isRecordingForMember, useOnMicRecordStore } from '../store/onMicRecordStore';
 import { useI18n } from '../i18n';
 import { fontFamily, radii, usePalette } from '../theme';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useDockInset } from '../hooks/useDockInset';
 import { formatDuration } from '../utils/format';
 import { errorMessage } from '../utils/data';
+import { hapticSelection } from '../utils/haptics';
 import {
   isRoomPermissionDeniedError,
   parseRoomGateResponse,
@@ -79,6 +96,92 @@ function formatBytes(bytes: number): string {
   if (n >= 1024) return `${Math.round(n / 1024)} KB`;
   return `${Math.round(n)} B`;
 }
+
+function RadioEqBar({
+  active,
+  reduceMotion,
+  restScale,
+  peakScale,
+  duration,
+  color,
+}: {
+  active: boolean;
+  reduceMotion: boolean;
+  restScale: number;
+  peakScale: number;
+  duration: number;
+  color: string;
+}) {
+  const scaleY = useSharedValue(active && reduceMotion ? (restScale + peakScale) / 2 : restScale);
+
+  useEffect(() => {
+    cancelAnimation(scaleY);
+    if (!active) {
+      scaleY.value = reduceMotion
+        ? restScale
+        : withTiming(restScale, { duration: 220, easing: REasing.out(REasing.quad) });
+      return;
+    }
+    if (reduceMotion) {
+      scaleY.value = (restScale + peakScale) / 2;
+      return;
+    }
+    scaleY.value = restScale;
+    scaleY.value = withRepeat(
+      withSequence(
+        withTiming(peakScale, { duration, easing: REasing.inOut(REasing.sin) }),
+        withTiming(restScale, { duration: duration + 40, easing: REasing.inOut(REasing.sin) }),
+      ),
+      -1,
+      false,
+    );
+    return () => cancelAnimation(scaleY);
+  }, [active, duration, peakScale, reduceMotion, restScale, scaleY]);
+
+  const barStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleY: scaleY.value }],
+  }));
+
+  return (
+    <Reanimated.View
+      style={[
+        styles.eqBar,
+        {
+          backgroundColor: color,
+          opacity: active ? 0.92 : 0.35,
+        },
+        barStyle,
+      ]}
+    />
+  );
+}
+
+const ListeningDurationText = React.memo(function ListeningDurationText({
+  active,
+  resetEpoch,
+  prefix,
+  style,
+}: {
+  active: boolean;
+  resetEpoch: number;
+  prefix?: string;
+  style: any;
+}) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    setSec(0);
+  }, [resetEpoch]);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => {
+      setSec((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return (
+    <Text style={style}>{prefix ? `${prefix}${formatDuration(sec)}` : formatDuration(sec)}</Text>
+  );
+});
 
 export function RoomRadioSkeleton() {
   const palette = usePalette();
@@ -134,8 +237,20 @@ const RadioRecordingStatusPill = React.memo(function RadioRecordingStatusPill({
 export default function RoomRadioScreen() {
   const route = useRoute<RadioRoute>();
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
+  const isFocused = useIsFocused();
+  const [appActive, setAppActive] = useState(
+    () => !AppState.currentState || AppState.currentState === 'active',
+  );
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+  const animActive = isFocused && appActive;
   const palette = usePalette();
   const { t } = useI18n();
+  const { reduceMotion } = useAccessibilityPrefs();
   const bottomInset = useDockInset(24, false, 'RoomRadioScreen');
   const members = useMemberStore((s) => s.members);
   const showToast = useUiStore((s) => s.showToast);
@@ -153,7 +268,7 @@ export default function RoomRadioScreen() {
   const [muted, setMuted] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [statusText, setStatusText] = useState<string>(initialStreamUrl ? t('语音流已连接') : '');
-  const [listeningSec, setListeningSec] = useState<number>(0);
+  const [timerEpoch, setTimerEpoch] = useState<number>(0);
 
   const [roomGate, setRoomGate] = useState<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
   const [roomGateAnswer, setRoomGateAnswer] = useState<string>('');
@@ -179,8 +294,7 @@ export default function RoomRadioScreen() {
     (member: Member, mode?: RoomMode, opts?: { silentRefresh?: boolean }) => Promise<void>
   >(async () => {});
 
-  const pulseAnim = useRef(new Animated.Value(0)).current;
-  const eqAnims = useRef(EQ_REST_SCALES.map((v) => new Animated.Value(v))).current;
+  const pulse = useSharedValue(0);
 
   // 补充从成员库同步最新大小房间 ID
   useEffect(() => {
@@ -314,71 +428,29 @@ export default function RoomRadioScreen() {
     };
   }, [t]);
 
-  // 声波扩散与均衡器动画（仅在播放中运行，省电丝滑）
-  const waveActive = Boolean(radioUrl) && playing && !muted;
-  const stagePulsing = waveActive || isRecordingCurrent;
+  // 声波扩散与均衡器动画（仅在前台聚焦且播放中运行，省电丝滑）
+  const waveActive = animActive && Boolean(radioUrl) && playing && !muted;
+  const stagePulsing = animActive && (waveActive || isRecordingCurrent);
 
   useEffect(() => {
-    if (!stagePulsing) {
-      pulseAnim.stopAnimation();
-      pulseAnim.setValue(0);
+    if (!stagePulsing || reduceMotion) {
+      cancelAnimation(pulse);
+      pulse.value = 0;
       return;
     }
-    const loop = Animated.loop(
-      Animated.timing(pulseAnim, {
-        toValue: 1,
-        duration: 2100,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
+    pulse.value = 0;
+    pulse.value = withRepeat(
+      withTiming(1, { duration: 2100, easing: REasing.out(REasing.quad) }),
+      -1,
+      false,
     );
-    loop.start();
-    return () => loop.stop();
-  }, [pulseAnim, stagePulsing]);
+    return () => cancelAnimation(pulse);
+  }, [pulse, reduceMotion, stagePulsing]);
 
-  useEffect(() => {
-    if (!waveActive) {
-      eqAnims.forEach((anim, idx) => {
-        anim.stopAnimation();
-        Animated.timing(anim, {
-          toValue: EQ_REST_SCALES[idx],
-          duration: 220,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }).start();
-      });
-      return;
-    }
-    const loops = eqAnims.map((anim, idx) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(anim, {
-            toValue: EQ_PEAK_SCALES[idx],
-            duration: EQ_DURATIONS[idx],
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-          Animated.timing(anim, {
-            toValue: EQ_REST_SCALES[idx],
-            duration: EQ_DURATIONS[idx] + 40,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-        ]),
-      ),
-    );
-    loops.forEach((l) => l.start());
-    return () => loops.forEach((l) => l.stop());
-  }, [eqAnims, waveActive]);
-
-  // 收听计时器
-  useEffect(() => {
-    if (!playing || !radioUrl) return;
-    const timer = setInterval(() => {
-      setListeningSec((s) => s + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [playing, radioUrl]);
+  const pulseRingStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: interpolate(pulse.value, [0, 1], [1, 1.18]) }],
+    opacity: interpolate(pulse.value, [0, 0.35, 1], [0.42, 0.24, 0]),
+  }));
 
   const loadMember = useCallback(
     async (
@@ -398,7 +470,7 @@ export default function RoomRadioScreen() {
         setRoomGate(null);
         setRoomGateError('');
         setStatusText(t('正在获取电台地址…'));
-        setListeningSec(0);
+        setTimerEpoch((n) => n + 1);
       }
 
       try {
@@ -489,7 +561,7 @@ export default function RoomRadioScreen() {
     setPickerOpen(false);
     setError('');
     setRoomGate(null);
-    setListeningSec(0);
+    setTimerEpoch((n) => n + 1);
 
     if (hintedUrl) {
       setRadioUrl(hintedUrl);
@@ -518,6 +590,7 @@ export default function RoomRadioScreen() {
   const switchRoomMode = useCallback(
     (nextMode: RoomMode) => {
       if (nextMode === roomMode) return;
+      hapticSelection();
       setRoomMode(nextMode);
       if (selectedMember) {
         void loadMember(selectedMember, nextMode);
@@ -555,7 +628,7 @@ export default function RoomRadioScreen() {
   const handleStopPlayback = useCallback(() => {
     setPlaying(false);
     setMuted(false);
-    setListeningSec(0);
+    setTimerEpoch((n) => n + 1);
     setStatusText(t('已暂停收听'));
     setRadioForegroundActive(false);
     stopRadioForeground();
@@ -621,12 +694,6 @@ export default function RoomRadioScreen() {
     },
     [t],
   );
-
-  const ringScale = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.18] });
-  const ringOpacity = pulseAnim.interpolate({
-    inputRange: [0, 0.35, 1],
-    outputRange: [0.42, 0.24, 0],
-  });
 
   const headerTitle = selectedMember
     ? `${shortName(selectedMember)} · ${t('上麦')}`
@@ -761,7 +828,10 @@ export default function RoomRadioScreen() {
             ) : null}
             <ScalePressable
               pressedScale={0.95}
-              onPress={() => setPickerOpen(true)}
+              onPress={() => {
+                hapticSelection();
+                setPickerOpen(true);
+              }}
               style={[styles.secondaryActionPill, { backgroundColor: palette.fill2 }]}
             >
               <MaterialCommunityIcons
@@ -809,9 +879,11 @@ export default function RoomRadioScreen() {
                 </View>
               ) : null}
               <View style={[styles.metaTag, { backgroundColor: palette.fill2 }]}>
-                <Text style={[styles.timerText, { color: palette.labelSecondary }]}>
-                  {formatDuration(listeningSec)}
-                </Text>
+                <ListeningDurationText
+                  active={playing && Boolean(radioUrl)}
+                  resetEpoch={timerEpoch}
+                  style={[styles.timerText, { color: palette.labelSecondary }]}
+                />
               </View>
             </View>
           </View>
@@ -819,8 +891,8 @@ export default function RoomRadioScreen() {
           {/* 声波光环与头像唱片 */}
           <View style={styles.discCenter}>
             <View style={styles.discHaloWrap}>
-              {stagePulsing ? (
-                <Animated.View
+              {stagePulsing && !reduceMotion ? (
+                <Reanimated.View
                   pointerEvents="none"
                   style={[
                     styles.pulseRing,
@@ -829,9 +901,8 @@ export default function RoomRadioScreen() {
                       backgroundColor: isRecordingCurrent
                         ? 'rgba(255,59,48,0.08)'
                         : palette.tintSoft,
-                      transform: [{ scale: ringScale }],
-                      opacity: ringOpacity,
                     },
+                    pulseRingStyle,
                   ]}
                 />
               ) : null}
@@ -889,21 +960,21 @@ export default function RoomRadioScreen() {
 
             {/* 7段均衡器微动条 */}
             <View style={styles.eqRow} accessibilityElementsHidden>
-              {eqAnims.map((anim, i) => (
-                <Animated.View
+              {EQ_REST_SCALES.map((restScale, i) => (
+                <RadioEqBar
                   key={i}
-                  style={[
-                    styles.eqBar,
-                    {
-                      backgroundColor: isRecordingCurrent
-                        ? palette.danger
-                        : waveActive
-                          ? palette.tint
-                          : palette.labelTertiary,
-                      opacity: waveActive ? 0.92 : 0.35,
-                      transform: [{ scaleY: anim }],
-                    },
-                  ]}
+                  active={waveActive}
+                  reduceMotion={reduceMotion}
+                  restScale={restScale}
+                  peakScale={EQ_PEAK_SCALES[i]}
+                  duration={EQ_DURATIONS[i]}
+                  color={
+                    isRecordingCurrent
+                      ? palette.danger
+                      : waveActive
+                        ? palette.tint
+                        : palette.labelTertiary
+                  }
                 />
               ))}
             </View>
@@ -931,7 +1002,10 @@ export default function RoomRadioScreen() {
               <ScalePressable
                 pressedScale={0.92}
                 disabled={!radioUrl}
-                onPress={() => setMuted((v) => !v)}
+                onPress={() => {
+                  hapticSelection();
+                  setMuted((v) => !v);
+                }}
                 accessibilityRole="button"
                 accessibilityLabel={muted ? t('取消静音') : t('静音')}
                 style={[
@@ -961,6 +1035,7 @@ export default function RoomRadioScreen() {
                 pressedScale={0.94}
                 disabled={loading}
                 onPress={() => {
+                  hapticSelection();
                   if (playing) {
                     setPlaying(false);
                   } else if (radioUrl) {
@@ -994,7 +1069,10 @@ export default function RoomRadioScreen() {
               <ScalePressable
                 pressedScale={0.92}
                 disabled={!radioUrl}
-                onPress={handleMinimizeToCapsule}
+                onPress={() => {
+                  hapticSelection();
+                  handleMinimizeToCapsule();
+                }}
                 accessibilityRole="button"
                 accessibilityLabel={t('胶囊')}
                 style={[
@@ -1036,7 +1114,10 @@ export default function RoomRadioScreen() {
             <ScalePressable
               pressedScale={0.96}
               disabled={recordBusy}
-              onPress={() => void handleToggleRecording()}
+              onPress={() => {
+                hapticSelection();
+                void handleToggleRecording();
+              }}
               accessibilityRole="button"
               accessibilityLabel={isRecordingCurrent ? t('停止录制') : t('录制')}
               style={[
@@ -1073,7 +1154,10 @@ export default function RoomRadioScreen() {
             <ScalePressable
               pressedScale={0.96}
               disabled={loading}
-              onPress={() => void loadMember(selectedMember, roomMode)}
+              onPress={() => {
+                hapticSelection();
+                void loadMember(selectedMember, roomMode);
+              }}
               accessibilityRole="button"
               accessibilityLabel={t('重连')}
               style={[styles.dockBtn, { backgroundColor: palette.fill2 }]}
@@ -1091,7 +1175,10 @@ export default function RoomRadioScreen() {
             <ScalePressable
               pressedScale={0.96}
               disabled={!playing && !radioUrl}
-              onPress={handleStopPlayback}
+              onPress={() => {
+                hapticSelection();
+                handleStopPlayback();
+              }}
               accessibilityRole="button"
               accessibilityLabel={t('停止')}
               style={[
@@ -1166,9 +1253,12 @@ export default function RoomRadioScreen() {
               size={13}
               color={palette.labelTertiary}
             />
-            <Text style={[styles.keepAliveText, { color: palette.labelTertiary }]}>
-              {t('后台保活已开启')} · {t('收听时长')} {formatDuration(listeningSec)}
-            </Text>
+            <ListeningDurationText
+              active={playing && Boolean(radioUrl)}
+              resetEpoch={timerEpoch}
+              prefix={`${t('后台保活已开启')} · ${t('收听时长')} `}
+              style={[styles.keepAliveText, { color: palette.labelTertiary }]}
+            />
           </View>
         ) : null}
       </View>
@@ -1184,13 +1274,20 @@ export default function RoomRadioScreen() {
             <HeaderAction
               icon={pickerOpen ? 'chevron-up' : 'account-switch-outline'}
               label={pickerOpen ? t('收起') : t('切换成员')}
-              onPress={() => setPickerOpen((v) => !v)}
+              onPress={() => {
+                hapticSelection();
+                setPickerOpen((v) => !v);
+              }}
             />
             <HeaderAction
               label={t('刷新')}
               loading={loading}
               disabled={!selectedMember || loading}
-              onPress={() => selectedMember && void loadMember(selectedMember, roomMode)}
+              onPress={() => {
+                if (!selectedMember) return;
+                hapticSelection();
+                void loadMember(selectedMember, roomMode);
+              }}
             />
           </View>
         }
@@ -1287,7 +1384,10 @@ export default function RoomRadioScreen() {
             </Text>
             <ScalePressable
               pressedScale={0.94}
-              onPress={() => void stopOnMicRecordingSession('user')}
+              onPress={() => {
+                hapticSelection();
+                void stopOnMicRecordingSession('user');
+              }}
               style={[styles.conflictStopBtn, { backgroundColor: palette.danger }]}
             >
               <Text style={[styles.conflictStopText, { color: palette.onTint }]}>{t('停止')}</Text>

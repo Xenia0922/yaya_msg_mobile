@@ -102,6 +102,24 @@ try {
     throw new Error(`HTTP error status missing: ${capturedStatus}`);
   }
 
+  // nginx/CDN 返回 HTML 错误页时不应把原始 HTML 标签直接抛给界面。
+  globalThis.fetch = async () =>
+    new Response(
+      '<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>',
+      { status: 404, headers: { 'content-type': 'text/html' } },
+    );
+  let htmlErrMsg = '';
+  let htmlErrStatus;
+  try {
+    await requestJson('https://example.test/missing');
+  } catch (err) {
+    htmlErrMsg = String(/** @type {any} */ (err)?.message || '');
+    htmlErrStatus = /** @type {any} */ (err)?.status;
+  }
+  if (htmlErrStatus !== 404 || /<\/?html/i.test(htmlErrMsg) || !htmlErrMsg.includes('404')) {
+    throw new Error(`HTML error not sanitized: status=${htmlErrStatus} msg=${htmlErrMsg}`);
+  }
+
   globalThis.fetch = originalFetch;
   console.log('  ✓ 请求编码、身份隔离、64 位 JSON 保真、状态码透传与 POST 独立发送正确');
 } finally {

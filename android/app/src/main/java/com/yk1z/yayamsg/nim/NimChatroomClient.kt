@@ -66,6 +66,7 @@ class NimChatroomClient(
   private val serial = AtomicInteger(1)
   private var reconnectAttempt = 0
   @Volatile private var resetBackoffOnWake = false
+  @Volatile private var sleepingInBackoff = false
   private var reconnectAt = 0L
   @Volatile private var socket: Socket? = null
   private var output: OutputStream? = null
@@ -153,6 +154,7 @@ class NimChatroomClient(
       if (resetBackoff) {
         resetBackoffOnWake = true
       }
+      if (!sleepingInBackoff) return
       synchronized(lock) { worker }?.interrupt()
     }
   }
@@ -272,6 +274,7 @@ class NimChatroomClient(
       post { listener.onStatus("reconnecting", null) }
       val delay = min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
       reconnectAttempt += 1
+      sleepingInBackoff = true
       try {
         Thread.sleep(delay)
       } catch (_: InterruptedException) {
@@ -281,6 +284,8 @@ class NimChatroomClient(
           reconnectAttempt = 0
         }
         continue
+      } finally {
+        sleepingInBackoff = false
       }
     }
     if (generation == workerGeneration) post { listener.onStatus("disconnected", null) }

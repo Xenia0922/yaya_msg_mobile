@@ -1,19 +1,10 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Linking,
-  Modal,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../components/NetworkImage';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { useDockInset } from '../hooks/useDockInset';
 import PlayerScreen, { buildPocketHeaders } from '../player';
@@ -22,6 +13,7 @@ import MemberPicker from '../components/MemberPicker';
 import { SearchBar } from '../components/SearchBar';
 import { useSettingsStore, useUiStore } from '../store';
 import { ScalePressable } from '../components/Motion';
+import { AppleBottomSheet } from '../components/AppleSheet';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { Skeleton } from '../components/Skeleton';
@@ -402,6 +394,9 @@ export default function OpenLiveScreen() {
     error: string;
     rows: ParticipantRow[];
   } | null>(null);
+  const lastParticipantsRef = useRef(participants);
+  if (participants) lastParticipantsRef.current = participants;
+  const shownParticipants = participants ?? lastParticipantsRef.current;
 
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -807,13 +802,14 @@ export default function OpenLiveScreen() {
           onClose={() => setPlaying(null)}
           persistent
         >
-          <TouchableOpacity
+          <ScalePressable
             activeOpacity={0.7}
+            pressedScale={0.96}
             style={[styles.externalBtn, { backgroundColor: palette.tint }]}
             onPress={() => Linking.openURL(String(playing.url || '')).catch(() => {})}
           >
             <Text style={[styles.externalText, { color: palette.onTint }]}>{t('外部打开')}</Text>
-          </TouchableOpacity>
+          </ScalePressable>
         </PlayerScreen>
       </View>
     );
@@ -867,81 +863,60 @@ export default function OpenLiveScreen() {
           ListFooterComponent={listFooter}
           renderItem={renderItem}
           refreshControl={
-            <RefreshControl
-              refreshing={loading && items.length > 0}
-              onRefresh={handleRefresh}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-            />
+            <AppRefreshControl refreshing={loading && items.length > 0} onRefresh={handleRefresh} />
           }
         />
       </View>
 
-      <Modal
+      <AppleBottomSheet
         visible={!!participants}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={closeParticipants}
+        onClose={closeParticipants}
+        backdropColor={palette.name === 'dark' ? 'rgba(0,0,0,0.56)' : 'rgba(12,14,22,0.40)'}
+        radius={24}
+        sheetStyle={[
+          styles.participantsSheet,
+          {
+            backgroundColor: palette.surfaceGlassStrong,
+            paddingBottom: Math.max(18, insets.bottom + 12),
+          },
+        ]}
       >
-        <View
-          style={[
-            styles.modalBackdrop,
-            {
-              backgroundColor: palette.name === 'dark' ? 'rgba(0,0,0,0.56)' : 'rgba(12,14,22,0.40)',
-            },
-          ]}
-        >
-          <Pressable style={StyleSheet.absoluteFill} onPress={closeParticipants} />
-          <View
-            style={[
-              styles.participantsSheet,
-              {
-                backgroundColor: palette.surfaceGlassStrong,
-                paddingBottom: Math.max(18, insets.bottom + 12),
-              },
-            ]}
+        <View style={styles.participantsHeader}>
+          <Text style={[styles.cardTitle, { color: palette.label, flex: 1 }]} numberOfLines={1}>
+            {shownParticipants?.title} · {participantsLabel}
+          </Text>
+          <ScalePressable
+            pressedScale={0.88}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+            onPress={closeParticipants}
+            style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
           >
-            <View style={[styles.sheetGrabber, { backgroundColor: palette.fill3 }]} />
-            <View style={styles.participantsHeader}>
-              <Text style={[styles.cardTitle, { color: palette.label, flex: 1 }]} numberOfLines={1}>
-                {participants?.title} · {participantsLabel}
-              </Text>
-              <ScalePressable
-                pressedScale={0.88}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={t('关闭')}
-                onPress={closeParticipants}
-                style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
-              >
-                <MaterialCommunityIcons name="close" size={20} color={palette.labelSecondary} />
-              </ScalePressable>
-            </View>
-            {participants?.loading ? (
-              <ActivityIndicator color={palette.tint} style={styles.participantsSpinner} />
-            ) : participants?.error ? (
-              <Text style={[styles.participantsMessage, { color: palette.labelSecondary }]}>
-                {participants.error}
-              </Text>
-            ) : participants?.rows.length ? (
-              <PerfFlatList
-                data={participants.rows}
-                keyExtractor={participantKeyExtractor}
-                renderItem={renderParticipantItem}
-                initialNumToRender={12}
-                maxToRenderPerBatch={12}
-                windowSize={5}
-              />
-            ) : (
-              <Text style={[styles.participantsMessage, { color: palette.labelSecondary }]}>
-                {t('暂无参与成员数据')}
-              </Text>
-            )}
-          </View>
+            <MaterialCommunityIcons name="close" size={20} color={palette.labelSecondary} />
+          </ScalePressable>
         </View>
-      </Modal>
+        {shownParticipants?.loading ? (
+          <ActivityIndicator color={palette.tint} style={styles.participantsSpinner} />
+        ) : shownParticipants?.error ? (
+          <Text style={[styles.participantsMessage, { color: palette.labelSecondary }]}>
+            {shownParticipants.error}
+          </Text>
+        ) : shownParticipants?.rows.length ? (
+          <PerfFlatList
+            data={shownParticipants.rows}
+            keyExtractor={participantKeyExtractor}
+            renderItem={renderParticipantItem}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={5}
+          />
+        ) : (
+          <Text style={[styles.participantsMessage, { color: palette.labelSecondary }]}>
+            {t('暂无参与成员数据')}
+          </Text>
+        )}
+      </AppleBottomSheet>
     </View>
   );
 }
@@ -1055,23 +1030,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   externalText: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '800' },
-  modalBackdrop: { flex: 1, justifyContent: 'flex-end' },
   participantsSheet: {
     maxHeight: '72%',
     minHeight: 180,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderCurve: 'continuous',
     paddingHorizontal: 18,
-    paddingTop: 10,
-  },
-  sheetGrabber: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    alignSelf: 'center',
-    marginBottom: 12,
   },
   participantsHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
   closeBtn: {

@@ -4,24 +4,23 @@ import { USER_AGENT } from '../constants';
 import { LinearGradient } from 'expo-linear-gradient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 
 import {
   ActivityIndicator,
-  Animated,
   AppState,
   DeviceEventEmitter,
   FlatList,
-  Modal,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { AppleBottomSheet } from '../components/AppleSheet';
+import { FadeInView, ScalePressable, SpringDisclosure, SpringIconPop } from '../components/Motion';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -42,7 +41,7 @@ import {
   useVodFavoritesStore,
   type VodFavoriteMediaType,
 } from '../store/vodFavoritesStore';
-import { hapticLight } from '../utils/haptics';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
 import { setPipPlaying, setPipAspectLive } from '../utils/pip';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import {
@@ -126,16 +125,14 @@ import { showDialog } from '../components/AppDialog';
 import {
   enqueueDownload,
   findDownloadByUrl,
-  peekDownloadItems,
   resolvePlayableUri,
   resumeDownloadItem,
-  subscribeDownloads,
 } from '../services/downloads';
 import { buildReplayDownloadName, pickDownloadableReplayUrls } from '../utils/hlsParse';
 import { useI18n } from '../i18n';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import { SearchBar } from '../components/SearchBar';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { UserProfileSheet, type UserProfileTarget } from '../components/UserProfileSheet';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 
@@ -167,57 +164,40 @@ function selectedMemberIdOf(member: Member | null | undefined): string {
 const MEDIA_FOCUS_DEFER_MS = 240;
 const MEDIA_FOCUS_COOLDOWN_MS = 20000;
 
-const sharedLivePulse = new Animated.Value(1);
-let sharedPulseRefs = 0;
-let sharedPulseScreenActive = false;
-let sharedPulseLoop: Animated.CompositeAnimation | null = null;
-
-function syncSharedLivePulse() {
-  const shouldRun = sharedPulseRefs > 0 && sharedPulseScreenActive;
-  if (shouldRun && !sharedPulseLoop) {
-    sharedLivePulse.setValue(1);
-    sharedPulseLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(sharedLivePulse, { toValue: 0.35, duration: 700, useNativeDriver: true }),
-        Animated.timing(sharedLivePulse, { toValue: 1, duration: 700, useNativeDriver: true }),
-      ]),
-    );
-    sharedPulseLoop.start();
-  } else if (!shouldRun && sharedPulseLoop) {
-    sharedPulseLoop.stop();
-    sharedPulseLoop = null;
-    sharedLivePulse.setValue(1);
-  }
-}
-
-function setMediaPulseActive(active: boolean) {
-  if (sharedPulseScreenActive === active) return;
-  sharedPulseScreenActive = active;
-  syncSharedLivePulse();
-}
-
-function LivePulseDot({ size = 7, paused = false }: { size?: number; paused?: boolean }) {
-  useEffect(() => {
-    if (paused) return undefined;
-    sharedPulseRefs += 1;
-    syncSharedLivePulse();
-    return () => {
-      sharedPulseRefs = Math.max(0, sharedPulseRefs - 1);
-      syncSharedLivePulse();
-    };
-  }, [paused]);
+function LivePulseDot({ size = 7 }: { size?: number }) {
+  const haloSize = Math.round(size * 1.8);
   return (
-    <Animated.View
+    <View
       style={{
         width: size,
         height: size,
-        borderRadius: size / 2,
-        borderCurve: 'continuous',
-        backgroundColor: '#ff4d4f',
+        alignItems: 'center',
+        justifyContent: 'center',
         marginRight: 4,
-        opacity: paused ? 1 : sharedLivePulse,
       }}
-    />
+    >
+      <View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          width: haloSize,
+          height: haloSize,
+          borderRadius: haloSize / 2,
+          borderCurve: 'continuous',
+          backgroundColor: '#ff4d4f',
+          opacity: 0.28,
+        }}
+      />
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          borderCurve: 'continuous',
+          backgroundColor: '#ff4d4f',
+        }}
+      />
+    </View>
   );
 }
 
@@ -267,20 +247,12 @@ export default function MediaScreen() {
     [setDockHidden],
   );
   const showToast = useUiStore((state) => state.showToast);
-  const [activeDownloadCount, setActiveDownloadCount] = useState(() => {
-    const list = peekDownloadItems() || [];
-    return list.filter((it) => it.status === 'downloading' || it.status === 'queued').length;
-  });
-  useEffect(() => {
-    return subscribeDownloads((list) => {
-      const count = list.filter(
-        (it) => it.status === 'downloading' || it.status === 'queued',
-      ).length;
-      setActiveDownloadCount((prev) => (prev === count ? prev : count));
-    });
-  }, []);
   const members = useMemberStore((state) => state.members);
   const [tab, setTab] = useState<'live' | 'vod' | 'fav'>(route.params?.mode ?? 'live');
+  const lastBrowseTabRef = useRef<'live' | 'vod'>(route.params?.mode === 'vod' ? 'vod' : 'live');
+  if (tab === 'live' || tab === 'vod') {
+    lastBrowseTabRef.current = tab;
+  }
   const [favMediaType, setFavMediaType] = useState<VodFavoriteMediaType>('all');
   const token = useSettingsStore((s) => s.settings.p48Token);
   const favAccountKey = useMemo(() => deriveVodFavoriteAccountKey(token), [token]);
@@ -334,34 +306,6 @@ export default function MediaScreen() {
     position?: number;
   } | null>(null);
   const playerOverlayVisible = Boolean(playing);
-  const playerOverlayVisibleRef = useRef(playerOverlayVisible);
-  playerOverlayVisibleRef.current = playerOverlayVisible;
-
-  useEffect(() => {
-    const syncPulse = () => {
-      setMediaPulseActive(
-        navigation.isFocused() &&
-          AppState.currentState === 'active' &&
-          !playerOverlayVisibleRef.current,
-      );
-    };
-    syncPulse();
-    const offFocus = navigation.addListener('focus', syncPulse);
-    const offBlur = navigation.addListener('blur', () => setMediaPulseActive(false));
-    const appSub = AppState.addEventListener('change', syncPulse);
-    return () => {
-      offFocus();
-      offBlur();
-      appSub.remove();
-      setMediaPulseActive(false);
-    };
-  }, [navigation]);
-
-  useEffect(() => {
-    setMediaPulseActive(
-      navigation.isFocused() && AppState.currentState === 'active' && !playerOverlayVisible,
-    );
-  }, [navigation, playerOverlayVisible]);
 
   const [liveEnded, setLiveEnded] = useState(false);
   const [liveSummary, setLiveSummary] = useState<null | {
@@ -417,6 +361,9 @@ export default function MediaScreen() {
 
   const [webResumeTime, setWebResumeTime] = useState(0);
   const [giftVisible, setGiftVisible] = useState(false);
+  const handleCloseGiftSheet = useCallback(() => {
+    setGiftVisible(false);
+  }, []);
   const [gifts, setGifts] = useState<any[]>([]);
   const [selectedGift, setSelectedGift] = useState<any | null>(null);
   const [giftNum, setGiftNum] = useState('1');
@@ -738,7 +685,6 @@ export default function MediaScreen() {
   const [followedIds, setFollowedIds] = useState<Set<string>>(new Set());
   const [followedIdsReady, setFollowedIdsReady] = useState(false);
   const [, setDuration] = useState(0);
-  const [paused, setPaused] = useState(false);
 
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const selectedMemberRef = useRef<Member | null>(null);
@@ -779,56 +725,12 @@ export default function MediaScreen() {
     }));
   }, [showDanmakuList, playing?.isLive, liveBarrage.items, danmaku]);
 
-  const [, setControlsVisible] = useState(true);
-  const controlsOpacity = useRef(new Animated.Value(1)).current;
-
   const insets = useSafeAreaInsets();
-  const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (hideControlsTimer.current) {
-        clearTimeout(hideControlsTimer.current);
-        hideControlsTimer.current = null;
-      }
-    },
-    [],
-  );
-  const pausedRef = useRef(paused);
-  useEffect(() => {
-    pausedRef.current = paused;
-  }, [paused]);
-  const showControls = useCallback(
-    (autoHide = true) => {
-      setControlsVisible(true);
-      Animated.timing(controlsOpacity, {
-        toValue: 1,
-        duration: 180,
-        useNativeDriver: true,
-      }).start();
-      if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-      if (autoHide && !pausedRef.current) {
-        hideControlsTimer.current = setTimeout(() => {
-          setControlsVisible(false);
-          Animated.timing(controlsOpacity, {
-            toValue: 0,
-            duration: 180,
-            useNativeDriver: true,
-          }).start();
-        }, 3000);
-      }
-    },
-    [controlsOpacity],
-  );
-
-  useEffect(() => {
-    if (playing?.url) showControls(true);
-  }, [playing?.url, showControls]);
 
   const modeOptions = useMemo(
     () => [
       { key: 'live', label: t('直播') },
       { key: 'vod', label: t('录播') },
-      { key: 'fav', label: t('收藏') },
     ],
     [t],
   );
@@ -1019,12 +921,22 @@ export default function MediaScreen() {
             return;
           }
           const playUrls = shareResolved.urls.length ? shareResolved.urls : [directUrl];
+          const savedItem = routeParamsRef.current?.playItem;
+          const restoredItem =
+            savedItem && typeof savedItem === 'object'
+              ? {
+                  ...savedItem,
+                  liveId: lid || savedItem.liveId || savedItem.id || '',
+                  title: savedItem.title || title,
+                  liveCover: savedItem.liveCover || cover,
+                }
+              : { liveId: lid || '', title, liveCover: cover };
           setPlaying({
             url: playUrls[0],
             urls: playUrls,
             title,
             cover: normalizeUrl(cover),
-            item: { liveId: lid || '', title, liveCover: cover },
+            item: restoredItem,
             isLive,
             needsVlc: streamNeedsProxy(directUrl),
 
@@ -1037,6 +949,22 @@ export default function MediaScreen() {
               if (!detail) detail = await pocketApi.getOpenLiveOne(lid).catch(() => null);
               if (request !== playRequestRef.current) return;
               const d: any = (detail as any)?.content || (detail as any)?.data || detail || {};
+              if (d && typeof d === 'object' && Object.keys(d).length > 0) {
+                setPlaying((p) => {
+                  if (!p || String(p.item?.liveId || p.item?.id || '') !== String(lid)) return p;
+                  return {
+                    ...p,
+                    item: {
+                      ...d,
+                      ...p.item,
+                      user: p.item?.user || d?.user,
+                      userInfo: p.item?.userInfo || d?.userInfo,
+                      userId: p.item?.userId || d?.userId || d?.user?.userId || d?.userInfo?.userId,
+                      roomId: p.item?.roomId || d?.roomId,
+                    },
+                  };
+                });
+              }
               const annText = String(d?.announcement || '').trim();
               if (annText) {
                 setAnnouncement(annText);
@@ -1706,6 +1634,7 @@ export default function MediaScreen() {
           playLiveId: String(cur.item?.liveId || cur.item?.id || '') || undefined,
           playTitle: cur.title,
           playCover: cur.cover,
+          playItem: cur.item,
         },
       });
       closePlayer();
@@ -1906,22 +1835,21 @@ export default function MediaScreen() {
   const refreshListRef = useRef(refreshList);
   refreshListRef.current = refreshList;
   const handleRefreshList = useCallback(() => refreshListRef.current(), []);
-  const handleOpenDownloads = useCallback(
-    () => navigation.navigate('DownloadScreen' as never),
-    [navigation],
-  );
+  const handleToggleFavorites = useCallback(() => {
+    startTransition(() => {
+      setTab((prev) => (prev === 'fav' ? lastBrowseTabRef.current : 'fav'));
+    });
+  }, []);
   const handleOpenCalendar = useCallback(() => startTransition(() => setShowCalendar(true)), []);
   const handleToggleSearch = useCallback(() => startTransition(() => setShowSearch((v) => !v)), []);
-  const downloadBadge =
-    activeDownloadCount > 9 ? '9+' : activeDownloadCount > 0 ? activeDownloadCount : undefined;
   const headerRight = useMemo(
     () => (
       <>
         <FloatingHeaderAction
-          icon="download-outline"
-          badge={downloadBadge}
-          accessibilityLabel={t('下载管理')}
-          onPress={handleOpenDownloads}
+          icon={tab === 'fav' ? 'heart' : 'heart-outline'}
+          active={tab === 'fav'}
+          accessibilityLabel={t('收藏')}
+          onPress={handleToggleFavorites}
         />
         <FloatingHeaderAction
           icon="calendar-month"
@@ -1944,14 +1872,14 @@ export default function MediaScreen() {
     ),
     [
       dateFilter,
-      downloadBadge,
       handleOpenCalendar,
-      handleOpenDownloads,
       handleRefreshList,
+      handleToggleFavorites,
       handleToggleSearch,
       showCalendar,
       showSearch,
       t,
+      tab,
     ],
   );
 
@@ -1979,7 +1907,6 @@ export default function MediaScreen() {
     setVideoRotate(0);
     manualOrientRef.current = false;
     setLiveImmersiveMode(false);
-    setPaused(false);
     setDuration(0);
     setAnnouncement('');
     setAnnounceVisible(false);
@@ -2183,7 +2110,28 @@ export default function MediaScreen() {
     setGiftStatus('');
     setSelectedGift(null);
     try {
-      const anchorUserId = acceptUserId(source.item);
+      let anchorUserId = acceptUserId(source.item);
+      if (!anchorUserId && source.item?.liveId) {
+        const one = await pocketApi.getLiveOne(String(source.item.liveId)).catch(() => null);
+        const d: any = (one as any)?.content || (one as any)?.data || one || {};
+        anchorUserId = acceptUserId(d);
+        if (anchorUserId) {
+          setPlaying((p) =>
+            p && String(p.item?.liveId || p.item?.id || '') === String(source.item.liveId)
+              ? {
+                  ...p,
+                  item: {
+                    ...d,
+                    ...p.item,
+                    user: p.item?.user || d?.user,
+                    userInfo: p.item?.userInfo || d?.userInfo,
+                    userId: p.item?.userId || anchorUserId,
+                  },
+                }
+              : p,
+          );
+        }
+      }
       const [moneyRes] = await Promise.all([pocketApi.getUserMoney().catch(() => null)]);
       let next: any[] = [];
 
@@ -2261,7 +2209,39 @@ export default function MediaScreen() {
       return;
     }
     const num = Math.max(1, Math.floor(Number(giftNum) || 1));
-    const targetUserId = acceptUserId(playing.item);
+    let targetUserId = acceptUserId(playing.item);
+    let prefetchedCrm: string | null = null;
+    if (!targetUserId && playing.item?.liveId) {
+      setGiftSending(true);
+      setGiftStatus(t('正在发送...'));
+      try {
+        const one = await pocketApi.getLiveOne(String(playing.item.liveId)).catch(() => null);
+        const d: any = (one as any)?.content || (one as any)?.data || one || {};
+        prefetchedCrm = String(d?.crm || '');
+        targetUserId = acceptUserId(d);
+        if (targetUserId) {
+          setPlaying((p) =>
+            p && String(p.item?.liveId || p.item?.id || '') === String(playing.item.liveId)
+              ? {
+                  ...p,
+                  item: {
+                    ...d,
+                    ...p.item,
+                    user: p.item?.user || d?.user,
+                    userInfo: p.item?.userInfo || d?.userInfo,
+                    userId: p.item?.userId || targetUserId,
+                  },
+                }
+              : p,
+          );
+        }
+      } catch {}
+      if (!targetUserId) {
+        setGiftSending(false);
+        setGiftStatus(t('无法获取主播 ID，不能送礼'));
+        return;
+      }
+    }
     if (!targetUserId) {
       setGiftStatus(t('无法获取主播 ID，不能送礼'));
       return;
@@ -2269,11 +2249,13 @@ export default function MediaScreen() {
     setGiftSending(true);
     setGiftStatus(t('正在发送...'));
     try {
-      let crm = '';
-      try {
-        const one = await pocketApi.getLiveOne(String(playing.item.liveId));
-        crm = String((one as any)?.content?.crm || '');
-      } catch {}
+      let crm = prefetchedCrm ?? '';
+      if (prefetchedCrm === null) {
+        try {
+          const one = await pocketApi.getLiveOne(String(playing.item.liveId));
+          crm = String((one as any)?.content?.crm || '');
+        } catch {}
+      }
 
       const giftNameText = String(giftName(selectedGift) || '');
       const preferredCode = Number((selectedGift as any).businessCode ?? 0) || 0;
@@ -2381,6 +2363,7 @@ export default function MediaScreen() {
   const startPlayRef = useRef(startPlay);
   startPlayRef.current = startPlay;
   const handlePlayCard = useCallback((it: VODItem) => {
+    hapticSelection();
     void startPlayRef.current(it);
   }, []);
 
@@ -2509,12 +2492,16 @@ export default function MediaScreen() {
       const liveId = String(it?.liveId ?? '');
       if (liveId && store.isFavorited(liveId)) {
         store.removeFavorite(liveId);
-        hapticLight();
+        hapticSelection();
         showToast(t('已取消收藏'));
         return;
       }
       const next = store.toggleFavorite(it);
-      hapticLight();
+      if (next) {
+        hapticSuccess();
+      } else {
+        hapticSelection();
+      }
       showToast(next ? t('已加入收藏夹') : t('已取消收藏'));
     },
     [showToast, t],
@@ -2526,7 +2513,7 @@ export default function MediaScreen() {
   const gridCardSize = Math.max(120, Math.floor((gridWidth - 16) / 2) - 8);
   const headerSegStyle = useMemo(
     () => ({
-      width: screen.width < 360 ? 128 : screen.width < 390 ? 150 : 174,
+      width: screen.width < 360 ? 112 : screen.width < 390 ? 124 : 134,
       alignSelf: 'auto' as const,
     }),
     [screen.width],
@@ -2579,7 +2566,6 @@ export default function MediaScreen() {
           item={item}
           isVod={false}
           cardSize={gridCardSize}
-          pulsePaused={playerOverlayVisible}
           palette={palette}
           t={t}
           onPlay={handlePlayCard}
@@ -2592,7 +2578,6 @@ export default function MediaScreen() {
       handlePlayCard,
       handleToggleFavorite,
       palette,
-      playerOverlayVisible,
       t,
       tab,
       vodFavoriteIds,
@@ -2702,9 +2687,10 @@ export default function MediaScreen() {
   const playerOverlay = isResolvingSharePage ? (
     <View style={styles.playerPage}>
       <View style={styles.player}>
-        <TouchableOpacity
+        <ScalePressable
           onPress={closePlayer}
-          activeOpacity={0.8}
+          pressedScale={0.92}
+          activeOpacity={0.82}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           accessibilityRole="button"
           accessibilityLabel={t('返回')}
@@ -2714,7 +2700,7 @@ export default function MediaScreen() {
           ]}
         >
           <MaterialCommunityIcons name="arrow-left" size={22} color="#FFFFFF" />
-        </TouchableOpacity>
+        </ScalePressable>
         <View style={styles.resolvingWrap}>
           <ActivityIndicator size="large" color="#FFFFFF" />
           <Text style={styles.resolvingText}>{t('正在解析播放地址…')}</Text>
@@ -2729,47 +2715,51 @@ export default function MediaScreen() {
             style={[StyleSheet.absoluteFillObject, { zIndex: 28 }]}
             onPress={() => setAnnounceExpandedPersisted(false)}
           />
-          <View
-            nativeID="yaya.pip.overlay"
-            collapsable={false}
-            style={[styles.announcePanel, { top: insets.top + 52 }]}
-          >
-            <View style={styles.announcePanelTop}>
-              <View style={styles.announcePanelTitleRow}>
-                <MaterialCommunityIcons
-                  name="bullhorn"
-                  size={15}
-                  color="#FFFFFF"
-                  style={{ marginRight: 5 }}
-                />
-                <Text style={styles.announcePanelTitle} numberOfLines={1}>
-                  {t('公告')}
-                </Text>
+          <SpringDisclosure style={[styles.announcePanel, { top: insets.top + 52 }]}>
+            <View nativeID="yaya.pip.overlay" collapsable={false}>
+              <View style={styles.announcePanelTop}>
+                <View style={styles.announcePanelTitleRow}>
+                  <MaterialCommunityIcons
+                    name="bullhorn"
+                    size={15}
+                    color="#FFFFFF"
+                    style={{ marginRight: 5 }}
+                  />
+                  <Text style={styles.announcePanelTitle} numberOfLines={1}>
+                    {t('公告')}
+                  </Text>
+                </View>
+                <View style={styles.announcePanelBtns}>
+                  <ScalePressable
+                    pressedScale={0.94}
+                    onPress={refreshAnnouncement}
+                    style={styles.announceSmallBtn}
+                  >
+                    <Text style={styles.announceSmallBtnText}>{t('刷新')}</Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    pressedScale={0.94}
+                    onPress={() => setAnnounceExpandedPersisted(false)}
+                    style={styles.announceSmallBtn}
+                  >
+                    <Text style={styles.announceSmallBtnText}>{t('收起')}</Text>
+                  </ScalePressable>
+                </View>
               </View>
-              <View style={styles.announcePanelBtns}>
-                <TouchableOpacity onPress={refreshAnnouncement} style={styles.announceSmallBtn}>
-                  <Text style={styles.announceSmallBtnText}>{t('刷新')}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => setAnnounceExpandedPersisted(false)}
-                  style={styles.announceSmallBtn}
-                >
-                  <Text style={styles.announceSmallBtnText}>{t('收起')}</Text>
-                </TouchableOpacity>
-              </View>
+              <ScrollView style={styles.announcePanelBody}>
+                <Text style={styles.announcePanelText}>{announcement}</Text>
+              </ScrollView>
             </View>
-            <ScrollView style={styles.announcePanelBody}>
-              <Text style={styles.announcePanelText}>{announcement}</Text>
-            </ScrollView>
-          </View>
+          </SpringDisclosure>
         </>
       ) : null}
 
       {!playing.url ? (
         <View style={styles.player}>
-          <TouchableOpacity
+          <ScalePressable
             onPress={closePlayer}
-            activeOpacity={0.8}
+            pressedScale={0.92}
+            activeOpacity={0.82}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             accessibilityRole="button"
             accessibilityLabel={t('返回')}
@@ -2779,7 +2769,7 @@ export default function MediaScreen() {
             ]}
           >
             <MaterialCommunityIcons name="arrow-left" size={22} color="#FFFFFF" />
-          </TouchableOpacity>
+          </ScalePressable>
           {playerError ? (
             <View style={styles.resolvingWrap}>
               <MaterialCommunityIcons
@@ -2789,20 +2779,22 @@ export default function MediaScreen() {
               />
               <Text style={styles.resolvingText}>{playerError}</Text>
               <View style={styles.resolvingActions}>
-                <TouchableOpacity
+                <ScalePressable
                   style={[styles.webFallbackBtn, { backgroundColor: palette.tint }]}
+                  pressedScale={0.96}
                   activeOpacity={0.85}
                   onPress={() => startPlay(playing.item, playing.isLive)}
                 >
                   <Text style={styles.webFallbackText}>{t('重试')}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
+                </ScalePressable>
+                <ScalePressable
                   style={[styles.webFallbackBtn, styles.webFallbackSecondaryBtn]}
+                  pressedScale={0.96}
                   activeOpacity={0.85}
                   onPress={closePlayer}
                 >
                   <Text style={styles.webFallbackText}>{t('返回')}</Text>
-                </TouchableOpacity>
+                </ScalePressable>
               </View>
             </View>
           ) : (
@@ -2817,15 +2809,16 @@ export default function MediaScreen() {
           dockTopExtra={announceVisible && announcement ? 36 : 0}
           topControlsSlot={
             announceVisible && announcement && !announceExpanded && !inSystemPip ? (
-              <TouchableOpacity
+              <ScalePressable
                 {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
+                pressedScale={0.94}
                 activeOpacity={0.85}
                 onPress={() => setAnnounceExpandedPersisted(true)}
                 style={[styles.announceBadge, { top: insets.top + 52 }]}
               >
                 <MaterialCommunityIcons name="bullhorn" size={14} color="#FFFFFF" />
                 <Text style={styles.announceBadgeText}>{t('公告')}</Text>
-              </TouchableOpacity>
+              </ScalePressable>
             ) : null
           }
           source={{
@@ -3071,13 +3064,14 @@ export default function MediaScreen() {
                 ) : null}
               </View>
             ) : null}
-            <TouchableOpacity
+            <ScalePressable
               onPress={closePlayer}
+              pressedScale={0.96}
               activeOpacity={0.85}
               style={[styles.liveEndedBtn, { backgroundColor: palette.tint }]}
             >
               <Text style={styles.liveEndedBtnText}>{t('返回')}</Text>
-            </TouchableOpacity>
+            </ScalePressable>
           </View>
         </View>
       ) : null}
@@ -3113,59 +3107,58 @@ export default function MediaScreen() {
         }}
       />
 
-      <Modal
-        visible={giftVisible}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
-        onRequestClose={() => setGiftVisible(false)}
-      >
-        {(() => {
-          const isGiftLandscape = screen.width > screen.height;
-          const giftGridMaxH = isGiftLandscape
-            ? Math.max(108, Math.round(screen.height * 0.42))
-            : Math.min(340, Math.round(screen.height * 0.42));
-          return (
-            <View style={styles.modalShade}>
-              <Pressable style={StyleSheet.absoluteFill} onPress={() => setGiftVisible(false)} />
-              <View
-                style={[
-                  styles.giftPanel,
-                  {
-                    backgroundColor: 'rgba(24,24,30,0.96)',
-                    maxHeight: isGiftLandscape ? '92%' : '82%',
-                    paddingLeft: Math.max(16, insets.left + 12),
-                    paddingRight: Math.max(16, insets.right + 12),
-                    paddingBottom: isGiftLandscape
-                      ? Math.max(10, insets.bottom + 8)
-                      : Math.max(18, insets.bottom + 12),
-                  },
-                ]}
-              >
-                {!isGiftLandscape ? <View style={styles.sheetHandle} /> : null}
+      {(() => {
+        const isGiftLandscape = screen.width > screen.height;
+        const giftGridMaxH = isGiftLandscape
+          ? Math.max(108, Math.round(screen.height * 0.42))
+          : Math.min(340, Math.round(screen.height * 0.42));
+        return (
+          <AppleBottomSheet
+            visible={giftVisible}
+            onClose={handleCloseGiftSheet}
+            backdropColor="rgba(0,0,0,0.72)"
+            showHandle={!isGiftLandscape}
+            swipeToDismiss={!isGiftLandscape}
+            handleColor="rgba(255,255,255,0.28)"
+            sheetStyle={[
+              styles.giftPanel,
+              {
+                backgroundColor: 'rgba(24,24,30,0.96)',
+                maxHeight: isGiftLandscape ? '92%' : '82%',
+                paddingTop: isGiftLandscape ? 10 : 0,
+                paddingLeft: Math.max(16, insets.left + 12),
+                paddingRight: Math.max(16, insets.right + 12),
+                paddingBottom: isGiftLandscape
+                  ? Math.max(10, insets.bottom + 8)
+                  : Math.max(18, insets.bottom + 12),
+              },
+            ]}
+          >
+            {giftVisible ? (
+              <>
                 <View style={styles.giftHeader}>
                   <Text style={[styles.giftTitle, { color: liveSheetPalette.label }]}>
                     {t('直播送礼')}
                   </Text>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     {isGiftLandscape ? (
-                      <TouchableOpacity
+                      <ScalePressable
+                        pressedScale={0.96}
                         onPress={() => {
-                          setGiftVisible(false);
+                          handleCloseGiftSheet();
                           (navigation as any).navigate('RechargeScreen');
                         }}
-                        activeOpacity={0.8}
+                        activeOpacity={0.82}
                       >
                         <Text style={[styles.rechargeText, { color: liveSheetPalette.tint }]}>
                           {t('余额不足？去充值鸡腿')}
                         </Text>
-                      </TouchableOpacity>
+                      </ScalePressable>
                     ) : null}
-                    <TouchableOpacity
-                      onPress={() => setGiftVisible(false)}
-                      activeOpacity={0.7}
+                    <ScalePressable
+                      onPress={handleCloseGiftSheet}
+                      pressedScale={0.9}
+                      activeOpacity={0.82}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       accessibilityRole="button"
                       accessibilityLabel={t('关闭')}
@@ -3176,7 +3169,7 @@ export default function MediaScreen() {
                         size={18}
                         color={liveSheetPalette.labelSecondary}
                       />
-                    </TouchableOpacity>
+                    </ScalePressable>
                   </View>
                 </View>
                 <Text style={[styles.giftStatus, { color: liveSheetPalette.labelSecondary }]}>
@@ -3193,7 +3186,7 @@ export default function MediaScreen() {
                         String(selectedGift?.giftId || selectedGift?.id) ===
                         String(gift.giftId || gift.id);
                       return (
-                        <TouchableOpacity
+                        <ScalePressable
                           key={String(gift.giftId || gift.id)}
                           style={[
                             styles.giftItem,
@@ -3208,7 +3201,11 @@ export default function MediaScreen() {
                                 : liveSheetPalette.hairline,
                             },
                           ]}
-                          onPress={() => setSelectedGift(gift)}
+                          pressedScale={0.94}
+                          onPress={() => {
+                            hapticSelection();
+                            setSelectedGift(gift);
+                          }}
                           activeOpacity={0.85}
                         >
                           {giftImage(gift) ? (
@@ -3238,7 +3235,7 @@ export default function MediaScreen() {
                           <Text style={[styles.giftCost, { color: liveSheetPalette.tint }]}>
                             {t('{count} 鸡腿', { count: giftCost(gift) })}
                           </Text>
-                        </TouchableOpacity>
+                        </ScalePressable>
                       );
                     })}
                   </View>
@@ -3258,7 +3255,7 @@ export default function MediaScreen() {
                     maxLength={3}
                     onChangeText={(s) => setGiftNum(String(s).replace(/\D/g, '').slice(0, 3))}
                   />
-                  <TouchableOpacity
+                  <ScalePressable
                     style={[
                       styles.sendGiftBtn,
                       {
@@ -3268,6 +3265,7 @@ export default function MediaScreen() {
                             : liveSheetPalette.fill3,
                       },
                     ]}
+                    pressedScale={0.96}
                     onPress={sendGift}
                     disabled={!selectedGift || giftSending}
                     activeOpacity={0.85}
@@ -3289,56 +3287,63 @@ export default function MediaScreen() {
                           ? t('送出 · {count}', { count: selectedGiftTotal })
                           : t('选择礼物')}
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 </View>
                 {!isGiftLandscape ? (
-                  <TouchableOpacity
+                  <ScalePressable
                     style={styles.rechargeBtn}
+                    pressedScale={0.96}
                     onPress={() => {
-                      setGiftVisible(false);
+                      handleCloseGiftSheet();
                       (navigation as any).navigate('RechargeScreen');
                     }}
-                    activeOpacity={0.8}
+                    activeOpacity={0.82}
                   >
                     <Text style={[styles.rechargeText, { color: liveSheetPalette.tint }]}>
                       {t('余额不足？去充值鸡腿')}
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ) : null}
-              </View>
-            </View>
-          );
-        })()}
-      </Modal>
-      <Modal
-        visible={rankVisible}
-        transparent
-        animationType="slide"
-        presentationStyle="overFullScreen"
-        statusBarTranslucent
-        navigationBarTranslucent
-        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
-        onRequestClose={() => setRankVisible(false)}
-      >
-        <View style={styles.modalShade}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setRankVisible(false)} />
-          <View
-            style={[
+              </>
+            ) : null}
+          </AppleBottomSheet>
+        );
+      })()}
+      {(() => {
+        const isRankLandscape = screen.width > screen.height;
+        const rankListMaxH = isRankLandscape
+          ? Math.max(140, Math.round(screen.height * 0.56))
+          : 430;
+        return (
+          <AppleBottomSheet
+            visible={rankVisible}
+            onClose={() => setRankVisible(false)}
+            backdropColor="rgba(0,0,0,0.72)"
+            showHandle={!isRankLandscape}
+            swipeToDismiss={!isRankLandscape}
+            handleColor="rgba(255,255,255,0.28)"
+            sheetStyle={[
               styles.giftPanel,
               {
                 backgroundColor: 'rgba(24,24,30,0.96)',
-                paddingBottom: Math.max(18, insets.bottom + 12),
+                maxHeight: isRankLandscape ? '92%' : '82%',
+                paddingTop: isRankLandscape ? 10 : 0,
+                paddingLeft: Math.max(16, insets.left + 12),
+                paddingRight: Math.max(16, insets.right + 12),
+                paddingBottom: isRankLandscape
+                  ? Math.max(10, insets.bottom + 8)
+                  : Math.max(18, insets.bottom + 12),
               },
             ]}
           >
-            <View style={styles.sheetHandle} />
             <View style={styles.giftHeader}>
               <Text style={[styles.giftTitle, { color: liveSheetPalette.label }]}>
                 {t('贡献榜')}
               </Text>
-              <TouchableOpacity
+              <ScalePressable
                 onPress={() => setRankVisible(false)}
-                activeOpacity={0.7}
+                pressedScale={0.9}
+                activeOpacity={0.82}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 accessibilityRole="button"
                 accessibilityLabel={t('关闭')}
@@ -3349,30 +3354,31 @@ export default function MediaScreen() {
                   size={18}
                   color={liveSheetPalette.labelSecondary}
                 />
-              </TouchableOpacity>
+              </ScalePressable>
             </View>
             <Text style={[styles.giftStatus, { color: liveSheetPalette.labelSecondary }]}>
               {rankStatus}
             </Text>
             <ScrollView
-              style={styles.rankList}
+              style={[styles.rankList, { maxHeight: rankListMaxH }]}
               nestedScrollEnabled
               overScrollMode="never"
               showsVerticalScrollIndicator
             >
               {rankRows.map((row, index) => (
-                <TouchableOpacity
+                <ScalePressable
                   key={String(row.userId || row.id || index)}
-
-                  activeOpacity={0.7}
-                  onPress={() =>
+                  pressedScale={0.985}
+                  activeOpacity={0.82}
+                  onPress={() => {
+                    hapticSelection();
                     setRankProfile({
                       userId: row.userId ? String(row.userId) : undefined,
                       nick: row.name,
                       avatar: row.avatar,
                       missingIdMessage: t('该用户没有可加载的口袋资料'),
-                    })
-                  }
+                    });
+                  }}
                   style={[styles.rankRow, { borderBottomColor: liveSheetPalette.hairline }]}
                 >
                   <Text style={[styles.rankNo, { color: liveSheetPalette.tint }]}>
@@ -3408,12 +3414,12 @@ export default function MediaScreen() {
                     size={16}
                     color={liveSheetPalette.labelTertiary}
                   />
-                </TouchableOpacity>
+                </ScalePressable>
               ))}
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+          </AppleBottomSheet>
+        );
+      })()}
 
       <UserProfileSheet
         visible={!!rankProfile}
@@ -3487,8 +3493,12 @@ export default function MediaScreen() {
             {selectedMember || dateFilter ? (
               <View style={styles.activeFilterRow}>
                 {selectedMember ? (
-                  <TouchableOpacity
-                    onPress={() => setSelectedMember(null)}
+                  <ScalePressable
+                    pressedScale={0.95}
+                    onPress={() => {
+                      hapticSelection();
+                      setSelectedMember(null);
+                    }}
                     style={[styles.memberChip, { backgroundColor: palette.tint }]}
                     activeOpacity={0.85}
                   >
@@ -3501,16 +3511,20 @@ export default function MediaScreen() {
                       color={palette.onTint}
                       style={{ marginLeft: 5 }}
                     />
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ) : null}
                 {dateFilter ? (
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    <TouchableOpacity
+                    <ScalePressable
+                      pressedScale={0.95}
                       style={[
                         styles.dateChip,
                         { backgroundColor: palette.tintSoft, borderColor: palette.tint },
                       ]}
-                      onPress={() => setShowCalendar(true)}
+                      onPress={() => {
+                        hapticSelection();
+                        setShowCalendar(true);
+                      }}
                       activeOpacity={0.85}
                     >
                       <MaterialCommunityIcons
@@ -3521,9 +3535,13 @@ export default function MediaScreen() {
                       <Text style={[styles.dateChipText, { color: palette.tint }]}>
                         {formatMediaDateRange(dateFilter)}
                       </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => setDateFilter(null)}
+                    </ScalePressable>
+                    <ScalePressable
+                      pressedScale={0.9}
+                      onPress={() => {
+                        hapticSelection();
+                        setDateFilter(null);
+                      }}
                       style={styles.dateChipClear}
                       activeOpacity={0.85}
                       accessibilityLabel={t('清除')}
@@ -3533,12 +3551,14 @@ export default function MediaScreen() {
                         size={17}
                         color={palette.labelTertiary}
                       />
-                    </TouchableOpacity>
+                    </ScalePressable>
                   </View>
                 ) : null}
                 {selectedMember && dateFilter ? (
-                  <TouchableOpacity
+                  <ScalePressable
+                    pressedScale={0.95}
                     onPress={() => {
+                      hapticSelection();
                       setSelectedMember(null);
                       setDateFilter(null);
                     }}
@@ -3548,7 +3568,7 @@ export default function MediaScreen() {
                     <Text style={[styles.filterResetText, { color: palette.labelSecondary }]}>
                       {t('重置')}
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ) : null}
               </View>
             ) : null}
@@ -3560,13 +3580,15 @@ export default function MediaScreen() {
                 contentContainerStyle={styles.memberHitsContent}
               >
                 {memberHits.map((m) => (
-                  <TouchableOpacity
+                  <ScalePressable
                     key={m.id}
+                    pressedScale={0.95}
                     style={[
                       styles.memberHitChip,
                       { backgroundColor: palette.fill2, borderColor: palette.hairline },
                     ]}
                     onPress={() => {
+                      hapticSelection();
                       setSelectedMember(m);
                       setSearch('');
                     }}
@@ -3579,7 +3601,7 @@ export default function MediaScreen() {
                         {m.team}
                       </Text>
                     ) : null}
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ))}
               </ScrollView>
             ) : null}
@@ -3623,7 +3645,7 @@ export default function MediaScreen() {
         <View style={{ paddingTop: hasTopControls ? 2 : headerOffset }}>
           {filterBarNode}
           {tab === 'fav' ? (
-            <View style={styles.favSubFilterRow}>
+            <FadeInView duration={180} distance={3} style={styles.favSubFilterRow}>
               <View style={styles.favTypePillGroup}>
                 {(
                   [
@@ -3634,12 +3656,13 @@ export default function MediaScreen() {
                 ).map((opt) => {
                   const active = favMediaType === opt.key;
                   return (
-                    <TouchableOpacity
+                    <ScalePressable
                       key={opt.key}
-                      activeOpacity={0.78}
+                      pressedScale={0.95}
+                      activeOpacity={0.82}
                       onPress={() => {
                         if (favMediaType !== opt.key) {
-                          hapticLight();
+                          hapticSelection();
                           setFavMediaType(opt.key);
                         }
                       }}
@@ -3661,7 +3684,7 @@ export default function MediaScreen() {
                       >
                         {opt.label}
                       </Text>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   );
                 })}
               </View>
@@ -3670,7 +3693,7 @@ export default function MediaScreen() {
                   ? `${vodFavorites.length}`
                   : `${list.length}/${vodFavorites.length}`}
               </Text>
-            </View>
+            </FadeInView>
           ) : null}
         </View>
 
@@ -3724,19 +3747,19 @@ export default function MediaScreen() {
               ) : groupId === -1 && !selectedMember && !token ? (
                 <LoginPrompt hint={t('查看关注成员的直播/录播需要登录')} />
               ) : followFetching ? (
-                <View style={styles.followScanWrap}>
+                <FadeInView duration={200} distance={4} style={styles.followScanWrap}>
                   <ActivityIndicator size="small" color={palette.tint} />
                   <Text style={[styles.followScanText, { color: palette.labelSecondary }]}>
                     {t('正在翻找关注成员的录播…')}
                   </Text>
-                </View>
+                </FadeInView>
               ) : autoScanActive && dateFilter ? (
-                <View style={styles.followScanWrap}>
+                <FadeInView duration={200} distance={4} style={styles.followScanWrap}>
                   <ActivityIndicator size="small" color={palette.tint} />
                   <Text style={[styles.followScanText, { color: palette.labelSecondary }]}>
                     {t('正在查找 {date} 的录播…', { date: formatMediaDateRange(dateFilter) })}
                   </Text>
-                </View>
+                </FadeInView>
               ) : dateFilter ? (
                 <EmptyState
                   icon="calendar-remove-outline"
@@ -3774,11 +3797,9 @@ export default function MediaScreen() {
             }}
             onEndReachedThreshold={0.35}
             refreshControl={
-              <RefreshControl
+              <AppRefreshControl
                 refreshing={refreshing}
                 onRefresh={refreshList}
-                colors={[palette.tint]}
-                tintColor={palette.tint}
                 progressViewOffset={0}
               />
             }
@@ -3806,7 +3827,6 @@ const MediaGridCard = React.memo(function MediaGridCard({
   isVod,
   isFavorited = false,
   cardSize,
-  pulsePaused = false,
   palette,
   t,
   onPlay,
@@ -3817,7 +3837,6 @@ const MediaGridCard = React.memo(function MediaGridCard({
   isVod: boolean;
   isFavorited?: boolean;
   cardSize: number;
-  pulsePaused?: boolean;
   palette: Palette;
   t: (key: string) => string;
   onPlay: (item: VODItem) => void;
@@ -3831,7 +3850,7 @@ const MediaGridCard = React.memo(function MediaGridCard({
     .join(' · ');
   return (
     <View style={styles.vodGridItem}>
-      <TouchableOpacity
+      <ScalePressable
         style={[
           styles.vodGridCard,
           {
@@ -3840,6 +3859,7 @@ const MediaGridCard = React.memo(function MediaGridCard({
             borderWidth: StyleSheet.hairlineWidth,
           },
         ]}
+        pressedScale={0.975}
         onPress={() => onPlay(item)}
         onLongPress={isVod && onLongPress ? () => onLongPress(item) : undefined}
         delayLongPress={380}
@@ -3881,8 +3901,9 @@ const MediaGridCard = React.memo(function MediaGridCard({
                   </View>
                 ) : null}
                 {onToggleFavorite ? (
-                  <TouchableOpacity
-                    activeOpacity={0.76}
+                  <ScalePressable
+                    pressedScale={0.84}
+                    activeOpacity={0.82}
                     hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                     onPress={(e) => {
                       e.stopPropagation?.();
@@ -3893,17 +3914,19 @@ const MediaGridCard = React.memo(function MediaGridCard({
                     accessibilityState={{ selected: isFavorited }}
                     style={[styles.cardFavBtn, isFavorited ? styles.cardFavBtnActive : null]}
                   >
-                    <MaterialCommunityIcons
-                      name={isFavorited ? 'heart' : 'heart-outline'}
-                      size={15}
-                      color={isFavorited ? '#FF4D6D' : '#FFFFFF'}
-                    />
-                  </TouchableOpacity>
+                    <SpringIconPop active={isFavorited}>
+                      <MaterialCommunityIcons
+                        name={isFavorited ? 'heart' : 'heart-outline'}
+                        size={15}
+                        color={isFavorited ? '#FF4D6D' : '#FFFFFF'}
+                      />
+                    </SpringIconPop>
+                  </ScalePressable>
                 ) : null}
               </>
             ) : (
               <View style={[styles.v2Badge, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
-                <LivePulseDot paused={pulsePaused} />
+                <LivePulseDot />
                 <Text style={styles.v2BadgeText}>{t('直播中')}</Text>
               </View>
             )}
@@ -3926,7 +3949,7 @@ const MediaGridCard = React.memo(function MediaGridCard({
             ) : null}
           </View>
         </View>
-      </TouchableOpacity>
+      </ScalePressable>
     </View>
   );
 });

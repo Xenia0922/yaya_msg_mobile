@@ -1,21 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  InteractionManager,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import { runWhenIdle } from '../utils/idle';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { StackNavigationProp } from '@react-navigation/stack';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import pocketApi from '../api/pocket48';
 import { showDialog } from '../components/AppDialog';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { Button } from '../components/Button';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
@@ -36,6 +35,7 @@ import { fontFamily, getPageBackground, radii, spacing, usePalette } from '../th
 type Palette = ReturnType<typeof usePalette>;
 import type { Member } from '../types';
 import { errorMessage } from '../utils/data';
+import { hapticSelection } from '../utils/haptics';
 import {
   applyFollowChangeToLists,
   filterSocialRelations,
@@ -117,7 +117,10 @@ const SocialRelationRow = React.memo(function SocialRelationRow({
   return (
     <GlassSurface radius={20} role="card" frostedOnly style={styles.rowCard}>
       <Pressable
-        onPress={() => onOpenProfile(item)}
+        onPress={() => {
+          hapticSelection();
+          onOpenProfile(item);
+        }}
         style={({ pressed }) => [styles.rowPress, pressed ? { opacity: 0.78 } : null]}
       >
         <View style={[styles.avatarWrap, { backgroundColor: palette.fill2 }]}>
@@ -153,7 +156,7 @@ const SocialRelationRow = React.memo(function SocialRelationRow({
             </View>
             {item.level > 0 ? (
               <View style={[styles.levelPill, { backgroundColor: palette.fill2 }]}>
-                <Text style={[styles.levelPillText, { color: palette.labelTertiary }]}>
+                <Text style={[styles.levelPillText, { color: palette.labelSecondary }]}>
                   Lv.{item.level}
                 </Text>
               </View>
@@ -168,7 +171,10 @@ const SocialRelationRow = React.memo(function SocialRelationRow({
           <ScalePressable
             pressedScale={0.94}
             disabled={isBusy}
-            onPress={() => onActionPress(item)}
+            onPress={() => {
+              hapticSelection();
+              onActionPress(item);
+            }}
             accessibilityRole="button"
             accessibilityLabel={actionLabel}
             style={[
@@ -205,7 +211,7 @@ const SocialRelationRow = React.memo(function SocialRelationRow({
             )}
           </ScalePressable>
           {dateLabel ? (
-            <Text numberOfLines={1} style={[styles.dateText, { color: palette.labelTertiary }]}>
+            <Text numberOfLines={1} style={[styles.dateText, { color: palette.labelSecondary }]}>
               {dateLabel}
             </Text>
           ) : null}
@@ -412,7 +418,7 @@ export default function SocialRelationsScreen() {
 
   useEffect(() => {
     if (!p48Token) return;
-    const task = InteractionManager.runAfterInteractions(() => {
+    const task = runWhenIdle(() => {
       void loadTab(tab, false);
     });
     return () => task.cancel();
@@ -671,11 +677,11 @@ export default function SocialRelationsScreen() {
       );
     }
     return (
-      <Text style={[styles.footerDone, { color: palette.labelTertiary }]}>
+      <Text style={[styles.footerDone, { color: palette.labelSecondary }]}>
         {t('已加载全部 {count} 人', { count: activeItems.length })}
       </Text>
     );
-  }, [activeItems.length, activeNext, handleLoadMore, loadingMore, palette.labelTertiary, t]);
+  }, [activeItems.length, activeNext, handleLoadMore, loadingMore, palette.labelSecondary, t]);
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
@@ -687,7 +693,10 @@ export default function SocialRelationsScreen() {
             <HeaderAction
               icon="refresh"
               label={t('刷新')}
-              onPress={() => void loadTab(tab, true)}
+              onPress={() => {
+                hapticSelection();
+                void loadTab(tab, true);
+              }}
               loading={refreshing || loading}
             />
           ) : undefined
@@ -734,7 +743,10 @@ export default function SocialRelationsScreen() {
                   <ScalePressable
                     key={chip.key}
                     pressedScale={0.95}
-                    onPress={() => setFilter(chip.key)}
+                    onPress={() => {
+                      hapticSelection();
+                      setFilter(chip.key);
+                    }}
                     style={[
                       styles.filterChip,
                       { backgroundColor: active ? palette.tint : palette.fill2 },
@@ -770,16 +782,19 @@ export default function SocialRelationsScreen() {
                 autoCorrect={false}
               />
               {query ? (
-                <TouchableOpacity
-                  onPress={() => setQuery('')}
+                <ScalePressable
+                  onPress={() => {
+                    hapticSelection();
+                    setQuery('');
+                  }}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
                   <MaterialCommunityIcons
                     name="close-circle"
                     size={15}
-                    color={palette.labelTertiary}
+                    color={palette.labelSecondary}
                   />
-                </TouchableOpacity>
+                </ScalePressable>
               ) : null}
             </View>
 
@@ -787,6 +802,7 @@ export default function SocialRelationsScreen() {
               <GlassSurface radius={18} role="card" frostedOnly style={styles.lookupCard}>
                 <Pressable
                   onPress={() => {
+                    hapticSelection();
                     const matchedMember = membersByUserId.get(trimmedQuery);
                     setProfileTarget({
                       userId: trimmedQuery,
@@ -826,7 +842,10 @@ export default function SocialRelationsScreen() {
                   {tabError}
                 </Text>
                 <Pressable
-                  onPress={() => void loadTab(tab, true)}
+                  onPress={() => {
+                    hapticSelection();
+                    void loadTab(tab, true);
+                  }}
                   style={[styles.retryChip, { backgroundColor: palette.tintSoft }]}
                 >
                   <Text style={[styles.retryChipText, { color: palette.tint }]}>{t('重试')}</Text>
@@ -871,11 +890,9 @@ export default function SocialRelationsScreen() {
               { paddingBottom: Math.max(bottomInset, 28) },
             ]}
             refreshControl={
-              <RefreshControl
+              <AppRefreshControl
                 refreshing={refreshing}
                 onRefresh={() => void loadTab(tab, true)}
-                tintColor={palette.tint}
-                colors={[palette.tint]}
               />
             }
           />

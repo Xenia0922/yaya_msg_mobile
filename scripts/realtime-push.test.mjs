@@ -601,6 +601,7 @@ assert.equal(stopCalls, 1, 'all features off should stop push service');
       },
       getPushStatus: async () => nativeStatus,
       setPushForegroundContext: () => {},
+      setPushForegroundRoom: () => {},
       setPushPendingFlipsState: (has, cnt) => pendingStates.push({ has, cnt }),
       stopPushService: async () => {
         stops += 1;
@@ -987,5 +988,206 @@ assert.equal(
 );
 assert.match(pollerKt, /IDLE_DISCOVERY_INTERVAL_MS/);
 assert.match(pollerKt, /status == 1 \|\| status == 5/);
+
+// 11. Active room foreground suppression must survive AppState resume and route refreshes
+{
+  /** @type {Array<{inForeground: boolean; routeName: string; memberId: string; serverId: string}>} */
+  const fgCalls = [];
+  /** @type {Array<{memberId: string; ownerId: string; serverId: string; channelId: string}>} */
+  const roomCalls = [];
+  const fgMod = runModule(compileTs('src/services/realtimePush.ts'), {
+    '../api/pocketHeaders': { resolveBoundPocketDeviceId: async () => '' },
+    '../native/PushNotify': {
+      isPushNotifyAvailable: true,
+      configureAndSyncPush: async () => null,
+      getPushStatus: async () => null,
+      setPushForegroundContext: (inForeground, routeName, memberId, serverId) => {
+        fgCalls.push({ inForeground, routeName, memberId, serverId });
+      },
+      setPushForegroundRoom: (memberId, ownerId, serverId, channelId) => {
+        roomCalls.push({ memberId, ownerId, serverId, channelId });
+      },
+      setPushPendingFlipsState: () => {},
+      stopPushService: async () => true,
+      stopPushServiceAndClear: async () => true,
+    },
+    '../store': {
+      useMemberStore: { getState: () => ({ members: [] }) },
+      useSettingsStore: { getState: () => ({ settings: {}, setSettings: () => {} }) },
+    },
+    '../utils/notifications': { ensureNotificationPermission: async () => true },
+    '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
+    './flipCache': { readFlipCache: async () => null },
+    './pocketSharedData': {
+      peekFollowedIdsShared: () => new Set(),
+      hydrateFollowedIdsShared: async () => ({ ids: [], cached: false }),
+      fetchFollowedIdsShared: async () => [],
+    },
+    './pocketNim/credentials': {
+      loadNimCredentials: async () => null,
+      peekNimCredentials: () => null,
+    },
+    './pocketNim/types': { NIM_APP_KEY: 'k' },
+    './roomGroups': roomGroupsMod,
+    './settings': { saveSettings: async () => {} },
+  });
+
+  fgMod.setRealtimePushActiveRoom(
+    { memberId: 'm100', ownerId: 'u100', serverId: 's100', channelId: 'c100' },
+    true,
+  );
+  assert.deepEqual(roomCalls.at(-1), {
+    memberId: 'm100',
+    ownerId: 'u100',
+    serverId: 's100',
+    channelId: 'c100',
+  });
+  // Background -> Foreground AppState sync on Rooms tab MUST NOT wipe active room
+  fgMod.syncRealtimePushForegroundContext(false, 'Rooms');
+  fgMod.syncRealtimePushForegroundContext(true, 'Rooms');
+  assert.deepEqual(fgCalls.at(-1), {
+    inForeground: true,
+    routeName: 'Rooms',
+    memberId: 'm100',
+    serverId: 's100',
+  });
+  // Switching to a non-room tab clears active room suppression
+  fgMod.syncRealtimePushForegroundContext(true, 'Home');
+  assert.deepEqual(fgCalls.at(-1), {
+    inForeground: true,
+    routeName: 'Home',
+    memberId: '',
+    serverId: '',
+  });
+  assert.deepEqual(roomCalls.at(-1), {
+    memberId: '',
+    ownerId: '',
+    serverId: '',
+    channelId: '',
+  });
+  assert.match(pushModuleKt, /fun setForegroundRoom\(/);
+  assert.match(pushModuleKt, /foregroundChannelId/);
+}
+
+// 12. Foreground room route restoration, live DND, flip order, multi-page QChat catch-up, and NIM/PiP safety contracts
+{
+  const fgCalls = [];
+  const roomCalls = [];
+  const liveCalls = [];
+  const mod = runModule(compileTs('src/services/realtimePush.ts'), {
+    '../api/pocketHeaders': { resolveBoundPocketDeviceId: async () => '' },
+    '../native/PushNotify': {
+      isPushNotifyAvailable: true,
+      configureAndSyncPush: async () => null,
+      getPushStatus: async () => null,
+      setPushForegroundContext: (inForeground, routeName, memberId, serverId) => {
+        fgCalls.push({ inForeground, routeName, memberId, serverId });
+      },
+      setPushForegroundRoom: (memberId, ownerId, serverId, channelId) => {
+        roomCalls.push({ memberId, ownerId, serverId, channelId });
+      },
+      setPushForegroundLive: (liveId, memberId) => {
+        liveCalls.push({ liveId, memberId });
+      },
+      setPushPendingFlipsState: () => {},
+      stopPushService: async () => true,
+      stopPushServiceAndClear: async () => true,
+    },
+    '../store': {
+      useMemberStore: { getState: () => ({ members: [] }) },
+      useSettingsStore: { getState: () => ({ settings: {}, setSettings: () => {} }) },
+    },
+    '../utils/notifications': { ensureNotificationPermission: async () => true },
+    '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
+    './flipCache': { readFlipCache: async () => null },
+    './pocketSharedData': {
+      peekFollowedIdsShared: () => new Set(),
+      hydrateFollowedIdsShared: async () => ({ ids: [], cached: false }),
+      fetchFollowedIdsShared: async () => [],
+    },
+    './pocketNim/credentials': {
+      loadNimCredentials: async () => null,
+      peekNimCredentials: () => null,
+    },
+    './pocketNim/types': { NIM_APP_KEY: 'k' },
+    './roomGroups': roomGroupsMod,
+    './settings': { saveSettings: async () => {} },
+  });
+
+  // Clearing room must restore the previous non-room route rather than pinning 'Rooms' forever
+  mod.syncRealtimePushForegroundContext(true, 'Home');
+  mod.setRealtimePushActiveRoom(
+    { memberId: 'm200', ownerId: 'u200', serverId: 's200', channelId: 'c200' },
+    true,
+  );
+  assert.equal(fgCalls.at(-1).routeName, 'Rooms');
+  mod.setRealtimePushActiveRoom(null);
+  assert.deepEqual(roomCalls.at(-1), {
+    memberId: '',
+    ownerId: '',
+    serverId: '',
+    channelId: '',
+  });
+  assert.deepEqual(fgCalls.at(-1), {
+    inForeground: true,
+    routeName: 'Home',
+    memberId: '',
+    serverId: '',
+  });
+
+  // Empty room identity must not pin 'Rooms'
+  mod.setRealtimePushActiveRoom({ memberId: '', ownerId: '', serverId: '', channelId: '' }, true);
+  assert.equal(fgCalls.at(-1).routeName, 'Home');
+
+  // Foreground live tracking supports multiple sources without prematurely clearing the active live
+  mod.setRealtimePushActiveLive({ liveId: 'live-1', memberId: 'mem-1' }, 'followed-rooms');
+  assert.deepEqual(liveCalls.at(-1), { liveId: 'live-1', memberId: 'mem-1' });
+  mod.setRealtimePushActiveLive({ liveId: 'live-1', memberId: 'mem-1' }, 'player-screen');
+  mod.setRealtimePushActiveLive(null, 'player-screen');
+  assert.deepEqual(liveCalls.at(-1), { liveId: 'live-1', memberId: 'mem-1' });
+  mod.setRealtimePushActiveLive(null, 'followed-rooms');
+  assert.deepEqual(liveCalls.at(-1), { liveId: '', memberId: '' });
+
+  assert.match(pushNotifySrc, /setForegroundLive\?\(liveId: string, memberId: string\): void;/);
+  assert.match(pushNotifySrc, /export function setPushForegroundLive\b/);
+  assert.match(pushModuleKt, /fun setForegroundLive\(/);
+  assert.match(pushModuleKt, /fun isViewingLive\(/);
+  assert.match(pushModuleKt, /contains\("privatemessage"\)/);
+  assert.doesNotMatch(
+    pushModuleKt,
+    /else if \(cleanMember\.isNotEmpty\(\) \|\| cleanServer\.isNotEmpty\(\)\)/,
+    'setForegroundContext must be decoupled from setForegroundRoom',
+  );
+
+  const livePollerKt = fs.readFileSync(new URL('LiveStartPoller.kt', pushKtDir), 'utf8');
+  assert.match(livePollerKt, /PushNotifyModule\.isViewingLive\(/);
+
+  const pushSvcKt = fs.readFileSync(new URL('PushKeepAliveService.kt', pushKtDir), 'utf8');
+  assert.match(pushSvcKt, /PushNotifyModule\.isViewingLive\(item\.liveId, item\.memberId\)/);
+  assert.match(pushSvcKt, /QCHAT_CATCHUP_MAX_PAGES = 4/);
+  assert.match(pushSvcKt, /excludeMsgId = curExcludeMsgId/);
+  assert.match(pushSvcKt, /scheduleQChatCatchUpRetryLocked/);
+  assert.match(pushSvcKt, /suppressNotify = viewingRoom/);
+
+  const sessionKt = fs.readFileSync(new URL('NimCommonlinkSession.kt', nimKtDir), 'utf8');
+  assert.match(
+    sessionKt,
+    /if \(socket !== sock \|\| output !== out \|\| encryptor !== enc\) return/,
+  );
+
+  const pipJava = fs.readFileSync(
+    new URL('../android/app/src/main/java/com/yk1z/yayamsg/PipModule.java', import.meta.url),
+    'utf8',
+  );
+  assert.match(pipJava, /Math\.max\(0\.42f, Math\.min\(2\.38f, rawRatio\)\)/);
+  assert.match(pipJava, /supportsPipFeature/);
+
+  const mainActivityKt = fs.readFileSync(
+    new URL('../android/app/src/main/java/com/yk1z/yayamsg/MainActivity.kt', import.meta.url),
+    'utf8',
+  );
+  assert.match(mainActivityKt, /PipModule\.videoPlaying && isInPipOrTransitionWindow\(\)/);
+  assert.match(mainActivityKt, /enterPipSafely failed:/);
+}
 
 console.log('✅ realtime-push.test.mjs passed');

@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import pocketApi from '../api/pocket48';
@@ -1323,13 +1315,14 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
     >
       <View style={styles.header}>
         <Text style={[styles.title, { color: palette.label }]}>{t('清理房间转发消息')}</Text>
-        <TouchableOpacity
+        <ScalePressable
+          pressedScale={0.92}
           onPress={onClose}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
         >
           <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
 
       <Text style={[styles.desc, { color: palette.labelSecondary }]}>
@@ -1418,7 +1411,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
             />
 
             {/* 折叠式高级选项：各占整行，彻底避免小屏输入提示文字截断 */}
-            <TouchableOpacity
+            <ScalePressable
+              pressedScale={0.98}
               activeOpacity={0.78}
               onPress={() => setAdvancedOpen((v) => !v)}
               style={[styles.advancedToggle, { backgroundColor: palette.fill2 }]}
@@ -1443,7 +1437,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                 size={17}
                 color={palette.labelTertiary}
               />
-            </TouchableOpacity>
+            </ScalePressable>
 
             {advancedOpen ? (
               <View style={styles.advancedBox}>
@@ -1462,13 +1456,13 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                     keyboardType="number-pad"
                   />
                   {overrideUid ? (
-                    <TouchableOpacity onPress={() => setOverrideUid('')}>
+                    <ScalePressable pressedScale={0.9} onPress={() => setOverrideUid('')}>
                       <MaterialCommunityIcons
                         name="close-circle"
                         size={15}
                         color={palette.labelTertiary}
                       />
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
                 </View>
                 <View
@@ -1487,13 +1481,13 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                     autoCorrect={false}
                   />
                   {customJumpTime ? (
-                    <TouchableOpacity onPress={() => setCustomJumpTime('')}>
+                    <ScalePressable pressedScale={0.9} onPress={() => setCustomJumpTime('')}>
                       <MaterialCommunityIcons
                         name="close-circle"
                         size={15}
                         color={palette.labelTertiary}
                       />
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
                 </View>
               </View>
@@ -1549,13 +1543,13 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                     autoCorrect={false}
                   />
                   {roomQuery ? (
-                    <TouchableOpacity onPress={() => setRoomQuery('')}>
+                    <ScalePressable pressedScale={0.9} onPress={() => setRoomQuery('')}>
                       <MaterialCommunityIcons
                         name="close-circle"
                         size={15}
                         color={palette.labelTertiary}
                       />
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
                 </View>
 
@@ -1674,7 +1668,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                 frostedOnly
                 style={[styles.otherCardsBox, { backgroundColor: palette.fill2 }]}
               >
-                <TouchableOpacity
+                <ScalePressable
+                  pressedScale={0.98}
                   activeOpacity={0.78}
                   onPress={() => setOtherCardsOpen((v) => !v)}
                   style={styles.otherCardsHeader}
@@ -1687,7 +1682,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                     size={17}
                     color={palette.labelSecondary}
                   />
-                </TouchableOpacity>
+                </ScalePressable>
                 {otherCardsOpen ? (
                   <View style={styles.otherCardsList}>
                     {otherShareCards.map((card) => (
@@ -1729,7 +1724,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
 
             {selectableItems.length > 0 ? (
               <View style={styles.selectBar}>
-                <TouchableOpacity
+                <ScalePressable
+                  pressedScale={0.96}
                   onPress={handleToggleSelectAll}
                   style={styles.selectAllBtn}
                   activeOpacity={0.75}
@@ -1742,12 +1738,16 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                   <Text style={[styles.selectAllText, { color: palette.label }]}>
                     {allSelected ? '取消全选' : '全选'}
                   </Text>
-                </TouchableOpacity>
+                </ScalePressable>
                 <View style={styles.selectRightRow}>
                   {!isProxyMode && selectedTargets.length > 0 ? (
-                    <TouchableOpacity onPress={handleCopySelectedSpecs} activeOpacity={0.75}>
+                    <ScalePressable
+                      pressedScale={0.95}
+                      onPress={handleCopySelectedSpecs}
+                      activeOpacity={0.75}
+                    >
                       <Text style={[styles.copyParamLink, { color: palette.tint }]}>复制参数</Text>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
                   <Text style={[styles.selectCountText, { color: palette.labelTertiary }]}>
                     已选 {selectedTargets.length} / {selectableItems.length} 条
@@ -1769,7 +1769,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                   frostedOnly
                   style={styles.itemCard}
                 >
-                  <TouchableOpacity
+                  <ScalePressable
+                    pressedScale={0.92}
                     disabled={!isSelectable}
                     onPress={() => toggleSelectItem(item.channelId, item.msgIdClient)}
                     style={styles.itemCheckWrap}
@@ -1792,7 +1793,7 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                             : palette.labelTertiary
                       }
                     />
-                  </TouchableOpacity>
+                  </ScalePressable>
                   <Pressable
                     style={styles.itemMain}
                     disabled={!isSelectable}

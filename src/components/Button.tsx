@@ -20,10 +20,10 @@ import { GlassSurface } from './GlassSurface';
 import { SquircleView } from './SquircleView';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
-import { hapticLight } from '../utils/haptics';
+import { APPLE_SPRING_SNAPPY } from '../theme/motion';
+import { hapticLight, hapticSelection } from '../utils/haptics';
 
 const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
-const PRESS_SPRING = { damping: 22, stiffness: 360, mass: 0.68 } as const;
 
 export type ButtonVariant = 'filled' | 'tinted' | 'plain' | 'destructive';
 export type ButtonSize = 'sm' | 'md' | 'lg';
@@ -156,12 +156,14 @@ export function Button({
   };
 
   const handlePressOut = () => {
-    pressProgress.value = reduceMotion ? 0 : withSpring(0, PRESS_SPRING);
+    pressProgress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
   };
 
   const handlePress = () => {
     if (variant === 'filled' || variant === 'destructive') {
       hapticLight();
+    } else {
+      hapticSelection();
     }
     onPress?.();
   };

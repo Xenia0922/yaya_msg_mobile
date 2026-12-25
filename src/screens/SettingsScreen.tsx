@@ -2,17 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { showDialog } from '../components/AppDialog';
 import { LinearGradient } from 'expo-linear-gradient';
 import { toMs } from '../utils/format';
+import { runWhenIdle } from '../utils/idle';
 import {
   AppState,
-  InteractionManager,
   Linking,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import {
@@ -34,6 +32,7 @@ import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import { ScalePressable } from '../components/Motion';
 import UpdateInstaller from '../components/UpdateInstaller';
+import { AppleBottomSheet } from '../components/AppleSheet';
 import { StarredMessagesModal } from '../components/StarredMessagesModal';
 import { BackupRestoreModal } from '../components/BackupRestoreModal';
 import { RoomGroupsModal } from '../components/RoomGroupsModal';
@@ -65,6 +64,7 @@ import {
 import { resolveWatchedPushRooms } from '../services/realtimePush';
 import { useRoomGroupsStore } from '../services/roomGroups';
 import { runManualUpdateCheck } from '../utils/appUpdateAction';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
 
 type SettingsNavProp = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList, 'Settings'>,
@@ -314,7 +314,7 @@ export default function SettingsScreen() {
     useCallback(() => {
       let cancelled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
-      const interaction = InteractionManager.runAfterInteractions(() => {
+      const interaction = runWhenIdle(() => {
         if (cancelled) return;
         void useRoomGroupsStore.getState().hydrate();
         void refreshNotifyStatus();
@@ -344,6 +344,7 @@ export default function SettingsScreen() {
       const fresh = await getMemberDataMeta();
       if (!mountedRef.current) return;
       setMeta(fresh);
+      hapticSuccess();
       showToast(
         res?.detail ? t('更新成功：{detail}', { detail: res.detail }) : t('成员数据已更新'),
       );
@@ -379,6 +380,7 @@ export default function SettingsScreen() {
       setSettings(patch);
       try {
         await saveSettings(patch);
+        hapticSuccess();
         showToast(t('设置已保存'));
       } catch (error: any) {
         const latest = useSettingsStore.getState().settings as Record<string, any>;
@@ -626,8 +628,9 @@ export default function SettingsScreen() {
           ) : null}
 
           <Section title={t('账号与成长')} icon="account-circle-outline">
-            <TouchableOpacity
+            <ScalePressable
               style={styles.accountCard}
+              pressedScale={0.985}
               activeOpacity={0.9}
               onPress={() => navigation.navigate('LoginScreen')}
               accessibilityRole="button"
@@ -679,7 +682,7 @@ export default function SettingsScreen() {
                 size={20}
                 color={palette.labelTertiary}
               />
-            </TouchableOpacity>
+            </ScalePressable>
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
             <Row
               icon="chart-donut"
@@ -805,8 +808,9 @@ export default function SettingsScreen() {
           </Section>
 
           <Section title={t('数据与存储')} icon="database-outline">
-            <TouchableOpacity
+            <ScalePressable
               style={styles.memberCompact}
+              pressedScale={0.985}
               activeOpacity={0.9}
               onPress={manualSyncMembers}
               accessibilityRole="button"
@@ -836,7 +840,7 @@ export default function SettingsScreen() {
                   {memberSyncing ? t('更新中…') : t('立即同步')}
                 </Text>
               </View>
-            </TouchableOpacity>
+            </ScalePressable>
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
             <Row
               icon="harddisk"
@@ -913,184 +917,144 @@ export default function SettingsScreen() {
         </ScrollView>
       </View>
 
-      <Modal
+      <AppleBottomSheet
         visible={langVisible}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setLangVisible(false)}
+        onClose={() => setLangVisible(false)}
+        backdropColor="rgba(0,0,0,0.42)"
+        radius={24}
+        sheetStyle={[
+          styles.langSheet,
+          {
+            paddingBottom: Math.max(20, insets.bottom + 12),
+          },
+        ]}
       >
-        <TouchableOpacity
-          style={styles.langShade}
-          activeOpacity={1}
-          onPress={() => setLangVisible(false)}
-        >
-          <TouchableOpacity
-            activeOpacity={1}
-            style={[
-              styles.langSheet,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom: Math.max(20, insets.bottom + 12),
-              },
-            ]}
-            onPress={() => {}}
-          >
-            <View
-              style={{
-                width: 38,
-                height: 4,
-                borderRadius: 2,
-                borderCurve: 'continuous',
-                backgroundColor: palette.fill3,
-                alignSelf: 'center',
-                marginBottom: 10,
+        <Text style={[styles.langTitle, { color: palette.label }]}>{t('语言')}</Text>
+        {LANGUAGE_OPTIONS.map((o) => {
+          const selected = (settings.language || 'system') === o.value;
+          const label = o.value === 'system' ? t(o.label) : o.label;
+          return (
+            <ScalePressable
+              key={o.value}
+              style={styles.langItem}
+              pressedScale={0.985}
+              activeOpacity={0.8}
+              onPress={() => {
+                hapticSelection();
+                setLangVisible(false);
+                void update('language', o.value);
               }}
-            />
-            <Text style={[styles.langTitle, { color: palette.label }]}>{t('语言')}</Text>
-            {LANGUAGE_OPTIONS.map((o) => {
-              const selected = (settings.language || 'system') === o.value;
-              const label = o.value === 'system' ? t(o.label) : o.label;
-              return (
-                <TouchableOpacity
-                  key={o.value}
-                  style={styles.langItem}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    setLangVisible(false);
-                    void update('language', o.value);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={label}
-                  accessibilityState={{ selected }}
-                >
-                  <Text
-                    style={[styles.langLabel, { color: selected ? palette.tint : palette.label }]}
-                  >
-                    {label}
-                  </Text>
-                  {selected ? (
-                    <MaterialCommunityIcons name="check" size={20} color={palette.tint} />
-                  ) : null}
-                </TouchableOpacity>
-              );
-            })}
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
-
-      <Modal
-        visible={appNameVisible}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setAppNameVisible(false)}
-      >
-        <TouchableOpacity
-          style={styles.langShade}
-          activeOpacity={1}
-          onPress={() => setAppNameVisible(false)}
-        >
-          <TouchableOpacity
-            activeOpacity={1}
-            style={[
-              styles.langSheet,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom:
-                  appNameKbHeight > 0 ? appNameKbHeight + 12 : Math.max(20, insets.bottom + 12),
-              },
-            ]}
-            onPress={() => {}}
-          >
-            <View
-              style={{
-                width: 38,
-                height: 4,
-                borderRadius: 2,
-                borderCurve: 'continuous',
-                backgroundColor: palette.fill3,
-                alignSelf: 'center',
-                marginBottom: 10,
-              }}
-            />
-            <Text style={[styles.langTitle, { color: palette.label }]}>{t('自定义软件名称')}</Text>
-            <Text style={[styles.nameHint, { color: palette.labelTertiary }]}>
-              {t('仅修改首页等软件内显示名，设置与关于页及桌面图标保留原名')}
-            </Text>
-            <View
-              style={[
-                styles.nameInputWrap,
-                {
-                  backgroundColor: palette.fill3,
-                  borderColor: palette.innerStroke,
-                },
-              ]}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              accessibilityState={{ selected }}
             >
-              <TextInput
-                style={[styles.nameInput, { color: palette.label }]}
-                value={appNameDraft}
-                onChangeText={setAppNameDraft}
-                placeholder={t('输入自定义名称（留空使用默认）')}
-                placeholderTextColor={palette.labelTertiary}
-                maxLength={MAX_CUSTOM_APP_NAME_LENGTH}
-                autoFocus
-                returnKeyType="done"
-                onSubmitEditing={() => submitAppName(appNameDraft)}
-              />
-              {appNameDraft ? (
-                <TouchableOpacity
-                  onPress={() => setAppNameDraft('')}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('恢复默认')}
-                >
-                  <MaterialCommunityIcons
-                    name="close-circle"
-                    size={18}
-                    color={palette.labelTertiary}
-                  />
-                </TouchableOpacity>
+              <Text style={[styles.langLabel, { color: selected ? palette.tint : palette.label }]}>
+                {label}
+              </Text>
+              {selected ? (
+                <MaterialCommunityIcons name="check" size={20} color={palette.tint} />
               ) : null}
-            </View>
-            <View style={styles.nameActionRow}>
-              <TouchableOpacity
-                style={[styles.nameActionBtn, { backgroundColor: palette.fill3 }]}
-                activeOpacity={0.8}
-                onPress={() => submitAppName('')}
-                accessibilityRole="button"
-                accessibilityLabel={t('恢复默认')}
-              >
-                <Text style={[styles.nameActionText, { color: palette.label }]}>
-                  {t('恢复默认')}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.nameActionBtn, { backgroundColor: palette.fill3 }]}
-                activeOpacity={0.8}
-                onPress={() => setAppNameVisible(false)}
-                accessibilityRole="button"
-                accessibilityLabel={t('取消')}
-              >
-                <Text style={[styles.nameActionText, { color: palette.labelTertiary }]}>
-                  {t('取消')}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.nameActionBtn, { backgroundColor: palette.tint }]}
-                activeOpacity={0.8}
-                onPress={() => submitAppName(appNameDraft)}
-                accessibilityRole="button"
-                accessibilityLabel={t('保存')}
-              >
-                <Text style={[styles.nameActionText, { color: palette.onTint }]}>{t('保存')}</Text>
-              </TouchableOpacity>
-            </View>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
+            </ScalePressable>
+          );
+        })}
+      </AppleBottomSheet>
+
+      <AppleBottomSheet
+        visible={appNameVisible}
+        onClose={() => setAppNameVisible(false)}
+        backdropColor="rgba(0,0,0,0.42)"
+        radius={24}
+        sheetStyle={[
+          styles.langSheet,
+          {
+            paddingBottom:
+              appNameKbHeight > 0 ? appNameKbHeight + 12 : Math.max(20, insets.bottom + 12),
+          },
+        ]}
+      >
+        <Text style={[styles.langTitle, { color: palette.label }]}>{t('自定义软件名称')}</Text>
+        <Text style={[styles.nameHint, { color: palette.labelTertiary }]}>
+          {t('仅修改首页等软件内显示名，设置与关于页及桌面图标保留原名')}
+        </Text>
+        <View
+          style={[
+            styles.nameInputWrap,
+            {
+              backgroundColor: palette.fill3,
+              borderColor: palette.innerStroke,
+            },
+          ]}
+        >
+          <TextInput
+            style={[styles.nameInput, { color: palette.label }]}
+            value={appNameDraft}
+            onChangeText={setAppNameDraft}
+            placeholder={t('输入自定义名称（留空使用默认）')}
+            placeholderTextColor={palette.labelTertiary}
+            maxLength={MAX_CUSTOM_APP_NAME_LENGTH}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={() => submitAppName(appNameDraft)}
+          />
+          {appNameDraft ? (
+            <ScalePressable
+              pressedScale={0.9}
+              onPress={() => {
+                hapticSelection();
+                setAppNameDraft('');
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('恢复默认')}
+            >
+              <MaterialCommunityIcons name="close-circle" size={18} color={palette.labelTertiary} />
+            </ScalePressable>
+          ) : null}
+        </View>
+        <View style={styles.nameActionRow}>
+          <ScalePressable
+            style={[styles.nameActionBtn, { backgroundColor: palette.fill3 }]}
+            pressedScale={0.96}
+            activeOpacity={0.8}
+            onPress={() => {
+              hapticSelection();
+              submitAppName('');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('恢复默认')}
+          >
+            <Text style={[styles.nameActionText, { color: palette.label }]}>{t('恢复默认')}</Text>
+          </ScalePressable>
+          <ScalePressable
+            style={[styles.nameActionBtn, { backgroundColor: palette.fill3 }]}
+            pressedScale={0.96}
+            activeOpacity={0.8}
+            onPress={() => {
+              hapticSelection();
+              setAppNameVisible(false);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('取消')}
+          >
+            <Text style={[styles.nameActionText, { color: palette.labelTertiary }]}>
+              {t('取消')}
+            </Text>
+          </ScalePressable>
+          <ScalePressable
+            style={[styles.nameActionBtn, { backgroundColor: palette.tint }]}
+            pressedScale={0.96}
+            activeOpacity={0.8}
+            onPress={() => {
+              hapticSelection();
+              submitAppName(appNameDraft);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('保存')}
+          >
+            <Text style={[styles.nameActionText, { color: palette.onTint }]}>{t('保存')}</Text>
+          </ScalePressable>
+        </View>
+      </AppleBottomSheet>
 
       <StarredMessagesModal visible={starredVisible} onClose={() => setStarredVisible(false)} />
 
@@ -1339,14 +1303,10 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
 
-  langShade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
   langSheet: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 2,
     paddingBottom: 28,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderCurve: 'continuous',
   },
   langTitle: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '700', marginBottom: 6 },
   langItem: {
@@ -1354,6 +1314,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 14,
+    borderRadius: 12,
+    borderCurve: 'continuous',
   },
   langLabel: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '600' },
   nameHint: {

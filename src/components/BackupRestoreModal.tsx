@@ -1,13 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useI18n } from '../i18n';
@@ -26,6 +18,7 @@ import { useUiStore } from '../store';
 import { fontFamily, usePalette } from '../theme';
 import { errorMessage } from '../utils/data';
 import { formatTimestamp } from '../utils/format';
+import { hapticSuccess } from '../utils/haptics';
 import { AppleBottomSheet } from './AppleSheet';
 import { GlassSegmented } from './GlassSegmented';
 import { GlassToggle } from './GlassToggle';
@@ -88,6 +81,7 @@ export function BackupRestoreModal({
       });
       if (mode === 'copy') {
         Clipboard.setString(json);
+        hapticSuccess();
         showToast(
           t('已复制备份数据（分组 {groups} · 收藏 {starred}）', {
             groups: summary.groups,
@@ -96,6 +90,7 @@ export function BackupRestoreModal({
         );
       } else {
         const res = await shareAppBackupFile(json);
+        hapticSuccess();
         if (res === 'copied') {
           showToast(t('已复制备份文本到剪贴板'));
         }
@@ -133,6 +128,7 @@ export function BackupRestoreModal({
     setBusy(true);
     try {
       const res = await restoreAppBackup(restoreInput, restorePassphrase);
+      hapticSuccess();
       showToast(
         res.restoredSecrets
           ? t('恢复成功：已恢复设置、分组与加密账号凭证')
@@ -164,9 +160,13 @@ export function BackupRestoreModal({
     >
       <View style={styles.header}>
         <Text style={[styles.title, { color: palette.label }]}>{t('配置备份与恢复')}</Text>
-        <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+        <ScalePressable
+          onPress={onClose}
+          pressedScale={0.92}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
           <MaterialCommunityIcons name="close" size={22} color={palette.labelSecondary} />
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
 
       <GlassSegmented

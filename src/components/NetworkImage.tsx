@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Image, type ImageProps, Platform, StyleSheet, View } from 'react-native';
 import type { ImageContentFit } from 'expo-image';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -122,6 +122,64 @@ function areNetworkImagePropsEqual(prev: NetworkImageProps, next: NetworkImagePr
   return true;
 }
 
+let sharedR2Headers: Record<string, string> | undefined;
+let r2HeadersUnsub: (() => void) | null = null;
+const r2HeaderListeners = new Set<() => void>();
+
+function syncSharedR2Headers(): void {
+  const next = buildR2MusicRequestHeaders(USER_AGENT);
+  if (headersEquivalent(sharedR2Headers, next)) return;
+  sharedR2Headers = next;
+  for (const listener of r2HeaderListeners) {
+    listener();
+  }
+}
+
+function ensureSharedR2HeadersStarted(): void {
+  if (sharedR2Headers === undefined) {
+    sharedR2Headers = buildR2MusicRequestHeaders(USER_AGENT);
+  }
+  if (!r2HeadersUnsub) {
+    r2HeadersUnsub = subscribeR2MusicConfig(syncSharedR2Headers);
+  }
+}
+
+function subscribeSharedR2Headers(listener: () => void): () => void {
+  ensureSharedR2HeadersStarted();
+  r2HeaderListeners.add(listener);
+  return () => {
+    r2HeaderListeners.delete(listener);
+    if (r2HeaderListeners.size === 0 && r2HeadersUnsub) {
+      r2HeadersUnsub();
+      r2HeadersUnsub = null;
+      sharedR2Headers = undefined;
+    }
+  };
+}
+
+function getSharedR2HeadersSnapshot(): Record<string, string> | undefined {
+  if (sharedR2Headers === undefined) {
+    sharedR2Headers = buildR2MusicRequestHeaders(USER_AGENT);
+  }
+  return sharedR2Headers;
+}
+
+function subscribeNoop(): () => void {
+  return () => {};
+}
+
+function getUndefinedSnapshot(): undefined {
+  return undefined;
+}
+
+function useSharedR2Headers(enabled: boolean): Record<string, string> | undefined {
+  return useSyncExternalStore(
+    enabled ? subscribeSharedR2Headers : subscribeNoop,
+    enabled ? getSharedR2HeadersSnapshot : getUndefinedSnapshot,
+    enabled ? getSharedR2HeadersSnapshot : getUndefinedSnapshot,
+  );
+}
+
 function NetworkImageInner({
   fadeDuration,
   fallback = true,
@@ -163,21 +221,7 @@ function NetworkImageInner({
 
   const active = candidates[candidateIdx] || candidates[0];
   const isR2Uri = Boolean(active && isR2MusicImageUri(active.uri));
-  const [r2Headers, setR2Headers] = useState<Record<string, string> | undefined>(() =>
-    isR2Uri ? buildR2MusicRequestHeaders(USER_AGENT) : undefined,
-  );
-  useEffect(() => {
-    if (!isR2Uri) {
-      setR2Headers((prev) => (prev === undefined ? prev : undefined));
-      return undefined;
-    }
-    const sync = () => {
-      const next = buildR2MusicRequestHeaders(USER_AGENT);
-      setR2Headers((prev) => (headersEquivalent(prev, next) ? prev : next));
-    };
-    sync();
-    return subscribeR2MusicConfig(sync);
-  }, [isR2Uri]);
+  const r2Headers = useSharedR2Headers(isR2Uri);
   const existingHeaders =
     rest.source && typeof rest.source === 'object' && 'headers' in rest.source
       ? ((rest.source as any).headers as Record<string, string> | undefined)

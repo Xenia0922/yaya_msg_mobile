@@ -1,15 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Animated,
   DeviceEventEmitter,
-  PanResponder,
   Platform,
   StyleSheet,
   Text,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Reanimated, {
+  cancelAnimation,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { useNavigation } from '@react-navigation/native';
 import Video, { ViewType } from 'react-native-video';
 import { WebView } from 'react-native-webview';
@@ -17,6 +22,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import { USER_AGENT } from '../constants';
 import { usePalette, fontFamily } from '../theme';
+import { ScalePressable } from './Motion';
 import { setPipPlaying, setPipAspect } from '../utils/pip';
 import { useI18n } from '../i18n';
 import {
@@ -46,6 +52,8 @@ import { startOnMicRecordingSession, stopOnMicRecordingSession } from '../servic
 import { getPlayerHtml } from './media/player';
 import { SquircleView } from './SquircleView';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { APPLE_SPRING_SNAPPY } from '../theme/motion';
 
 const W = 180;
 
@@ -72,9 +80,8 @@ export function MiniPlayer() {
   const palette = usePalette();
   const { width: winW, height: winH } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const { reduceMotion } = useAccessibilityPrefs();
   const minTop = Math.max(12, insets.top + 6);
-  const minTopRef = useRef(minTop);
-  minTopRef.current = minTop;
   const info = useMiniPlayerStore((s) => s.info);
   const visible = useMiniPlayerStore((s) => s.visible);
   const playing = useMiniPlayerStore((s) => s.playing);
@@ -125,11 +132,21 @@ export function MiniPlayer() {
 
   const boxW = Math.round(W * scale);
   const boxHNow = Math.max(H_MIN, Math.round(boxH * scale));
-  const boxHNowRef = useRef(boxHNow);
-  boxHNowRef.current = boxHNow;
 
-  const pos = useRef(new Animated.ValueXY({ x: winW - W - 12, y: winH - H_MIN - 90 })).current;
-  const basePos = useRef({ x: winW - W - 12, y: winH - H_MIN - 90 });
+  const initX = winW - W - 12;
+  const initY = winH - H_MIN - 90;
+  const posX = useSharedValue(initX);
+  const posY = useSharedValue(initY);
+  const startX = useSharedValue(initX);
+  const startY = useSharedValue(initY);
+  const basePos = useRef({ x: initX, y: initY });
+  const winWSV = useSharedValue(winW);
+  const winHSV = useSharedValue(winH);
+  const minTopSV = useSharedValue(minTop);
+  const boxWSV = useSharedValue(boxW);
+  const boxHSV = useSharedValue(boxHNow);
+  const capsuleWSV = useSharedValue(capsuleW);
+  const reduceMotionSV = useSharedValue(reduceMotion);
 
   const showControls = useCallback(() => {
     setControlsVisible(true);
@@ -178,6 +195,7 @@ export function MiniPlayer() {
       playLiveId: target.playLiveId,
       playTitle: target.playTitle,
       playCover: target.playCover,
+      ...(target.playItem ? { playItem: target.playItem } : {}),
       playNonce: ++navNonceRef.current,
 
       ...(target.mode !== 'live' ? { playPosition } : {}),
@@ -189,87 +207,209 @@ export function MiniPlayer() {
     [],
   );
 
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
-        onPanResponderMove: (_e, g) => {
-          if (infoRef.current?.audioOnly) {
-            const cx = Math.max(6, Math.min(winW - capsuleW - 6, basePos.current.x + g.dx));
-            const cy = Math.max(
-              minTopRef.current,
-              Math.min(winH - CAPSULE_H - 6, basePos.current.y + g.dy),
-            );
-            pos.setValue({ x: cx, y: cy });
-            return;
-          }
-          pos.setValue({ x: basePos.current.x + g.dx, y: basePos.current.y + g.dy });
-        },
-        onPanResponderRelease: (_e, g) => {
-          if (Math.abs(g.dx) < TAP_SLOP && Math.abs(g.dy) < TAP_SLOP) {
-            if (infoRef.current?.audioOnly) {
-              lastTapAt.current = 0;
-              backToFull();
-              return;
-            }
-            const now = Date.now();
+  const saveBasePos = useCallback((x: number, y: number) => {
+    basePos.current = { x, y };
+  }, []);
 
-            if (now - lastTapAt.current < DOUBLE_TAP_MS) {
-              lastTapAt.current = 0;
-              cycleScale();
-              showControls();
-              return;
-            }
-            lastTapAt.current = now;
+  const handleVideoTap = useCallback(() => {
+    const now = Date.now();
+    if (now - lastTapAt.current < DOUBLE_TAP_MS) {
+      lastTapAt.current = 0;
+      cycleScale();
+      showControls();
+      return;
+    }
+    lastTapAt.current = now;
+    setControlsVisible((v) => {
+      const next = !v;
+      if (next) showControls();
+      return next;
+    });
+  }, [cycleScale, showControls]);
 
-            setControlsVisible((v) => {
-              const next = !v;
-              if (next) showControls();
-              return next;
-            });
-            return;
-          }
+  useEffect(() => {
+    winWSV.value = winW;
+    winHSV.value = winH;
+    minTopSV.value = minTop;
+    boxWSV.value = boxW;
+    boxHSV.value = boxHNow;
+    capsuleWSV.value = capsuleW;
+    reduceMotionSV.value = reduceMotion;
+  }, [
+    winW,
+    winH,
+    minTop,
+    boxW,
+    boxHNow,
+    capsuleW,
+    reduceMotion,
+    winWSV,
+    winHSV,
+    minTopSV,
+    boxWSV,
+    boxHSV,
+    capsuleWSV,
+    reduceMotionSV,
+  ]);
 
-          if (infoRef.current?.audioOnly) {
-            const cx = Math.max(6, Math.min(winW - capsuleW - 6, basePos.current.x + g.dx));
-            const cy = Math.max(
-              minTopRef.current,
-              Math.min(winH - CAPSULE_H - 6, basePos.current.y + g.dy),
-            );
-            basePos.current = { x: cx, y: cy };
-            Animated.spring(pos, {
-              toValue: { x: cx, y: cy },
-              useNativeDriver: true,
-              friction: 8,
-              tension: 110,
-            }).start();
-            showControls();
-            return;
-          }
+  const videoGesture = useMemo(() => {
+    const snapVideo = (vx: number, vy: number) => {
+      'worklet';
+      const w = boxWSV.value;
+      const h = boxHSV.value;
+      const ww = winWSV.value;
+      const wh = winHSV.value;
+      const minY = minTopSV.value;
+      const maxX = Math.max(6, ww - w - 6);
+      const maxY = Math.max(minY, wh - h - 6);
+      const nx = Math.max(6, Math.min(maxX, posX.value));
+      const ny = Math.max(minY, Math.min(maxY, posY.value + vy * 0.04));
+      const projectedCenterX = nx + w / 2 + vx * 0.16;
+      const targetX = projectedCenterX < ww / 2 ? 6 : maxX;
+      runOnJS(saveBasePos)(targetX, ny);
+      if (reduceMotionSV.value) {
+        posX.value = targetX;
+        posY.value = ny;
+      } else {
+        const clampedVx = Math.max(-1800, Math.min(1800, vx));
+        const clampedVy = Math.max(-1200, Math.min(1200, vy));
+        posX.value = withSpring(targetX, { ...APPLE_SPRING_SNAPPY, velocity: clampedVx });
+        posY.value = withSpring(ny, { ...APPLE_SPRING_SNAPPY, velocity: clampedVy });
+      }
+    };
 
-          const w = boxW;
-          const h = boxHNowRef.current;
-          const minY = minTopRef.current;
-          const maxY = Math.max(minY, winH - h - 6);
-          const nx = Math.max(6, Math.min(winW - w - 6, basePos.current.x + g.dx));
-          const ny = Math.min(Math.max(minY, basePos.current.y + g.dy), maxY);
+    const pan = Gesture.Pan()
+      .minDistance(4)
+      .maxPointers(1)
+      .onStart((e) => {
+        'worklet';
+        cancelAnimation(posX);
+        cancelAnimation(posY);
+        startX.value = posX.value - e.translationX;
+        startY.value = posY.value - e.translationY;
+      })
+      .onUpdate((e) => {
+        'worklet';
+        posX.value = startX.value + e.translationX;
+        posY.value = startY.value + e.translationY;
+      })
+      .onEnd((e) => {
+        'worklet';
+        snapVideo(e.velocityX, e.velocityY);
+        runOnJS(showControls)();
+      })
+      .onFinalize((_e, success) => {
+        'worklet';
+        if (!success) {
+          snapVideo(0, 0);
+        }
+      });
 
-          const targetX = nx + w / 2 < winW / 2 ? 6 : Math.max(6, winW - w - 6);
-          basePos.current = { x: targetX, y: ny };
-          Animated.spring(pos, {
-            toValue: { x: targetX, y: ny },
-            useNativeDriver: true,
-            friction: 7,
-            tension: 90,
-          }).start();
-          showControls();
-        },
-      }),
-    [winW, winH, showControls, boxW, capsuleW, cycleScale, backToFull, pos],
-  );
+    const tap = Gesture.Tap()
+      .maxDistance(TAP_SLOP)
+      .onEnd((_e, success) => {
+        'worklet';
+        if (success) {
+          runOnJS(handleVideoTap)();
+        }
+      });
+
+    return Gesture.Exclusive(pan, tap);
+  }, [
+    boxHSV,
+    boxWSV,
+    handleVideoTap,
+    minTopSV,
+    posX,
+    posY,
+    reduceMotionSV,
+    saveBasePos,
+    showControls,
+    startX,
+    startY,
+    winHSV,
+    winWSV,
+  ]);
+
+  const capsulePan = useMemo(() => {
+    const settleCapsule = (vx: number, vy: number) => {
+      'worklet';
+      const cw = capsuleWSV.value;
+      const ww = winWSV.value;
+      const wh = winHSV.value;
+      const minY = minTopSV.value;
+      const maxX = Math.max(6, ww - cw - 6);
+      const maxY = Math.max(minY, wh - CAPSULE_H - 6);
+      const cx = Math.max(6, Math.min(maxX, posX.value));
+      const cy = Math.max(minY, Math.min(maxY, posY.value));
+      runOnJS(saveBasePos)(cx, cy);
+      if (reduceMotionSV.value) {
+        posX.value = cx;
+        posY.value = cy;
+      } else {
+        const clampedVx = Math.max(-1200, Math.min(1200, vx));
+        const clampedVy = Math.max(-1200, Math.min(1200, vy));
+        posX.value = withSpring(cx, { ...APPLE_SPRING_SNAPPY, velocity: clampedVx });
+        posY.value = withSpring(cy, { ...APPLE_SPRING_SNAPPY, velocity: clampedVy });
+      }
+    };
+
+    return Gesture.Pan()
+      .minDistance(6)
+      .maxPointers(1)
+      .onStart((e) => {
+        'worklet';
+        cancelAnimation(posX);
+        cancelAnimation(posY);
+        startX.value = posX.value - e.translationX;
+        startY.value = posY.value - e.translationY;
+      })
+      .onUpdate((e) => {
+        'worklet';
+        const cw = capsuleWSV.value;
+        const maxX = Math.max(6, winWSV.value - cw - 6);
+        const minY = minTopSV.value;
+        const maxY = Math.max(minY, winHSV.value - CAPSULE_H - 6);
+        posX.value = Math.max(6, Math.min(maxX, startX.value + e.translationX));
+        posY.value = Math.max(minY, Math.min(maxY, startY.value + e.translationY));
+      })
+      .onEnd((e) => {
+        'worklet';
+        settleCapsule(e.velocityX, e.velocityY);
+        runOnJS(showControls)();
+      })
+      .onFinalize((_e, success) => {
+        'worklet';
+        if (!success) {
+          settleCapsule(0, 0);
+        }
+      });
+  }, [
+    capsuleWSV,
+    minTopSV,
+    posX,
+    posY,
+    reduceMotionSV,
+    saveBasePos,
+    showControls,
+    startX,
+    startY,
+    winHSV,
+    winWSV,
+  ]);
 
   const [pipCover, setPipCover] = useState(false);
+  const pipCoverSV = useSharedValue(false);
+  useEffect(() => {
+    pipCoverSV.value = pipCover;
+  }, [pipCover, pipCoverSV]);
+
+  const posAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: pipCoverSV.value ? 0 : posX.value },
+      { translateY: pipCoverSV.value ? 0 : posY.value },
+    ],
+  }));
 
   const applyContentSize = useCallback(
     (w: number, h: number, confirmedLandscape?: boolean) => {
@@ -574,8 +714,11 @@ export function MiniPlayer() {
     const bx = Math.min(Math.max(6, basePos.current.x), maxX);
     const by = Math.min(Math.max(minTop, basePos.current.y), maxY);
     basePos.current = { x: bx, y: by };
-    pos.setValue({ x: bx, y: by });
-  }, [pipCover, scale, boxW, boxHNow, capsuleW, info?.audioOnly, winW, winH, minTop, pos]);
+    cancelAnimation(posX);
+    cancelAnimation(posY);
+    posX.value = bx;
+    posY.value = by;
+  }, [pipCover, scale, boxW, boxHNow, capsuleW, info?.audioOnly, winW, winH, minTop, posX, posY]);
 
   useEffect(() => {
     const liveFixed = !!info?.isLive && !info?.audioOnly;
@@ -621,7 +764,7 @@ export function MiniPlayer() {
 
   return (
     <>
-      <Animated.View
+      <Reanimated.View
         style={[
           styles.wrap,
           pipCover && styles.wrapPiPFull,
@@ -634,10 +777,8 @@ export function MiniPlayer() {
                   width: info.audioOnly ? capsuleW : boxW,
                   height: info.audioOnly ? CAPSULE_H : boxHNow,
                 }),
-            transform: pipCover
-              ? [{ translateX: 0 }, { translateY: 0 }]
-              : pos.getTranslateTransform(),
           },
+          posAnimatedStyle,
         ]}
       >
         <SquircleView
@@ -793,120 +934,158 @@ export function MiniPlayer() {
           ) : null}
         </SquircleView>
 
-        <Animated.View
-          {...(!info.audioOnly ? pan.panHandlers : {})}
-          collapsable={false}
-          pointerEvents={info.audioOnly ? 'none' : 'auto'}
-          style={styles.dragLayer}
-        />
-      </Animated.View>
+        {!info.audioOnly ? (
+          <GestureDetector gesture={videoGesture}>
+            <View collapsable={false} pointerEvents="auto" style={styles.dragLayer} />
+          </GestureDetector>
+        ) : (
+          <View collapsable={false} pointerEvents="none" style={styles.dragLayer} />
+        )}
+      </Reanimated.View>
 
-      <Animated.View
-        nativeID="yaya.pip.overlay"
-        collapsable={false}
-        pointerEvents={pipCover ? 'none' : info.audioOnly ? 'auto' : 'box-none'}
-
-        {...(!pipCover && info.audioOnly ? pan.panHandlers : {})}
-        style={[
-          StyleSheet.absoluteFill,
-          pipCover
-            ? { left: 0, top: 0, right: 0, bottom: 0, zIndex: 9999, elevation: 9999 }
-            : {
+      {!pipCover && info.audioOnly ? (
+        <GestureDetector gesture={capsulePan}>
+          <Reanimated.View
+            nativeID="yaya.pip.overlay"
+            collapsable={false}
+            pointerEvents="auto"
+            style={[
+              StyleSheet.absoluteFill,
+              {
                 left: 0,
                 top: 0,
-                width: info.audioOnly ? capsuleW : boxW,
-                height: info.audioOnly ? CAPSULE_H : boxHNow,
+                width: capsuleW,
+                height: CAPSULE_H,
                 zIndex: 1002,
                 elevation: 24,
-                transform: pos.getTranslateTransform(),
               },
-        ]}
-      >
-        {info.audioOnly ? (
-          <View
-            style={[styles.capsuleRow, pipCover ? styles.hiddenLayer : null]}
-            pointerEvents={pipCover ? 'none' : 'box-none'}
+              posAnimatedStyle,
+            ]}
           >
-            <MaterialCommunityIcons
-              name={
-                isRecordingCapsule ? 'record-circle' : isRadioCapsule ? 'microphone' : 'headphones'
-              }
-              size={12}
-              color={isRecordingCapsule ? palette.danger : palette.tint}
-            />
-            <Text style={[styles.capsuleTitle, { color: palette.label }]} numberOfLines={1}>
-              {info.title}
-            </Text>
-            {isRadioCapsule && Platform.OS === 'android' ? (
-              <TouchableOpacity
-                disabled={recBusy}
-                onPress={() => void handleCapsuleRecordToggle()}
-                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
-                accessibilityLabel={isRecordingCapsule ? t('停止录制') : t('录制')}
+            <View style={styles.capsuleRow} pointerEvents="box-none">
+              <ScalePressable
+                pressedScale={0.97}
+                activeOpacity={0.85}
+                style={styles.capsuleTapArea}
+                onPress={backToFull}
               >
                 <MaterialCommunityIcons
-                  name={isRecordingCapsule ? 'stop-circle' : 'record-circle-outline'}
-                  size={15}
-                  color={isRecordingCapsule ? palette.danger : palette.labelSecondary}
+                  name={
+                    isRecordingCapsule
+                      ? 'record-circle'
+                      : isRadioCapsule
+                        ? 'microphone'
+                        : 'headphones'
+                  }
+                  size={12}
+                  color={isRecordingCapsule ? palette.danger : palette.tint}
                 />
-              </TouchableOpacity>
-            ) : null}
-            <TouchableOpacity
-              onPress={handlePlayToggle}
-              hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-            >
-              <MaterialCommunityIcons
-                name={playing ? 'pause' : 'play'}
-                size={14}
-                color={palette.label}
-              />
-            </TouchableOpacity>
+                <Text style={[styles.capsuleTitle, { color: palette.label }]} numberOfLines={1}>
+                  {info.title}
+                </Text>
+              </ScalePressable>
+              {isRadioCapsule && Platform.OS === 'android' ? (
+                <ScalePressable
+                  pressedScale={0.88}
+                  disabled={recBusy}
+                  onPress={() => void handleCapsuleRecordToggle()}
+                  hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                  accessibilityLabel={isRecordingCapsule ? t('停止录制') : t('录制')}
+                >
+                  <MaterialCommunityIcons
+                    name={isRecordingCapsule ? 'stop-circle' : 'record-circle-outline'}
+                    size={15}
+                    color={isRecordingCapsule ? palette.danger : palette.labelSecondary}
+                  />
+                </ScalePressable>
+              ) : null}
+              <ScalePressable
+                pressedScale={0.88}
+                onPress={handlePlayToggle}
+                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons
+                  name={playing ? 'pause' : 'play'}
+                  size={14}
+                  color={palette.label}
+                />
+              </ScalePressable>
 
-            <TouchableOpacity
-              onPress={handleCapsuleClose}
-              hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-            >
-              <MaterialCommunityIcons name="close" size={12} color={palette.labelSecondary} />
-            </TouchableOpacity>
-          </View>
-        ) : null}
-
-        {!info.audioOnly ? (
-          <>
-            <TouchableOpacity
-              style={[styles.closeBtn, pipCover ? styles.hiddenLayer : null]}
-              disabled={pipCover}
-              onPress={close}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <MaterialCommunityIcons name="close" size={14} color="#fff" />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.expandBtn, pipCover ? styles.hiddenLayer : null]}
-              disabled={pipCover}
-              onPress={backToFull}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <MaterialCommunityIcons name="crop-free" size={13} color="#fff" />
-            </TouchableOpacity>
-          </>
-        ) : null}
-
-        {!info.audioOnly ? (
-          <View
-            style={[styles.centerRow, controlsVisible && !pipCover ? null : styles.hiddenLayer]}
-            pointerEvents={controlsVisible && !pipCover ? 'box-none' : 'none'}
-          >
-            <TouchableOpacity
-              style={styles.playBtn}
-              onPress={handlePlayToggle}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            >
-              <MaterialCommunityIcons name={playing ? 'pause' : 'play'} size={16} color="#fff" />
-            </TouchableOpacity>
-          </View>
-        ) : null}
-      </Animated.View>
+              <ScalePressable
+                pressedScale={0.88}
+                onPress={handleCapsuleClose}
+                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons name="close" size={12} color={palette.labelSecondary} />
+              </ScalePressable>
+            </View>
+          </Reanimated.View>
+        </GestureDetector>
+      ) : (
+        <Reanimated.View
+          nativeID="yaya.pip.overlay"
+          collapsable={false}
+          pointerEvents={pipCover ? 'none' : 'box-none'}
+          style={[
+            StyleSheet.absoluteFill,
+            pipCover
+              ? { left: 0, top: 0, right: 0, bottom: 0, zIndex: 9999, elevation: 9999 }
+              : [
+                  {
+                    left: 0,
+                    top: 0,
+                    width: info.audioOnly ? capsuleW : boxW,
+                    height: info.audioOnly ? CAPSULE_H : boxHNow,
+                    zIndex: 1002,
+                    elevation: 24,
+                  },
+                  posAnimatedStyle,
+                ],
+          ]}
+        >
+          {info.audioOnly ? (
+            <View style={[styles.capsuleRow, styles.hiddenLayer]} pointerEvents="none" />
+          ) : (
+            <>
+              <ScalePressable
+                pressedScale={0.9}
+                style={[styles.closeBtn, pipCover ? styles.hiddenLayer : null]}
+                disabled={pipCover}
+                onPress={close}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <MaterialCommunityIcons name="close" size={14} color="#fff" />
+              </ScalePressable>
+              <ScalePressable
+                pressedScale={0.9}
+                style={[styles.expandBtn, pipCover ? styles.hiddenLayer : null]}
+                disabled={pipCover}
+                onPress={backToFull}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <MaterialCommunityIcons name="crop-free" size={13} color="#fff" />
+              </ScalePressable>
+              <View
+                style={[styles.centerRow, controlsVisible && !pipCover ? null : styles.hiddenLayer]}
+                pointerEvents={controlsVisible && !pipCover ? 'box-none' : 'none'}
+              >
+                <ScalePressable
+                  pressedScale={0.9}
+                  style={styles.playBtn}
+                  onPress={handlePlayToggle}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                >
+                  <MaterialCommunityIcons
+                    name={playing ? 'pause' : 'play'}
+                    size={16}
+                    color="#fff"
+                  />
+                </ScalePressable>
+              </View>
+            </>
+          )}
+        </Reanimated.View>
+      )}
     </>
   );
 }
@@ -918,6 +1097,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
+  },
+  capsuleTapArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
   },
   capsuleTitle: { flex: 1, fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
 

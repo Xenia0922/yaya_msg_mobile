@@ -137,7 +137,7 @@ const expectedModules = [
   [
     'LocalReminder',
     '../ios-native/YayaNative/LocalReminderModule.swift',
-    ['scheduleReminder', 'cancelReminder', 'cancelAllReminders'],
+    ['setForegroundContext', 'scheduleReminder', 'cancelReminder', 'cancelAllReminders'],
   ],
   ['MediaProbe', '../ios-native/YayaNative/MediaProbeModule.swift', ['getDurationSeconds']],
   ['MediaTrim', '../ios-native/YayaNative/MediaTrimModule.swift', ['trimMp4']],
@@ -316,6 +316,16 @@ assert.ok(
   'BiliLoginModule 必须禁用自动重定向以保留 Cookie',
 );
 
+const swReminder = readRel('../ios-native/YayaNative/LocalReminderModule.swift');
+assert.ok(
+  swReminder.includes('UNUserNotificationCenterDelegate'),
+  'LocalReminderModule 必须实现 UNUserNotificationCenterDelegate 前台展示策略',
+);
+assert.ok(
+  swReminder.includes('willPresent notification: UNNotification'),
+  'LocalReminderModule 必须实现前台 willPresent 回调',
+);
+
 const netImgSrc = readRel('../src/components/NetworkImage.tsx');
 assert.ok(netImgSrc.includes("from 'expo-image'"), 'NetworkImage 必须使用 expo-image 底层缓存');
 
@@ -338,6 +348,28 @@ assert.ok(
     'RCT_EXTERN_REMAP_MODULE(YayaLiquidGlassView, YayaLiquidGlassViewManager, RCTViewManager)',
   ),
 );
+const nativeTabSrc = readRel('../src/navigation/NativeIosTabNavigator.tsx');
+assert.ok(
+  nativeTabSrc.includes('<Tabs.Host') &&
+    nativeTabSrc.includes('<Tabs.Screen') &&
+    nativeTabSrc.includes('experimentalControlNavigationStateInJS') &&
+    nativeTabSrc.includes("type: 'sfSymbol'"),
+  'NativeIosTabNavigator 必须接入 react-native-screens 原生 UITabBarController (iOS 26/27 液态玻璃 Dock)',
+);
+const glassJsSrc = readRel('../src/native/IosLiquidGlassView.tsx');
+assert.ok(
+  glassJsSrc.includes('getNativeLiquidGlassConfig()?.Constants?.supportsOfficialLiquidGlass') &&
+    glassJsSrc.includes('IOS_MAJOR_VERSION >= 26'),
+  'IosLiquidGlassView 必须从 ViewManager Constants 读取液态玻璃能力并覆盖 iOS 26/27+',
+);
+const proguardSrc = readRel('../android/app/proguard-rules.pro');
+for (const rule of [
+  '-keep class im.zego.** { *; }',
+  '-keep class com.zego.** { *; }',
+  '-keep class io.antmedia.rtmp_client.** { *; }',
+]) {
+  assert.ok(proguardSrc.includes(rule), `proguard-rules.pro 缺少防闪退保留规则: ${rule}`);
+}
 const uiAppFonts = appJson?.expo?.ios?.infoPlist?.UIAppFonts || [];
 assert.ok(
   uiAppFonts.includes('MaterialCommunityIcons.ttf'),

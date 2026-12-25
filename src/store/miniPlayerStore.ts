@@ -36,6 +36,7 @@ export interface MiniPlayerInfo {
     playLiveId?: string;
     playTitle?: string;
     playCover?: string;
+    playItem?: any;
 
     playPosition?: number;
     radioMember?: Member;

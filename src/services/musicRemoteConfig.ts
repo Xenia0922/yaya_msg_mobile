@@ -18,6 +18,11 @@ export interface EffectiveR2MusicHeaders {
 export const R2_MUSIC_CONFIG_STORAGE_KEY = 'yaya_r2_music_config_v1';
 export const R2_MUSIC_CONFIG_TTL_MS = 30 * 60 * 1000;
 export const R2_MUSIC_CONFIG_TIMEOUT_MS = 8000;
+export const R2_MUSIC_CONFIG_FAILURE_BACKOFF_MS = [
+  60 * 1000,
+  2 * 60 * 1000,
+  5 * 60 * 1000,
+] as const;
 export const R2_MUSIC_UA_MAX_LEN = 200;
 export const R2_MUSIC_REFERER_MAX_LEN = 256;
 
@@ -70,8 +75,16 @@ let cachedRemoteConfig: R2MusicHeaderConfig | null = null;
 let lastAppliedKey = '';
 let nativeSynced = false;
 let lastFetchAt = 0;
+let lastFetchFailedAt = 0;
+let consecutiveFailures = 0;
 let inflightRefresh: Promise<EffectiveR2MusicHeaders> | null = null;
 const listeners = new Set<() => void>();
+
+function isInFailureBackoff(now: number): boolean {
+  if (lastFetchFailedAt <= 0 || consecutiveFailures <= 0) return false;
+  const idx = Math.min(consecutiveFailures - 1, R2_MUSIC_CONFIG_FAILURE_BACKOFF_MS.length - 1);
+  return now - lastFetchFailedAt < R2_MUSIC_CONFIG_FAILURE_BACKOFF_MS[idx];
+}
 
 function notifyListeners(): void {
   for (const listener of listeners) {
@@ -123,10 +136,25 @@ export async function hydrateR2MusicConfig(): Promise<EffectiveR2MusicHeaders> {
   try {
     const raw = await AsyncStorage.getItem(R2_MUSIC_CONFIG_STORAGE_KEY);
     if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      const normalized = normalizeRemoteMusicConfig(parsed);
-      if (normalized) {
-        cachedRemoteConfig = normalized;
+      let parsed: unknown;
+      let shouldRemove = false;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        shouldRemove = true;
+      }
+      if (!shouldRemove) {
+        const normalized = normalizeRemoteMusicConfig(parsed);
+        if (normalized) {
+          cachedRemoteConfig = normalized;
+        } else {
+          shouldRemove = true;
+        }
+      }
+      if (shouldRemove) {
+        try {
+          await AsyncStorage.removeItem(R2_MUSIC_CONFIG_STORAGE_KEY);
+        } catch {}
       }
     }
   } catch {}
@@ -154,8 +182,14 @@ async function fetchRemoteConfigFromUrl(url: string): Promise<R2MusicHeaderConfi
 export async function refreshR2MusicConfig(opts?: {
   force?: boolean;
 }): Promise<EffectiveR2MusicHeaders> {
-  if (!opts?.force && lastFetchAt > 0 && Date.now() - lastFetchAt < R2_MUSIC_CONFIG_TTL_MS) {
-    return getEffectiveR2MusicConfig();
+  const now = Date.now();
+  if (!opts?.force) {
+    if (lastFetchAt > 0 && now - lastFetchAt < R2_MUSIC_CONFIG_TTL_MS) {
+      return getEffectiveR2MusicConfig();
+    }
+    if (isInFailureBackoff(now)) {
+      return getEffectiveR2MusicConfig();
+    }
   }
   if (inflightRefresh) {
     return inflightRefresh;
@@ -177,11 +211,15 @@ export async function refreshR2MusicConfig(opts?: {
     if (remote) {
       cachedRemoteConfig = remote;
       lastFetchAt = Date.now();
+      lastFetchFailedAt = 0;
+      consecutiveFailures = 0;
       try {
         await AsyncStorage.setItem(R2_MUSIC_CONFIG_STORAGE_KEY, JSON.stringify(remote));
       } catch {}
       return applyEffectiveConfig(true, true);
     }
+    lastFetchFailedAt = Date.now();
+    consecutiveFailures += 1;
     return getEffectiveR2MusicConfig();
   })();
   inflightRefresh = req;
@@ -199,6 +237,8 @@ export function resetR2MusicConfigForTest(): void {
   lastAppliedKey = '';
   nativeSynced = false;
   lastFetchAt = 0;
+  lastFetchFailedAt = 0;
+  consecutiveFailures = 0;
   inflightRefresh = null;
   listeners.clear();
 }

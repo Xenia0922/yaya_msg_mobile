@@ -491,57 +491,7 @@ export const MusicEngine = {
     }));
     st.recordRecent(track);
     this._fetchLyrics(track);
-    this._prewarmNextTrack();
     return true;
-  },
-
-  async _warmUrl(url: string): Promise<void> {
-    try {
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 6000);
-      try {
-        await fetch(url, {
-          headers: {
-            Range: 'bytes=0-4095',
-            ...getMusicHeadersForUrl(url),
-          },
-          signal: ctl.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch {}
-  },
-
-  _prewarmNextTrack(): void {
-    const st = useMusicPlayerStore.getState();
-    const q = st.queue || [];
-    if (q.length < 2) return;
-    let n = -1;
-    if (st.playMode === 'single') return;
-    if (st.playMode === 'random') {
-      if (q.length > 1) {
-        n = Math.floor(Math.random() * q.length);
-        if (n === st.currentIndex) n = (n + 1) % q.length;
-      }
-    } else {
-      n = (st.currentIndex + 1) % q.length;
-    }
-    if (n < 0 || n === st.currentIndex) return;
-    const nextTrack = q[n];
-    if (!nextTrack || this._warmUrls.has(trackKey(nextTrack))) return;
-    this._initDefaultResolver();
-    this._waitForResolver().then((resolver) => {
-      if (!resolver) return;
-      resolver(nextTrack)
-        .then((url) => {
-          if (!url || !/^https?:/i.test(url)) return;
-          this._cacheWarmUrl(trackKey(nextTrack), url);
-          if (useMusicCacheStore.getState().fullyCachedSet.has(url)) return;
-          this._warmUrl(url);
-        })
-        .catch(() => {});
-    });
   },
 
   _cacheWarmUrl(key: string, url: string): void {
@@ -698,8 +648,6 @@ export const MusicEngine = {
       store.setUrl(url);
       store.setPlaybackState('playing');
       this._autoSkipDepth = 0;
-
-      this._prewarmNextTrack();
     } catch (e: any) {
       if (seq !== this._playSeq || useMusicPlayerStore.getState().playbackState === 'idle') return;
 
@@ -760,7 +708,6 @@ export const MusicEngine = {
       this._cacheWarmUrl(trackKey(track), url);
       store.setUrl(url);
       store.setPlaybackState('playing');
-      this._prewarmNextTrack();
       return track;
     } catch (e: any) {
       if (seq !== this._playSeq || useMusicPlayerStore.getState().playbackState === 'idle')

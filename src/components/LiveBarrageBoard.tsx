@@ -5,13 +5,13 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { GlassSurface } from './GlassSurface';
+import { ScalePressable } from './Motion';
 import { useLiveBarrage, type UseLiveBarrageResult } from '../hooks/useLiveBarrage';
 import { BarrageItem } from '../services/pocketNim/types';
 import { useI18n } from '../i18n';
@@ -267,7 +267,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
       <View style={styles.header}>
         <MaterialCommunityIcons name="message-text-outline" size={14} color={tone.secondary} />
         {liveId && !ready ? (
-          <TouchableOpacity
+          <ScalePressable
             onPress={retry}
             hitSlop={styles.hit}
             activeOpacity={0.7}
@@ -278,16 +278,16 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
             <Text style={[styles.headerText, { color: tone.secondary }]} numberOfLines={1}>
               {statusText}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
         ) : (
           <Text style={[styles.headerText, { color: tone.secondary }]} numberOfLines={1}>
             {statusText}
           </Text>
         )}
         {(status === 'error' || status === 'closed') && liveId ? (
-          <TouchableOpacity onPress={retry} hitSlop={styles.hit} activeOpacity={0.7}>
+          <ScalePressable onPress={retry} hitSlop={styles.hit} activeOpacity={0.7}>
             <Text style={[styles.headerAction, { color: palette.tint }]}>{t('重连')}</Text>
-          </TouchableOpacity>
+          </ScalePressable>
         ) : null}
         {items.length ? (
           <Text style={[styles.count, { color: tone.tertiary }]}>{items.length}</Text>
@@ -302,7 +302,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
           <Text style={[styles.hint, { color: palette.tint, flex: 1 }]} numberOfLines={1}>
             {hint}
           </Text>
-          <TouchableOpacity
+          <ScalePressable
             onPress={() => {
               setHint('');
               handleSend();
@@ -320,11 +320,11 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
             >
               {t('重试')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
       ) : null}
       {ready || pocket ? null : (
-        <TouchableOpacity
+        <ScalePressable
           onPress={liveId ? retry : undefined}
           disabled={!liveId}
           hitSlop={styles.hit}
@@ -336,7 +336,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
           >
             {statusText}
           </Text>
-        </TouchableOpacity>
+        </ScalePressable>
       )}
       {inputRow}
     </>
@@ -345,7 +345,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
       {header}
       {items.length === 0 ? (
         <View style={[styles.list, { height, justifyContent: 'center', alignItems: 'center' }]}>
-          <TouchableOpacity
+          <ScalePressable
             onPress={liveId && !ready ? retry : undefined}
             disabled={!liveId || ready}
             hitSlop={styles.hit}
@@ -354,11 +354,11 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
             <Text style={[styles.empty, { color: tone.tertiary }]}>
               {status === 'connected' ? t('暂无弹幕') : statusText}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
           {(status === 'error' || status === 'closed') && liveId ? (
-            <TouchableOpacity onPress={retry} hitSlop={styles.hit} activeOpacity={0.7}>
+            <ScalePressable onPress={retry} hitSlop={styles.hit} activeOpacity={0.7}>
               <Text style={[styles.headerAction, { color: palette.tint }]}>{t('重连')}</Text>
-            </TouchableOpacity>
+            </ScalePressable>
           ) : null}
         </View>
       ) : (
@@ -384,7 +384,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
       )}
 
       {!followLatest ? (
-        <TouchableOpacity
+        <ScalePressable
           style={[
             styles.scrollBottomBtn,
             { bottom: hideInput ? 12 : 58, backgroundColor: palette.tint },
@@ -394,7 +394,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
           accessibilityLabel={t('回到底部')}
         >
           <MaterialCommunityIcons name="chevron-down" size={22} color={palette.onTint} />
-        </TouchableOpacity>
+        </ScalePressable>
       ) : null}
       {hint ? <Text style={[styles.hint, { color: palette.tint }]}>{hint}</Text> : null}
       {hideInput ? null : inputRow}

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { RouteProp, useRoute } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { NetworkImage } from '../components/NetworkImage';
 import MemberPicker from '../components/MemberPicker';
 import ZoomImageModal from '../components/ZoomImageModal';
@@ -840,14 +841,7 @@ export default function RoomAlbumScreen() {
           onEndReached={loadMore}
           onEndReachedThreshold={0.4}
           ListFooterComponent={renderFooter}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={refresh}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-            />
-          }
+          refreshControl={<AppRefreshControl refreshing={refreshing} onRefresh={refresh} />}
         />
       )}
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
 export interface AccessibilityPrefs {
@@ -12,7 +12,7 @@ let cachedPrefs: AccessibilityPrefs = {
 };
 
 let initialized = false;
-const listeners = new Set<(prefs: AccessibilityPrefs) => void>();
+const listeners = new Set<() => void>();
 
 function publish(next: Partial<AccessibilityPrefs>) {
   const merged: AccessibilityPrefs = {
@@ -26,7 +26,7 @@ function publish(next: Partial<AccessibilityPrefs>) {
     return;
   }
   cachedPrefs = merged;
-  listeners.forEach((fn) => fn(cachedPrefs));
+  listeners.forEach((fn) => fn());
 }
 
 function ensureSubscribed() {
@@ -58,23 +58,24 @@ function ensureSubscribed() {
   } catch {}
 }
 
+function subscribe(onStoreChange: () => void): () => void {
+  ensureSubscribed();
+  listeners.add(onStoreChange);
+  return () => {
+    listeners.delete(onStoreChange);
+  };
+}
+
+function getSnapshot(): AccessibilityPrefs {
+  ensureSubscribed();
+  return cachedPrefs;
+}
+
 export function getAccessibilityPrefsSync(): AccessibilityPrefs {
   ensureSubscribed();
   return cachedPrefs;
 }
 
 export function useAccessibilityPrefs(): AccessibilityPrefs {
-  ensureSubscribed();
-  const [prefs, setPrefs] = useState<AccessibilityPrefs>(cachedPrefs);
-
-  useEffect(() => {
-    setPrefs(cachedPrefs);
-    const handler = (next: AccessibilityPrefs) => setPrefs(next);
-    listeners.add(handler);
-    return () => {
-      listeners.delete(handler);
-    };
-  }, []);
-
-  return prefs;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

@@ -1,8 +1,9 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NetworkImage } from '../components/NetworkImage';
-import { AppState, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { usePalette, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
@@ -13,6 +14,7 @@ import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
+import { ScalePressable } from '../components/Motion';
 import { useDockInset } from '../hooks/useDockInset';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { isOnMicStreamFresh, useOnMicStore, type OnMicEntry } from '../store/onMicStore';
@@ -137,7 +139,7 @@ const OnMicRow = memo(function OnMicRow({
 
   return (
     <View style={{ marginHorizontal: 16, marginTop: index === 0 ? 10 : 8 }}>
-      <TouchableOpacity
+      <ScalePressable
         onPress={() => onPress(item, member)}
         activeOpacity={0.9}
         accessibilityRole="button"
@@ -232,7 +234,7 @@ const OnMicRow = memo(function OnMicRow({
               {isRecording ? <RecElapsedRowBadge palette={palette} t={t} /> : null}
               {bothRooms ? (
                 <>
-                  <TouchableOpacity
+                  <ScalePressable
                     onPress={() => onPress(item, member, 'big')}
                     activeOpacity={0.75}
                     hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
@@ -255,8 +257,8 @@ const OnMicRow = memo(function OnMicRow({
                     >
                       {t('大房间')}
                     </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
+                  </ScalePressable>
+                  <ScalePressable
                     onPress={() => onPress(item, member, 'small')}
                     activeOpacity={0.75}
                     hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
@@ -282,7 +284,7 @@ const OnMicRow = memo(function OnMicRow({
                     >
                       {t('小房间')}
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 </>
               ) : (
                 <View style={[styles.tag, { backgroundColor: palette.fill2 }]}>
@@ -325,7 +327,7 @@ const OnMicRow = memo(function OnMicRow({
             color={isListening ? palette.tint : palette.labelTertiary}
           />
         </GlassSurface>
-      </TouchableOpacity>
+      </ScalePressable>
     </View>
   );
 });
@@ -733,7 +735,7 @@ export default function OnMicScreen() {
             style={{ marginRight: 8 }}
           />
           <RecBannerText name={recMember.ownerName || recMemberId} color={palette.label} t={t} />
-          <TouchableOpacity
+          <ScalePressable
             hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={t('查看')}
@@ -746,8 +748,8 @@ export default function OnMicScreen() {
             style={[styles.recBarBtn, { backgroundColor: palette.tintSoft }]}
           >
             <Text style={[styles.recBarBtnText, { color: palette.tint }]}>{t('查看')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
+          </ScalePressable>
+          <ScalePressable
             hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={t('停止')}
@@ -755,7 +757,7 @@ export default function OnMicScreen() {
             style={[styles.recBarBtn, { backgroundColor: palette.dangerSoft }]}
           >
             <Text style={[styles.recBarBtnText, { color: palette.danger }]}>{t('停止')}</Text>
-          </TouchableOpacity>
+          </ScalePressable>
         </GlassSurface>
       ) : null}
 
@@ -840,12 +842,7 @@ export default function OnMicScreen() {
           contentContainerStyle={{ paddingBottom: bottomInset }}
           showsVerticalScrollIndicator={false}
           refreshControl={
-            <RefreshControl
-              refreshing={scanning}
-              onRefresh={() => startScan({ force: true })}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-            />
+            <AppRefreshControl refreshing={scanning} onRefresh={() => startScan({ force: true })} />
           }
         />
       )}

@@ -4,19 +4,22 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Reanimated, {
   Easing,
-  runOnJS,
+  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { GlassSurface } from './GlassSurface';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePalette, motion } from '../theme';
+import { APPLE_SPRING_BOUNCY, APPLE_SPRING_SNAPPY } from '../theme/motion';
 import { typography } from '../theme/typography';
 import { useSystemInsets } from '../hooks/useSafeAreaInsets';
 import { hapticSelection } from '../utils/haptics';
+import { setBlurFreeze } from '../utils/blurFreeze';
 import { getTabBarBottomPadding, TAB_BAR_HEIGHT } from '../utils/safeAreaLayout';
 
 export interface TabBarItem {
@@ -37,9 +40,9 @@ const BAR_HEIGHT = TAB_BAR_HEIGHT;
 const BAR_PAD = 5;
 const OUTER_RADIUS = BAR_HEIGHT / 2;
 const INNER_RADIUS = (BAR_HEIGHT - BAR_PAD * 2) / 2;
-// Apple Liquid Glass fluid spring (crisp settle, minimal overshoot)
-const PILL_SPRING = { damping: 24, stiffness: 330, mass: 0.74 } as const;
-const DRAG_SPRING = { damping: 22, stiffness: 380, mass: 0.68 } as const;
+// Apple Liquid Glass agile spring (120Hz crisp settle, lively response)
+const PILL_SPRING = { damping: 23, stiffness: 360, mass: 0.72, overshootClamping: false } as const;
+const DRAG_SPRING = { damping: 22, stiffness: 420, mass: 0.66, overshootClamping: false } as const;
 
 const EDGE_FADE_LOCATIONS = [0, 0.48, 1] as const;
 const SHELL_SHEEN_LOCATIONS = [0, 0.28, 0.72, 1] as const;
@@ -95,82 +98,170 @@ const LENS_SPECULAR_DARK = [
   'rgba(255,143,168,0.12)',
 ] as const;
 
+function setDockBlurFrozen(frozen: boolean, autoRestoreMs = 0) {
+  setBlurFreeze('dock', frozen, autoRestoreMs);
+}
+
+const TabBadgeDot = React.memo(function TabBadgeDot({
+  visible,
+  dangerColor,
+  borderColor,
+  reduceMotion,
+}: {
+  visible: boolean;
+  dangerColor: string;
+  borderColor: string;
+  reduceMotion: boolean;
+}) {
+  const [mounted, setMounted] = useState(visible);
+  const badgeSV = useSharedValue(visible ? 1 : 0);
+
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      badgeSV.value = reduceMotion ? 1 : withSpring(1, APPLE_SPRING_BOUNCY);
+      return undefined;
+    }
+    if (!mounted) return undefined;
+    if (reduceMotion) {
+      badgeSV.value = 0;
+      setMounted(false);
+      return undefined;
+    }
+    badgeSV.value = withTiming(0, { duration: 140, easing: Easing.out(Easing.quad) });
+    const t = setTimeout(() => setMounted(false), 150);
+    return () => clearTimeout(t);
+  }, [badgeSV, mounted, reduceMotion, visible]);
+
+  const badgeAnimStyle = useAnimatedStyle(() => ({
+    opacity: badgeSV.value,
+    transform: [{ scale: badgeSV.value }],
+  }));
+
+  if (!mounted) return null;
+
+  return (
+    <Reanimated.View
+      pointerEvents="none"
+      style={[
+        styles.badgeDot,
+        {
+          backgroundColor: dangerColor,
+          borderColor,
+        },
+        badgeAnimStyle,
+      ]}
+    />
+  );
+});
+
 const TabCell = React.memo(function TabCell({
   item,
-  active,
+  index,
+  litIndexSV,
+  committedActive,
   width,
   isDark,
   reduceMotion,
 }: {
   item: TabBarItem;
-  active: boolean;
+  index: number;
+  litIndexSV: SharedValue<number>;
+  committedActive: boolean;
   width: number;
   isDark: boolean;
   reduceMotion: boolean;
 }) {
   const palette = usePalette();
   const popSV = useSharedValue(1);
-  const prevActiveRef = useRef(active);
+  const prevCommittedRef = useRef(committedActive);
 
   useEffect(() => {
-    const prev = prevActiveRef.current;
-    prevActiveRef.current = active;
+    const prev = prevCommittedRef.current;
+    prevCommittedRef.current = committedActive;
     if (reduceMotion) {
       popSV.value = 1;
       return;
     }
-    if (active && !prev) {
-      popSV.value = 0.94;
-      popSV.value = withSpring(1, { damping: 22, stiffness: 380, mass: 0.7 });
-    } else if (!active && prev) {
+    if (committedActive && !prev) {
+      popSV.value = 0.92;
+      popSV.value = withSpring(1, APPLE_SPRING_SNAPPY);
+    } else if (!committedActive && prev) {
       popSV.value = 1;
     }
-  }, [active, popSV, reduceMotion]);
+  }, [committedActive, popSV, reduceMotion]);
 
   const iconAnimStyle = useAnimatedStyle(() => ({
     transform: [{ scale: popSV.value }],
   }));
 
-  // Apple HIG Liquid Glass: monochrome crisp inactive ink over translucent glass,
-  // brand accent reserved strictly for the selected tab & unread badge.
-  const inactiveColor = isDark ? 'rgba(242,244,250,0.72)' : 'rgba(22,24,34,0.70)';
-  const fgColor = active ? palette.tint : inactiveColor;
+  // 100% UI-thread active/inactive ink cross-switch during 120Hz dock drag & Frame-0 tap
+  const activeLayerStyle = useAnimatedStyle(() => ({
+    opacity: litIndexSV.value === index ? 1 : 0,
+  }));
+  const inactiveLayerStyle = useAnimatedStyle(() => ({
+    opacity: litIndexSV.value === index ? 0 : 1,
+  }));
+
+  const inactiveColor = isDark ? 'rgba(242,244,250,0.82)' : 'rgba(22,24,34,0.82)';
+  const badgeBorderColor = isDark ? 'rgba(28,28,36,0.92)' : 'rgba(255,255,255,0.95)';
 
   return (
     <View
       accessible
       accessibilityRole="tab"
       accessibilityLabel={item.label}
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: committedActive }}
       style={[styles.cell, { width }]}
     >
-      <Reanimated.View style={[styles.cellIcon, iconAnimStyle]}>
-        {item.icon({ color: fgColor, size: 22.5 })}
-        {item.badgeDot ? (
-          <View
-            style={[
-              styles.badgeDot,
-              {
-                backgroundColor: palette.danger,
-                borderColor: isDark ? 'rgba(28,28,36,0.92)' : 'rgba(255,255,255,0.95)',
-              },
-            ]}
+      <Reanimated.View style={[styles.cellStack, inactiveLayerStyle]}>
+        <Reanimated.View style={[styles.cellIcon, iconAnimStyle]}>
+          {item.icon({ color: inactiveColor, size: 22.5 })}
+          <TabBadgeDot
+            visible={Boolean(item.badgeDot)}
+            dangerColor={palette.danger}
+            borderColor={badgeBorderColor}
+            reduceMotion={reduceMotion}
           />
-        ) : null}
+        </Reanimated.View>
+        <Text
+          numberOfLines={1}
+          style={[
+            typography.caption2,
+            styles.cellLabel,
+            {
+              color: inactiveColor,
+              fontWeight: '600',
+            },
+          ]}
+        >
+          {item.label}
+        </Text>
       </Reanimated.View>
-      <Text
-        numberOfLines={1}
-        style={[
-          typography.caption2,
-          styles.cellLabel,
-          {
-            color: fgColor,
-            fontWeight: active ? '700' : Platform.OS === 'android' ? '500' : '600',
-          },
-        ]}
-      >
-        {item.label}
-      </Text>
+      <Reanimated.View pointerEvents="none" style={[styles.cellStackOverlay, activeLayerStyle]}>
+        <Reanimated.View style={[styles.cellIcon, iconAnimStyle]}>
+          {item.icon({ color: palette.tint, size: 22.5 })}
+          <TabBadgeDot
+            visible={Boolean(item.badgeDot)}
+            dangerColor={palette.danger}
+            borderColor={badgeBorderColor}
+            reduceMotion={reduceMotion}
+          />
+        </Reanimated.View>
+        <Text
+          numberOfLines={1}
+          style={[
+            typography.caption2,
+            styles.cellLabel,
+            {
+              color: palette.tint,
+              fontWeight: '600',
+            },
+          ]}
+        >
+          {item.label}
+        </Text>
+      </Reanimated.View>
     </View>
   );
 });
@@ -207,9 +298,8 @@ export const AppTabBar = React.memo(function AppTabBar({
   const countSV = useSharedValue(items.length);
   const idxSV = useSharedValue(activeIndex);
   const targetIdxSV = useSharedValue(activeIndex);
-  const lastHoverSV = useSharedValue(-1);
+  const litIndexSV = useSharedValue(activeIndex);
 
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const rollbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTargetRef = useRef<{ idx: number; ts: number } | null>(null);
   const lastSpringIdxRef = useRef(activeIndex);
@@ -253,11 +343,15 @@ export const AppTabBar = React.memo(function AppTabBar({
     const idxChanged = activeIndex !== lastSpringIdxRef.current;
     lastCellWRef.current = cellW;
     targetIdxSV.value = activeIndex;
+    if (!draggingSV.value) {
+      litIndexSV.value = activeIndex;
+    }
     if (widthChanged || reduceMotion) {
       lastSpringIdxRef.current = activeIndex;
       posSV.value = activeIndex * cellW;
     } else if (!draggingSV.value && idxChanged) {
       lastSpringIdxRef.current = activeIndex;
+      setDockBlurFrozen(true, 340);
       posSV.value = withSpring(activeIndex * cellW, PILL_SPRING);
     }
   }, [
@@ -268,6 +362,7 @@ export const AppTabBar = React.memo(function AppTabBar({
     countSV,
     draggingSV,
     idxSV,
+    litIndexSV,
     posSV,
     reduceMotion,
     reduceMotionSV,
@@ -277,12 +372,13 @@ export const AppTabBar = React.memo(function AppTabBar({
   useEffect(
     () => () => {
       if (rollbackTimerRef.current) clearTimeout(rollbackTimerRef.current);
+      setDockBlurFrozen(false);
     },
     [],
   );
 
   const commitIndex = useCallback(
-    (nextIdx: number) => {
+    (nextIdx: number, fromDrag = false) => {
       const target = itemsRef.current[nextIdx];
       if (!target) return;
       if (target.key === activeKeyRef.current) {
@@ -296,34 +392,33 @@ export const AppTabBar = React.memo(function AppTabBar({
         onSelectRef.current(target.key);
         return;
       }
-      lastSpringIdxRef.current = nextIdx;
-      pendingTargetRef.current = { idx: nextIdx, ts: Date.now() };
+      if (fromDrag) {
+        lastSpringIdxRef.current = nextIdx;
+        pendingTargetRef.current = { idx: nextIdx, ts: Date.now() };
+      } else {
+        pendingTargetRef.current = null;
+      }
       hapticSelection();
       if (rollbackTimerRef.current) clearTimeout(rollbackTimerRef.current);
       onSelectRef.current(target.key);
 
-      rollbackTimerRef.current = setTimeout(() => {
-        rollbackTimerRef.current = null;
-        if (pendingTargetRef.current?.idx === nextIdx) {
-          pendingTargetRef.current = null;
-        }
-        if (!draggingSV.value && activeIndexRef.current !== nextIdx) {
-          lastSpringIdxRef.current = activeIndexRef.current;
-          targetIdxSV.value = activeIndexRef.current;
-          const dest = activeIndexRef.current * cellWRef.current;
-          posSV.value = reduceMotionSV.value ? dest : withSpring(dest, PILL_SPRING);
-        }
-      }, 1800);
+      if (fromDrag) {
+        rollbackTimerRef.current = setTimeout(() => {
+          rollbackTimerRef.current = null;
+          if (pendingTargetRef.current?.idx === nextIdx) {
+            pendingTargetRef.current = null;
+          }
+          if (!draggingSV.value && activeIndexRef.current !== nextIdx) {
+            lastSpringIdxRef.current = activeIndexRef.current;
+            targetIdxSV.value = activeIndexRef.current;
+            litIndexSV.value = activeIndexRef.current;
+            const dest = activeIndexRef.current * cellWRef.current;
+            posSV.value = reduceMotionSV.value ? dest : withSpring(dest, PILL_SPRING);
+          }
+        }, 1800);
+      }
     },
-    [draggingSV, posSV, reduceMotionSV, targetIdxSV],
-  );
-
-  const finishDrag = useCallback(
-    (nextIdx: number, shouldCommit: boolean) => {
-      setHoverIndex(null);
-      if (shouldCommit) commitIndex(nextIdx);
-    },
-    [commitIndex],
+    [draggingSV, litIndexSV, posSV, reduceMotionSV, targetIdxSV],
   );
 
   const composedGesture = useMemo(() => {
@@ -356,8 +451,8 @@ export const AppTabBar = React.memo(function AppTabBar({
           posSV.value = rm ? next : withSpring(next, DRAG_SPRING);
         }
         const h = Math.min(n - 1, Math.max(0, Math.round(posSV.value / cw)));
-        lastHoverSV.value = h;
-        runOnJS(setHoverIndex)(h);
+        litIndexSV.value = h;
+        scheduleOnRN(setDockBlurFrozen, true, 0);
       })
       .onUpdate((e) => {
         'worklet';
@@ -375,9 +470,8 @@ export const AppTabBar = React.memo(function AppTabBar({
           dragStretchSV.value = Math.min(1.11, 1.035 + moved * 0.035 + speedRatio * 0.04);
         }
         const h = Math.min(n - 1, Math.max(0, Math.round(nx / cw)));
-        if (h !== lastHoverSV.value) {
-          lastHoverSV.value = h;
-          runOnJS(setHoverIndex)(h);
+        if (h !== litIndexSV.value) {
+          litIndexSV.value = h;
         }
       })
       .onEnd((e, success) => {
@@ -395,15 +489,16 @@ export const AppTabBar = React.memo(function AppTabBar({
           dragStretchSV.value = withSpring(1, PILL_SPRING);
           dragGlowSV.value = withTiming(0, { duration: 180, easing: Easing.out(Easing.cubic) });
         }
-        lastHoverSV.value = -1;
         if (cw <= 0 || n <= 0) {
-          runOnJS(finishDrag)(idxSV.value, false);
+          litIndexSV.value = idxSV.value;
+          scheduleOnRN(setDockBlurFrozen, false, 0);
           return;
         }
         const curIdx = idxSV.value;
         if (!success) {
+          litIndexSV.value = curIdx;
           posSV.value = rm ? curIdx * cw : withSpring(curIdx * cw, PILL_SPRING);
-          runOnJS(finishDrag)(curIdx, false);
+          scheduleOnRN(setDockBlurFrozen, true, 320);
           return;
         }
         let h = Math.min(n - 1, Math.max(0, Math.round(posSV.value / cw)));
@@ -416,13 +511,46 @@ export const AppTabBar = React.memo(function AppTabBar({
           h = Math.min(n - 1, Math.max(0, curIdx + (e.translationX > 0 ? 1 : -1)));
         }
         targetIdxSV.value = h;
+        litIndexSV.value = h;
         posSV.value = rm ? h * cw : withSpring(h * cw, PILL_SPRING);
-        runOnJS(finishDrag)(h, h !== curIdx);
+        scheduleOnRN(setDockBlurFrozen, true, 360);
+        if (h !== curIdx) {
+          scheduleOnRN(commitIndex, h, true);
+        }
+      })
+      .onFinalize(() => {
+        'worklet';
+        const wasDragging = draggingSV.value;
+        draggingSV.value = false;
+        followFingerSV.value = false;
+        if (!wasDragging) return;
+        const rm = reduceMotionSV.value;
+        if (rm) {
+          dragScaleSV.value = 1;
+          dragStretchSV.value = 1;
+          dragGlowSV.value = 0;
+        } else {
+          dragScaleSV.value = withSpring(1, PILL_SPRING);
+          dragStretchSV.value = withSpring(1, PILL_SPRING);
+          dragGlowSV.value = withTiming(0, { duration: 180, easing: Easing.out(Easing.cubic) });
+        }
+        const cw = cellWSV.value;
+        const n = countSV.value;
+        if (cw > 0 && n > 0) {
+          const curIdx = idxSV.value;
+          litIndexSV.value = curIdx;
+          posSV.value = rm ? curIdx * cw : withSpring(curIdx * cw, PILL_SPRING);
+        }
+        scheduleOnRN(setDockBlurFrozen, true, 320);
       });
 
     const tap = Gesture.Tap()
       .maxDistance(12)
       .maxDuration(900)
+      .onBegin(() => {
+        'worklet';
+        scheduleOnRN(setDockBlurFrozen, true, 480);
+      })
       .onEnd((e, success) => {
         'worklet';
         if (!success) return;
@@ -430,11 +558,13 @@ export const AppTabBar = React.memo(function AppTabBar({
         const n = countSV.value;
         if (cw <= 0 || n <= 0) return;
         const h = Math.min(n - 1, Math.max(0, Math.floor((e.x - BAR_PAD) / cw)));
-        if (h !== targetIdxSV.value) {
-          targetIdxSV.value = h;
-          posSV.value = reduceMotionSV.value ? h * cw : withSpring(h * cw, PILL_SPRING);
+        // 先即时点亮目标图标并立即提交切页，等 React Navigation 提交完成后再在 useLayoutEffect 满血 120Hz 启动滑块弹簧，
+        // 彻底避免滑块刚起跑就被切页主线程阻塞 40ms 导致的空中定格掉帧。
+        litIndexSV.value = h;
+        if (h === idxSV.value) {
+          scheduleOnRN(setDockBlurFrozen, false, 0);
         }
-        runOnJS(commitIndex)(h);
+        scheduleOnRN(commitIndex, h, false);
       });
 
     return Gesture.Race(pan, tap);
@@ -447,10 +577,9 @@ export const AppTabBar = React.memo(function AppTabBar({
     dragStartSV,
     dragStretchSV,
     draggingSV,
-    finishDrag,
     followFingerSV,
     idxSV,
-    lastHoverSV,
+    litIndexSV,
     posSV,
     reduceMotionSV,
     targetIdxSV,
@@ -500,10 +629,20 @@ export const AppTabBar = React.memo(function AppTabBar({
     transform: [{ translateY: reduceMotion ? 0 : barTranslateY.value }],
   }));
 
-  const litIndex = hoverIndex ?? activeIndex;
   const { navMode, ...insets } = useSystemInsets();
   const outerBottomPadding = getTabBarBottomPadding(insets, navMode, Platform.OS);
   const edgeFadeHeight = BAR_HEIGHT + outerBottomPadding + 28;
+
+  const glassBorderStyle = useMemo(
+    () => ({
+      borderColor: reduceTransparency
+        ? palette.separator
+        : isDark
+          ? 'rgba(255,255,255,0.22)'
+          : 'rgba(255,255,255,0.92)',
+    }),
+    [isDark, palette.separator, reduceTransparency],
+  );
 
   return (
     <Reanimated.View
@@ -545,22 +684,15 @@ export const AppTabBar = React.memo(function AppTabBar({
           />
         ) : null}
         <GestureDetector gesture={composedGesture}>
-          <GlassSurface
-            role="dock"
-            radius={OUTER_RADIUS}
-            frostedOnly={hidden}
-            style={[
-              styles.bar,
-              {
-                width: barWidth,
-                borderColor: reduceTransparency
-                  ? palette.separator
-                  : isDark
-                    ? 'rgba(255,255,255,0.22)'
-                    : 'rgba(255,255,255,0.92)',
-              },
-            ]}
-          >
+          <View style={[styles.bar, { width: barWidth }]}>
+            {/* Isolated static backdrop layer: moving the 120Hz pill never dirties BlurView */}
+            <GlassSurface
+              asBackground
+              role="dock"
+              radius={OUTER_RADIUS}
+              frostedOnly={hidden}
+              style={glassBorderStyle}
+            />
             {/* Curved glass specular crown + subtle bottom bounce (zero blur, pure GPU gradient) */}
             {!reduceTransparency ? (
               <LinearGradient
@@ -571,7 +703,7 @@ export const AppTabBar = React.memo(function AppTabBar({
               />
             ) : null}
 
-            {/* Interactive Apple iOS 26 Liquid Glass active lens droplet */}
+            {/* Interactive Apple iOS 26 Liquid Glass active lens droplet (GPU-textured for 120Hz glide) */}
             <Reanimated.View
               pointerEvents="none"
               style={[
@@ -604,17 +736,19 @@ export const AppTabBar = React.memo(function AppTabBar({
                     },
                   ]}
                 >
-                  <LinearGradient
-                    colors={isDark ? LENS_FILL_DARK : LENS_FILL_LIGHT}
-                    locations={LENS_FILL_LOCATIONS}
-                    style={StyleSheet.absoluteFill}
-                  />
-                  {/* Top curved specular reflection + subtle sakura refraction */}
-                  <LinearGradient
-                    colors={isDark ? LENS_SPECULAR_DARK : LENS_SPECULAR_LIGHT}
-                    locations={LENS_FILL_LOCATIONS}
-                    style={styles.lensTopSheen}
-                  />
+                  <View renderToHardwareTextureAndroid style={StyleSheet.absoluteFill}>
+                    <LinearGradient
+                      colors={isDark ? LENS_FILL_DARK : LENS_FILL_LIGHT}
+                      locations={LENS_FILL_LOCATIONS}
+                      style={StyleSheet.absoluteFill}
+                    />
+                    {/* Top curved specular reflection + subtle sakura refraction */}
+                    <LinearGradient
+                      colors={isDark ? LENS_SPECULAR_DARK : LENS_SPECULAR_LIGHT}
+                      locations={LENS_FILL_LOCATIONS}
+                      style={styles.lensTopSheen}
+                    />
+                  </View>
                   {/* Interactive drag refraction brighten layer (UI-thread opacity only) */}
                   <Reanimated.View
                     style={[
@@ -635,13 +769,15 @@ export const AppTabBar = React.memo(function AppTabBar({
               <TabCell
                 key={item.key}
                 item={item}
-                active={i === litIndex}
+                index={i}
+                litIndexSV={litIndexSV}
+                committedActive={i === activeIndex}
                 width={cellW}
                 isDark={isDark}
                 reduceMotion={reduceMotion}
               />
             ))}
-          </GlassSurface>
+          </View>
         </GestureDetector>
       </View>
     </Reanimated.View>
@@ -690,7 +826,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     borderRadius: OUTER_RADIUS,
     borderCurve: 'continuous',
-    borderWidth: 1,
     paddingVertical: BAR_PAD,
     paddingHorizontal: BAR_PAD,
     height: BAR_HEIGHT,
@@ -751,6 +886,17 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
   cellIcon: { alignItems: 'center', justifyContent: 'center' },
+  cellStack: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cellStackOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 3,
+    paddingHorizontal: 4,
+  },
   cellLabel: {
     includeFontPadding: false,
     marginTop: 2.5,

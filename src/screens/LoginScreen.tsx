@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, StyleSheet, Linking, TouchableOpacity } from 'react-native';
+import { View, Text, TextInput, StyleSheet, Linking } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useNavigation } from '@react-navigation/native';
@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { WebView } from 'react-native-webview';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { useSettingsStore, useUiStore } from '../store';
+import { useShallow } from 'zustand/react/shallow';
 import { ScalePressable } from '../components/Motion';
 import ScreenHeader from '../components/ScreenHeader';
 import { useDockInset } from '../hooks/useDockInset';
@@ -253,7 +254,28 @@ type LoginMode = 'sms' | 'password' | 'token' | 'bilibili';
 
 export default function LoginScreen() {
   const navigation = useNavigation();
-  const settings = useSettingsStore((state) => state.settings);
+  const settings = useSettingsStore(
+    useShallow((state) => ({
+      p48Token: state.settings.p48Token,
+      p48DeviceId: state.settings.p48DeviceId,
+      bilibiliCookie: state.settings.bilibiliCookie,
+      yaya_send_nickname: state.settings.yaya_send_nickname,
+      yaya_send_avatar: state.settings.yaya_send_avatar,
+      yaya_send_level: state.settings.yaya_send_level,
+      yaya_send_roleid: state.settings.yaya_send_roleid,
+      yaya_send_session_role: state.settings.yaya_send_session_role,
+      yaya_send_vip: state.settings.yaya_send_vip,
+      yaya_send_pfurl: state.settings.yaya_send_pfurl,
+      yaya_send_teamlogo: state.settings.yaya_send_teamlogo,
+      yaya_send_badge: state.settings.yaya_send_badge,
+      yaya_send_bubble_id: state.settings.yaya_send_bubble_id,
+      yaya_send_is_star: state.settings.yaya_send_is_star,
+      yaya_live_effect_id: state.settings.yaya_live_effect_id,
+      yaya_live_effect_name: state.settings.yaya_live_effect_name,
+      yaya_live_bubble_id: state.settings.yaya_live_bubble_id,
+      yaya_live_bubble_name: state.settings.yaya_live_bubble_name,
+    })),
+  );
   const setSettings = useSettingsStore((state) => state.setSettings);
   const showToast = useUiStore((state) => state.showToast);
   const palette = usePalette();
@@ -1162,7 +1184,8 @@ export default function LoginScreen() {
                       loading={switchingVaultId === entry.id}
                     />
                   )}
-                  <TouchableOpacity
+                  <ScalePressable
+                    pressedScale={0.92}
                     onPress={() => handleRemoveSavedAccount(entry.id)}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
@@ -1171,7 +1194,7 @@ export default function LoginScreen() {
                       size={19}
                       color={palette.labelTertiary}
                     />
-                  </TouchableOpacity>
+                  </ScalePressable>
                 </SquircleView>
               </ScalePressable>
             );

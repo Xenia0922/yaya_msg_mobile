@@ -150,6 +150,10 @@ RCT_EXTERN_METHOD(insertEvent:(NSString *)title
 @end
 
 @interface RCT_EXTERN_MODULE(LocalReminder, NSObject)
+RCT_EXTERN_METHOD(setForegroundContext:(BOOL)inForeground
+                  routeName:(NSString *)routeName
+                  memberId:(NSString *)memberId
+                  serverId:(NSString *)serverId)
 RCT_EXTERN_METHOD(scheduleReminder:(NSString *)id
                   triggerAtMs:(double)triggerAtMs
                   title:(NSString *)title

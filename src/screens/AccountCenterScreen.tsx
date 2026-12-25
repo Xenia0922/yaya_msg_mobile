@@ -1,15 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  InteractionManager,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { runWhenIdle } from '../utils/idle';
 import { useNavigation } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { GlassSurface } from '../components/GlassSurface';
@@ -19,12 +13,13 @@ import { SectionTitle } from '../components/SectionTitle';
 import { NetworkImage } from '../components/NetworkImage';
 import { EmptyState } from '../components/StateViews';
 import { Button } from '../components/Button';
-import { SlidingNumber } from '../components/Motion';
+import { FadeInView, SlidingNumber } from '../components/Motion';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import RoomShareCleanupModal from '../components/RoomShareCleanupModal';
 import { useSettingsStore, useUiStore } from '../store';
 import { saveSettings } from '../services/settings';
 import { usePalette, fontFamily, radii, spacing, getPageBackground } from '../theme';
+import { hapticSelection } from '../utils/haptics';
 import { translate, useI18n } from '../i18n';
 import pocketApi from '../api/pocket48';
 import {
@@ -444,7 +439,7 @@ export default function AccountCenterScreen() {
 
   useEffect(() => {
     if (!p48Token) return;
-    const task = InteractionManager.runAfterInteractions(() => {
+    const task = runWhenIdle(() => {
       void loadTabData(tab, false);
     });
     return () => task.cancel();
@@ -756,7 +751,10 @@ export default function AccountCenterScreen() {
             <HeaderAction
               icon="refresh"
               label={t('刷新')}
-              onPress={() => void loadTabData(tab, true)}
+              onPress={() => {
+                hapticSelection();
+                void loadTabData(tab, true);
+              }}
               loading={refreshing || loading}
             />
           ) : undefined
@@ -767,11 +765,9 @@ export default function AccountCenterScreen() {
         ref={scrollRef}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
-          <RefreshControl
+          <AppRefreshControl
             refreshing={refreshing}
             onRefresh={() => void loadTabData(tab, true)}
-            tintColor={palette.tint}
-            colors={[palette.tint]}
           />
         }
       >
@@ -830,7 +826,10 @@ export default function AccountCenterScreen() {
                   </Text>
                 )}
                 <Pressable
-                  onPress={() => navigation.navigate('RechargeScreen')}
+                  onPress={() => {
+                    hapticSelection();
+                    navigation.navigate('RechargeScreen');
+                  }}
                   hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel={t('去充值')}
@@ -884,7 +883,10 @@ export default function AccountCenterScreen() {
                   {tabError}
                 </Text>
                 <Pressable
-                  onPress={() => void loadTabData(tab, true)}
+                  onPress={() => {
+                    hapticSelection();
+                    void loadTabData(tab, true);
+                  }}
                   style={[styles.retryChip, { backgroundColor: palette.tintSoft }]}
                 >
                   <Text style={[styles.retryChipText, { color: palette.tint }]}>{t('重试')}</Text>
@@ -938,7 +940,7 @@ export default function AccountCenterScreen() {
                             lv: (expState?.level ?? 0) + 1,
                           })}
                     </Text>
-                    <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                    <Text style={[styles.metaSmall, { color: palette.labelSecondary }]}>
                       {t('下一等级目标')} {expState?.nextLevelTarget ?? 0}
                     </Text>
                   </View>
@@ -946,7 +948,7 @@ export default function AccountCenterScreen() {
 
                 <SectionTitle title={t('经验获取记录')} />
                 {expLogs.length ? (
-                  <>
+                  <FadeInView duration={160} distance={4} style={styles.sectionStack}>
                     <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
                       {expLogs.map((entry, idx) => (
                         <View
@@ -967,7 +969,7 @@ export default function AccountCenterScreen() {
                               {entry.sourceName}
                             </Text>
                             {entry.timeText ? (
-                              <Text style={[styles.ledgerTime, { color: palette.labelTertiary }]}>
+                              <Text style={[styles.ledgerTime, { color: palette.labelSecondary }]}>
                                 {entry.timeText}
                               </Text>
                             ) : null}
@@ -986,7 +988,7 @@ export default function AccountCenterScreen() {
                         onPress={() => void handleLoadMoreExp()}
                       />
                     ) : null}
-                  </>
+                  </FadeInView>
                 ) : !loading ? (
                   <EmptyState
                     icon="chart-timeline-variant"
@@ -1069,7 +1071,7 @@ export default function AccountCenterScreen() {
                       {area48LastRun.run.items.map((item) => (
                         <Text
                           key={item.postId}
-                          style={[styles.autoNote, { color: palette.labelTertiary }]}
+                          style={[styles.autoNote, { color: palette.labelSecondary }]}
                         >
                           {t('上次操作：{postId} · 评论「{text}」', {
                             postId: item.postId,
@@ -1095,65 +1097,72 @@ export default function AccountCenterScreen() {
 
                 {ledgerKind === 'money' && moneyBalance ? (
                   <View style={styles.moneyBreakdownRow}>
-                    <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                    <Text style={[styles.metaSmall, { color: palette.labelSecondary }]}>
                       {t('充值鸡腿')} {moneyBalance.pay}
                     </Text>
-                    <Text style={[styles.metaSmall, { color: palette.labelTertiary }]}>
+                    <Text style={[styles.metaSmall, { color: palette.labelSecondary }]}>
                       {t('赠送鸡腿')} {moneyBalance.free}
                     </Text>
                   </View>
                 ) : null}
 
                 {activeLogs.length ? (
-                  <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
-                    {activeLogs.map((entry, idx) => (
-                      <View
-                        key={entry.id}
-                        style={[
-                          styles.ledgerRow,
-                          idx > 0 && {
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: palette.separator,
-                          },
-                        ]}
-                      >
-                        <View style={styles.ledgerMain}>
-                          <View style={styles.ledgerTitleRow}>
-                            <Text
-                              numberOfLines={1}
-                              style={[styles.ledgerTitle, { color: palette.label }]}
-                            >
-                              {entry.title}
-                            </Text>
-                            {entry.tag ? (
-                              <View style={[styles.ledgerTag, { backgroundColor: palette.fill2 }]}>
-                                <Text
-                                  style={[styles.ledgerTagText, { color: palette.labelSecondary }]}
-                                >
-                                  {entry.tag}
-                                </Text>
-                              </View>
-                            ) : null}
-                          </View>
-                          {entry.timeText ? (
-                            <Text style={[styles.ledgerTime, { color: palette.labelTertiary }]}>
-                              {entry.timeText}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <Text
+                  <FadeInView duration={160} distance={4}>
+                    <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
+                      {activeLogs.map((entry, idx) => (
+                        <View
+                          key={entry.id}
                           style={[
-                            styles.ledgerDelta,
-                            {
-                              color: entry.delta >= 0 ? palette.success : palette.tint,
+                            styles.ledgerRow,
+                            idx > 0 && {
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: palette.separator,
                             },
                           ]}
                         >
-                          {entry.deltaText}
-                        </Text>
-                      </View>
-                    ))}
-                  </GlassSurface>
+                          <View style={styles.ledgerMain}>
+                            <View style={styles.ledgerTitleRow}>
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.ledgerTitle, { color: palette.label }]}
+                              >
+                                {entry.title}
+                              </Text>
+                              {entry.tag ? (
+                                <View
+                                  style={[styles.ledgerTag, { backgroundColor: palette.fill2 }]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.ledgerTagText,
+                                      { color: palette.labelSecondary },
+                                    ]}
+                                  >
+                                    {entry.tag}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            {entry.timeText ? (
+                              <Text style={[styles.ledgerTime, { color: palette.labelSecondary }]}>
+                                {entry.timeText}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <Text
+                            style={[
+                              styles.ledgerDelta,
+                              {
+                                color: entry.delta >= 0 ? palette.success : palette.tint,
+                              },
+                            ]}
+                          >
+                            {entry.deltaText}
+                          </Text>
+                        </View>
+                      ))}
+                    </GlassSurface>
+                  </FadeInView>
                 ) : !loading ? (
                   <EmptyState icon="receipt" title={t('暂无账单记录')} style={styles.emptyBox} />
                 ) : null}
@@ -1237,7 +1246,7 @@ export default function AccountCenterScreen() {
                                     ? palette.tint
                                     : selectedBadge.unlocked
                                       ? palette.success
-                                      : palette.labelTertiary,
+                                      : palette.labelSecondary,
                                 },
                               ]}
                             >
@@ -1255,12 +1264,12 @@ export default function AccountCenterScreen() {
                           </Text>
                         ) : null}
                         {selectedBadge.condition ? (
-                          <Text style={[styles.badgeDetailCond, { color: palette.labelTertiary }]}>
+                          <Text style={[styles.badgeDetailCond, { color: palette.labelSecondary }]}>
                             {t('获取条件')}：{selectedBadge.condition}
                           </Text>
                         ) : null}
                         {selectedBadge.unlockedAtText ? (
-                          <Text style={[styles.badgeDetailCond, { color: palette.labelTertiary }]}>
+                          <Text style={[styles.badgeDetailCond, { color: palette.labelSecondary }]}>
                             {t('解锁时间')}：{selectedBadge.unlockedAtText}
                           </Text>
                         ) : null}
@@ -1281,14 +1290,17 @@ export default function AccountCenterScreen() {
                 ) : null}
 
                 {visibleBadges.length ? (
-                  <>
+                  <FadeInView duration={160} distance={4} style={styles.sectionStack}>
                     <View style={styles.badgeGrid}>
                       {visibleBadges.map((badge) => {
                         const active = selectedBadge?.id === badge.id;
                         return (
                           <Pressable
                             key={badge.id}
-                            onPress={() => setSelectedBadge(badge)}
+                            onPress={() => {
+                              hapticSelection();
+                              setSelectedBadge(badge);
+                            }}
                             style={styles.badgeCellWrap}
                           >
                             <GlassSurface
@@ -1341,7 +1353,7 @@ export default function AccountCenterScreen() {
                         onPress={() => setAchVisibleCount((c) => c + ACH_PAGE_STEP)}
                       />
                     ) : null}
-                  </>
+                  </FadeInView>
                 ) : !loading ? (
                   <EmptyState
                     icon="medal-outline"
@@ -1356,35 +1368,37 @@ export default function AccountCenterScreen() {
               <View style={styles.sectionStack}>
                 <SectionTitle title={t('官方账号隐私开关')} />
                 {privacyList.length ? (
-                  <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
-                    {privacyList.map((item, idx) => (
-                      <View
-                        key={item.type || String(idx)}
-                        style={[
-                          styles.privacyRow,
-                          idx > 0 && {
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: palette.separator,
-                          },
-                        ]}
-                      >
-                        <View style={styles.privacyBody}>
-                          <Text style={[styles.privacyName, { color: palette.label }]}>
-                            {item.name}
-                          </Text>
-                          <Text style={[styles.privacySub, { color: palette.labelTertiary }]}>
-                            {item.value ? t('已开启') : t('已关闭')}
-                          </Text>
+                  <FadeInView duration={160} distance={4}>
+                    <GlassSurface radius={22} role="card" frostedOnly style={styles.groupCard}>
+                      {privacyList.map((item, idx) => (
+                        <View
+                          key={item.type || String(idx)}
+                          style={[
+                            styles.privacyRow,
+                            idx > 0 && {
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: palette.separator,
+                            },
+                          ]}
+                        >
+                          <View style={styles.privacyBody}>
+                            <Text style={[styles.privacyName, { color: palette.label }]}>
+                              {item.name}
+                            </Text>
+                            <Text style={[styles.privacySub, { color: palette.labelSecondary }]}>
+                              {item.value ? t('已开启') : t('已关闭')}
+                            </Text>
+                          </View>
+                          <GlassToggle
+                            value={item.value}
+                            disabled={savingPrivacyType !== null}
+                            onValueChange={(next) => void handleTogglePrivacy(item, next)}
+                            accessibilityLabel={item.name}
+                          />
                         </View>
-                        <GlassToggle
-                          value={item.value}
-                          disabled={savingPrivacyType !== null}
-                          onValueChange={(next) => void handleTogglePrivacy(item, next)}
-                          accessibilityLabel={item.name}
-                        />
-                      </View>
-                    ))}
-                  </GlassSurface>
+                      ))}
+                    </GlassSurface>
+                  </FadeInView>
                 ) : !loading ? (
                   <EmptyState
                     icon="shield-account-outline"
@@ -1627,6 +1641,7 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
+    borderCurve: 'continuous',
   },
   badgeLocked: { opacity: 0.42 },
   badgeImg: { width: 44, height: 44 },

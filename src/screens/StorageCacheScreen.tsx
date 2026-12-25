@@ -18,6 +18,7 @@ import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n } from '../i18n';
 import { formatCacheBytes } from '../utils/format';
 import { useDockInset } from '../hooks/useDockInset';
+import { hapticSelection } from '../utils/haptics';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'StorageCacheScreen'>;
 
@@ -195,6 +196,7 @@ export default function StorageCacheScreen() {
                 ) {
                   return;
                 }
+                hapticSelection();
                 setClearingAllCache(true);
                 try {
                   const tasks: Promise<unknown>[] = [clearVoiceAsrCache()];
@@ -306,13 +308,14 @@ export default function StorageCacheScreen() {
                     }}
                   />
                 </View>
-                <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                   {t('听歌时自动边播边缓存，超出上限后自动清理最早缓存')}
                 </Text>
                 <View style={styles.cacheActionRow}>
                   <ScalePressable
                     onPress={async () => {
                       if (clearingCache) return;
+                      hapticSelection();
                       setClearingCache(true);
                       try {
                         const stats = await exoClearCache();
@@ -397,13 +400,14 @@ export default function StorageCacheScreen() {
                 }}
               />
             </View>
-            <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+            <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
               {t('自动缓存已读房间消息与列表预览，冷启动秒开并在超出上限后按 LRU 自动清理')}
             </Text>
             <View style={[styles.cacheActionRow, { gap: 10, flexWrap: 'wrap' }]}>
               <ScalePressable
                 onPress={async () => {
                   if (clearingRoomCache || !settings.p48Token) return;
+                  hapticSelection();
                   setClearingRoomCache(true);
                   try {
                     await clearRoomCache(settings.p48Token);
@@ -439,6 +443,7 @@ export default function StorageCacheScreen() {
               <ScalePressable
                 onPress={async () => {
                   if (clearingFlipCache || !settings.p48Token) return;
+                  hapticSelection();
                   setClearingFlipCache(true);
                   try {
                     await clearFlipCache(settings.p48Token);
@@ -473,6 +478,7 @@ export default function StorageCacheScreen() {
               <ScalePressable
                 onPress={async () => {
                   if (clearingAsrCache) return;
+                  hapticSelection();
                   setClearingAsrCache(true);
                   try {
                     await clearVoiceAsrCache();

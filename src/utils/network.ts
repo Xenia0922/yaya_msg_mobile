@@ -175,9 +175,19 @@ function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
         return body as T;
       }
 
+      const rawStringBody = typeof body === 'string' ? body.trim() : '';
+      const isHtmlErrorBody =
+        rawStringBody.length > 0 &&
+        /<(?:!doctype|html|head|body|title|h1|center)\b/i.test(rawStringBody);
+      const htmlErrorFallback =
+        res.status === 404
+          ? `接口暂不可用（HTTP 404），请稍后重试`
+          : res.status >= 500
+            ? `服务暂时不可用（HTTP ${res.status}），请稍后重试`
+            : `请求异常（HTTP ${res.status}）`;
       const message =
         (body && typeof body === 'object' && (body.message || body.msg || body.error)) ||
-        (typeof body === 'string' && body.trim() ? body.trim().slice(0, 180) : '') ||
+        (isHtmlErrorBody ? htmlErrorFallback : rawStringBody ? rawStringBody.slice(0, 180) : '') ||
         `HTTP ${res.status}`;
       const httpError = new Error(message) as Error & { status?: number };
       httpError.status = res.status;

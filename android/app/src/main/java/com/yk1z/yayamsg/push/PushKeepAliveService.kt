@@ -59,7 +59,10 @@ class PushKeepAliveService : Service() {
     private const val SEMANTIC_DEDUPE_WINDOW_MS = 20_000L
     private const val QCHAT_CATCHUP_COOLDOWN_MS = 5_000L
     private const val QCHAT_CATCHUP_LIMIT = 30
+    private const val QCHAT_CATCHUP_MAX_PAGES = 4
+    private const val QCHAT_CATCHUP_CHANNEL_BUDGET_MS = 12_000L
     private const val QCHAT_CATCHUP_CHANNEL_SPACING_MS = 120L
+    private val POSITIVE_ID_RE = Regex("^\\d+$")
     private val GROUP_PREFIX_RE = Regex("^(?:SNH48|GNZ48|BEJ48|CKG48|CGT48|SHY48|IDFT)[-_ ]+", RegexOption.IGNORE_CASE)
 
     @Volatile var isRunning: Boolean = false
@@ -89,8 +92,18 @@ class PushKeepAliveService : Service() {
       memberName: String,
       preview: String,
       config: PushConfig,
+      memberId: String = "",
+      serverId: String = "",
+      ownerId: String = "",
+      channelId: String = "",
     ): Boolean {
       if (isInQuietHours(config)) return false
+      if (
+        (memberId.isNotBlank() || serverId.isNotBlank() || ownerId.isNotBlank() || channelId.isNotBlank()) &&
+        PushNotifyModule.isViewingRoom(memberId, serverId, ownerId, channelId)
+      ) {
+        return false
+      }
       if (!PushOemHelper.isPostNotificationsGranted(context)) return false
       PushOemHelper.ensureChannels(context)
       val notifyId = nextNotificationId(context)
@@ -193,6 +206,7 @@ class PushKeepAliveService : Service() {
       config: PushConfig,
     ): Boolean {
       if (isInQuietHours(config)) return false
+      if (PushNotifyModule.isViewingLive(item.liveId, item.memberId)) return false
       if (!PushOemHelper.isPostNotificationsGranted(context)) return false
       PushOemHelper.ensureChannels(context)
       val notifyId = nextNotificationId(context)
@@ -335,6 +349,8 @@ class PushKeepAliveService : Service() {
   private var qchatHadConnectedOnce: Boolean = false
   private var qchatDisconnectedAt: Long = 0L
   private var qchatCatchUpInFlight: Boolean = false
+  private var qchatCatchUpPendingRetry: Boolean = false
+  private var qchatCatchUpRetryFuture: ScheduledFuture<*>? = null
   private var qchatCatchUpGeneration: Long = 0L
   private var lastQChatCatchUpAt: Long = 0L
   private val qchatChannelCursors = HashMap<String, Long>()
@@ -1276,7 +1292,7 @@ class PushKeepAliveService : Service() {
     if (!recordSeenMsgId(dedupeKey)) return
     if (!recordSemanticKey(watched.serverId, snippet)) return
 
-    if (PushNotifyModule.isViewingRoom(watched.memberId, watched.serverId)) return
+    if (PushNotifyModule.isViewingRoom(watched.memberId, watched.serverId, watched.ownerId, channelId)) return
     if (isInQuietHours(config)) return
 
     val baseName = watched.memberName.trim()
@@ -1293,9 +1309,31 @@ class PushKeepAliveService : Service() {
       qchatSessionStartMs = 0L
       qchatHadConnectedOnce = false
       qchatDisconnectedAt = 0L
+      qchatCatchUpPendingRetry = false
+      qchatCatchUpRetryFuture?.cancel(false)
+      qchatCatchUpRetryFuture = null
       qchatCatchUpGeneration += 1L
       lastQChatCatchUpAt = 0L
       qchatChannelCursors.clear()
+    }
+  }
+
+  private fun scheduleQChatCatchUpRetryLocked(delayMs: Long, expectedGen: Long) {
+    val existing = qchatCatchUpRetryFuture
+    if (existing != null && !existing.isDone && !existing.isCancelled) return
+    val exec = watchdogExecutor ?: return
+    try {
+      qchatCatchUpRetryFuture = exec.schedule({
+        val shouldRun = synchronized(qchatCatchUpLock) {
+          qchatCatchUpRetryFuture = null
+          expectedGen == qchatCatchUpGeneration && nimAttached && isRunning
+        }
+        if (shouldRun && NimQChatHub.isQChatConnected()) {
+          triggerQChatCatchUp()
+        }
+      }, delayMs, TimeUnit.MILLISECONDS)
+    } catch (_: Throwable) {
+      qchatCatchUpRetryFuture = null
     }
   }
 
@@ -1352,8 +1390,21 @@ class PushKeepAliveService : Service() {
     val baseStartMs: Long
     val cursorSnapshot: Map<String, Long>
     synchronized(qchatCatchUpLock) {
-      if (!nimAttached || qchatCatchUpInFlight) return
-      if (now - lastQChatCatchUpAt < QCHAT_CATCHUP_COOLDOWN_MS) return
+      if (!nimAttached) return
+      if (qchatCatchUpInFlight) {
+        qchatCatchUpPendingRetry = true
+        return
+      }
+      val elapsed = now - lastQChatCatchUpAt
+      if (lastQChatCatchUpAt > 0L && elapsed < QCHAT_CATCHUP_COOLDOWN_MS) {
+        qchatCatchUpPendingRetry = true
+        val waitMs = (QCHAT_CATCHUP_COOLDOWN_MS - elapsed).coerceAtLeast(500L)
+        scheduleQChatCatchUpRetryLocked(waitMs, qchatCatchUpGeneration)
+        return
+      }
+      qchatCatchUpRetryFuture?.cancel(false)
+      qchatCatchUpRetryFuture = null
+      qchatCatchUpPendingRetry = false
       qchatCatchUpInFlight = true
       lastQChatCatchUpAt = now
       gen = qchatCatchUpGeneration
@@ -1394,21 +1445,69 @@ class PushKeepAliveService : Service() {
             val (sid, cid) = target
             val lastCursorMs = cursorSnapshot["$sid:$cid"] ?: 0L
             val beginTime = maxOf(baseStartMs, lastCursorMs)
-            val endTime = System.currentTimeMillis()
-            if (beginTime > endTime) continue
+            var curEndTime = System.currentTimeMillis()
+            if (beginTime > curEndTime) continue
+            val channelStartMs = System.currentTimeMillis()
+            var curExcludeMsgId: String? = null
+            val visitedCursors = HashSet<String>()
+            val collected = ArrayList<NimQChatMessage>()
+            val collectedIds = HashSet<String>()
             try {
-              val messages = NimQChatHub.getHistoryMessages(
-                serverId = sid,
-                channelId = cid,
-                beginTime = beginTime,
-                endTime = endTime,
-                excludeMsgId = null,
-                limit = QCHAT_CATCHUP_LIMIT,
-                reverse = false,
-              )
+              for (page in 0 until QCHAT_CATCHUP_MAX_PAGES) {
+                val pageCurrent = synchronized(qchatCatchUpLock) { gen == qchatCatchUpGeneration }
+                if (!pageCurrent || !nimAttached || !isRunning || !NimQChatHub.isQChatConnected()) break
+                if (System.currentTimeMillis() - channelStartMs >= QCHAT_CATCHUP_CHANNEL_BUDGET_MS) {
+                  Log.w(TAG, "qchat catch-up budget exhausted for $sid/$cid at page ${page + 1}")
+                  break
+                }
+                if (beginTime > curEndTime) break
+                val messages = try {
+                  NimQChatHub.getHistoryMessages(
+                    serverId = sid,
+                    channelId = cid,
+                    beginTime = beginTime,
+                    endTime = curEndTime,
+                    excludeMsgId = curExcludeMsgId,
+                    limit = QCHAT_CATCHUP_LIMIT,
+                    reverse = false,
+                  )
+                } catch (t: Throwable) {
+                  if (page > 0) {
+                    Log.w(TAG, "qchat catch-up page ${page + 1} failed for $sid/$cid: ${t.message}")
+                    break
+                  }
+                  throw t
+                }
+                if (messages.isEmpty()) break
+                for (msg in messages) {
+                  val mid = msg.msgIdServer.trim().ifBlank { msg.msgIdClient.trim() }
+                  if (mid.isNotEmpty() && !collectedIds.add(mid)) continue
+                  collected.add(msg)
+                }
+                if (messages.size < QCHAT_CATCHUP_LIMIT) break
+                val oldest = messages.minWithOrNull(
+                  compareBy<NimQChatMessage>({ it.time }, { it.msgIdServer.toLongOrNull() ?: Long.MAX_VALUE }),
+                ) ?: break
+                val oldestTime = oldest.time
+                val rawOldestId = oldest.msgIdServer.trim()
+                val validExclude = if (
+                  POSITIVE_ID_RE.matches(rawOldestId) &&
+                  (rawOldestId.toLongOrNull()?.let { it > 0L } == true)
+                ) {
+                  rawOldestId
+                } else {
+                  null
+                }
+                if (oldestTime <= 0L || oldestTime < beginTime) break
+                val cursorKey = "$oldestTime:$rawOldestId"
+                if (!visitedCursors.add(cursorKey)) break
+                curEndTime = if (validExclude != null) oldestTime else (oldestTime - 1L)
+                curExcludeMsgId = validExclude
+                if (oldestTime == beginTime && validExclude == null) break
+              }
               val stillCurrent = synchronized(qchatCatchUpLock) { gen == qchatCatchUpGeneration }
-              if (messages.isNotEmpty() && stillCurrent && nimAttached && isRunning) {
-                val sorted = messages.sortedBy { it.time }
+              if (collected.isNotEmpty() && stillCurrent && nimAttached && isRunning) {
+                val sorted = collected.sortedBy { it.time }
                 for (msg in sorted) {
                   val rowCurrent = synchronized(qchatCatchUpLock) { gen == qchatCatchUpGeneration }
                   if (!rowCurrent || !nimAttached || !isRunning) break
@@ -1430,6 +1529,12 @@ class PushKeepAliveService : Service() {
         } finally {
           synchronized(qchatCatchUpLock) {
             qchatCatchUpInFlight = false
+            if (qchatCatchUpPendingRetry && nimAttached && isRunning && gen == qchatCatchUpGeneration) {
+              qchatCatchUpPendingRetry = false
+              val elapsed = System.currentTimeMillis() - lastQChatCatchUpAt
+              val retryDelayMs = (QCHAT_CATCHUP_COOLDOWN_MS - elapsed).coerceAtLeast(500L)
+              scheduleQChatCatchUpRetryLocked(retryDelayMs, gen)
+            }
           }
         }
       }
@@ -1479,9 +1584,11 @@ class PushKeepAliveService : Service() {
       return
     }
 
-    // QChat public flip fast-path.
+    val viewingRoom = PushNotifyModule.isViewingRoom(watched.memberId, watched.serverId, watched.ownerId, msg.channelId)
+
+    // QChat public flip fast-path (check viewingRoom first to avoid popping flip alert inside the same room).
     if (config.flipNotifyEnabled && msgTypeStr.startsWith("FLIPCARD")) {
-      val handledFlip = tryHandlePublicFlipFastPath(msg, ext, watched, config)
+      val handledFlip = tryHandlePublicFlipFastPath(msg, ext, watched, config, suppressNotify = viewingRoom)
       if (handledFlip) {
         // Still allow room notification only if user enabled room notifications too.
         if (!config.roomNotifyEnabled) return
@@ -1496,7 +1603,7 @@ class PushKeepAliveService : Service() {
       return
     }
 
-    if (PushNotifyModule.isViewingRoom(watched.memberId, watched.serverId)) return
+    if (viewingRoom) return
     if (isInQuietHours(config)) return
 
     val preview = formatRoomMessagePreview(msg, att, ext, msgTypeStr)
@@ -1550,6 +1657,7 @@ class PushKeepAliveService : Service() {
     ext: JSONObject?,
     watched: WatchedRoom,
     config: PushConfig,
+    suppressNotify: Boolean = false,
   ): Boolean {
     val selfUid = config.selfUserId.trim()
     if (selfUid.isEmpty()) return false
@@ -1596,10 +1704,26 @@ class PushKeepAliveService : Service() {
       return true
     }
 
+    if (suppressNotify || PushNotifyModule.isViewingRoom(watched.memberId, watched.serverId, watched.ownerId, msg.channelId)) {
+      if (questionId.isNotEmpty()) {
+        FlipReplyPoller.markFlipNotified(this, questionId)
+      }
+      return true
+    }
+
     val snippet = formatFlipSnippet(msg, ext, infoObj)
     val memberName = watched.memberName.ifBlank { "成员" }
-    val posted = fireFlipNotification(questionId.ifBlank { msg.msgIdServer.ifBlank { msg.msgIdClient } }, memberName, snippet, config)
-    if (posted && questionId.isNotEmpty()) {
+    val posted = fireFlipNotification(
+      questionId.ifBlank { msg.msgIdServer.ifBlank { msg.msgIdClient } },
+      memberName,
+      snippet,
+      config,
+      memberId = watched.memberId,
+      serverId = watched.serverId,
+      ownerId = watched.ownerId,
+      channelId = msg.channelId,
+    )
+    if ((posted || isInQuietHours(config)) && questionId.isNotEmpty()) {
       FlipReplyPoller.markFlipNotified(this, questionId)
     }
     return true
@@ -1794,8 +1918,27 @@ class PushKeepAliveService : Service() {
     }
   }
 
-  private fun fireFlipNotification(questionId: String, memberName: String, preview: String, config: PushConfig): Boolean {
-    return postFlipNotification(this, questionId, memberName, preview, config)
+  private fun fireFlipNotification(
+    questionId: String,
+    memberName: String,
+    preview: String,
+    config: PushConfig,
+    memberId: String = "",
+    serverId: String = "",
+    ownerId: String = "",
+    channelId: String = "",
+  ): Boolean {
+    return postFlipNotification(
+      this,
+      questionId,
+      memberName,
+      preview,
+      config,
+      memberId = memberId,
+      serverId = serverId,
+      ownerId = ownerId,
+      channelId = channelId,
+    )
   }
 
   private fun fireAuthExpiredWarning() {
@@ -1952,6 +2095,11 @@ class PushKeepAliveService : Service() {
     } catch (_: Throwable) {
     }
     spoolExecutor = null
+    synchronized(qchatCatchUpLock) {
+      qchatCatchUpRetryFuture?.cancel(false)
+      qchatCatchUpRetryFuture = null
+      qchatCatchUpPendingRetry = false
+    }
     try {
       qchatCatchUpExecutor?.shutdownNow()
     } catch (_: Throwable) {

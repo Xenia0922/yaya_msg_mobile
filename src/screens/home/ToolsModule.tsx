@@ -87,7 +87,10 @@ export default React.memo(function ToolsModule({
               {row.map((item) => (
                 <ScalePressable
                   key={item.title}
-                  onPress={() => onPressItem(item)}
+                  onPress={() => {
+                    hapticSelection();
+                    onPressItem(item);
+                  }}
                   pressedScale={0.94}
                   accessibilityRole="button"
                   accessibilityLabel={item.title}

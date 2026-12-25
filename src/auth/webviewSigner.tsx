@@ -414,11 +414,11 @@ export function WebViewSigner() {
       accessibilityElementsHidden
       style={{
         position: 'absolute',
-        left: 0,
-        bottom: 0,
+        left: -16,
+        top: -16,
         width: 1,
         height: 1,
-        opacity: 0.01,
+        opacity: 0,
       }}
     >
       <WebView
@@ -428,6 +428,7 @@ export function WebViewSigner() {
         source={html ? { html } : { html: loadingHtml }}
         javaScriptEnabled
         domStorageEnabled
+        androidLayerType="software"
         onLoad={() => dbg('[WebViewSigner] WebView onLoad fired')}
         onLoadEnd={(e) =>
           dbg(

@@ -22,6 +22,8 @@ import {
   useNavigationContainerRef,
 } from '@react-navigation/native';
 import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { createNativeIosTabNavigator } from './NativeIosTabNavigator';
+import { isIosNativeLiquidGlassDockSupported } from '../native/IosLiquidGlassView';
 import { createStackNavigator, type StackCardInterpolationProps } from '@react-navigation/stack';
 import {
   AppState,
@@ -38,7 +40,7 @@ import {
 } from 'react-native';
 import { useSettingsStore, useUiStore, useUpdateStore } from '../store';
 import { IS_PLUS_BUILD } from '../constants/channel';
-import { setPipEnabled, listenPipToggle, listenPipDenied } from '../utils/pip';
+import { setPipEnabled, setPipMediaPlaying, listenPipToggle, listenPipDenied } from '../utils/pip';
 import { Palettes } from '../theme/colors';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fixDataUriMime } from '../utils/dataUri';
@@ -62,36 +64,7 @@ import { getBottomNavShieldHeight, getMiniPlayerBottomOffset } from '../utils/sa
 import HomeScreen from '../screens/HomeScreen';
 import MediaScreen from '../screens/MediaScreen';
 import FollowedRoomsScreen from '../screens/FollowedRoomsScreen';
-import LoginScreen from '../screens/LoginScreen';
-import RechargeScreen from '../screens/RechargeScreen';
-import FlipScreen from '../screens/FlipScreen';
-import ProfileScreen from '../screens/ProfileScreen';
 import SettingsScreen from '../screens/SettingsScreen';
-import PhotosScreen from '../screens/PhotosScreen';
-import RoomRadioScreen from '../screens/RoomRadioScreen';
-import OpenLiveScreen from '../screens/OpenLiveScreen';
-import OnMicScreen from '../screens/OnMicScreen';
-import NetfaceScreen from '../screens/NetfaceScreen';
-import PrivateMessagesScreen from '../screens/PrivateMessagesScreen';
-import BilibiliLiveScreen from '../screens/BilibiliLiveScreen';
-import MusicLibraryScreen from '../screens/MusicLibraryScreen';
-import DownloadScreen from '../screens/DownloadScreen';
-import UsagePreferencesScreen from '../screens/UsagePreferencesScreen';
-import RealtimeNotifyScreen from '../screens/RealtimeNotifyScreen';
-import AutoTasksScreen from '../screens/AutoTasksScreen';
-import StorageCacheScreen from '../screens/StorageCacheScreen';
-import VoiceAsrSettingsScreen from '../screens/VoiceAsrSettingsScreen';
-import AboutScreen from '../screens/AboutScreen';
-import DisclaimerScreen from '../screens/DisclaimerScreen';
-import DatabaseScreen from '../screens/DatabaseScreen';
-import MeleeRankScreen from '../screens/MeleeRankScreen';
-import RoomAlbumScreen from '../screens/RoomAlbumScreen';
-import InvoiceScreen from '../screens/InvoiceScreen';
-import TripScheduleScreen from '../screens/TripScheduleScreen';
-import PresenceProbeEntry from '../screens/PresenceProbeEntry';
-import GlobalFeedScreen from '../screens/GlobalFeedScreen';
-import AccountCenterScreen from '../screens/AccountCenterScreen';
-import SocialRelationsScreen from '../screens/SocialRelationsScreen';
 import { ALLOW_PRESENCE_PROBE } from '../constants/identityFeatures';
 import AppToast from '../components/AppToast';
 import ErrorBoundary from '../components/ErrorBoundary';
@@ -290,6 +263,7 @@ const styles = StyleSheet.create({
 
 const Stack = createStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<TabParamList>();
+const NativeIosTab = createNativeIosTabNavigator();
 
 const TAB_LABELS: Record<string, { icon: string; label: string }> = {
   Home: { icon: 'home', label: '主页' },
@@ -303,15 +277,10 @@ function withPageMotion<T extends object>(
   _duration = ui.motion.tabDuration,
   _distance = 8,
   _hideTabBar = false,
+  disableAutoKeyboard = false,
 ) {
   const MemoizedScreen = React.memo(Screen) as React.ComponentType<T>;
-  const autoKeyboard =
-    Platform.OS === 'android' &&
-    _hideTabBar &&
-    Screen !== PrivateMessagesScreen &&
-    Screen !== OpenLiveScreen &&
-    Screen !== BilibiliLiveScreen &&
-    Screen !== NetfaceScreen;
+  const autoKeyboard = Platform.OS === 'android' && _hideTabBar && !disableAutoKeyboard;
   if (!autoKeyboard) {
     return function StaticMotionScreen(props: T) {
       return (
@@ -342,89 +311,101 @@ const HomeTabScreen = withPageMotion(HomeScreen);
 const MediaTabScreen = withPageMotion(MediaScreen);
 const RoomsTabScreen = withPageMotion(FollowedRoomsScreen);
 const SettingsTabScreen = withPageMotion(SettingsScreen);
-const PrivateMessagesStackScreen = withPageMotion(
-  PrivateMessagesScreen,
-  ui.motion.stackDuration,
-  10,
+
+/**
+ * 二级 Stack 页面按需加载并缓存包装组件：
+ * 避免冷启动同步解析 29 个二级页面模块，同时保留静态 require 供 Hermes/Metro 打包与二次进入零开销。
+ */
+function makeLazyStackScreen(loader: () => React.ComponentType<any>, disableAutoKeyboard = false) {
+  let cached: React.ComponentType<any> | null = null;
+  return () => {
+    if (!cached) {
+      cached = withPageMotion(loader(), ui.motion.stackDuration, 10, true, disableAutoKeyboard);
+    }
+    return cached;
+  };
+}
+
+const getPrivateMessagesStackScreen = makeLazyStackScreen(
+  () => require('../screens/PrivateMessagesScreen').default,
   true,
 );
-const LoginStackScreen = withPageMotion(LoginScreen, ui.motion.stackDuration, 10, true);
-const RechargeStackScreen = withPageMotion(RechargeScreen, ui.motion.stackDuration, 10, true);
-const FlipStackScreen = withPageMotion(FlipScreen, ui.motion.stackDuration, 10, true);
-const ProfileStackScreen = withPageMotion(ProfileScreen, ui.motion.stackDuration, 10, true);
-const PhotosStackScreen = withPageMotion(PhotosScreen, ui.motion.stackDuration, 10, true);
-const RoomRadioStackScreen = withPageMotion(RoomRadioScreen, ui.motion.stackDuration, 10, true);
-const OpenLiveStackScreen = withPageMotion(OpenLiveScreen, ui.motion.stackDuration, 10, true);
-const OnMicStackScreen = withPageMotion(OnMicScreen, ui.motion.stackDuration, 10, true);
-const NetfaceStackScreen = withPageMotion(NetfaceScreen, ui.motion.stackDuration, 10, true);
-const BilibiliLiveStackScreen = withPageMotion(
-  BilibiliLiveScreen,
-  ui.motion.stackDuration,
-  10,
+const getLoginStackScreen = makeLazyStackScreen(() => require('../screens/LoginScreen').default);
+const getRechargeStackScreen = makeLazyStackScreen(
+  () => require('../screens/RechargeScreen').default,
+);
+const getFlipStackScreen = makeLazyStackScreen(() => require('../screens/FlipScreen').default);
+const getProfileStackScreen = makeLazyStackScreen(
+  () => require('../screens/ProfileScreen').default,
+);
+const getPhotosStackScreen = makeLazyStackScreen(() => require('../screens/PhotosScreen').default);
+const getRoomRadioStackScreen = makeLazyStackScreen(
+  () => require('../screens/RoomRadioScreen').default,
+);
+const getOpenLiveStackScreen = makeLazyStackScreen(
+  () => require('../screens/OpenLiveScreen').default,
   true,
 );
-const MusicLibraryStackScreen = withPageMotion(
-  MusicLibraryScreen,
-  ui.motion.stackDuration,
-  10,
+const getOnMicStackScreen = makeLazyStackScreen(() => require('../screens/OnMicScreen').default);
+const getNetfaceStackScreen = makeLazyStackScreen(
+  () => require('../screens/NetfaceScreen').default,
   true,
 );
-const DownloadStackScreen = withPageMotion(DownloadScreen, ui.motion.stackDuration, 10, true);
-const UsagePreferencesStackScreen = withPageMotion(
-  UsagePreferencesScreen,
-  ui.motion.stackDuration,
-  10,
+const getBilibiliLiveStackScreen = makeLazyStackScreen(
+  () => require('../screens/BilibiliLiveScreen').default,
   true,
 );
-const RealtimeNotifyStackScreen = withPageMotion(
-  RealtimeNotifyScreen,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getMusicLibraryStackScreen = makeLazyStackScreen(
+  () => require('../screens/MusicLibraryScreen').default,
 );
-const AutoTasksStackScreen = withPageMotion(AutoTasksScreen, ui.motion.stackDuration, 10, true);
-const StorageCacheStackScreen = withPageMotion(
-  StorageCacheScreen,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getDownloadStackScreen = makeLazyStackScreen(
+  () => require('../screens/DownloadScreen').default,
 );
-const VoiceAsrSettingsStackScreen = withPageMotion(
-  VoiceAsrSettingsScreen,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getUsagePreferencesStackScreen = makeLazyStackScreen(
+  () => require('../screens/UsagePreferencesScreen').default,
 );
-const AboutStackScreen = withPageMotion(AboutScreen, ui.motion.stackDuration, 10, true);
-const DisclaimerStackScreen = withPageMotion(DisclaimerScreen, ui.motion.stackDuration, 10, true);
-const DatabaseStackScreen = withPageMotion(DatabaseScreen, ui.motion.stackDuration, 10, true);
-const MeleeRankStackScreen = withPageMotion(MeleeRankScreen, ui.motion.stackDuration, 10, true);
-const RoomAlbumStackScreen = withPageMotion(RoomAlbumScreen, ui.motion.stackDuration, 10, true);
-const InvoiceStackScreen = withPageMotion(InvoiceScreen, ui.motion.stackDuration, 10, true);
-const TripScheduleStackScreen = withPageMotion(
-  TripScheduleScreen,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getRealtimeNotifyStackScreen = makeLazyStackScreen(
+  () => require('../screens/RealtimeNotifyScreen').default,
 );
-const PresenceProbeStackScreen = withPageMotion(
-  PresenceProbeEntry,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getAutoTasksStackScreen = makeLazyStackScreen(
+  () => require('../screens/AutoTasksScreen').default,
 );
-const GlobalFeedStackScreen = withPageMotion(GlobalFeedScreen, ui.motion.stackDuration, 10, true);
-const AccountCenterStackScreen = withPageMotion(
-  AccountCenterScreen,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getStorageCacheStackScreen = makeLazyStackScreen(
+  () => require('../screens/StorageCacheScreen').default,
 );
-const SocialRelationsStackScreen = withPageMotion(
-  SocialRelationsScreen,
-  ui.motion.stackDuration,
-  10,
-  true,
+const getVoiceAsrSettingsStackScreen = makeLazyStackScreen(
+  () => require('../screens/VoiceAsrSettingsScreen').default,
+);
+const getAboutStackScreen = makeLazyStackScreen(() => require('../screens/AboutScreen').default);
+const getDisclaimerStackScreen = makeLazyStackScreen(
+  () => require('../screens/DisclaimerScreen').default,
+);
+const getDatabaseStackScreen = makeLazyStackScreen(
+  () => require('../screens/DatabaseScreen').default,
+);
+const getMeleeRankStackScreen = makeLazyStackScreen(
+  () => require('../screens/MeleeRankScreen').default,
+);
+const getRoomAlbumStackScreen = makeLazyStackScreen(
+  () => require('../screens/RoomAlbumScreen').default,
+);
+const getInvoiceStackScreen = makeLazyStackScreen(
+  () => require('../screens/InvoiceScreen').default,
+);
+const getTripScheduleStackScreen = makeLazyStackScreen(
+  () => require('../screens/TripScheduleScreen').default,
+);
+const getPresenceProbeStackScreen = makeLazyStackScreen(
+  () => require('../screens/PresenceProbeEntry').default,
+);
+const getGlobalFeedStackScreen = makeLazyStackScreen(
+  () => require('../screens/GlobalFeedScreen').default,
+);
+const getAccountCenterStackScreen = makeLazyStackScreen(
+  () => require('../screens/AccountCenterScreen').default,
+);
+const getSocialRelationsStackScreen = makeLazyStackScreen(
+  () => require('../screens/SocialRelationsScreen').default,
 );
 
 function MainTabBar({
@@ -509,6 +490,36 @@ function MainTabs() {
     ),
     [mainFocused, hiddenByRoute],
   );
+  if (isIosNativeLiquidGlassDockSupported) {
+    return (
+      <NativeIosTab.Navigator initialRouteName="Home">
+        <NativeIosTab.Screen
+          name="Home"
+          component={HomeTabScreen}
+          options={{ tabBarLabel: '主页', sfSymbol: 'house', sfSymbolSelected: 'house.fill' }}
+        />
+        <NativeIosTab.Screen
+          name="Media"
+          component={MediaTabScreen}
+          options={{ tabBarLabel: '直播', sfSymbol: 'video', sfSymbolSelected: 'video.fill' }}
+        />
+        <NativeIosTab.Screen
+          name="Rooms"
+          component={RoomsTabScreen}
+          options={{ tabBarLabel: '房间', sfSymbol: 'person.2', sfSymbolSelected: 'person.2.fill' }}
+        />
+        <NativeIosTab.Screen
+          name="Settings"
+          component={SettingsTabScreen}
+          options={{
+            tabBarLabel: '设置',
+            sfSymbol: 'gearshape',
+            sfSymbolSelected: 'gearshape.fill',
+          }}
+        />
+      </NativeIosTab.Navigator>
+    );
+  }
   return (
     <Tab.Navigator
       detachInactiveScreens={false}
@@ -577,7 +588,9 @@ function PipToggleBridge() {
         }
         const ps = usePlayerStore.getState();
         if (ps.source?.url && (ps.state === 'playing' || ps.state === 'paused')) {
-          ps.setState(ps.state === 'playing' ? 'paused' : 'playing');
+          const nextState = ps.state === 'playing' ? 'paused' : 'playing';
+          ps.setState(nextState);
+          setPipMediaPlaying(nextState === 'playing');
         }
       } catch {}
     });
@@ -588,7 +601,13 @@ function PipToggleBridge() {
       const msg =
         reason === 'appops'
           ? '系统未允许画中画：请到 系统设置 → 应用 → 牙牙消息 → 画中画 中开启'
-          : '系统未能进入小窗，请稍后重试';
+          : reason === 'unsupported'
+            ? '当前系统或容器不支持跨应用小窗，建议使用分屏或应用内小窗'
+            : reason === 'timeout'
+              ? '系统未响应画中画（如鸿蒙 NEXT 卓易通等容器可能限制跨应用小窗），建议使用分屏或应用内小窗'
+              : reason === 'netface'
+                ? '通话期间暂不支持进入系统画中画'
+                : '系统未能进入小窗，可使用分屏或应用内小窗重试';
       if (Platform.OS === 'android') {
         ToastAndroid.show(msg, ToastAndroid.LONG);
       } else {
@@ -728,7 +747,11 @@ export default function AppNavigator() {
       handlePushNavigation(payload);
     });
     const appSub = AppState.addEventListener('change', (state) => {
-      const routeName = getActiveRouteName() || '';
+      let currentRoute = '';
+      try {
+        currentRoute = navRef.isReady() ? navRef.getCurrentRoute()?.name || '' : '';
+      } catch {}
+      const routeName = currentRoute || getActiveRouteName() || '';
       syncRealtimePushForegroundContext(state === 'active', routeName);
       if (state === 'active') {
         void triggerFollowedRoomAutoCacheSync('foreground');
@@ -752,7 +775,7 @@ export default function AppNavigator() {
       offNav();
       appSub.remove();
     };
-  }, [handlePushNavigation]);
+  }, [handlePushNavigation, navRef]);
 
   const customBg = useMemo(() => fixDataUriMime(customBgRaw), [customBgRaw]);
   const hasBackground = !!customBg;
@@ -926,39 +949,57 @@ export default function AppNavigator() {
 
               <Stack.Navigator screenOptions={stackScreenOptions}>
                 <Stack.Screen name="Main" component={MainTabs} />
-                <Stack.Screen name="LoginScreen" component={LoginStackScreen} />
-                <Stack.Screen name="RechargeScreen" component={RechargeStackScreen} />
-                <Stack.Screen name="FlipScreen" component={FlipStackScreen} />
-                <Stack.Screen name="ProfileScreen" component={ProfileStackScreen} />
-                <Stack.Screen name="PhotosScreen" component={PhotosStackScreen} />
-                <Stack.Screen name="RoomRadioScreen" component={RoomRadioStackScreen} />
-                <Stack.Screen name="OpenLiveScreen" component={OpenLiveStackScreen} />
-                <Stack.Screen name="OnMicScreen" component={OnMicStackScreen} />
-                <Stack.Screen name="NetfaceScreen" component={NetfaceStackScreen} />
-                <Stack.Screen name="PrivateMessagesScreen" component={PrivateMessagesStackScreen} />
-                <Stack.Screen name="BilibiliLiveScreen" component={BilibiliLiveStackScreen} />
-                <Stack.Screen name="MusicLibraryScreen" component={MusicLibraryStackScreen} />
-                <Stack.Screen name="DownloadScreen" component={DownloadStackScreen} />
-                <Stack.Screen name="UsagePreferences" component={UsagePreferencesStackScreen} />
-                <Stack.Screen name="RealtimeNotifyScreen" component={RealtimeNotifyStackScreen} />
-                <Stack.Screen name="AutoTasksScreen" component={AutoTasksStackScreen} />
-                <Stack.Screen name="StorageCacheScreen" component={StorageCacheStackScreen} />
+                <Stack.Screen name="LoginScreen" getComponent={getLoginStackScreen} />
+                <Stack.Screen name="RechargeScreen" getComponent={getRechargeStackScreen} />
+                <Stack.Screen name="FlipScreen" getComponent={getFlipStackScreen} />
+                <Stack.Screen name="ProfileScreen" getComponent={getProfileStackScreen} />
+                <Stack.Screen name="PhotosScreen" getComponent={getPhotosStackScreen} />
+                <Stack.Screen name="RoomRadioScreen" getComponent={getRoomRadioStackScreen} />
+                <Stack.Screen name="OpenLiveScreen" getComponent={getOpenLiveStackScreen} />
+                <Stack.Screen name="OnMicScreen" getComponent={getOnMicStackScreen} />
+                <Stack.Screen name="NetfaceScreen" getComponent={getNetfaceStackScreen} />
+                <Stack.Screen
+                  name="PrivateMessagesScreen"
+                  getComponent={getPrivateMessagesStackScreen}
+                />
+                <Stack.Screen name="BilibiliLiveScreen" getComponent={getBilibiliLiveStackScreen} />
+                <Stack.Screen name="MusicLibraryScreen" getComponent={getMusicLibraryStackScreen} />
+                <Stack.Screen name="DownloadScreen" getComponent={getDownloadStackScreen} />
+                <Stack.Screen
+                  name="UsagePreferences"
+                  getComponent={getUsagePreferencesStackScreen}
+                />
+                <Stack.Screen
+                  name="RealtimeNotifyScreen"
+                  getComponent={getRealtimeNotifyStackScreen}
+                />
+                <Stack.Screen name="AutoTasksScreen" getComponent={getAutoTasksStackScreen} />
+                <Stack.Screen name="StorageCacheScreen" getComponent={getStorageCacheStackScreen} />
                 <Stack.Screen
                   name="VoiceAsrSettingsScreen"
-                  component={VoiceAsrSettingsStackScreen}
+                  getComponent={getVoiceAsrSettingsStackScreen}
                 />
-                <Stack.Screen name="AboutScreen" component={AboutStackScreen} />
-                <Stack.Screen name="DisclaimerScreen" component={DisclaimerStackScreen} />
-                <Stack.Screen name="DatabaseScreen" component={DatabaseStackScreen} />
-                <Stack.Screen name="MeleeRankScreen" component={MeleeRankStackScreen} />
-                <Stack.Screen name="RoomAlbumScreen" component={RoomAlbumStackScreen} />
-                <Stack.Screen name="InvoiceScreen" component={InvoiceStackScreen} />
-                <Stack.Screen name="TripScheduleScreen" component={TripScheduleStackScreen} />
-                <Stack.Screen name="GlobalFeedScreen" component={GlobalFeedStackScreen} />
-                <Stack.Screen name="AccountCenterScreen" component={AccountCenterStackScreen} />
-                <Stack.Screen name="SocialRelationsScreen" component={SocialRelationsStackScreen} />
+                <Stack.Screen name="AboutScreen" getComponent={getAboutStackScreen} />
+                <Stack.Screen name="DisclaimerScreen" getComponent={getDisclaimerStackScreen} />
+                <Stack.Screen name="DatabaseScreen" getComponent={getDatabaseStackScreen} />
+                <Stack.Screen name="MeleeRankScreen" getComponent={getMeleeRankStackScreen} />
+                <Stack.Screen name="RoomAlbumScreen" getComponent={getRoomAlbumStackScreen} />
+                <Stack.Screen name="InvoiceScreen" getComponent={getInvoiceStackScreen} />
+                <Stack.Screen name="TripScheduleScreen" getComponent={getTripScheduleStackScreen} />
+                <Stack.Screen name="GlobalFeedScreen" getComponent={getGlobalFeedStackScreen} />
+                <Stack.Screen
+                  name="AccountCenterScreen"
+                  getComponent={getAccountCenterStackScreen}
+                />
+                <Stack.Screen
+                  name="SocialRelationsScreen"
+                  getComponent={getSocialRelationsStackScreen}
+                />
                 {ALLOW_PRESENCE_PROBE ? (
-                  <Stack.Screen name="PresenceProbeScreen" component={PresenceProbeStackScreen} />
+                  <Stack.Screen
+                    name="PresenceProbeScreen"
+                    getComponent={getPresenceProbeStackScreen}
+                  />
                 ) : null}
               </Stack.Navigator>
               <BottomNavShield theme={theme} />

@@ -99,13 +99,22 @@ final class YayaLiquidGlassContainerView: UIView {
       let style: UIGlassEffect.Style = (glassStyle as String) == "clear" ? .clear : .regular
       let glass = UIGlassEffect(style: style)
       glass.isInteractive = interactive
-      if let tint { glass.tintColor = tint }
+      if let tint {
+        var alpha: CGFloat = 0
+        tint.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+        // High-opacity frosted tints mask iOS 26/27 optical Liquid Glass refraction; only apply subtle tints.
+        if alpha > 0 && alpha <= 0.45 {
+          glass.tintColor = tint
+        }
+      }
+      effectView.overrideUserInterfaceStyle = isDark ? .dark : .light
       effectView.effect = glass
       effectView.contentView.backgroundColor = .clear
       return
     }
     #endif
     let blurStyle: UIBlurEffect.Style = isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight
+    effectView.overrideUserInterfaceStyle = isDark ? .dark : .light
     effectView.effect = UIBlurEffect(style: blurStyle)
     effectView.contentView.backgroundColor = tint ?? .clear
   }

@@ -8,12 +8,14 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Rational;
 import android.view.Window;
@@ -40,9 +42,14 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   public static volatile boolean videoPlaying = false;
 
+  public static volatile boolean pipActionPlaying = false;
+
   public static volatile boolean pipEnabled = false;
 
   public static volatile boolean netfaceActive = false;
+
+  public static volatile long lastPipAttemptAtMs = 0L;
+  private static final long PIP_ATTEMPT_WINDOW_MS = 1800L;
 
   private static volatile boolean compactWindowMode = false;
   private static volatile boolean internalParamsUpdate = false;
@@ -103,9 +110,19 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void setVideoPlaying(boolean playing) {
+    boolean changed = (videoPlaying != playing);
     videoPlaying = playing;
+    if (changed || !playing) {
+      pipActionPlaying = playing;
+    }
     android.util.Log.i(TAG, "setVideoPlaying=" + playing + " pipEnabled=" + pipEnabled);
     diag("INFO", "setVideoPlaying=" + playing + " pipEnabled=" + pipEnabled);
+    refreshPipActions();
+  }
+
+  @ReactMethod
+  public void setPipMediaPlaying(boolean playing) {
+    pipActionPlaying = playing;
     refreshPipActions();
   }
 
@@ -323,6 +340,44 @@ public class PipModule extends ReactContextBaseJavaModule {
     return false;
   }
 
+  public static void markPipAttempt() {
+    lastPipAttemptAtMs = SystemClock.elapsedRealtime();
+  }
+
+  public static void clearPipAttempt() {
+    lastPipAttemptAtMs = 0L;
+  }
+
+  public static boolean isWithinPipAttemptWindow() {
+    long at = lastPipAttemptAtMs;
+    if (at <= 0L) return false;
+    long elapsed = SystemClock.elapsedRealtime() - at;
+    return elapsed >= 0L && elapsed <= PIP_ATTEMPT_WINDOW_MS;
+  }
+
+  public static boolean supportsPipFeature(Context ctx) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ctx == null) return false;
+    try {
+      PackageManager pm = ctx.getPackageManager();
+      return pm != null && pm.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    } catch (Throwable t) {
+      android.util.Log.w(TAG, "supportsPipFeature probe failed: " + t.getMessage(), t);
+      return true;
+    }
+  }
+
+  public static String classifyPipError(@Nullable Throwable e) {
+    if (e == null) return "enter-failed";
+    if (e instanceof UnsupportedOperationException) return "unsupported";
+    if (e instanceof IllegalStateException) {
+      String msg = e.getMessage() != null ? e.getMessage().toLowerCase() : "";
+      if (msg.contains("support") || msg.contains("picture-in-picture") || msg.contains("disabled")) {
+        return "unsupported";
+      }
+    }
+    return "enter-failed";
+  }
+
   public static boolean canUsePip(Context ctx) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
     try {
@@ -335,7 +390,7 @@ public class PipModule extends ReactContextBaseJavaModule {
           ctx.getPackageName());
       return mode != android.app.AppOpsManager.MODE_IGNORED && mode != android.app.AppOpsManager.MODE_ERRORED;
     } catch (Throwable t) {
-
+      android.util.Log.w(TAG, "canUsePip failed: " + t.getMessage(), t);
       return true;
     }
   }
@@ -385,7 +440,7 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void setAspectRatio(double w, double h) {
-    if (w > 0 && h > 0) {
+    if (Double.isFinite(w) && Double.isFinite(h) && w > 0 && h > 0) {
       float nextW = (float) w;
       float nextH = (float) h;
       if (Math.abs(pipAspectW - nextW) < 0.001f && Math.abs(pipAspectH - nextH) < 0.001f) {
@@ -404,24 +459,60 @@ public class PipModule extends ReactContextBaseJavaModule {
       emitPipDenied("netface");
       return;
     }
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      emitPipDenied("unsupported");
+      return;
+    }
     main.post(() -> {
       Activity activity = getCurrentActivity();
       if (activity == null || activity.isDestroyed() || activity.isFinishing() || activity.isInPictureInPictureMode()) return;
-      if (!canUsePip(activity)) { emitPipDenied("appops"); return; }
+      if (!supportsPipFeature(activity)) {
+        diag("WARN", "系统不支持 PiP（无 FEATURE_PICTURE_IN_PICTURE，可能为卓易通或精简容器）");
+        emitPipDenied("unsupported");
+        return;
+      }
+      if (!canUsePip(activity)) {
+        emitPipDenied("appops");
+        return;
+      }
+      markPipAttempt();
       PipOverlayController.setHidden(activity, true);
       emitPipChanged(true);
+      String denyReason = "enter-failed";
       try {
         internalParamsUpdate = true;
         try {
-          if (activity.enterPictureInPictureMode(buildPipParams(false))) return;
+          if (activity.enterPictureInPictureMode(buildPipParams(false))) {
+            main.postDelayed(() -> {
+              try {
+                if (activity.isDestroyed() || activity.isFinishing()) return;
+                if (!activity.isInPictureInPictureMode() && !isCompactWindowMode()) {
+                  android.util.Log.w(TAG, "manual enterPip 未生效（1.2s 后仍不在 PiP）→ 回滚盖层");
+                  diag("WARN", "manual enterPip 未生效（1.2s 后仍不在 PiP）→ 回滚盖层");
+                  clearPipAttempt();
+                  setCompactWindowMode(false);
+                  PipOverlayController.setHidden(activity, false);
+                  emitPipChanged(false);
+                  emitPipDenied("timeout");
+                }
+              } catch (Throwable t) {
+                android.util.Log.w(TAG, "manual enterPip timeout check failed: " + t.getMessage(), t);
+              }
+            }, 1200L);
+            return;
+          }
         } finally {
           internalParamsUpdate = false;
         }
-      } catch (Exception ignored) {}
+      } catch (Exception e) {
+        android.util.Log.w(TAG, "enterPip failed: " + e.getClass().getName() + ": " + e.getMessage(), e);
+        diag("ERROR", "enterPip failed: " + e.getClass().getName() + ": " + e.getMessage());
+        denyReason = classifyPipError(e);
+      }
+      clearPipAttempt();
       PipOverlayController.setHidden(activity, false);
       emitPipChanged(false);
-      emitPipDenied("enter-failed");
+      emitPipDenied(denyReason);
     });
   }
 
@@ -464,7 +555,13 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   public static PictureInPictureParams buildPipParams(boolean autoEnter) {
     try {
-      float ratio = Math.max(0.4185f, Math.min(2.39f, pipAspectW / pipAspectH));
+      float rawRatio = (pipAspectH > 0f && pipAspectW > 0f && Float.isFinite(pipAspectW) && Float.isFinite(pipAspectH))
+          ? (pipAspectW / pipAspectH)
+          : (16f / 9f);
+      if (!Float.isFinite(rawRatio) || rawRatio <= 0f) {
+        rawRatio = 16f / 9f;
+      }
+      float ratio = Math.max(0.42f, Math.min(2.38f, rawRatio));
       PictureInPictureParams.Builder b = new PictureInPictureParams.Builder()
           .setAspectRatio(new Rational(Math.round(ratio * 10000), 10000));
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -477,6 +574,8 @@ public class PipModule extends ReactContextBaseJavaModule {
       }
       return b.build();
     } catch (Exception e) {
+      android.util.Log.w(TAG, "buildPipParams failed: " + e.getMessage(), e);
+      diag("WARN", "buildPipParams failed: " + e.getMessage());
       return new PictureInPictureParams.Builder().build();
     }
   }
@@ -484,8 +583,8 @@ public class PipModule extends ReactContextBaseJavaModule {
   private static RemoteAction buildToggleAction() {
     if (savedAppContext == null) return null;
     try {
-      int iconRes = videoPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play;
-      String label = videoPlaying ? "pause" : "play";
+      int iconRes = pipActionPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play;
+      String label = pipActionPlaying ? "pause" : "play";
       Intent intent = new Intent(ACTION_PIP_TOGGLE).setPackage(savedAppContext.getPackageName());
       int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
       PendingIntent pi = PendingIntent.getBroadcast(savedAppContext, 1001, intent, flags);
@@ -499,14 +598,17 @@ public class PipModule extends ReactContextBaseJavaModule {
     if (savedReactContext == null) return;
     main.post(() -> {
       try {
+        boolean nextVisual = !pipActionPlaying;
+        pipActionPlaying = nextVisual;
         WritableMap m = Arguments.createMap();
-        m.putBoolean("playing", videoPlaying);
+        m.putBoolean("playing", nextVisual);
         savedReactContext
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
             .emit(EVENT_PIP_TOGGLE, m);
       } catch (Throwable ignored) {
 
       }
+      refreshPipActions();
     });
   }
 

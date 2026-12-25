@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import React, { useCallback, useState } from 'react';
+import { Text, View } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
 import { GlassCard } from '../../components/GlassCard';
@@ -10,6 +10,7 @@ import { usePalette, fontFamily } from '../../theme';
 import { typography } from '../../theme/typography';
 import { useI18n } from '../../i18n';
 import { formatDuration } from '../../utils/format';
+import { hapticSelection } from '../../utils/haptics';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
 import { computeTightLyricFontSize } from '../../utils/lyricFit';
 import type { RecentWatchEntry } from '../../utils/resumePosition';
@@ -90,108 +91,26 @@ const TightLyricRow = React.memo(function TightLyricRow({
 const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPress: () => void }) {
   const { t } = useI18n();
   const palette = usePalette();
-  const navigation = useNavigation<any>();
-  const lyricsList = useMusicPlayerStore((s) => s.lyrics);
-  const lyricOffset = useMusicPlayerStore((s) => {
+  const isFocused = useIsFocused();
+  const lyricLine = useMusicPlayerStore((s) => {
+    if (!isFocused || !s.lyrics.length || s.playbackState === 'idle') return '';
     const k = trackIdentityKey(s.queue[s.currentIndex]);
-    return k ? Number(s.lyricOffsets?.[k]) || 0 : 0;
+    const offset = k ? Number(s.lyricOffsets?.[k]) || 0 : 0;
+    const pos = Math.max(0, (Number(s.position) || 0) + offset);
+    let lo = 0;
+    let hi = s.lyrics.length - 1;
+    let hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (s.lyrics[mid].time <= pos) {
+        hit = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return hit >= 0 ? String(s.lyrics[hit]?.text || '').trim() : '';
   });
-  const musicPlaybackState = useMusicPlayerStore((s) => s.playbackState);
-  const pausedPosForLyric = useMusicPlayerStore((s) =>
-    s.playbackState === 'paused' ? s.position : 0,
-  );
-  const [lyricIdx, setLyricIdx] = useState(-1);
-  const focusedRef = useRef(navigation.isFocused ? navigation.isFocused() : true);
-  const lyricAnchor = useRef({ pos: 0, at: Date.now(), last: -1 });
-
-  useEffect(() => {
-    if (!lyricsList.length || musicPlaybackState === 'idle') {
-      setLyricIdx(-1);
-      return;
-    }
-    const isForeground = () => !AppState.currentState || AppState.currentState === 'active';
-    if (musicPlaybackState !== 'playing' && musicPlaybackState !== 'loading') {
-      const targetPaused = Math.max(0, pausedPosForLyric + lyricOffset);
-      let lo = 0;
-      let hi = lyricsList.length - 1;
-      let hit = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (lyricsList[mid].time <= targetPaused) {
-          hit = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      setLyricIdx(hit);
-      return;
-    }
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const tick = () => {
-      if (!focusedRef.current || !isForeground()) return;
-      const st = useMusicPlayerStore.getState();
-      const list = st.lyrics;
-      const pos = Number(st.position) || 0;
-      const a = lyricAnchor.current;
-      if (pos !== a.last) lyricAnchor.current = { pos, at: Date.now(), last: pos };
-      const playing = st.playbackState === 'playing' || st.playbackState === 'loading';
-      const anchorNow = lyricAnchor.current;
-      const est = playing ? anchorNow.pos + (Date.now() - anchorNow.at) / 1000 : pos;
-      const curKey = trackIdentityKey(st.queue[st.currentIndex]);
-      const curOffset = curKey ? Number(st.lyricOffsets?.[curKey]) || 0 : 0;
-      const use = Math.max(0, Math.max(pos, est) + curOffset);
-      if (!list.length) {
-        setLyricIdx((v) => (v === -1 ? v : -1));
-        return;
-      }
-      let lo = 0;
-      let hi = list.length - 1;
-      let hit = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (list[mid].time <= use) {
-          hit = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      setLyricIdx((v) => (v === hit ? v : hit));
-    };
-    const startTicker = () => {
-      if (!focusedRef.current || !isForeground()) return;
-      tick();
-      if (!timer) timer = setInterval(tick, 1000);
-    };
-    const stopTicker = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    if (focusedRef.current && isForeground()) startTicker();
-    const offFocus = navigation.addListener?.('focus', () => {
-      focusedRef.current = true;
-      startTicker();
-    });
-    const offBlur = navigation.addListener?.('blur', () => {
-      focusedRef.current = false;
-      stopTicker();
-    });
-    const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') startTicker();
-      else stopTicker();
-    });
-    return () => {
-      offFocus?.();
-      offBlur?.();
-      appSub.remove();
-      stopTicker();
-    };
-  }, [lyricsList, lyricOffset, musicPlaybackState, pausedPosForLyric, navigation]);
-
-  const lyricLine = lyricIdx >= 0 ? lyricsList[lyricIdx]?.text || '' : '';
   return (
     <TightLyricRow
       text={lyricLine}
@@ -204,10 +123,13 @@ const ResumeLyricLine = React.memo(function ResumeLyricLine({ onPress }: { onPre
 
 const ResumeMusicProgress = React.memo(function ResumeMusicProgress() {
   const palette = usePalette();
-  const duration = useMusicPlayerStore((s) => s.duration);
-  const position = useMusicPlayerStore((s) => s.position);
-  if (!duration || duration <= 0) return null;
-  const pct = Math.max(0, Math.min(100, Math.round((position / duration) * 100)));
+  const isFocused = useIsFocused();
+  const pct = useMusicPlayerStore((s) =>
+    isFocused && s.duration > 0
+      ? Math.max(0, Math.min(100, Math.round((s.position / s.duration) * 100)))
+      : -1,
+  );
+  if (pct < 0) return null;
   return (
     <View style={[styles.musicProgressTrack, { backgroundColor: palette.fill3 }]}>
       <View
@@ -245,6 +167,37 @@ export default React.memo(function ResumeModule({
 
   const hasMusic = Boolean(currentTrack && trackTitle);
   const hasWatch = Boolean(recentWatch);
+  const handleOpenPlayer = useCallback(() => {
+    hapticSelection();
+    onOpenPlayer();
+  }, [onOpenPlayer]);
+  const handlePrev = useCallback(() => {
+    hapticSelection();
+    onPrev();
+  }, [onPrev]);
+  const handleNext = useCallback(() => {
+    hapticSelection();
+    onNext();
+  }, [onNext]);
+  const handleToggle = useCallback(() => {
+    hapticSelection();
+    onToggle();
+  }, [onToggle]);
+  const handleStop = useCallback(() => {
+    hapticSelection();
+    onStop();
+  }, [onStop]);
+  const handleOpenRecent = useCallback(() => {
+    if (!recentWatch) return;
+    hapticSelection();
+    onOpenRecentWatch?.(recentWatch);
+  }, [onOpenRecentWatch, recentWatch]);
+  const handleDismissRecent = useCallback(() => {
+    if (!recentWatch) return;
+    hapticSelection();
+    onDismissRecentWatch?.(recentWatch.id);
+  }, [onDismissRecentWatch, recentWatch]);
+
   if (!hasMusic && !hasWatch) return null;
 
   const watchRatio =
@@ -272,7 +225,7 @@ export default React.memo(function ResumeModule({
         <FadeInView delay={0} duration={320}>
           <GlassCard strong padding={14} radius={22}>
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <ScalePressable onPress={onOpenPlayer} pressedScale={0.94} hitSlop={4}>
+              <ScalePressable onPress={handleOpenPlayer} pressedScale={0.94} hitSlop={4}>
                 <View style={[styles.musicCover, { backgroundColor: palette.tintSoft }]}>
                   {currentTrack?.coverUrl || currentTrack?.cover ? (
                     <NetworkImage
@@ -289,7 +242,7 @@ export default React.memo(function ResumeModule({
                 </View>
               </ScalePressable>
               <ScalePressable
-                onPress={onOpenPlayer}
+                onPress={handleOpenPlayer}
                 pressedScale={0.98}
                 style={{ flex: 1, marginLeft: 10, marginRight: 8, minWidth: 0 }}
               >
@@ -317,7 +270,7 @@ export default React.memo(function ResumeModule({
 
               <View style={styles.musicControls}>
                 <ScalePressable
-                  onPress={onPrev}
+                  onPress={handlePrev}
                   pressedScale={0.9}
                   hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                   style={[styles.miniBtn, { backgroundColor: palette.fill1 }]}
@@ -327,7 +280,7 @@ export default React.memo(function ResumeModule({
                   <MaterialCommunityIcons name="skip-previous" color={palette.label} size={19} />
                 </ScalePressable>
                 <ScalePressable
-                  onPress={onToggle}
+                  onPress={handleToggle}
                   pressedScale={0.9}
                   hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                   style={[styles.miniBtn, { backgroundColor: palette.tint }]}
@@ -353,7 +306,7 @@ export default React.memo(function ResumeModule({
                   />
                 </ScalePressable>
                 <ScalePressable
-                  onPress={onNext}
+                  onPress={handleNext}
                   pressedScale={0.9}
                   hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                   style={[styles.miniBtn, { backgroundColor: palette.fill1 }]}
@@ -368,7 +321,7 @@ export default React.memo(function ResumeModule({
                       style={[styles.musicCtrlDivider, { backgroundColor: palette.separator }]}
                     />
                     <ScalePressable
-                      onPress={onStop}
+                      onPress={handleStop}
                       pressedScale={0.86}
                       hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
                       accessibilityRole="button"
@@ -391,10 +344,10 @@ export default React.memo(function ResumeModule({
                 text={lyricLine}
                 fallback={t('暂无歌词')}
                 color={palette.labelSecondary}
-                onPress={onOpenPlayer}
+                onPress={handleOpenPlayer}
               />
             ) : (
-              <ResumeLyricLine onPress={onOpenPlayer} />
+              <ResumeLyricLine onPress={handleOpenPlayer} />
             )}
             <ResumeMusicProgress />
           </GlassCard>
@@ -411,7 +364,7 @@ export default React.memo(function ResumeModule({
           >
             <View style={styles.watchRow}>
               <ScalePressable
-                onPress={() => onOpenRecentWatch?.(recentWatch)}
+                onPress={handleOpenRecent}
                 pressedScale={0.98}
                 style={styles.watchMainTap}
               >
@@ -459,7 +412,7 @@ export default React.memo(function ResumeModule({
                 </View>
               </ScalePressable>
               <ScalePressable
-                onPress={() => onOpenRecentWatch?.(recentWatch)}
+                onPress={handleOpenRecent}
                 pressedScale={0.9}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                 style={[styles.miniBtn, { backgroundColor: palette.tintSoft }]}
@@ -469,14 +422,14 @@ export default React.memo(function ResumeModule({
                 <MaterialCommunityIcons name="play" color={palette.tint} size={18} />
               </ScalePressable>
               <ScalePressable
-                onPress={() => onDismissRecentWatch?.(recentWatch.id)}
+                onPress={handleDismissRecent}
                 pressedScale={0.85}
                 hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                 style={styles.watchCloseBtn}
                 accessibilityRole="button"
                 accessibilityLabel={t('关闭')}
               >
-                <MaterialCommunityIcons name="close" color={palette.labelTertiary} size={15} />
+                <MaterialCommunityIcons name="close" color={palette.labelSecondary} size={15} />
               </ScalePressable>
             </View>
           </GlassCard>

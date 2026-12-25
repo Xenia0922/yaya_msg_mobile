@@ -9,7 +9,8 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { usePlayerStore } from './store/playerStore';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import { PlayerCore } from './core/PlayerCore';
@@ -17,7 +18,8 @@ import { PlayerChrome } from './chrome/PlayerChrome';
 import { FullscreenManager } from './chrome/FullscreenManager';
 import { PlayerScreenProps } from './types';
 import { logInfo } from '../utils/runtimeLog';
-import { setPipAspect, setPipAspectLive, setPipPlaying } from '../utils/pip';
+import { setPipAspect, setPipAspectLive, setPipMediaPlaying, setPipPlaying } from '../utils/pip';
+import { setRealtimePushActiveLive } from '../services/realtimePush';
 import { setIosKeepScreenAwake } from '../native/LivePlayer';
 import { isSharePageUrl, resolveSharePageUrl } from './resolve/sharePage';
 import { computeRotatedMediaBox } from './utils/rotationLayout';
@@ -141,6 +143,7 @@ export function PlayerScreen({
   const rotateDeg = usePlayerStore((s) => s.rotateDeg);
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const { reduceMotion } = useAccessibilityPrefs();
   useEffect(() => {
     const quarter = ((rotateDeg % 180) + 180) % 180 !== 0;
     if (detectedAspect && detectedAspect.w > 0 && detectedAspect.h > 0) {
@@ -183,11 +186,32 @@ export function PlayerScreen({
     features.autoLandscape,
   ]);
 
+  const vodPipActive =
+    source.kind === 'vod' && Boolean(sourceUrl) && dbgState !== 'idle' && dbgState !== 'error';
   useEffect(() => {
-    if (source.kind !== 'vod' || !sourceUrl || dbgState === 'idle' || dbgState === 'error') return;
+    if (!vodPipActive) return;
     setPipPlaying(true, 'player-screen-vod');
     return () => setPipPlaying(false, 'player-screen-vod');
-  }, [source.kind, sourceUrl, dbgState]);
+  }, [vodPipActive]);
+
+  useEffect(() => {
+    if (!sourceUrl || source.kind === 'audio' || source.audioOnly) return;
+    if (dbgState === 'playing' || dbgState === 'paused') {
+      setPipMediaPlaying(dbgState === 'playing');
+    }
+  }, [sourceUrl, source.kind, source.audioOnly, dbgState]);
+
+  const activeLiveId =
+    source.kind === 'live' ? String(pocket?.liveId || source.liveId || '').trim() : '';
+  const activeLiveMemberId = source.kind === 'live' ? String(pocket?.hostUserId || '').trim() : '';
+  useEffect(() => {
+    if (!sourceUrl || (!activeLiveId && !activeLiveMemberId)) return;
+    setRealtimePushActiveLive(
+      { liveId: activeLiveId, memberId: activeLiveMemberId },
+      'player-screen',
+    );
+    return () => setRealtimePushActiveLive(null, 'player-screen');
+  }, [sourceUrl, activeLiveId, activeLiveMemberId]);
 
   const isKeepAwakeActive =
     Boolean(sourceUrl) &&
@@ -378,7 +402,7 @@ export function PlayerScreen({
       {inline && fullscreen && !inPip ? (
         <Modal
           visible
-          animationType="fade"
+          animationType={reduceMotion ? 'none' : 'fade'}
           statusBarTranslucent
           navigationBarTranslucent
           supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}

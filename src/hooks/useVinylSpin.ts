@@ -1,18 +1,30 @@
 import { useEffect } from 'react';
-import { Animated, AppState, Easing } from 'react-native';
+import { AppState } from 'react-native';
+import {
+  cancelAnimation,
+  Easing,
+  makeMutable,
+  withRepeat,
+  withSequence,
+  withTiming,
+  type SharedValue,
+} from 'react-native-reanimated';
+import { useAccessibilityPrefs } from './useAccessibilityPrefs';
 
-export const vinylSpin = new Animated.Value(0);
+export const vinylSpin: SharedValue<number> = makeMutable(0);
 
 const ROTATION_MS = 12000;
-let spinAnim: Animated.CompositeAnimation | null = null;
-let spinSeq = 0;
+let spinning = false;
 let spinningTrackKey: string | null = null;
 let currentSpinValue = 0;
+let startedAtMs = 0;
+let startFrac = 0;
 let appActive = AppState.currentState === 'active';
 let appSubInstalled = false;
 
 let desiredTrackKey: string | undefined;
 let desiredPlaying = false;
+let desiredReduceMotion = false;
 const activeConsumers = new Set<symbol>();
 
 function normFrac(v: number): number {
@@ -22,44 +34,53 @@ function normFrac(v: number): number {
 }
 
 function stopLoop() {
-  spinSeq += 1;
-  const active = spinAnim;
-  spinAnim = null;
-  if (active) {
-    active.stop();
-    vinylSpin.stopAnimation((val) => {
-      if (Number.isFinite(val)) {
-        currentSpinValue = normFrac(val);
-        vinylSpin.setValue(currentSpinValue);
-      }
-    });
+  if (!spinning) return;
+  spinning = false;
+  if (startedAtMs > 0) {
+    currentSpinValue = normFrac(startFrac + (Date.now() - startedAtMs) / ROTATION_MS);
+    startedAtMs = 0;
   }
+  cancelAnimation(vinylSpin);
+  vinylSpin.value = currentSpinValue;
 }
 
 function startLoop() {
-  if (spinAnim || activeConsumers.size === 0 || !desiredPlaying || !appActive) return;
+  if (
+    spinning ||
+    activeConsumers.size === 0 ||
+    !desiredPlaying ||
+    !appActive ||
+    desiredReduceMotion
+  ) {
+    return;
+  }
   const frac = normFrac(currentSpinValue);
   currentSpinValue = frac;
-  vinylSpin.setValue(frac);
-  const remaining = frac > 0.001 && frac < 0.999 ? 1 - frac : 1;
-  const duration = Math.max(80, Math.round(remaining * ROTATION_MS));
-  const mySeq = ++spinSeq;
-  const tick = Animated.timing(vinylSpin, {
-    toValue: 1,
-    duration,
-    easing: Easing.linear,
-    useNativeDriver: true,
-  });
-  spinAnim = tick;
-  tick.start(({ finished }) => {
-    if (mySeq !== spinSeq || spinAnim !== tick) return;
-    spinAnim = null;
-    if (finished) {
-      currentSpinValue = 0;
-      vinylSpin.setValue(0);
-      startLoop();
-    }
-  });
+  startFrac = frac;
+  startedAtMs = Date.now();
+  spinning = true;
+  vinylSpin.value = frac;
+  if (frac > 0.001 && frac < 0.999) {
+    const remainingDuration = Math.max(80, Math.round((1 - frac) * ROTATION_MS));
+    vinylSpin.value = withSequence(
+      withTiming(1, { duration: remainingDuration, easing: Easing.linear }),
+      withRepeat(
+        withSequence(
+          withTiming(0, { duration: 0 }),
+          withTiming(1, { duration: ROTATION_MS, easing: Easing.linear }),
+        ),
+        -1,
+        false,
+      ),
+    );
+  } else {
+    vinylSpin.value = 0;
+    vinylSpin.value = withRepeat(
+      withTiming(1, { duration: ROTATION_MS, easing: Easing.linear }),
+      -1,
+      false,
+    );
+  }
 }
 
 function syncSpinState() {
@@ -67,10 +88,20 @@ function syncSpinState() {
     stopLoop();
     return;
   }
+  if (desiredReduceMotion) {
+    stopLoop();
+    currentSpinValue = 0;
+    startFrac = 0;
+    startedAtMs = 0;
+    vinylSpin.value = 0;
+    return;
+  }
   if (desiredTrackKey && desiredTrackKey !== spinningTrackKey) {
     stopLoop();
     currentSpinValue = 0;
-    vinylSpin.setValue(0);
+    startFrac = 0;
+    startedAtMs = 0;
+    vinylSpin.value = 0;
     spinningTrackKey = desiredTrackKey;
   }
   if (desiredPlaying && appActive) startLoop();
@@ -86,7 +117,12 @@ function ensureAppStateListener() {
   });
 }
 
-export function useVinylSpin(trackKey: string | undefined, isPlaying: boolean): Animated.Value {
+export function useVinylSpin(
+  trackKey: string | undefined,
+  isPlaying: boolean,
+): SharedValue<number> {
+  const { reduceMotion } = useAccessibilityPrefs();
+
   useEffect(() => {
     ensureAppStateListener();
     const token = Symbol('vinyl-consumer');
@@ -100,8 +136,9 @@ export function useVinylSpin(trackKey: string | undefined, isPlaying: boolean): 
   useEffect(() => {
     desiredTrackKey = trackKey;
     desiredPlaying = isPlaying;
+    desiredReduceMotion = reduceMotion;
     syncSpinState();
-  }, [trackKey, isPlaying]);
+  }, [trackKey, isPlaying, reduceMotion]);
 
   return vinylSpin;
 }

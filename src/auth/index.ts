@@ -66,7 +66,9 @@ export function initWasm(): Promise<void> {
       dbg('[initWasm] Starting native WASM initialization...');
       if (typeof WebAssembly === 'undefined') {
         _nativeUnavailable = true;
-        throw new Error('当前运行环境缺少 WebAssembly 支持');
+        _lastError = '当前运行环境缺少 WebAssembly 支持';
+        dbg('[initWasm] Hermes without native WebAssembly, using WebView signer');
+        return;
       }
       dbg('[initWasm] Loading wasm module...');
       const m = require('./wasm');

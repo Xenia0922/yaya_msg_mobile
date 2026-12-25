@@ -335,4 +335,123 @@ assert.equal(raceStore.api.useVodFavoritesStore.getState().accountKey, 'acct-fas
 assert.equal(raceStore.api.useVodFavoritesStore.getState().isFavorited('fast-1'), true);
 assert.equal(raceStore.api.useVodFavoritesStore.getState().isFavorited('slow-1'), false);
 
+// 10. Verify unhydrated removeFavorite targets activeHydrateKey, does not pollute guest, and does not rebound
+const rmStorage = createAsyncStorageMock({
+  [VOD_FAVORITES_STORAGE_KEY]: JSON.stringify({
+    version: 1,
+    accounts: {
+      guest: [{ liveId: 'guest-keep', title: 'Guest Keep', savedAt: 50 }],
+      'acct-rm': [
+        { liveId: 'rm-1', title: 'Remove Me', savedAt: 100 },
+        { liveId: 'rm-2', title: 'Keep Me', savedAt: 200 },
+      ],
+    },
+  }),
+});
+const rmStore = loadVodFavoritesStore(rmStorage);
+const rmHydrate = rmStore.api.useVodFavoritesStore.getState().hydrateForAccount('acct-rm');
+rmStore.api.useVodFavoritesStore.getState().removeFavorite('rm-1');
+await rmHydrate;
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(rmStore.api.useVodFavoritesStore.getState().accountKey, 'acct-rm');
+assert.equal(rmStore.api.useVodFavoritesStore.getState().hydrated, true);
+assert.equal(rmStore.api.useVodFavoritesStore.getState().isFavorited('rm-1'), false);
+assert.equal(rmStore.api.useVodFavoritesStore.getState().isFavorited('rm-2'), true);
+const rmEnv = JSON.parse(await rmStorage.getItem(VOD_FAVORITES_STORAGE_KEY));
+assert.deepEqual(
+  rmEnv.accounts['acct-rm'].map((it) => it.liveId),
+  ['rm-2'],
+);
+assert.deepEqual(
+  rmEnv.accounts.guest.map((it) => it.liveId),
+  ['guest-keep'],
+);
+
+// 10b. Verify chained unhydrated toggleFavorite -> removeFavorite does not rebound or pollute guest
+const chainRmStorage = createAsyncStorageMock({
+  [VOD_FAVORITES_STORAGE_KEY]: JSON.stringify({
+    version: 1,
+    accounts: {
+      guest: [{ liveId: 'guest-keep', title: 'Guest Keep', savedAt: 50 }],
+      'acct-chain': [{ liveId: 'keep-1', title: 'Keep 1', savedAt: 100 }],
+    },
+  }),
+});
+const chainRmStore = loadVodFavoritesStore(chainRmStorage);
+const chainHydrate = chainRmStore.api.useVodFavoritesStore
+  .getState()
+  .hydrateForAccount('acct-chain');
+chainRmStore.api.useVodFavoritesStore.getState().toggleFavorite({ liveId: 'tmp-1', title: 'Tmp' });
+chainRmStore.api.useVodFavoritesStore.getState().removeFavorite('tmp-1');
+await chainHydrate;
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(chainRmStore.api.useVodFavoritesStore.getState().accountKey, 'acct-chain');
+assert.equal(chainRmStore.api.useVodFavoritesStore.getState().hydrated, true);
+assert.equal(chainRmStore.api.useVodFavoritesStore.getState().isFavorited('tmp-1'), false);
+assert.equal(chainRmStore.api.useVodFavoritesStore.getState().isFavorited('keep-1'), true);
+const chainRmEnv = JSON.parse(await chainRmStorage.getItem(VOD_FAVORITES_STORAGE_KEY));
+assert.deepEqual(
+  chainRmEnv.accounts['acct-chain'].map((it) => it.liveId),
+  ['keep-1'],
+);
+assert.deepEqual(
+  chainRmEnv.accounts.guest.map((it) => it.liveId),
+  ['guest-keep'],
+);
+
+// 11. Verify unhydrated clearFavorites targets activeHydrateKey, does not pollute guest, and does not rebound
+const clrStorage = createAsyncStorageMock({
+  [VOD_FAVORITES_STORAGE_KEY]: JSON.stringify({
+    version: 1,
+    accounts: {
+      guest: [{ liveId: 'guest-safe', title: 'Guest Safe', savedAt: 50 }],
+      'acct-clr': [{ liveId: 'clr-1', title: 'Clear Me', savedAt: 100 }],
+    },
+  }),
+});
+const clrStore = loadVodFavoritesStore(clrStorage);
+const clrHydrate = clrStore.api.useVodFavoritesStore.getState().hydrateForAccount('acct-clr');
+clrStore.api.useVodFavoritesStore.getState().clearFavorites();
+await clrHydrate;
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(clrStore.api.useVodFavoritesStore.getState().accountKey, 'acct-clr');
+assert.equal(clrStore.api.useVodFavoritesStore.getState().hydrated, true);
+assert.equal(clrStore.api.useVodFavoritesStore.getState().items.length, 0);
+const clrEnv = JSON.parse(await clrStorage.getItem(VOD_FAVORITES_STORAGE_KEY));
+assert.deepEqual(clrEnv.accounts['acct-clr'], []);
+assert.deepEqual(
+  clrEnv.accounts.guest.map((it) => it.liveId),
+  ['guest-safe'],
+);
+
+// 11b. Verify chained unhydrated toggleFavorite -> clearFavorites ends empty without rebound
+const chainClrStorage = createAsyncStorageMock({
+  [VOD_FAVORITES_STORAGE_KEY]: JSON.stringify({
+    version: 1,
+    accounts: {
+      guest: [{ liveId: 'guest-safe', title: 'Guest Safe', savedAt: 50 }],
+      'acct-clr2': [{ liveId: 'clr-2', title: 'Clear Me 2', savedAt: 100 }],
+    },
+  }),
+});
+const chainClrStore = loadVodFavoritesStore(chainClrStorage);
+const chainClrHydrate = chainClrStore.api.useVodFavoritesStore
+  .getState()
+  .hydrateForAccount('acct-clr2');
+chainClrStore.api.useVodFavoritesStore
+  .getState()
+  .toggleFavorite({ liveId: 'tmp-2', title: 'Tmp2' });
+chainClrStore.api.useVodFavoritesStore.getState().clearFavorites();
+await chainClrHydrate;
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(chainClrStore.api.useVodFavoritesStore.getState().accountKey, 'acct-clr2');
+assert.equal(chainClrStore.api.useVodFavoritesStore.getState().hydrated, true);
+assert.equal(chainClrStore.api.useVodFavoritesStore.getState().items.length, 0);
+const chainClrEnv = JSON.parse(await chainClrStorage.getItem(VOD_FAVORITES_STORAGE_KEY));
+assert.deepEqual(chainClrEnv.accounts['acct-clr2'], []);
+assert.deepEqual(
+  chainClrEnv.accounts.guest.map((it) => it.liveId),
+  ['guest-safe'],
+);
+
 console.log('vod-favorites.test.mjs: all assertions passed');

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { usePalette } from '../theme';
 import { typography } from '../theme/typography';
+import { ScalePressable } from './Motion';
 
 const AUTO_HIDE_MS = 12000;
 const EXIT_MS = 140;
@@ -127,7 +128,8 @@ export default function UpdateBanner({
           },
         ]}
       >
-        <TouchableOpacity
+        <ScalePressable
+          pressedScale={0.98}
           style={styles.mainTap}
           activeOpacity={0.82}
           onPress={handlePress}
@@ -162,8 +164,9 @@ export default function UpdateBanner({
               {t('立即更新')}
             </Text>
           </View>
-        </TouchableOpacity>
-        <TouchableOpacity
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.9}
           onPress={animateDismiss}
           hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
           style={styles.closeBtn}
@@ -171,7 +174,7 @@ export default function UpdateBanner({
           accessibilityLabel={t('关闭')}
         >
           <MaterialCommunityIcons name="close" size={16} color={palette.labelTertiary} />
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
     </Animated.View>
   );

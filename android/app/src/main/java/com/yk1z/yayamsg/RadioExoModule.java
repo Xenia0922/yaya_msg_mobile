@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.LifecycleEventListener;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
@@ -30,15 +31,45 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class RadioExoModule extends ReactContextBaseJavaModule {
+public class RadioExoModule extends ReactContextBaseJavaModule implements LifecycleEventListener {
   private static WeakReference<ReactApplicationContext> contextRef;
   private static volatile boolean pendingOpenFullScreen = false;
+  private static volatile boolean hostResumed = true;
   private static final ExecutorService CACHE_EXECUTOR = Executors.newSingleThreadExecutor();
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
   public RadioExoModule(ReactApplicationContext reactContext) {
     super(reactContext);
     contextRef = new WeakReference<>(reactContext);
+    reactContext.addLifecycleEventListener(this);
+  }
+
+  static boolean isHostResumed() {
+    return hostResumed;
+  }
+
+  @Override
+  public void onHostResume() {
+    hostResumed = true;
+    YayaExoService.onHostForegrounded();
+  }
+
+  @Override
+  public void onHostPause() {
+    hostResumed = false;
+  }
+
+  @Override
+  public void onHostDestroy() {
+    hostResumed = false;
+  }
+
+  @Override
+  public void invalidate() {
+    try {
+      getReactApplicationContext().removeLifecycleEventListener(this);
+    } catch (Throwable ignored) {}
+    super.invalidate();
   }
 
   @NonNull

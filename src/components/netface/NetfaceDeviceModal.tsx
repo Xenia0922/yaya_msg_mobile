@@ -2,11 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -35,8 +33,11 @@ import {
 } from '../../native/NetfaceRtc';
 import { claimAudioFocus, releaseAudioFocus } from '../../services/audioFocus';
 import { setNetfacePipSuppressed } from '../../utils/pip';
+import { hapticSelection } from '../../utils/haptics';
 import { fontFamily, usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
+import { AppleModalCard } from '../AppleSheet';
+import { ScalePressable } from '../Motion';
 
 interface Props {
   visible: boolean;
@@ -269,6 +270,7 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
 
   const toggleMicTest = () => {
     if (initState !== 'ready') return;
+    hapticSelection();
     if (micTesting) {
       setMicTesting(false);
       setSoundLevel(0);
@@ -283,6 +285,7 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
 
   const toggleCameraSide = () => {
     if (initState !== 'ready') return;
+    hapticSelection();
     const next = !frontCamera;
     setFrontCamera(next);
     setNetfaceFrontCamera(next);
@@ -290,198 +293,193 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
 
   const toggleSpeaker = () => {
     if (initState !== 'ready') return;
+    hapticSelection();
     const next = !speakerOn;
     setSpeakerOn(next);
     setNetfaceSpeakerRoute(next);
   };
 
   const activeBars = micTesting ? Math.round((soundLevel / 100) * SOUND_BARS) : 0;
+  const cardWidth = Math.min(windowWidth - 36, 420);
 
   return (
-    <Modal
+    <AppleModalCard
       visible={visible}
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      animationType="fade"
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.52)"
+      cardStyle={[
+        styles.card,
+        {
+          width: cardWidth,
+          backgroundColor: palette.surfaceElevated,
+          borderColor: palette.hairline,
+        },
+      ]}
     >
-      <View style={styles.overlay}>
-        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} />
-        <View
-          style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.hairline }]}
-        >
-          <ScrollView
-            style={styles.cardScroll}
-            showsVerticalScrollIndicator={false}
-            bounces={false}
-            contentContainerStyle={styles.cardScrollContent}
+      <ScrollView
+        style={styles.cardScroll}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
+        contentContainerStyle={styles.cardScrollContent}
+      >
+        <View style={styles.headerRow}>
+          <Text style={[styles.title, { color: palette.label }]}>{t('检查麦克风 / 摄像头')}</Text>
+          <ScalePressable
+            onPress={() => {
+              hapticSelection();
+              onClose();
+            }}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
           >
-            <View style={styles.headerRow}>
-              <Text style={[styles.title, { color: palette.label }]}>
-                {t('检查麦克风 / 摄像头')}
-              </Text>
-              <TouchableOpacity
-                onPress={onClose}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={[styles.previewBox, { height: previewHeight }]}>
-              {initState === 'ready' && NetfaceVideoView ? (
-                <NetfaceVideoView
-                  streamRole="local"
-                  viewMode="fill"
-                  active
-                  style={StyleSheet.absoluteFill}
-                />
-              ) : null}
-              {initState === 'loading' ? (
-                <View style={styles.previewOverlay}>
-                  <ActivityIndicator color="#FFFFFF" />
-                  <Text style={styles.previewHint}>{t('正在初始化音视频引擎…')}</Text>
-                </View>
-              ) : initState === 'error' ? (
-                <View style={styles.previewOverlay}>
-                  <MaterialCommunityIcons
-                    name="alert-circle-outline"
-                    size={28}
-                    color={palette.danger}
-                  />
-                  <Text style={[styles.previewHint, { color: '#FFD2D2' }]}>{errorText}</Text>
-                </View>
-              ) : !cameraReady ? (
-                <View style={styles.previewOverlay}>
-                  <Text style={styles.previewHint}>{t('正在等待摄像头画面…')}</Text>
-                </View>
-              ) : null}
-
-              {initState === 'ready' ? (
-                <TouchableOpacity style={styles.flipCornerBtn} onPress={toggleCameraSide}>
-                  <MaterialCommunityIcons name="camera-flip" size={18} color="#FFFFFF" />
-                  <Text style={styles.flipCornerText}>{frontCamera ? t('前置') : t('后置')}</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-
-            <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
-              <View style={styles.sectionTopRow}>
-                <View style={styles.sectionTitleRow}>
-                  {micTesting ? (
-                    <View style={[styles.activeDot, { backgroundColor: palette.success }]} />
-                  ) : null}
-                  <Text style={[styles.sectionTitle, { color: palette.label }]}>
-                    {t('麦克风试麦')}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={[
-                    styles.smallAction,
-                    {
-                      backgroundColor: micTesting ? palette.danger : palette.tint,
-                      opacity: initState === 'ready' ? 1 : 0.45,
-                    },
-                  ]}
-                  disabled={initState !== 'ready'}
-                  onPress={toggleMicTest}
-                >
-                  <Text style={{ color: palette.onTint, fontSize: 12, fontWeight: '800' }}>
-                    {micTesting ? t('停止试麦') : t('开始试麦')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.meterRow}>
-                {Array.from({ length: SOUND_BARS }, (_, i) => (
-                  <View
-                    key={i}
-                    style={[
-                      styles.meterBar,
-                      {
-                        backgroundColor: i < activeBars ? palette.tint : palette.hairline,
-                      },
-                    ]}
-                  />
-                ))}
-              </View>
-              <Text style={[styles.sectionHint, { color: palette.labelTertiary }]}>
-                {micTesting
-                  ? t('请对着麦克风说话，观察音量变化')
-                  : t('点击开始试麦后，对着麦克风说话')}
-              </Text>
-            </View>
-
-            <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
-              <View style={styles.sectionTopRow}>
-                <View>
-                  <Text style={[styles.sectionTitle, { color: palette.label }]}>
-                    {t('声音输出路由')}
-                  </Text>
-                  <Text
-                    style={[styles.sectionHint, { color: palette.labelTertiary, marginTop: 2 }]}
-                  >
-                    {t('当前输出')}：{routeLabel(audioRoute)}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={[
-                    styles.smallAction,
-                    { backgroundColor: palette.fill1, opacity: initState === 'ready' ? 1 : 0.45 },
-                  ]}
-                  disabled={initState !== 'ready'}
-                  onPress={toggleSpeaker}
-                >
-                  <Text style={{ color: palette.label, fontSize: 12, fontWeight: '700' }}>
-                    {speakerOn ? t('切至听筒') : t('切至外放')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {btHint ? (
-              <Text style={[styles.btWarning, { color: palette.warning }]}>{btHint}</Text>
-            ) : null}
-
-            <View style={styles.footerRow}>
-              {initState === 'error' ? (
-                <TouchableOpacity
-                  style={[styles.btnSecondary, { borderColor: palette.hairline }]}
-                  onPress={() => void setup()}
-                >
-                  <Text style={{ color: palette.label, fontSize: 13, fontWeight: '700' }}>
-                    {t('重新检查')}
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
-              <TouchableOpacity
-                style={[styles.btnDone, { backgroundColor: palette.tint }]}
-                onPress={onClose}
-              >
-                <Text style={{ color: palette.onTint, fontSize: 13, fontWeight: '800' }}>
-                  {t('完成')}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </ScrollView>
+            <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
+          </ScalePressable>
         </View>
-      </View>
-    </Modal>
+
+        <View style={[styles.previewBox, { height: previewHeight }]}>
+          {initState === 'ready' && NetfaceVideoView ? (
+            <NetfaceVideoView
+              streamRole="local"
+              viewMode="fill"
+              active
+              style={StyleSheet.absoluteFill}
+            />
+          ) : null}
+          {initState === 'loading' ? (
+            <View style={styles.previewOverlay}>
+              <ActivityIndicator color="#FFFFFF" />
+              <Text style={styles.previewHint}>{t('正在初始化音视频引擎…')}</Text>
+            </View>
+          ) : initState === 'error' ? (
+            <View style={styles.previewOverlay}>
+              <MaterialCommunityIcons
+                name="alert-circle-outline"
+                size={28}
+                color={palette.danger}
+              />
+              <Text style={[styles.previewHint, { color: '#FFD2D2' }]}>{errorText}</Text>
+            </View>
+          ) : !cameraReady ? (
+            <View style={styles.previewOverlay}>
+              <Text style={styles.previewHint}>{t('正在等待摄像头画面…')}</Text>
+            </View>
+          ) : null}
+
+          {initState === 'ready' ? (
+            <ScalePressable style={styles.flipCornerBtn} onPress={toggleCameraSide}>
+              <MaterialCommunityIcons name="camera-flip" size={18} color="#FFFFFF" />
+              <Text style={styles.flipCornerText}>{frontCamera ? t('前置') : t('后置')}</Text>
+            </ScalePressable>
+          ) : null}
+        </View>
+
+        <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
+          <View style={styles.sectionTopRow}>
+            <View style={styles.sectionTitleRow}>
+              {micTesting ? (
+                <View style={[styles.activeDot, { backgroundColor: palette.success }]} />
+              ) : null}
+              <Text style={[styles.sectionTitle, { color: palette.label }]}>{t('麦克风试麦')}</Text>
+            </View>
+            <ScalePressable
+              style={[
+                styles.smallAction,
+                {
+                  backgroundColor: micTesting ? palette.danger : palette.tint,
+                  opacity: initState === 'ready' ? 1 : 0.45,
+                },
+              ]}
+              disabled={initState !== 'ready'}
+              onPress={toggleMicTest}
+            >
+              <Text style={{ color: palette.onTint, fontSize: 12, fontWeight: '800' }}>
+                {micTesting ? t('停止试麦') : t('开始试麦')}
+              </Text>
+            </ScalePressable>
+          </View>
+          <View style={styles.meterRow}>
+            {Array.from({ length: SOUND_BARS }, (_, i) => (
+              <View
+                key={i}
+                style={[
+                  styles.meterBar,
+                  {
+                    backgroundColor: i < activeBars ? palette.tint : palette.hairline,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+          <Text style={[styles.sectionHint, { color: palette.labelTertiary }]}>
+            {micTesting ? t('请对着麦克风说话，观察音量变化') : t('点击开始试麦后，对着麦克风说话')}
+          </Text>
+        </View>
+
+        <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
+          <View style={styles.sectionTopRow}>
+            <View>
+              <Text style={[styles.sectionTitle, { color: palette.label }]}>
+                {t('声音输出路由')}
+              </Text>
+              <Text style={[styles.sectionHint, { color: palette.labelTertiary, marginTop: 2 }]}>
+                {t('当前输出')}：{routeLabel(audioRoute)}
+              </Text>
+            </View>
+            <ScalePressable
+              style={[
+                styles.smallAction,
+                { backgroundColor: palette.fill1, opacity: initState === 'ready' ? 1 : 0.45 },
+              ]}
+              disabled={initState !== 'ready'}
+              onPress={toggleSpeaker}
+            >
+              <Text style={{ color: palette.label, fontSize: 12, fontWeight: '700' }}>
+                {speakerOn ? t('切至听筒') : t('切至外放')}
+              </Text>
+            </ScalePressable>
+          </View>
+        </View>
+
+        {btHint ? (
+          <Text style={[styles.btWarning, { color: palette.warning }]}>{btHint}</Text>
+        ) : null}
+
+        <View style={styles.footerRow}>
+          {initState === 'error' ? (
+            <ScalePressable
+              style={[styles.btnSecondary, { borderColor: palette.hairline }]}
+              onPress={() => {
+                hapticSelection();
+                void setup();
+              }}
+            >
+              <Text style={{ color: palette.label, fontSize: 13, fontWeight: '700' }}>
+                {t('重新检查')}
+              </Text>
+            </ScalePressable>
+          ) : null}
+          <ScalePressable
+            style={[styles.btnDone, { backgroundColor: palette.tint }]}
+            onPress={() => {
+              hapticSelection();
+              onClose();
+            }}
+          >
+            <Text style={{ color: palette.onTint, fontSize: 13, fontWeight: '800' }}>
+              {t('完成')}
+            </Text>
+          </ScalePressable>
+        </View>
+      </ScrollView>
+    </AppleModalCard>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.52)',
-    padding: 18,
-  },
   card: {
-    width: '100%',
     maxWidth: 420,
-    maxHeight: '92%',
+    maxHeight: '90%',
     borderRadius: 22,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
@@ -543,7 +541,7 @@ const styles = StyleSheet.create({
   btWarning: { fontSize: 11, marginTop: 8, lineHeight: 16 },
   footerRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 14 },
   btnSecondary: {
-    height: 38,
+    height: 40,
     paddingHorizontal: 16,
     borderRadius: 12,
     borderCurve: 'continuous',
@@ -552,7 +550,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   btnDone: {
-    height: 38,
+    height: 40,
     paddingHorizontal: 20,
     borderRadius: 12,
     borderCurve: 'continuous',

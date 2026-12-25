@@ -1,5 +1,6 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { showDialog } from '../components/AppDialog';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { Chat } from '@kesha-antonov/react-native-chat';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -13,26 +14,23 @@ import {
   AppState,
   FlatList,
   Image,
-  InteractionManager,
   Keyboard,
-  Modal,
   Platform,
-  Pressable,
-  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import Reanimated, {
   Easing,
-  runOnJS,
+  cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import * as ImagePicker from 'expo-image-picker';
 import Clipboard from '@react-native-clipboard/clipboard';
 import PlayerScreen, { buildPocketHeaders } from '../player';
@@ -40,7 +38,8 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../navigation/types';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
-import { ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable } from '../components/Motion';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { CenterSpinner } from '../components/Loaders';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { LoginPrompt } from '../components/LoginPrompt';
@@ -67,6 +66,9 @@ import { sumPrivateConversationUnread } from '../utils/privateUnread';
 import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 import { NetworkImage } from '../components/NetworkImage';
 import ZoomImageModal from '../components/ZoomImageModal';
+import { AppleBottomSheet, AppleModalCard } from '../components/AppleSheet';
+import { hapticSelection } from '../utils/haptics';
+import { runWhenIdle } from '../utils/idle';
 import { recordFlipRecentTarget } from '../services/flipRecentTargets';
 import { readFlipCache } from '../services/flipCache';
 import { notifyRealtimePushFlipSubmitted } from '../services/realtimePush';
@@ -486,6 +488,10 @@ const DM_LIST_PROPS = {
   contentContainerStyle: DM_LIST_CONTENT_STYLE,
   keyboardDismissMode: 'on-drag' as const,
   keyboardShouldPersistTaps: 'handled' as const,
+  initialNumToRender: 10,
+  maxToRenderPerBatch: 8,
+  updateCellsBatchingPeriod: 40,
+  windowSize: 9,
 };
 
 const PrivateComposerBar = React.memo(function PrivateComposerBar({
@@ -572,7 +578,11 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                             opacity: open ? 1 : 0.48,
                           },
                     ]}
-                    onPress={() => open && onSelectFlipType(Number(p.answerType) || 0)}
+                    onPress={() => {
+                      if (!open) return;
+                      hapticSelection();
+                      onSelectFlipType(Number(p.answerType) || 0);
+                    }}
                   >
                     <Text
                       style={[
@@ -586,14 +596,17 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                 );
               })
             ) : (
-              <Text style={[styles.flipEmptyText, { color: palette.labelTertiary }]}>
+              <Text style={[styles.flipEmptyText, { color: palette.labelSecondary }]}>
                 {t('该成员暂未开放私密翻牌')}
               </Text>
             )}
           </View>
           <ScalePressable
             pressedScale={0.94}
-            onPress={onRecharge}
+            onPress={() => {
+              hapticSelection();
+              onRecharge();
+            }}
             style={[styles.flipRechargePill, { backgroundColor: palette.tintSoft }]}
           >
             <Text style={[styles.flipRechargeText, { color: palette.tint }]}>
@@ -617,7 +630,7 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
           />
           <View style={styles.memberSendCol}>
             <Text
-              style={[styles.charCountText, { color: palette.labelTertiary }]}
+              style={[styles.charCountText, { color: palette.labelSecondary }]}
               allowFontScaling={false}
             >
               {draft.length}/200
@@ -628,6 +641,7 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                 { backgroundColor: memberSendDisabled ? palette.fill3 : palette.tint },
               ]}
               onPress={() => {
+                hapticSelection();
                 void submit();
               }}
               disabled={memberSendDisabled}
@@ -669,7 +683,10 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
     >
       <ScalePressable
         style={[styles.imgPickerBtn, { backgroundColor: palette.tintSoft }]}
-        onPress={onPickImage}
+        onPress={() => {
+          hapticSelection();
+          onPickImage();
+        }}
         disabled={loading}
         pressedScale={0.92}
         accessibilityLabel={t('图片')}
@@ -690,6 +707,7 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
           { backgroundColor: dmSendDisabled ? palette.fill3 : palette.tint },
         ]}
         onPress={() => {
+          hapticSelection();
           void submit();
         }}
         disabled={dmSendDisabled}
@@ -797,6 +815,18 @@ function buildPrivateIms(
 export default function PrivateMessagesScreen() {
   const navigation = useNavigation<StackNavigationProp<RootStackParamList>>();
   const palette = usePalette();
+  const { width: screenWidth } = useWindowDimensions();
+  const { reduceMotion } = useAccessibilityPrefs();
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
+  const reduceMotionSV = useSharedValue(reduceMotion);
+  const slideWidthSV = useSharedValue(Math.max(320, screenWidth));
+  useEffect(() => {
+    reduceMotionSV.value = reduceMotion;
+  }, [reduceMotion, reduceMotionSV]);
+  useEffect(() => {
+    slideWidthSV.value = Math.max(320, screenWidth);
+  }, [screenWidth, slideWidthSV]);
   const resolvedTheme = useResolvedTheme();
   const { t } = useI18n();
   const members = useMemberStore((s) => s.members);
@@ -934,12 +964,7 @@ export default function PrivateMessagesScreen() {
     const pinnedOrdered = pinnedItems
       .slice()
       .sort((a, b) => pinnedConvs.indexOf(convTargetId(a)) - pinnedConvs.indexOf(convTargetId(b)));
-    const flat: {
-      type: 'header' | 'item';
-      key: string;
-      title?: string;
-      item?: PrivateConversationWire;
-    }[] = [];
+    const flat: ConvRow[] = [];
     if (pinnedOrdered.length) {
       flat.push({ type: 'header', key: 'h-pinned', title: t('置顶') });
       pinnedOrdered.forEach((it, i) =>
@@ -970,27 +995,45 @@ export default function PrivateMessagesScreen() {
   const convEnterRafRef = useRef<number | null>(null);
   const convEnterPendingRef = useRef(false);
   const convCloseSeqRef = useRef(0);
+  const postCloseRefreshIdleRef = useRef<ReturnType<typeof runWhenIdle> | null>(null);
   const convEnter = useSharedValue(0);
-  const convEnterStyle = useAnimatedStyle(() => ({
-    opacity: convEnter.value,
-  }));
-  const convListStyle = useAnimatedStyle(() => ({
-    opacity: 1 - convEnter.value,
-  }));
+  const convEnterStyle = useAnimatedStyle(() => {
+    if (reduceMotionSV.value) {
+      return { opacity: convEnter.value };
+    }
+    return {
+      opacity: Math.min(1, convEnter.value * 1.35),
+      transform: [{ translateX: (1 - convEnter.value) * Math.round(slideWidthSV.value * 0.28) }],
+    };
+  });
+  const convListStyle = useAnimatedStyle(() => {
+    if (reduceMotionSV.value) {
+      return { opacity: 1 - convEnter.value };
+    }
+    return {
+      opacity: Math.max(0, 1 - convEnter.value * 1.45),
+      transform: [{ translateX: -convEnter.value * Math.round(slideWidthSV.value * 0.12) }],
+    };
+  });
   useEffect(() => {
     if (!sel || !convEnterPendingRef.current) return;
     convEnterPendingRef.current = false;
     if (convEnterRafRef.current !== null) cancelAnimationFrame(convEnterRafRef.current);
+    cancelAnimation(convEnter);
+    if (reduceMotion) {
+      convEnter.value = 1;
+      return;
+    }
     convEnterRafRef.current = requestAnimationFrame(() => {
       convEnterRafRef.current = null;
       if (!convClosingRef.current) {
         convEnter.value = withTiming(1, {
-          duration: 160,
-          easing: Easing.bezier(0.22, 1, 0.36, 1),
+          duration: 220,
+          easing: Easing.out(Easing.cubic),
         });
       }
     });
-  }, [sel, convEnter]);
+  }, [sel, convEnter, reduceMotion]);
 
   const keyboardHeight = useKeyboardHeight(Boolean(sel));
   const { navMode, ...insets } = useSystemInsets();
@@ -1116,6 +1159,23 @@ export default function PrivateMessagesScreen() {
     targetId: string;
     requestId: number;
   } | null>(null);
+  const lastPendingImageSendRef = useRef(pendingImageSend);
+  const [pendingImageExitActive, setPendingImageExitActive] = useState(Boolean(pendingImageSend));
+  useEffect(() => {
+    if (pendingImageSend) {
+      lastPendingImageSendRef.current = pendingImageSend;
+      setPendingImageExitActive(true);
+      return;
+    }
+    if (!lastPendingImageSendRef.current) return;
+    const timer = setTimeout(() => {
+      lastPendingImageSendRef.current = null;
+      setPendingImageExitActive(false);
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [pendingImageSend]);
+  const shownPendingImageSend =
+    pendingImageSend ?? (pendingImageExitActive ? lastPendingImageSendRef.current : null);
   const [sendingPendingImage, setSendingPendingImage] = useState(false);
   const [actionMsg, setActionMsg] = useState<PrivateChatIM | null>(null);
   const [memberFlips, setMemberFlips] = useState<any[]>([]);
@@ -1158,8 +1218,11 @@ export default function PrivateMessagesScreen() {
         cancelAnimationFrame(convEnterRafRef.current);
         convEnterRafRef.current = null;
       }
+      postCloseRefreshIdleRef.current?.cancel();
+      postCloseRefreshIdleRef.current = null;
+      cancelAnimation(convEnter);
     };
-  }, []);
+  }, [convEnter]);
 
   const selTargetId = String(sel ? convTargetId(sel) : '').trim();
   const selTargetIdRef = useRef('');
@@ -1591,7 +1654,9 @@ export default function PrivateMessagesScreen() {
       setSendingPendingImage(false);
       setActionMsg(null);
       setActionSheetFlipLoading(false);
-      InteractionManager.runAfterInteractions(() => {
+      postCloseRefreshIdleRef.current?.cancel();
+      postCloseRefreshIdleRef.current = runWhenIdle(() => {
+        postCloseRefreshIdleRef.current = null;
         void loadConvsRef.current();
       });
     },
@@ -1603,6 +1668,7 @@ export default function PrivateMessagesScreen() {
     const requestId = ++convRequestIdRef.current;
     if (!silent) {
       const shouldAnimateEnter = !selRef.current || convClosingRef.current;
+      const isSameSel = selRef.current === c;
       if (convCloseTimerRef.current) {
         clearTimeout(convCloseTimerRef.current);
         convCloseTimerRef.current = null;
@@ -1613,7 +1679,16 @@ export default function PrivateMessagesScreen() {
       }
       convCloseSeqRef.current += 1;
       convClosingRef.current = false;
-      if (shouldAnimateEnter) {
+      if (isSameSel) {
+        convEnterPendingRef.current = false;
+        cancelAnimation(convEnter);
+        convEnter.value = reduceMotionRef.current
+          ? 1
+          : withTiming(1, {
+              duration: 220,
+              easing: Easing.out(Easing.cubic),
+            });
+      } else if (shouldAnimateEnter) {
         convEnter.value = 0;
         convEnterPendingRef.current = true;
       }
@@ -1787,15 +1862,21 @@ export default function PrivateMessagesScreen() {
     ++convRequestIdRef.current;
     const closeToken = ++convCloseSeqRef.current;
     convClosingRef.current = true;
+    cancelAnimation(convEnter);
+    if (reduceMotionRef.current) {
+      convEnter.value = 0;
+      finalizeCloseConv(closeToken);
+      return;
+    }
     convCloseTimerRef.current = setTimeout(() => {
       finalizeCloseConv(closeToken);
-    }, 200);
+    }, 320);
     convEnter.value = withTiming(
       0,
-      { duration: 145, easing: Easing.out(Easing.cubic) },
+      { duration: 220, easing: Easing.out(Easing.cubic) },
       (finished) => {
         if (finished) {
-          runOnJS(finalizeCloseConv)(closeToken);
+          scheduleOnRN(finalizeCloseConv, closeToken);
         }
       },
     );
@@ -2078,7 +2159,23 @@ export default function PrivateMessagesScreen() {
     if (!actionMsg) return null;
     return dmIms.find((m) => m._id === actionMsg._id) || actionMsg;
   }, [actionMsg, dmIms]);
-  const actionFlipMatch = activeActionMsg?.flipMatch || null;
+  const lastActionMsgRef = useRef(activeActionMsg);
+  const [actionMsgExitActive, setActionMsgExitActive] = useState(Boolean(activeActionMsg));
+  useEffect(() => {
+    if (activeActionMsg) {
+      lastActionMsgRef.current = activeActionMsg;
+      setActionMsgExitActive(true);
+      return;
+    }
+    if (!lastActionMsgRef.current) return;
+    const timer = setTimeout(() => {
+      lastActionMsgRef.current = null;
+      setActionMsgExitActive(false);
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [activeActionMsg]);
+  const shownActionMsg = activeActionMsg ?? (actionMsgExitActive ? lastActionMsgRef.current : null);
+  const shownActionFlipMatch = shownActionMsg?.flipMatch || null;
 
   const dmTargetId = sel ? convTargetId(sel) : '';
   const dmPeerName = sel ? convName(sel) : '';
@@ -2621,7 +2718,7 @@ export default function PrivateMessagesScreen() {
                 <Text
                   style={[
                     styles.flipCostBadge,
-                    { color: mine ? 'rgba(255,255,255,0.8)' : palette.labelTertiary },
+                    { color: mine ? palette.onTint : palette.labelSecondary },
                   ]}
                 >
                   {t('{cost} 鸡腿', { cost: flip.cost })}
@@ -2642,7 +2739,7 @@ export default function PrivateMessagesScreen() {
               >
                 {renderRichEmojiText(flip.question, [
                   styles.flipQuoteText,
-                  { color: mine ? 'rgba(255,255,255,0.92)' : palette.labelSecondary },
+                  { color: mine ? palette.onTint : palette.labelSecondary },
                 ])}
               </View>
             ) : null}
@@ -2842,7 +2939,7 @@ export default function PrivateMessagesScreen() {
           {msg.timeHeaderLabel ? (
             <View style={styles.timelineWrap}>
               <View style={[styles.timelinePill, { backgroundColor: palette.fill2 }]}>
-                <Text style={[styles.timelineText, { color: palette.labelTertiary }]}>
+                <Text style={[styles.timelineText, { color: palette.labelSecondary }]}>
                   {msg.timeHeaderLabel}
                 </Text>
               </View>
@@ -2970,12 +3067,104 @@ export default function PrivateMessagesScreen() {
   const composerTint = resolvedTheme === 'dark' ? 'rgba(24,24,30,0.86)' : 'rgba(244,245,251,0.90)';
   const composerBorder =
     resolvedTheme === 'dark' ? 'rgba(255,255,255,0.14)' : 'rgba(18,22,36,0.08)';
-  const actionTargetId = actionConv ? convTargetId(actionConv) : '';
+  const lastActionConvRef = useRef(actionConv);
+  const [actionConvExitActive, setActionConvExitActive] = useState(Boolean(actionConv));
+  useEffect(() => {
+    if (actionConv) {
+      lastActionConvRef.current = actionConv;
+      setActionConvExitActive(true);
+      return;
+    }
+    if (!lastActionConvRef.current) return;
+    const timer = setTimeout(() => {
+      lastActionConvRef.current = null;
+      setActionConvExitActive(false);
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [actionConv]);
+  const shownActionConv = actionConv ?? (actionConvExitActive ? lastActionConvRef.current : null);
+  const actionTargetId = shownActionConv ? convTargetId(shownActionConv) : '';
   const actionPinnedIdx = actionTargetId ? pinnedConvs.indexOf(actionTargetId) : -1;
   const actionIsPinned = actionPinnedIdx >= 0;
   const actionMember = actionTargetId ? memberById.get(actionTargetId) : undefined;
-  const actionAvatar = actionConv ? peerAvatarUrl(actionConv, actionMember) : '';
-  const actionName = actionConv ? convName(actionConv) : '';
+  const actionAvatar = shownActionConv ? peerAvatarUrl(shownActionConv, actionMember) : '';
+  const actionName = shownActionConv ? convName(shownActionConv) : '';
+
+  const openConvRef = useRef(openConv);
+  openConvRef.current = openConv;
+  const handleOpenConv = useCallback((conv: PrivateConversationWire) => {
+    hapticSelection();
+    void openConvRef.current(conv);
+  }, []);
+  const handleLongPressConv = useCallback((conv: PrivateConversationWire) => {
+    setActionConv(conv);
+  }, []);
+  const handleOpenConvProfile = useCallback((target: UserProfileTarget) => {
+    setProfileTarget(target);
+  }, []);
+  const pinnedConvSet = useMemo(() => new Set(pinnedConvs), [pinnedConvs]);
+  const renderConvItem = useCallback(
+    ({ item }: { item: ConvRow }) => {
+      if (item.type === 'header') {
+        return (
+          <Text style={[styles.groupTitle, { color: palette.labelTertiary }]}>{item.title}</Text>
+        );
+      }
+      const conv = item.item;
+      if (!conv) return null;
+      const name = convName(conv);
+      const unread = Number(conv.noreadNum);
+      const latestTime = convTimeNumber(conv);
+      const convTarget = String(convTargetId(conv));
+      const isPinned = pinnedConvSet.has(convTarget);
+      const convMember = memberById.get(convTarget);
+      const convAvatarUrl = peerAvatarUrl(conv, convMember);
+      const timeText = latestTime > 0 ? formatTimestamp(latestTime).slice(5, 16) : '';
+      const preview = formatPrivateConversationPreview(
+        conv,
+        richPreviews[convTarget] || null,
+        latestTime,
+      );
+      return (
+        <ConversationRowCard
+          conv={conv}
+          convTarget={convTarget}
+          name={name}
+          isPinned={isPinned}
+          timeText={timeText}
+          preview={preview}
+          unread={unread}
+          avatarUrl={convAvatarUrl}
+          cardBg={listCardBg}
+          palette={palette}
+          avatarLabel={t('头像')}
+          onOpen={handleOpenConv}
+          onLongPress={handleLongPressConv}
+          onOpenProfile={handleOpenConvProfile}
+        />
+      );
+    },
+    [
+      handleLongPressConv,
+      handleOpenConv,
+      handleOpenConvProfile,
+      listCardBg,
+      memberById,
+      palette,
+      pinnedConvSet,
+      richPreviews,
+      t,
+    ],
+  );
+  const convListFooter = useMemo(
+    () =>
+      convLoadingMore ? (
+        <FadeInView duration={160} distance={4}>
+          <CenterSpinner text={t('加载更多会话…')} />
+        </FadeInView>
+      ) : null,
+    [convLoadingMore, t],
+  );
 
   if (!String(token || '').trim()) {
     return (
@@ -2996,7 +3185,15 @@ export default function PrivateMessagesScreen() {
       >
         <ScreenHeader
           title={t('私信列表')}
-          right={<HeaderAction label={t('刷新')} onPress={() => loadConvs(true)} />}
+          right={
+            <HeaderAction
+              label={t('刷新')}
+              onPress={() => {
+                hapticSelection();
+                loadConvs(true);
+              }}
+            />
+          }
         />
         <View style={styles.convToolbar}>
           <View
@@ -3014,13 +3211,20 @@ export default function PrivateMessagesScreen() {
               style={[styles.convSearchInput, { color: palette.label }]}
             />
             {convSearch ? (
-              <TouchableOpacity onPress={() => setConvSearch('')}>
+              <ScalePressable
+                pressedScale={0.92}
+                activeOpacity={0.75}
+                onPress={() => {
+                  hapticSelection();
+                  setConvSearch('');
+                }}
+              >
                 <MaterialCommunityIcons
                   name="close-circle"
                   size={15}
                   color={palette.labelTertiary}
                 />
-              </TouchableOpacity>
+              </ScalePressable>
             ) : null}
           </View>
           <GlassSegmented
@@ -3047,132 +3251,25 @@ export default function PrivateMessagesScreen() {
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
             maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-            keyExtractor={(item) => item.key}
+            keyExtractor={convRowKeyExtractor}
             initialNumToRender={12}
             maxToRenderPerBatch={12}
             windowSize={7}
             contentContainerStyle={[styles.convList, { paddingBottom: convListBottomPadding }]}
             refreshControl={
-              <RefreshControl
+              <AppRefreshControl
                 refreshing={convRefreshing}
                 onRefresh={() => {
                   void loadConvs(true, true);
                 }}
-                tintColor={palette.tint}
-                colors={[palette.tint]}
               />
             }
-            renderItem={({ item }) => {
-              if (item.type === 'header') {
-                return (
-                  <Text style={[styles.groupTitle, { color: palette.labelTertiary }]}>
-                    {item.title}
-                  </Text>
-                );
-              }
-              const conv = item.item;
-              if (!conv) return null;
-              const name = convName(conv);
-              const unread = Number(conv.noreadNum);
-              const latestTime = convTimeNumber(conv);
-              const isPinned = pinnedConvs.includes(convTargetId(conv));
-              const convTarget = String(convTargetId(conv));
-              const convMember = memberById.get(convTarget);
-              const convAvatarUrl = peerAvatarUrl(conv, convMember);
-              return (
-                <TouchableOpacity
-                  onPress={() => openConv(conv)}
-                  onLongPress={() => setActionConv(conv)}
-                  activeOpacity={0.86}
-                  style={styles.convItemOuter}
-                >
-                  <View
-                    style={[
-                      styles.convCard,
-                      {
-                        backgroundColor: listCardBg,
-                        borderColor: palette.innerStroke,
-                      },
-                    ]}
-                  >
-                    <ScalePressable
-                      style={[styles.convAvatar, { backgroundColor: palette.fill2 }]}
-                      onPress={() =>
-                        setProfileTarget({
-                          userId: convTarget,
-                          nick: name,
-                          avatar: convAvatarUrl,
-                        })
-                      }
-                      accessibilityLabel={t('头像')}
-                    >
-                      {convAvatarUrl ? (
-                        <NetworkImage
-                          source={{ uri: convAvatarUrl }}
-                          style={styles.convAvatarImg}
-                          resizeMode="cover"
-                          thumbnail={AVATAR_THUMB_WIDTH}
-                          fallbackIcon="account"
-                        />
-                      ) : (
-                        <MaterialCommunityIcons
-                          name="account"
-                          size={22}
-                          color={palette.labelTertiary}
-                        />
-                      )}
-                    </ScalePressable>
-                    <View style={styles.convInfo}>
-                      <View style={styles.convTitleRow}>
-                        <View style={styles.convTitleLeft}>
-                          <Text
-                            style={[styles.convName, { color: palette.label }]}
-                            numberOfLines={1}
-                          >
-                            {name}
-                          </Text>
-                          {isPinned ? (
-                            <View style={[styles.pinTag, { backgroundColor: palette.tintSoft }]}>
-                              <MaterialCommunityIcons name="pin" size={11} color={palette.tint} />
-                            </View>
-                          ) : null}
-                        </View>
-                        {latestTime > 0 ? (
-                          <Text
-                            style={[styles.convTime, { color: palette.labelTertiary }]}
-                            numberOfLines={1}
-                          >
-                            {formatTimestamp(latestTime).slice(5, 16)}
-                          </Text>
-                        ) : null}
-                      </View>
-                      <View style={styles.convMetaRow}>
-                        <Text
-                          style={[styles.convPrev, { color: palette.labelSecondary }]}
-                          numberOfLines={1}
-                        >
-                          {formatPrivateConversationPreview(
-                            conv,
-                            richPreviews[convTarget] || null,
-                            latestTime,
-                          )}
-                        </Text>
-                        {unread > 0 ? (
-                          <View style={[styles.badge, { backgroundColor: palette.tint }]}>
-                            <Text style={[styles.badgeT, { color: palette.onTint }]}>
-                              {unread > 99 ? '99+' : unread}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    </View>
-                  </View>
-                </TouchableOpacity>
-              );
-            }}
+            renderItem={renderConvItem}
             ListEmptyComponent={
               convLoading ? (
-                <CenterSpinner text={t('正在加载会话…')} />
+                <FadeInView duration={180} distance={4}>
+                  <CenterSpinner text={t('正在加载会话…')} />
+                </FadeInView>
               ) : convError ? (
                 <ErrorState title={t('加载失败')} hint={convError} onAction={() => loadConvs()} />
               ) : convs.length > 0 && (convFilter !== 'all' || convSearch.trim()) ? (
@@ -3181,6 +3278,7 @@ export default function PrivateMessagesScreen() {
                   title={t('当前筛选暂无私信')}
                   actionLabel={t('查看全部')}
                   onAction={() => {
+                    hapticSelection();
                     setConvFilter('all');
                     setConvSearch('');
                   }}
@@ -3193,9 +3291,7 @@ export default function PrivateMessagesScreen() {
               if (hasMoreConvs && !convLoadingRef.current) void loadConvs(false);
             }}
             onEndReachedThreshold={0.4}
-            ListFooterComponent={
-              convLoadingMore ? <CenterSpinner text={t('加载更多会话…')} /> : null
-            }
+            ListFooterComponent={convListFooter}
           />
         </View>
       </Reanimated.View>
@@ -3253,6 +3349,7 @@ export default function PrivateMessagesScreen() {
                   <ScalePressable
                     pressedScale={0.92}
                     onPress={() => {
+                      hapticSelection();
                       setChatSearchOpen((prev) => {
                         if (prev) setChatSearchQuery('');
                         return !prev;
@@ -3272,7 +3369,10 @@ export default function PrivateMessagesScreen() {
                   </ScalePressable>
                   <ScalePressable
                     pressedScale={0.92}
-                    onPress={handleExportPmChat}
+                    onPress={() => {
+                      hapticSelection();
+                      handleExportPmChat();
+                    }}
                     style={styles.headerIconBtn}
                     accessibilityLabel={t('导出私信记录')}
                   >
@@ -3322,13 +3422,20 @@ export default function PrivateMessagesScreen() {
                   </Text>
                 ) : null}
                 {chatSearchQuery ? (
-                  <TouchableOpacity onPress={() => setChatSearchQuery('')}>
+                  <ScalePressable
+                    pressedScale={0.92}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      hapticSelection();
+                      setChatSearchQuery('');
+                    }}
+                  >
                     <MaterialCommunityIcons
                       name="close-circle"
                       size={15}
                       color={palette.labelTertiary}
                     />
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ) : null}
               </View>
             ) : null}
@@ -3339,26 +3446,41 @@ export default function PrivateMessagesScreen() {
                   icon="magnify"
                   title={t('未找到匹配私信')}
                   actionLabel={t('清除搜索')}
-                  onAction={() => setChatSearchQuery('')}
+                  onAction={() => {
+                    hapticSelection();
+                    setChatSearchQuery('');
+                  }}
                 />
               ) : (
-                <Chat
-                  messages={filteredDmIms}
-                  theme={DM_CHAT_THEME as any}
-                  darkTheme={DM_CHAT_THEME as any}
-                  locale="zh"
-                  messagesContainerRef={flatRef as any}
-                  renderMessage={renderPrivateMessageRow as any}
-                  isScrollToBottomEnabled
-                  scrollToBottomOffset={80}
-                  renderDay={DM_NO_DAY}
-                  isDayAnimationEnabled={false}
-                  user={DM_CHAT_USER as any}
-                  onSend={handleChatSend}
-                  renderInputToolbar={DM_NO_INPUT_TOOLBAR}
-                  loadEarlierMessagesProps={dmLoadEarlierProps}
-                  listProps={DM_LIST_PROPS}
-                />
+                <>
+                  <Chat
+                    messages={filteredDmIms}
+                    theme={DM_CHAT_THEME as any}
+                    darkTheme={DM_CHAT_THEME as any}
+                    locale="zh"
+                    messagesContainerRef={flatRef as any}
+                    renderMessage={renderPrivateMessageRow as any}
+                    isScrollToBottomEnabled
+                    scrollToBottomOffset={80}
+                    renderDay={DM_NO_DAY}
+                    isDayAnimationEnabled={false}
+                    user={DM_CHAT_USER as any}
+                    onSend={handleChatSend}
+                    renderInputToolbar={DM_NO_INPUT_TOOLBAR}
+                    loadEarlierMessagesProps={dmLoadEarlierProps}
+                    listProps={DM_LIST_PROPS}
+                  />
+                  {loading && filteredDmIms.length === 0 && !loadingEarlierMsgs ? (
+                    <FadeInView
+                      duration={180}
+                      distance={4}
+                      pointerEvents="none"
+                      style={styles.dmStateOverlay}
+                    >
+                      <CenterSpinner />
+                    </FadeInView>
+                  ) : null}
+                </>
               )}
             </View>
 
@@ -3404,129 +3526,126 @@ export default function PrivateMessagesScreen() {
             }}
           />
 
-          {pendingImageSend ? (
-            <Modal
-              visible
-              transparent
-              animationType="fade"
-              statusBarTranslucent
-              navigationBarTranslucent
-              onRequestClose={() => {
-                if (!sendingPendingImage) setPendingImageSend(null);
-              }}
-            >
-              <Pressable
-                style={styles.imageConfirmShade}
-                onPress={() => {
-                  if (!sendingPendingImage) setPendingImageSend(null);
-                }}
-              >
-                <Pressable
-                  style={[
-                    styles.imageConfirmCard,
-                    {
-                      backgroundColor: palette.surface,
-                      borderColor: palette.innerStroke,
-                    },
-                  ]}
-                  onPress={() => {}}
-                >
-                  <View style={styles.imageConfirmHead}>
-                    <Text style={[styles.imageConfirmTitle, { color: palette.label }]}>
-                      {t('发送图片')}
+          <AppleModalCard
+            visible={Boolean(pendingImageSend)}
+            onClose={() => {
+              if (!sendingPendingImage) setPendingImageSend(null);
+            }}
+            backdropColor="rgba(0,0,0,0.56)"
+            cardStyle={[
+              styles.imageConfirmCard,
+              {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.innerStroke,
+              },
+            ]}
+          >
+            {shownPendingImageSend ? (
+              <>
+                <View style={styles.imageConfirmHead}>
+                  <Text style={[styles.imageConfirmTitle, { color: palette.label }]}>
+                    {t('发送图片')}
+                  </Text>
+                  {shownPendingImageSend.asset.fileSize ? (
+                    <Text
+                      style={[styles.imageConfirmMeta, { color: palette.labelSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {shownPendingImageSend.asset.width && shownPendingImageSend.asset.height
+                        ? `${shownPendingImageSend.asset.width}×${shownPendingImageSend.asset.height} · `
+                        : ''}
+                      {shownPendingImageSend.asset.fileSize >= 1024 * 1024
+                        ? `${(shownPendingImageSend.asset.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(shownPendingImageSend.asset.fileSize / 1024))} KB`}
                     </Text>
-                    {pendingImageSend.asset.fileSize ? (
-                      <Text
-                        style={[styles.imageConfirmMeta, { color: palette.labelTertiary }]}
-                        numberOfLines={1}
-                      >
-                        {pendingImageSend.asset.width && pendingImageSend.asset.height
-                          ? `${pendingImageSend.asset.width}×${pendingImageSend.asset.height} · `
-                          : ''}
-                        {pendingImageSend.asset.fileSize >= 1024 * 1024
-                          ? `${(pendingImageSend.asset.fileSize / (1024 * 1024)).toFixed(1)} MB`
-                          : `${Math.max(1, Math.round(pendingImageSend.asset.fileSize / 1024))} KB`}
-                      </Text>
-                    ) : null}
-                  </View>
+                  ) : null}
+                </View>
 
-                  <View
+                <View
+                  style={[
+                    styles.imageConfirmPreviewBox,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  <Image
+                    source={{ uri: shownPendingImageSend.asset.uri }}
+                    style={styles.imageConfirmPreview}
+                    resizeMode="contain"
+                  />
+                </View>
+
+                <View style={styles.imageConfirmActions}>
+                  <ScalePressable
+                    pressedScale={0.95}
+                    disabled={!pendingImageSend || sendingPendingImage}
+                    onPress={() => {
+                      if (!pendingImageSend || sendingPendingImage) return;
+                      hapticSelection();
+                      setPendingImageSend(null);
+                    }}
                     style={[
-                      styles.imageConfirmPreviewBox,
-                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                      styles.imageConfirmBtn,
+                      { backgroundColor: palette.fill2 },
+                      sendingPendingImage ? { opacity: 0.5 } : null,
                     ]}
                   >
-                    <Image
-                      source={{ uri: pendingImageSend.asset.uri }}
-                      style={styles.imageConfirmPreview}
-                      resizeMode="contain"
-                    />
-                  </View>
-
-                  <View style={styles.imageConfirmActions}>
-                    <ScalePressable
-                      pressedScale={0.95}
-                      disabled={sendingPendingImage}
-                      onPress={() => setPendingImageSend(null)}
-                      style={[
-                        styles.imageConfirmBtn,
-                        { backgroundColor: palette.fill2 },
-                        sendingPendingImage ? { opacity: 0.5 } : null,
-                      ]}
-                    >
-                      <Text style={[styles.imageConfirmBtnText, { color: palette.labelSecondary }]}>
-                        {t('取消')}
+                    <Text style={[styles.imageConfirmBtnText, { color: palette.labelSecondary }]}>
+                      {t('取消')}
+                    </Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    pressedScale={0.95}
+                    disabled={!pendingImageSend || sendingPendingImage}
+                    onPress={() => {
+                      if (!pendingImageSend || sendingPendingImage) return;
+                      hapticSelection();
+                      setPendingImageSend(null);
+                      void pickAndSendImageRef.current();
+                    }}
+                    style={[
+                      styles.imageConfirmBtn,
+                      { backgroundColor: palette.tintSoft },
+                      sendingPendingImage ? { opacity: 0.5 } : null,
+                    ]}
+                  >
+                    <Text style={[styles.imageConfirmBtnText, { color: palette.tint }]}>
+                      {t('重新选择')}
+                    </Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    pressedScale={0.95}
+                    disabled={!pendingImageSend || sendingPendingImage}
+                    onPress={() => {
+                      if (!pendingImageSend || sendingPendingImage) return;
+                      hapticSelection();
+                      void confirmSendPendingImage();
+                    }}
+                    style={[
+                      styles.imageConfirmBtnPrimary,
+                      { backgroundColor: palette.tint },
+                      sendingPendingImage ? { opacity: 0.72 } : null,
+                    ]}
+                  >
+                    {sendingPendingImage ? (
+                      <ActivityIndicator size="small" color={palette.onTint} />
+                    ) : (
+                      <Text style={[styles.imageConfirmBtnText, { color: palette.onTint }]}>
+                        {t('确认发送')}
                       </Text>
-                    </ScalePressable>
-                    <ScalePressable
-                      pressedScale={0.95}
-                      disabled={sendingPendingImage}
-                      onPress={() => {
-                        setPendingImageSend(null);
-                        void pickAndSendImageRef.current();
-                      }}
-                      style={[
-                        styles.imageConfirmBtn,
-                        { backgroundColor: palette.tintSoft },
-                        sendingPendingImage ? { opacity: 0.5 } : null,
-                      ]}
-                    >
-                      <Text style={[styles.imageConfirmBtnText, { color: palette.tint }]}>
-                        {t('重新选择')}
-                      </Text>
-                    </ScalePressable>
-                    <ScalePressable
-                      pressedScale={0.95}
-                      disabled={sendingPendingImage}
-                      onPress={() => void confirmSendPendingImage()}
-                      style={[
-                        styles.imageConfirmBtnPrimary,
-                        { backgroundColor: palette.tint },
-                        sendingPendingImage ? { opacity: 0.72 } : null,
-                      ]}
-                    >
-                      {sendingPendingImage ? (
-                        <ActivityIndicator size="small" color={palette.onTint} />
-                      ) : (
-                        <Text style={[styles.imageConfirmBtnText, { color: palette.onTint }]}>
-                          {t('确认发送')}
-                        </Text>
-                      )}
-                    </ScalePressable>
-                  </View>
-                </Pressable>
-              </Pressable>
-            </Modal>
-          ) : null}
+                    )}
+                  </ScalePressable>
+                </View>
+              </>
+            ) : null}
+          </AppleModalCard>
 
-          {videoModal ? (
-            <Modal
-              visible
-              animationType="fade"
-              statusBarTranslucent
-              navigationBarTranslucent
-              onRequestClose={() => setVideoModal(null)}
-            >
+          <AppleModalCard
+            visible={Boolean(videoModal)}
+            onClose={() => setVideoModal(null)}
+            backdropColor="rgba(0,0,0,0.88)"
+            cardStyle={styles.videoModalCard}
+          >
+            {videoModal ? (
               <PlayerScreen
                 source={{
                   kind: videoModal.kind,
@@ -3541,235 +3660,233 @@ export default function PrivateMessagesScreen() {
                 features={{ kernelSwitch: true, rate: true }}
                 onClose={() => setVideoModal(null)}
               />
-            </Modal>
-          ) : null}
+            ) : null}
+          </AppleModalCard>
 
-          <Modal
-            visible={!!activeActionMsg}
-            transparent
-            animationType="slide"
-            statusBarTranslucent
-            navigationBarTranslucent
-            onRequestClose={closeActionSheet}
-          >
-            <Pressable style={styles.actionSheetShade} onPress={closeActionSheet}>
-              <Pressable
-                style={[
-                  styles.actionSheetPanel,
-                  {
-                    backgroundColor: palette.surface,
-                    borderColor: palette.hairline,
-                    paddingBottom: Math.max(20, insets.bottom + 12),
-                  },
-                ]}
-                onPress={() => undefined}
-              >
-                <View style={[styles.actionHandle, { backgroundColor: palette.fill3 }]} />
-                {activeActionMsg ? (
-                  <>
-                    <View style={[styles.msgTimeMetaCard, { backgroundColor: palette.fill2 }]}>
-                      <View style={styles.msgTimeMetaRow}>
-                        <Text style={[styles.msgTimeMetaLabel, { color: palette.labelSecondary }]}>
-                          {t('发送时间')}
-                        </Text>
-                        <Text style={[styles.msgTimeMetaValue, { color: palette.label }]}>
-                          {activeActionMsg.exactTimeLabel || t('未知时间')}
-                        </Text>
-                      </View>
-                      {activeActionMsg.flipCard?.question ||
-                      activeActionMsg.flipCard?.answerText ||
-                      !isMediaPlaceholderText(activeActionMsg.text) ? (
-                        <Text
-                          style={[styles.msgSnippetText, { color: palette.labelSecondary }]}
-                          numberOfLines={2}
-                        >
-                          {activeActionMsg.flipCard
-                            ? activeActionMsg.flipCard.question ||
-                              activeActionMsg.flipCard.answerText
-                            : activeActionMsg.text}
-                        </Text>
-                      ) : null}
-                    </View>
-
-                    {(
-                      activeActionMsg.flipCard
-                        ? Boolean(
-                            activeActionMsg.flipCard.question ||
-                            activeActionMsg.flipCard.answerText,
-                          )
-                        : !isMediaPlaceholderText(activeActionMsg.text)
-                    ) ? (
-                      <ScalePressable
-                        pressedScale={0.98}
-                        style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
-                        onPress={() => {
-                          const target = activeActionMsg;
-                          closeActionSheet();
-                          copyActionMsgText(target);
-                        }}
-                      >
-                        <MaterialCommunityIcons
-                          name="content-copy"
-                          size={18}
-                          color={palette.label}
-                        />
-                        <Text style={[styles.actionItemText, { color: palette.label }]}>
-                          {t('复制文字')}
-                        </Text>
-                      </ScalePressable>
-                    ) : null}
-
-                    {activeActionMsg.media?.url ? (
-                      <ScalePressable
-                        pressedScale={0.98}
-                        style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
-                        onPress={() => {
-                          const target = activeActionMsg;
-                          closeActionSheet();
-                          downloadActionMsgMedia(target);
-                        }}
-                      >
-                        <MaterialCommunityIcons
-                          name="download-outline"
-                          size={18}
-                          color={palette.tint}
-                        />
-                        <Text style={[styles.actionItemText, { color: palette.label }]}>
-                          {activeActionMsg.media.type === 'image' ? t('保存图片') : t('下载媒体')}
-                        </Text>
-                      </ScalePressable>
-                    ) : null}
-
-                    <ScalePressable
-                      pressedScale={0.98}
-                      style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
-                      onPress={() => {
-                        const target = activeActionMsg;
-                        closeActionSheet();
-                        handleToggleStarPmMsg(target);
-                      }}
-                    >
-                      <MaterialCommunityIcons
-                        name={
-                          starredIdSet.has(`pm:${dmTargetId}:${activeActionMsg._id}`)
-                            ? 'star'
-                            : 'star-outline'
-                        }
-                        size={18}
-                        color={
-                          starredIdSet.has(`pm:${dmTargetId}:${activeActionMsg._id}`)
-                            ? '#F59E0B'
-                            : palette.tint
-                        }
-                      />
-                      <Text style={[styles.actionItemText, { color: palette.label }]}>
-                        {starredIdSet.has(`pm:${dmTargetId}:${activeActionMsg._id}`)
-                          ? t('取消收藏')
-                          : t('收藏')}
-                      </Text>
-                    </ScalePressable>
-
-                    {!isMemberThread ? (
-                      activeActionMsg.isMine && realServerMsgId(activeActionMsg.original) ? (
-                        <ScalePressable
-                          pressedScale={0.98}
-                          style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
-                          onPress={() => {
-                            const target = activeActionMsg.original;
-                            closeActionSheet();
-                            confirmDeletePrivateMessage(target);
-                          }}
-                        >
-                          <MaterialCommunityIcons
-                            name="trash-can-outline"
-                            size={18}
-                            color={palette.danger}
-                          />
-                          <Text style={[styles.actionItemText, { color: palette.danger }]}>
-                            {t('删除消息')}
-                          </Text>
-                        </ScalePressable>
-                      ) : null
-                    ) : activeActionMsg.isMine &&
-                      isPrivateFlipQuestionMessage(activeActionMsg.original) ? (
-                      actionFlipMatch?.actionMode === 'withdraw' ? (
-                        <ScalePressable
-                          pressedScale={0.98}
-                          style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
-                          onPress={() => {
-                            const target = activeActionMsg;
-                            const match = actionFlipMatch;
-                            closeActionSheet();
-                            confirmWithdrawPmFlip(target, match);
-                          }}
-                        >
-                          <MaterialCommunityIcons
-                            name="undo-variant"
-                            size={18}
-                            color={palette.danger}
-                          />
-                          <Text style={[styles.actionItemText, { color: palette.danger }]}>
-                            {t('撤回翻牌')}
-                          </Text>
-                        </ScalePressable>
-                      ) : actionFlipMatch?.actionMode === 'delete' ? (
-                        <ScalePressable
-                          pressedScale={0.98}
-                          style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
-                          onPress={() => {
-                            const target = activeActionMsg;
-                            const match = actionFlipMatch;
-                            closeActionSheet();
-                            confirmDeletePmFlip(target, match);
-                          }}
-                        >
-                          <MaterialCommunityIcons
-                            name="trash-can-outline"
-                            size={18}
-                            color={palette.danger}
-                          />
-                          <Text style={[styles.actionItemText, { color: palette.danger }]}>
-                            {t('删除消息')}
-                          </Text>
-                        </ScalePressable>
-                      ) : actionSheetFlipLoading ? (
-                        <View style={[styles.actionItem, { backgroundColor: palette.fill2 }]}>
-                          <ActivityIndicator size="small" color={palette.labelSecondary} />
-                          <Text style={[styles.actionItemText, { color: palette.labelSecondary }]}>
-                            {t('正在查询翻牌状态...')}
-                          </Text>
-                        </View>
-                      ) : null
-                    ) : null}
-                  </>
-                ) : null}
-              </Pressable>
-            </Pressable>
-          </Modal>
-        </Reanimated.View>
-      ) : null}
-
-      <Modal
-        visible={!!actionConv}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setActionConv(null)}
-      >
-        <Pressable style={styles.actionSheetShade} onPress={() => setActionConv(null)}>
-          <Pressable
-            style={[
+          <AppleBottomSheet
+            visible={Boolean(activeActionMsg)}
+            onClose={closeActionSheet}
+            radius={24}
+            backdropColor="rgba(0,0,0,0.48)"
+            sheetStyle={[
               styles.actionSheetPanel,
               {
-                backgroundColor: palette.surface,
-                borderColor: palette.hairline,
+                backgroundColor: palette.surfaceElevated,
+                borderTopLeftRadius: 24,
+                borderTopRightRadius: 24,
+                borderCurve: 'continuous',
+                paddingTop: 2,
                 paddingBottom: Math.max(20, insets.bottom + 12),
               },
             ]}
-            onPress={() => undefined}
           >
-            <View style={[styles.actionHandle, { backgroundColor: palette.fill3 }]} />
+            {shownActionMsg ? (
+              <>
+                <View style={[styles.msgTimeMetaCard, { backgroundColor: palette.fill2 }]}>
+                  <View style={styles.msgTimeMetaRow}>
+                    <Text style={[styles.msgTimeMetaLabel, { color: palette.labelSecondary }]}>
+                      {t('发送时间')}
+                    </Text>
+                    <Text style={[styles.msgTimeMetaValue, { color: palette.label }]}>
+                      {shownActionMsg.exactTimeLabel || t('未知时间')}
+                    </Text>
+                  </View>
+                  {shownActionMsg.flipCard?.question ||
+                  shownActionMsg.flipCard?.answerText ||
+                  !isMediaPlaceholderText(shownActionMsg.text) ? (
+                    <Text
+                      style={[styles.msgSnippetText, { color: palette.labelSecondary }]}
+                      numberOfLines={2}
+                    >
+                      {shownActionMsg.flipCard
+                        ? shownActionMsg.flipCard.question || shownActionMsg.flipCard.answerText
+                        : shownActionMsg.text}
+                    </Text>
+                  ) : null}
+                </View>
+
+                {(
+                  shownActionMsg.flipCard
+                    ? Boolean(
+                        shownActionMsg.flipCard.question || shownActionMsg.flipCard.answerText,
+                      )
+                    : !isMediaPlaceholderText(shownActionMsg.text)
+                ) ? (
+                  <ScalePressable
+                    pressedScale={0.98}
+                    style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
+                    onPress={() => {
+                      if (!activeActionMsg) return;
+                      hapticSelection();
+                      const target = activeActionMsg;
+                      closeActionSheet();
+                      copyActionMsgText(target);
+                    }}
+                  >
+                    <MaterialCommunityIcons name="content-copy" size={18} color={palette.label} />
+                    <Text style={[styles.actionItemText, { color: palette.label }]}>
+                      {t('复制文字')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+
+                {shownActionMsg.media?.url ? (
+                  <ScalePressable
+                    pressedScale={0.98}
+                    style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
+                    onPress={() => {
+                      if (!activeActionMsg) return;
+                      hapticSelection();
+                      const target = activeActionMsg;
+                      closeActionSheet();
+                      downloadActionMsgMedia(target);
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name="download-outline"
+                      size={18}
+                      color={palette.tint}
+                    />
+                    <Text style={[styles.actionItemText, { color: palette.label }]}>
+                      {shownActionMsg.media.type === 'image' ? t('保存图片') : t('下载媒体')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+
+                <ScalePressable
+                  pressedScale={0.98}
+                  style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
+                  onPress={() => {
+                    if (!activeActionMsg) return;
+                    hapticSelection();
+                    const target = activeActionMsg;
+                    closeActionSheet();
+                    handleToggleStarPmMsg(target);
+                  }}
+                >
+                  <MaterialCommunityIcons
+                    name={
+                      starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
+                        ? 'star'
+                        : 'star-outline'
+                    }
+                    size={18}
+                    color={
+                      starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
+                        ? '#F59E0B'
+                        : palette.tint
+                    }
+                  />
+                  <Text style={[styles.actionItemText, { color: palette.label }]}>
+                    {starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
+                      ? t('取消收藏')
+                      : t('收藏')}
+                  </Text>
+                </ScalePressable>
+
+                {!isMemberThread ? (
+                  shownActionMsg.isMine && realServerMsgId(shownActionMsg.original) ? (
+                    <ScalePressable
+                      pressedScale={0.98}
+                      style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                      onPress={() => {
+                        if (!activeActionMsg) return;
+                        hapticSelection();
+                        const target = activeActionMsg.original;
+                        closeActionSheet();
+                        confirmDeletePrivateMessage(target);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="trash-can-outline"
+                        size={18}
+                        color={palette.danger}
+                      />
+                      <Text style={[styles.actionItemText, { color: palette.danger }]}>
+                        {t('删除消息')}
+                      </Text>
+                    </ScalePressable>
+                  ) : null
+                ) : shownActionMsg.isMine &&
+                  isPrivateFlipQuestionMessage(shownActionMsg.original) ? (
+                  shownActionFlipMatch?.actionMode === 'withdraw' ? (
+                    <ScalePressable
+                      pressedScale={0.98}
+                      style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                      onPress={() => {
+                        if (!activeActionMsg || !shownActionFlipMatch) return;
+                        hapticSelection();
+                        const target = activeActionMsg;
+                        const match = shownActionFlipMatch;
+                        closeActionSheet();
+                        confirmWithdrawPmFlip(target, match);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="undo-variant"
+                        size={18}
+                        color={palette.danger}
+                      />
+                      <Text style={[styles.actionItemText, { color: palette.danger }]}>
+                        {t('撤回翻牌')}
+                      </Text>
+                    </ScalePressable>
+                  ) : shownActionFlipMatch?.actionMode === 'delete' ? (
+                    <ScalePressable
+                      pressedScale={0.98}
+                      style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                      onPress={() => {
+                        if (!activeActionMsg || !shownActionFlipMatch) return;
+                        hapticSelection();
+                        const target = activeActionMsg;
+                        const match = shownActionFlipMatch;
+                        closeActionSheet();
+                        confirmDeletePmFlip(target, match);
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="trash-can-outline"
+                        size={18}
+                        color={palette.danger}
+                      />
+                      <Text style={[styles.actionItemText, { color: palette.danger }]}>
+                        {t('删除消息')}
+                      </Text>
+                    </ScalePressable>
+                  ) : actionSheetFlipLoading ? (
+                    <View style={[styles.actionItem, { backgroundColor: palette.fill2 }]}>
+                      <ActivityIndicator size="small" color={palette.labelSecondary} />
+                      <Text style={[styles.actionItemText, { color: palette.labelSecondary }]}>
+                        {t('正在查询翻牌状态...')}
+                      </Text>
+                    </View>
+                  ) : null
+                ) : null}
+              </>
+            ) : null}
+          </AppleBottomSheet>
+        </Reanimated.View>
+      ) : null}
+
+      <AppleBottomSheet
+        visible={Boolean(actionConv)}
+        onClose={() => setActionConv(null)}
+        radius={24}
+        backdropColor="rgba(0,0,0,0.48)"
+        sheetStyle={[
+          styles.actionSheetPanel,
+          {
+            backgroundColor: palette.surfaceElevated,
+            borderTopLeftRadius: 24,
+            borderTopRightRadius: 24,
+            borderCurve: 'continuous',
+            paddingTop: 2,
+            paddingBottom: Math.max(20, insets.bottom + 12),
+          },
+        ]}
+      >
+        {shownActionConv ? (
+          <>
             <View style={styles.actionHeaderRow}>
               <View style={[styles.actionAvatar, { backgroundColor: palette.fill2 }]}>
                 {actionAvatar ? (
@@ -3792,9 +3909,11 @@ export default function PrivateMessagesScreen() {
               pressedScale={0.98}
               style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
               onPress={() => {
+                if (!actionConv) return;
+                hapticSelection();
                 const c = actionConv;
                 setActionConv(null);
-                if (c) togglePinConv(c);
+                togglePinConv(c);
               }}
             >
               <MaterialCommunityIcons
@@ -3819,6 +3938,8 @@ export default function PrivateMessagesScreen() {
                     },
                   ]}
                   onPress={() => {
+                    if (!actionConv) return;
+                    hapticSelection();
                     if (actionTargetId) movePinConv(actionTargetId, -1);
                     setActionConv(null);
                   }}
@@ -3839,6 +3960,8 @@ export default function PrivateMessagesScreen() {
                     },
                   ]}
                   onPress={() => {
+                    if (!actionConv) return;
+                    hapticSelection();
                     if (actionTargetId) movePinConv(actionTargetId, 1);
                     setActionConv(null);
                   }}
@@ -3854,6 +3977,8 @@ export default function PrivateMessagesScreen() {
               pressedScale={0.98}
               style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
               onPress={() => {
+                if (!actionConv) return;
+                hapticSelection();
                 setActionConv(null);
                 if (actionTargetId) {
                   setProfileTarget({
@@ -3871,9 +3996,9 @@ export default function PrivateMessagesScreen() {
               />
               <Text style={[styles.actionItemText, { color: palette.label }]}>{t('查看资料')}</Text>
             </ScalePressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </>
+        ) : null}
+      </AppleBottomSheet>
 
       <UserProfileSheet
         visible={!!profileTarget}
@@ -3889,6 +4014,122 @@ export default function PrivateMessagesScreen() {
   );
 }
 
+interface ConvRow {
+  type: 'header' | 'item';
+  key: string;
+  title?: string;
+  item?: PrivateConversationWire;
+}
+
+const convRowKeyExtractor = (item: ConvRow) => item.key;
+
+const ConversationRowCard = React.memo(function ConversationRowCard({
+  conv,
+  convTarget,
+  name,
+  isPinned,
+  timeText,
+  preview,
+  unread,
+  avatarUrl,
+  cardBg,
+  palette,
+  avatarLabel,
+  onOpen,
+  onLongPress,
+  onOpenProfile,
+}: {
+  conv: PrivateConversationWire;
+  convTarget: string;
+  name: string;
+  isPinned: boolean;
+  timeText: string;
+  preview: string;
+  unread: number;
+  avatarUrl: string;
+  cardBg: string;
+  palette: ReturnType<typeof usePalette>;
+  avatarLabel: string;
+  onOpen: (conv: PrivateConversationWire) => void;
+  onLongPress: (conv: PrivateConversationWire) => void;
+  onOpenProfile: (target: UserProfileTarget) => void;
+}) {
+  return (
+    <ScalePressable
+      onPress={() => onOpen(conv)}
+      onLongPress={() => onLongPress(conv)}
+      pressedScale={0.985}
+      activeOpacity={0.86}
+      style={styles.convItemOuter}
+    >
+      <View
+        style={[
+          styles.convCard,
+          {
+            backgroundColor: cardBg,
+            borderColor: palette.innerStroke,
+          },
+        ]}
+      >
+        <ScalePressable
+          style={[styles.convAvatar, { backgroundColor: palette.fill2 }]}
+          onPress={() =>
+            onOpenProfile({
+              userId: convTarget,
+              nick: name,
+              avatar: avatarUrl,
+            })
+          }
+          accessibilityLabel={avatarLabel}
+        >
+          {avatarUrl ? (
+            <NetworkImage
+              source={{ uri: avatarUrl }}
+              style={styles.convAvatarImg}
+              resizeMode="cover"
+              thumbnail={AVATAR_THUMB_WIDTH}
+              fallbackIcon="account"
+            />
+          ) : (
+            <MaterialCommunityIcons name="account" size={22} color={palette.labelTertiary} />
+          )}
+        </ScalePressable>
+        <View style={styles.convInfo}>
+          <View style={styles.convTitleRow}>
+            <View style={styles.convTitleLeft}>
+              <Text style={[styles.convName, { color: palette.label }]} numberOfLines={1}>
+                {name}
+              </Text>
+              {isPinned ? (
+                <View style={[styles.pinTag, { backgroundColor: palette.tintSoft }]}>
+                  <MaterialCommunityIcons name="pin" size={11} color={palette.tint} />
+                </View>
+              ) : null}
+            </View>
+            {timeText ? (
+              <Text style={[styles.convTime, { color: palette.labelSecondary }]} numberOfLines={1}>
+                {timeText}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.convMetaRow}>
+            <Text style={[styles.convPrev, { color: palette.labelSecondary }]} numberOfLines={1}>
+              {preview}
+            </Text>
+            {unread > 0 ? (
+              <View style={[styles.badge, { backgroundColor: palette.tint }]}>
+                <Text style={[styles.badgeT, { color: palette.onTint }]}>
+                  {unread > 99 ? '99+' : unread}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    </ScalePressable>
+  );
+});
+
 const DM_CHAT_THEME = { colors: { background: 'transparent' } } as const;
 const DM_CHAT_USER = { _id: 'SELF' } as const;
 const DM_NO_INPUT_TOOLBAR = () => null;
@@ -3896,6 +4137,11 @@ const DM_NO_DAY = () => null;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  dmStateOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   screenContainer: { flex: 1, zIndex: 20 },
   convList: { paddingHorizontal: 14, paddingTop: 4 },
   groupTitle: {
@@ -4274,27 +4520,9 @@ const styles = StyleSheet.create({
     ...Platform.select({ android: { paddingTop: 1 }, default: null }),
   },
 
-  actionSheetShade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.42)',
-    justifyContent: 'flex-end',
-  },
   actionSheetPanel: {
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
-    paddingTop: 12,
     gap: 8,
-  },
-  actionHandle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    alignSelf: 'center',
-    marginBottom: 4,
   },
   actionHeaderRow: {
     flexDirection: 'row',
@@ -4402,15 +4630,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
-  imageConfirmShade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.56)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 20,
-  },
   imageConfirmCard: {
-    width: '100%',
+    width: '90%',
     maxWidth: 380,
     borderRadius: 22,
     borderCurve: 'continuous',
@@ -4472,5 +4693,12 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+  },
+  videoModalCard: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 0,
+    backgroundColor: '#000',
+    overflow: 'hidden',
   },
 });

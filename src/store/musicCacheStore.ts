@@ -24,6 +24,7 @@ export interface MusicCacheState {
   queuedCount: number;
   hydrated: boolean;
   revision: number;
+  cacheRevision: number;
   applySnapshot: (snap: MusicCacheSnapshot) => void;
   refreshSnapshot: (force?: boolean) => Promise<MusicCacheSnapshot>;
   applyNativeCacheEvent: (payload: Record<string, unknown>) => void;
@@ -45,6 +46,7 @@ export const useMusicCacheStore = create<MusicCacheState>((set, get) => ({
   queuedCount: 0,
   hydrated: false,
   revision: 0,
+  cacheRevision: 0,
 
   applySnapshot: (snap: MusicCacheSnapshot) => {
     const fullList = (snap.fullyCachedUrls || []).map(normalizeCachedUrlKey).filter(Boolean);
@@ -60,6 +62,7 @@ export const useMusicCacheStore = create<MusicCacheState>((set, get) => ({
       queuedCount: Math.max(0, Math.floor(Number(snap.queuedCount) || 0)),
       hydrated: true,
       revision: state.revision + 1,
+      cacheRevision: state.cacheRevision + 1,
     }));
   },
 
@@ -111,6 +114,7 @@ export const useMusicCacheStore = create<MusicCacheState>((set, get) => ({
           queuedCount: 0,
           hydrated: true,
           revision: state.revision + 1,
+          cacheRevision: state.cacheRevision + 1,
         };
       }
 
@@ -143,6 +147,7 @@ export const useMusicCacheStore = create<MusicCacheState>((set, get) => ({
         queuedCount,
         hydrated: true,
         revision: membershipChanged ? state.revision + 1 : state.revision,
+        cacheRevision: membershipChanged ? state.cacheRevision + 1 : state.cacheRevision,
       };
     });
   },

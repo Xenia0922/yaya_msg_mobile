@@ -1,25 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 
-import {
-  ActivityIndicator,
-  Animated,
-  AppState,
-  Easing,
-  Platform,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { ActivityIndicator, AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useIsFocused, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { useSettingsStore, useUiStore } from '../store';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import PlayerScreen from '../player';
 import { usePlayerStore } from '../player/store/playerStore';
-import { ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable } from '../components/Motion';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { SearchBar } from '../components/SearchBar';
@@ -48,6 +38,7 @@ import { errorMessage, normalizeUrl, pickText } from '../utils/data';
 import { NetworkImage } from '../components/NetworkImage';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
 import { useDockInset } from '../hooks/useDockInset';
+import { hapticSelection } from '../utils/haptics';
 import { getPageBackground, usePalette, radii, fontFamily } from '../theme';
 import type { Palette } from '../theme/colors';
 import { GlassSurface } from '../components/GlassSurface';
@@ -73,47 +64,20 @@ type TheaterRoomItem = BilibiliLiveRoom & {
 
 function StatusDot({
   live,
-  active,
   palette,
   label,
 }: {
   live: boolean;
-  active: boolean;
+  active?: boolean;
   palette: Palette;
   label: string;
 }) {
-  const pulse = React.useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!live || !active) {
-      pulse.setValue(1);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 0.35,
-          duration: 900,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 900,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [live, active, pulse]);
-
   return (
     <View style={styles.statusWrap}>
-      <Animated.View
+      <View
         style={[
           styles.statusHalo,
-          { backgroundColor: live ? palette.success : 'transparent', opacity: live ? pulse : 1 },
+          { backgroundColor: live ? `${palette.success}2E` : 'transparent' },
         ]}
       >
         <View
@@ -122,7 +86,7 @@ function StatusDot({
             { backgroundColor: live ? palette.success : palette.labelTertiary },
           ]}
         />
-      </Animated.View>
+      </View>
       <Text
         style={[styles.statusLabel, { color: live ? palette.success : palette.labelTertiary }]}
         numberOfLines={1}
@@ -1048,11 +1012,96 @@ export default function BilibiliLiveScreen() {
     visibleCandidates.length,
   ]);
 
+  const roomKeyExtractor = useCallback(
+    (item: BilibiliLiveRoom, index: number) => item.roomId || String(index),
+    [],
+  );
+
+  const renderRoomItem = useCallback(
+    ({ item }: { item: BilibiliLiveRoom }) => {
+      const biliLive = !!liveStatuses[item.roomId];
+      const pocketItem = pocketByRoomId[item.roomId];
+      const live = biliLive || !!pocketItem;
+      const info = roomInfo[item.roomId];
+      const coverUri = info?.cover || pocketItem?.cover || '';
+      const roomLabel =
+        info?.title || pocketItem?.title || item.name || t('房间号：{id}', { id: item.roomId });
+      const isSyntheticPocket = String(item.roomId || '').startsWith('pocket:');
+      return (
+        <ScalePressable
+          activeOpacity={0.85}
+          pressedScale={0.97}
+          onPress={() => {
+            hapticSelection();
+            void startWatch(item, {
+              openLiveId: pocketItem?.liveId,
+              source: biliLive ? 'bilibili' : pocketItem ? 'pocket' : 'bilibili',
+              title: pocketItem?.title || info?.title || item.name,
+              cover: coverUri,
+            });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={roomLabel}
+        >
+          <GlassSurface
+            radius={radii.lg}
+            role="card"
+            frostedOnly
+            style={[
+              styles.roomItem,
+              { backgroundColor: 'transparent', borderColor: palette.innerStroke },
+            ]}
+          >
+            <View
+              style={[
+                styles.roomIcon,
+                { backgroundColor: live ? palette.tintSoft : palette.fill2 },
+              ]}
+            >
+              {coverUri ? (
+                <NetworkImage
+                  source={{ uri: coverUri }}
+                  style={StyleSheet.absoluteFill}
+                  resizeMode="cover"
+                  thumbnail={180}
+                />
+              ) : (
+                <MaterialCommunityIcons
+                  name="television-classic"
+                  size={22}
+                  color={live ? palette.tint : palette.labelSecondary}
+                />
+              )}
+            </View>
+            <View style={styles.roomInfo}>
+              <Text style={[styles.roomName, { color: palette.label }]} numberOfLines={2}>
+                {roomLabel}
+              </Text>
+              <Text style={[styles.roomId, { color: palette.labelSecondary }]} numberOfLines={1}>
+                {item.name || ''}
+                {item.name && !isSyntheticPocket ? ' · ' : ''}
+                {isSyntheticPocket ? t('口袋48公演') : t('房间号：{id}', { id: item.roomId })}
+                {pocketItem && !isSyntheticPocket ? ` · ${t('口袋48')}` : ''}
+              </Text>
+            </View>
+            <StatusDot
+              live={live}
+              active={isFocused && appActive}
+              palette={palette}
+              label={live ? t('直播中') : t('未开播')}
+            />
+          </GlassSurface>
+        </ScalePressable>
+      );
+    },
+    [appActive, isFocused, liveStatuses, palette, pocketByRoomId, roomInfo, startWatch, t],
+  );
+
   if ((paramRoomId || paramOpenLiveId) && !streamUrl && !fetchError) {
     return (
       <View style={styles.playerPage}>
         <View style={styles.startingWrap}>
-          <ActivityIndicator color="#ffffff" size="large" />
+          <ActivityIndicator color="#FFFFFF" size="large" />
           <Text style={styles.startingText}>{t('正在进入直播间…')}</Text>
         </View>
       </View>
@@ -1093,7 +1142,7 @@ export default function BilibiliLiveScreen() {
         </PlayerScreen>
 
         {qualityHint ? (
-          <Animated.View
+          <View
             nativeID="yaya.pip.overlay"
             collapsable={false}
             style={styles.qualityHintWrap}
@@ -1105,7 +1154,7 @@ export default function BilibiliLiveScreen() {
                 {qualityHint}
               </Text>
             </View>
-          </Animated.View>
+          </View>
         ) : null}
 
         <DanmakuSettingsSheet visible={showDmSettings} onClose={() => setShowDmSettings(false)} />
@@ -1128,7 +1177,10 @@ export default function BilibiliLiveScreen() {
           <HeaderAction
             label={t('刷新状态')}
             loading={listRefreshing}
-            onPress={() => checkStatuses(false)}
+            onPress={() => {
+              hapticSelection();
+              void checkStatuses(false);
+            }}
           />
         }
       />
@@ -1143,7 +1195,10 @@ export default function BilibiliLiveScreen() {
             { key: 'live', label: t('直播中') },
           ]}
           value={statusFilter}
-          onChange={(k) => setStatusFilter(k === 'live' ? 'live' : 'all')}
+          onChange={(k) => {
+            hapticSelection();
+            setStatusFilter(k === 'live' ? 'live' : 'all');
+          }}
         />
       </View>
       {status && !loading && !listRefreshing ? (
@@ -1161,20 +1216,25 @@ export default function BilibiliLiveScreen() {
         </Text>
       ) : null}
       {fetchError ? (
-        <TouchableOpacity
+        <ScalePressable
+          pressedScale={0.96}
           activeOpacity={0.7}
           style={[styles.retryBtn, { backgroundColor: palette.tint }]}
-          onPress={() => activeRoom && startWatch(activeRoom)}
+          onPress={() => {
+            if (!activeRoom) return;
+            hapticSelection();
+            void startWatch(activeRoom);
+          }}
           accessibilityRole="button"
           accessibilityLabel={t('重试获取直播流')}
         >
           <Text style={[styles.retryBtnText, { color: palette.onTint }]}>
             {t('重试获取直播流')}
           </Text>
-        </TouchableOpacity>
+        </ScalePressable>
       ) : null}
       {loading && rooms.length === 0 ? (
-        <View style={styles.skeletonList}>
+        <FadeInView style={styles.skeletonList}>
           {[0, 1, 2, 3].map((idx) => (
             <GlassSurface
               key={idx}
@@ -1190,112 +1250,28 @@ export default function BilibiliLiveScreen() {
               </View>
             </GlassSurface>
           ))}
-        </View>
+        </FadeInView>
       ) : (
         <PerfFlatList
           data={filteredRooms}
-          keyExtractor={(item, index) => item.roomId || String(index)}
+          keyExtractor={roomKeyExtractor}
           contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
           refreshControl={
-            <RefreshControl
-              refreshing={listRefreshing}
-              onRefresh={() => checkStatuses(false)}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-              progressBackgroundColor={palette.surface}
-            />
+            <AppRefreshControl refreshing={listRefreshing} onRefresh={() => checkStatuses(false)} />
           }
-          renderItem={({ item }) => {
-            const biliLive = !!liveStatuses[item.roomId];
-            const pocketItem = pocketByRoomId[item.roomId];
-            const live = biliLive || !!pocketItem;
-            const info = roomInfo[item.roomId];
-            const coverUri = info?.cover || pocketItem?.cover || '';
-            const roomLabel =
-              info?.title ||
-              pocketItem?.title ||
-              item.name ||
-              t('房间号：{id}', { id: item.roomId });
-            const isSyntheticPocket = String(item.roomId || '').startsWith('pocket:');
-            return (
-              <ScalePressable
-                activeOpacity={0.85}
-                pressedScale={0.97}
-                onPress={() =>
-                  void startWatch(item, {
-                    openLiveId: pocketItem?.liveId,
-                    source: biliLive ? 'bilibili' : pocketItem ? 'pocket' : 'bilibili',
-                    title: pocketItem?.title || info?.title || item.name,
-                    cover: coverUri,
-                  })
-                }
-                accessibilityRole="button"
-                accessibilityLabel={roomLabel}
-              >
-                <GlassSurface
-                  radius={radii.lg}
-                  role="card"
-                  frostedOnly
-                  style={[
-                    styles.roomItem,
-                    { backgroundColor: 'transparent', borderColor: palette.innerStroke },
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.roomIcon,
-                      { backgroundColor: live ? palette.tintSoft : palette.fill2 },
-                    ]}
-                  >
-                    {coverUri ? (
-                      <NetworkImage
-                        source={{ uri: coverUri }}
-                        style={StyleSheet.absoluteFill}
-                        resizeMode="cover"
-                        thumbnail={180}
-                      />
-                    ) : (
-                      <MaterialCommunityIcons
-                        name="television-classic"
-                        size={22}
-                        color={live ? palette.tint : palette.labelSecondary}
-                      />
-                    )}
-                  </View>
-                  <View style={styles.roomInfo}>
-                    <Text style={[styles.roomName, { color: palette.label }]} numberOfLines={2}>
-                      {roomLabel}
-                    </Text>
-                    <Text
-                      style={[styles.roomId, { color: palette.labelSecondary }]}
-                      numberOfLines={1}
-                    >
-                      {item.name || ''}
-                      {item.name && !isSyntheticPocket ? ' · ' : ''}
-                      {isSyntheticPocket ? t('口袋48公演') : t('房间号：{id}', { id: item.roomId })}
-                      {pocketItem && !isSyntheticPocket ? ` · ${t('口袋48')}` : ''}
-                    </Text>
-                  </View>
-                  <StatusDot
-                    live={live}
-                    active={isFocused && appActive}
-                    palette={palette}
-                    label={live ? t('直播中') : t('未开播')}
-                  />
-                </GlassSurface>
-              </ScalePressable>
-            );
-          }}
+          renderItem={renderRoomItem}
           ListEmptyComponent={
-            configError ? (
-              <ErrorState title={t('加载失败')} hint={configError} onAction={loadConfig} />
-            ) : (
-              <EmptyState
-                icon="broadcast"
-                title={t('暂无直播间')}
-                hint={t('下拉刷新或稍后再来看看')}
-              />
-            )
+            <FadeInView>
+              {configError ? (
+                <ErrorState title={t('加载失败')} hint={configError} onAction={loadConfig} />
+              ) : (
+                <EmptyState
+                  icon="broadcast"
+                  title={t('暂无直播间')}
+                  hint={t('下拉刷新或稍后再来看看')}
+                />
+              )}
+            </FadeInView>
           }
           initialNumToRender={12}
           maxToRenderPerBatch={12}

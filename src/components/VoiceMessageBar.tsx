@@ -4,7 +4,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
@@ -513,7 +512,8 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
                 </ScalePressable>
               ) : null}
               {liveBodyText ? (
-                <TouchableOpacity
+                <ScalePressable
+                  pressedScale={0.9}
                   onPress={() => {
                     Clipboard.setString(liveBodyText);
                     showToast(t('已复制转写文本'));
@@ -526,9 +526,10 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
                     size={14}
                     color={lightFg ? '#FFFFFF' : palette.labelSecondary}
                   />
-                </TouchableOpacity>
+                </ScalePressable>
               ) : null}
-              <TouchableOpacity
+              <ScalePressable
+                pressedScale={0.9}
                 onPress={() => setTranscriptExpanded(false)}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                 accessibilityLabel={t('收起')}
@@ -538,7 +539,7 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
                   size={16}
                   color={lightFg ? '#FFFFFF' : palette.labelSecondary}
                 />
-              </TouchableOpacity>
+              </ScalePressable>
             </View>
           </View>
           {liveBodyText ? (
@@ -588,7 +589,8 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
                 {asrError}
               </Text>
               {asrMode !== 'off' ? (
-                <TouchableOpacity
+                <ScalePressable
+                  pressedScale={0.94}
                   onPress={handleRetranscribe}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   style={styles.retryBtn}
@@ -600,7 +602,7 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
                   >
                     {t('重试')}
                   </Text>
-                </TouchableOpacity>
+                </ScalePressable>
               ) : null}
             </View>
           ) : null}
@@ -615,7 +617,8 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
           >
             {asrError}
           </Text>
-          <TouchableOpacity
+          <ScalePressable
+            pressedScale={0.94}
             onPress={handleRetranscribe}
             hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             style={styles.retryBtn}
@@ -627,7 +630,7 @@ export const VoiceMessageBar = React.memo(function VoiceMessageBar({
             >
               {t('重试')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
       )}
     </SpringDisclosure>

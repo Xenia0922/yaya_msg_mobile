@@ -1,6 +1,6 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { GlassToggle } from './GlassToggle';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useDanmakuSettings, DanmakuArea, DanmakuFeedHeight } from '../store/danmakuSettings';
@@ -9,6 +9,7 @@ import { usePalette, radii, spacing, fontFamily } from '../theme';
 import { typography } from '../theme/typography';
 import { AppleBottomSheet } from './AppleSheet';
 import { Button } from './Button';
+import { ScalePressable } from './Motion';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { usePlayerStore } from '../player/store/playerStore';
 
@@ -87,14 +88,15 @@ export default function DanmakuSettingsSheet({ visible, onClose, staticFeed = fa
     >
       <View style={styles.header}>
         <Text style={[typography.headline, { color: palette.label }]}>{t('弹幕设置')}</Text>
-        <TouchableOpacity
+        <ScalePressable
           onPress={onClose}
+          pressedScale={0.92}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           activeOpacity={0.7}
           style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
         >
           <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
 
       <ScrollView style={styles.body} showsVerticalScrollIndicator={false}>

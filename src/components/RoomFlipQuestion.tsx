@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { usePalette, fontFamily } from '../theme';
 import { normalizeUrl } from '../utils/data';
 import { getRoomFlipUser, type RoomFlipUser } from '../services/roomFlipUser';
 import { useI18n } from '../i18n';
 import { NetworkImage } from './NetworkImage';
+import { ScalePressable } from './Motion';
 import { RichEmojiText } from './RichEmojiText';
 import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 
@@ -57,7 +58,8 @@ export default function RoomFlipQuestion({
         },
       ]}
     >
-      <TouchableOpacity
+      <ScalePressable
+        pressedScale={0.98}
         disabled={!visible?.userId}
         onPress={() => visible?.userId && onOpenProfile({ id: visible.userId, name, avatar })}
         style={styles.header}
@@ -84,7 +86,7 @@ export default function RoomFlipQuestion({
         >
           {t('{name} · 翻牌提问', { name })}
         </Text>
-      </TouchableOpacity>
+      </ScalePressable>
       {question ? (
         <RichEmojiText
           text={question}

@@ -139,6 +139,8 @@ interface PushNotifyNative {
     memberId: string,
     serverId: string,
   ): void;
+  setForegroundRoom?(memberId: string, ownerId: string, serverId: string, channelId: string): void;
+  setForegroundLive?(liveId: string, memberId: string): void;
   setPendingFlipsState(hasPending: boolean, pendingCount: number): void;
   triggerFlipCheckNow(): Promise<PushFlipCheckResult>;
   getStatus(): Promise<PushRuntimeStatus>;
@@ -224,14 +226,53 @@ export function setPushForegroundContext(
   memberId = '',
   serverId = '',
 ): void {
+  const fg = Boolean(inForeground);
+  const route = String(routeName || '');
+  const mid = String(memberId || '');
+  const sid = String(serverId || '');
+  if (Platform.OS === 'ios') {
+    const iosReminder = NativeModules?.LocalReminder as
+      | {
+          setForegroundContext?: (
+            inForeground: boolean,
+            routeName: string,
+            memberId: string,
+            serverId: string,
+          ) => void;
+        }
+      | undefined;
+    try {
+      iosReminder?.setForegroundContext?.(fg, route, mid, sid);
+    } catch {}
+    return;
+  }
   if (!isPushNotifyAvailable || !nativeMod?.setForegroundContext) return;
   try {
-    nativeMod.setForegroundContext(
-      Boolean(inForeground),
-      String(routeName || ''),
+    nativeMod.setForegroundContext(fg, route, mid, sid);
+  } catch {}
+}
+
+export function setPushForegroundRoom(
+  memberId = '',
+  ownerId = '',
+  serverId = '',
+  channelId = '',
+): void {
+  if (!isPushNotifyAvailable || !nativeMod?.setForegroundRoom) return;
+  try {
+    nativeMod.setForegroundRoom(
       String(memberId || ''),
+      String(ownerId || ''),
       String(serverId || ''),
+      String(channelId || ''),
     );
+  } catch {}
+}
+
+export function setPushForegroundLive(liveId = '', memberId = ''): void {
+  if (!isPushNotifyAvailable || !nativeMod?.setForegroundLive) return;
+  try {
+    nativeMod.setForegroundLive(String(liveId || ''), String(memberId || ''));
   } catch {}
 }
 

@@ -1,12 +1,5 @@
 import React from 'react';
-import {
-  ActivityIndicator,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from '../../hooks/useSafeAreaInsets';
 import {
@@ -16,6 +9,7 @@ import {
 } from '../../native/NetfaceRtc';
 import type { NetfaceCallSession } from '../../utils/netfaceStateMachine';
 import { NetworkImage } from '../NetworkImage';
+import { ScalePressable } from '../Motion';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
 import { normalizeUrl } from '../../utils/data';
 import { usePalette } from '../../theme';
@@ -162,7 +156,7 @@ export default function NetfaceCallView({
       </View>
 
       {/* 右上角我的画中画小窗 */}
-      <TouchableOpacity
+      <ScalePressable
         activeOpacity={0.92}
         onPress={onToggleLocalSize}
         style={[
@@ -188,7 +182,7 @@ export default function NetfaceCallView({
             <Text style={styles.localOffText}>{t('已关闭')}</Text>
           </View>
         ) : null}
-      </TouchableOpacity>
+      </ScalePressable>
 
       {/* 底部通话控制栏 */}
       <View
@@ -199,7 +193,7 @@ export default function NetfaceCallView({
         ]}
       >
         <View style={[styles.controlsRow, compactControls && styles.controlsRowCompact]}>
-          <TouchableOpacity
+          <ScalePressable
             style={[
               styles.ctrlBtn,
               compactControls && styles.ctrlBtnCompact,
@@ -223,9 +217,9 @@ export default function NetfaceCallView({
             >
               {session.muted ? t('已静音') : t('麦克风')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
 
-          <TouchableOpacity
+          <ScalePressable
             style={[
               styles.ctrlBtn,
               compactControls && styles.ctrlBtnCompact,
@@ -249,9 +243,9 @@ export default function NetfaceCallView({
             >
               {session.camera ? t('摄像头') : t('已关')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
 
-          <TouchableOpacity
+          <ScalePressable
             style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
             onPress={onFlipCamera}
             disabled={endingBusy}
@@ -267,9 +261,9 @@ export default function NetfaceCallView({
             >
               {frontCamera ? t('前置') : t('后置')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
 
-          <TouchableOpacity
+          <ScalePressable
             style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
             onPress={onToggleSpeaker}
             disabled={endingBusy}
@@ -299,9 +293,9 @@ export default function NetfaceCallView({
                     ? t('外放')
                     : t('听筒')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
 
-          <TouchableOpacity
+          <ScalePressable
             style={[styles.ctrlBtn, compactControls && styles.ctrlBtnCompact]}
             onPress={onToggleFitMode}
             disabled={endingBusy}
@@ -317,9 +311,9 @@ export default function NetfaceCallView({
             >
               {fitMode === 'fill' ? t('铺满') : t('完整')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
 
-          <TouchableOpacity
+          <ScalePressable
             style={[
               styles.hangupBtn,
               compactControls && styles.hangupBtnCompact,
@@ -335,7 +329,7 @@ export default function NetfaceCallView({
             ) : (
               <MaterialCommunityIcons name="phone-hangup" size={24} color="#FFFFFF" />
             )}
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
       </View>
     </View>

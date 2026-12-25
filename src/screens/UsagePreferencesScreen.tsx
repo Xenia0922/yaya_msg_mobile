@@ -1,5 +1,5 @@
 import React, { useCallback } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GlassToggle } from '../components/GlassToggle';
 import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
@@ -16,6 +16,7 @@ import { useI18n } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
 import { orderHomeModules, type HomeModuleKey } from './home/modules';
 import { useDockInset } from '../hooks/useDockInset';
+import { hapticSelection } from '../utils/haptics';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'UsagePreferences'>;
 
@@ -66,7 +67,7 @@ function ToggleRow({
       <View style={styles.toggleInfo}>
         <Text style={[styles.toggleTitle, { color: palette.label }]}>{title}</Text>
         {note ? (
-          <Text style={[styles.toggleNote, { color: palette.labelTertiary }]}>{note}</Text>
+          <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>{note}</Text>
         ) : null}
       </View>
       <GlassToggle value={value} onValueChange={onValueChange} accessibilityLabel={title} />
@@ -187,7 +188,7 @@ export default function UsagePreferencesScreen() {
             <Text
               style={[
                 styles.inlineNote,
-                { color: palette.labelTertiary, marginTop: 0, marginBottom: 6 },
+                { color: palette.labelSecondary, marginTop: 0, marginBottom: 6 },
               ]}
             >
               {t('开关控制显示；↑↓ 调整顺序（立即生效）')}
@@ -212,7 +213,10 @@ export default function UsagePreferencesScreen() {
                   </Text>
                   <View style={styles.moduleCtrl}>
                     <ScalePressable
-                      onPress={() => moveHomeModule(def.key, -1)}
+                      onPress={() => {
+                        hapticSelection();
+                        moveHomeModule(def.key, -1);
+                      }}
                       pressedScale={0.9}
                       disabled={idx === 0}
                       hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
@@ -228,7 +232,10 @@ export default function UsagePreferencesScreen() {
                       />
                     </ScalePressable>
                     <ScalePressable
-                      onPress={() => moveHomeModule(def.key, 1)}
+                      onPress={() => {
+                        hapticSelection();
+                        moveHomeModule(def.key, 1);
+                      }}
                       pressedScale={0.9}
                       disabled={idx === orderedHomeModules.length - 1}
                       hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
@@ -255,8 +262,10 @@ export default function UsagePreferencesScreen() {
                 </View>
               );
             })}
-            <TouchableOpacity
+            <ScalePressable
+              pressedScale={0.96}
               onPress={() => {
+                hapticSelection();
                 void update(
                   'home_modules_order',
                   [] as any,
@@ -282,7 +291,7 @@ export default function UsagePreferencesScreen() {
               >
                 {t('恢复默认顺序')}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           </View>
         </Section>
       </ScrollView>

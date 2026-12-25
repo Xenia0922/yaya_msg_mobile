@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Easing,
   Pressable,
@@ -27,6 +27,13 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import {
+  APPLE_DURATION,
+  APPLE_SPRING_BOUNCY,
+  APPLE_SPRING_SNAPPY,
+  APPLE_SPRING_STANDARD,
+} from '../theme/motion';
+import { hapticLight, hapticMedium, hapticSelection, hapticSuccess } from '../utils/haptics';
 
 export const EASE_OUT = Easing.out(Easing.cubic);
 
@@ -35,12 +42,16 @@ export const EASE_IN_OUT = Easing.bezier(0.77, 0, 0.175, 1);
 const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
 
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
-const SPRING_MORPH = LinearTransition.springify().damping(24).stiffness(290).mass(0.75);
-const SPRING_DISCLOSURE = LinearTransition.springify().damping(25).stiffness(300).mass(0.75);
+const SPRING_MORPH = LinearTransition.springify()
+  .damping(APPLE_SPRING_STANDARD.damping)
+  .stiffness(APPLE_SPRING_STANDARD.stiffness)
+  .mass(APPLE_SPRING_STANDARD.mass);
+const SPRING_DISCLOSURE = LinearTransition.springify()
+  .damping(APPLE_SPRING_STANDARD.damping)
+  .stiffness(APPLE_SPRING_STANDARD.stiffness)
+  .mass(APPLE_SPRING_STANDARD.mass);
 const DISCLOSURE_ENTER = FadeIn.duration(170);
 const DISCLOSURE_EXIT = FadeOut.duration(120);
-const PRESS_SPRING = { damping: 22, stiffness: 360, mass: 0.68 } as const;
-const ICON_SPRING = { damping: 22, stiffness: 320, mass: 0.72 } as const;
 
 interface FadeInViewProps extends Pick<ViewProps, 'pointerEvents'> {
   children: React.ReactNode;
@@ -95,6 +106,7 @@ export function FadeInView({
 
 interface ScalePressableProps extends Omit<TouchableOpacityProps, 'style'> {
   pressedScale?: number;
+  haptic?: boolean | 'selection' | 'light' | 'medium' | 'success';
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -102,6 +114,7 @@ interface ScalePressableProps extends Omit<TouchableOpacityProps, 'style'> {
 export function ScalePressable({
   pressedScale = 0.97,
   activeOpacity = 0.9,
+  haptic = false,
   onPressIn,
   onPressOut,
   style,
@@ -111,13 +124,30 @@ export function ScalePressable({
 }: ScalePressableProps) {
   const { reduceMotion } = useAccessibilityPrefs();
   const pressProgress = useSharedValue(0);
-  const subtleScale = reduceMotion ? 1 : Math.max(0.935, 1 - (1 - pressedScale) * 0.65);
-  const subtleOpacity = reduceMotion ? 0.84 : Math.max(0.92, 1 - (1 - activeOpacity) * 0.35);
+  const flatStyle = StyleSheet.flatten(style) as ViewStyle | undefined;
+  const baseOpacity = typeof flatStyle?.opacity === 'number' ? flatStyle.opacity : 1;
+  const baseTransform = Array.isArray(flatStyle?.transform) ? flatStyle.transform : null;
+  const targetScale = reduceMotion ? 1 : Math.min(1, Math.max(0.9, pressedScale));
+  const targetOpacity = reduceMotion
+    ? Math.max(0.7, Math.min(1, activeOpacity))
+    : Math.max(0.5, Math.min(1, activeOpacity));
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: 1 - (1 - subtleOpacity) * pressProgress.value,
-    transform: [{ scale: 1 - (1 - subtleScale) * pressProgress.value }],
-  }));
+  useEffect(() => {
+    if (disabled) {
+      pressProgress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
+    }
+  }, [disabled, pressProgress, reduceMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const pressScale = 1 - (1 - targetScale) * pressProgress.value;
+    const pressOpacity = baseOpacity * (1 - (1 - targetOpacity) * pressProgress.value);
+    return {
+      opacity: pressOpacity,
+      transform: baseTransform
+        ? ([...baseTransform, { scale: pressScale }] as NonNullable<ViewStyle['transform']>)
+        : [{ scale: pressScale }],
+    };
+  });
 
   return (
     <AnimatedPressable
@@ -125,14 +155,26 @@ export function ScalePressable({
       disabled={disabled}
       onPressIn={(event) => {
         if (!disabled) {
+          if (haptic === true || haptic === 'selection') {
+            hapticSelection();
+          } else if (haptic === 'light') {
+            hapticLight();
+          } else if (haptic === 'medium') {
+            hapticMedium();
+          } else if (haptic === 'success') {
+            hapticSuccess();
+          }
           pressProgress.value = reduceMotion
             ? 1
-            : withTiming(1, { duration: 65, easing: REasing.out(REasing.quad) });
+            : withTiming(1, {
+                duration: APPLE_DURATION.pressIn,
+                easing: REasing.out(REasing.quad),
+              });
         }
         onPressIn?.(event);
       }}
       onPressOut={(event) => {
-        pressProgress.value = reduceMotion ? 0 : withSpring(0, PRESS_SPRING);
+        pressProgress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
         onPressOut?.(event);
       }}
       style={[style, animatedStyle]}
@@ -140,6 +182,52 @@ export function ScalePressable({
       {children}
     </AnimatedPressable>
   );
+}
+
+export function SpringIconPop({
+  active,
+  children,
+  style,
+  scale = 1.24,
+}: {
+  active: boolean;
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  scale?: number;
+}) {
+  const { reduceMotion } = useAccessibilityPrefs();
+  const popScale = useSharedValue(1);
+  const prevActiveRef = useRef(active);
+
+  useEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (reduceMotion) {
+      cancelAnimation(popScale);
+      popScale.value = 1;
+      return;
+    }
+    if (active && !wasActive) {
+      cancelAnimation(popScale);
+      popScale.value = withSequence(
+        withSpring(scale, APPLE_SPRING_BOUNCY),
+        withSpring(1, APPLE_SPRING_SNAPPY),
+      );
+    }
+  }, [active, popScale, reduceMotion, scale]);
+
+  useEffect(
+    () => () => {
+      cancelAnimation(popScale);
+    },
+    [popScale],
+  );
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: popScale.value }],
+  }));
+
+  return <Reanimated.View style={[style, animatedStyle]}>{children}</Reanimated.View>;
 }
 
 export function MotionIcon({
@@ -158,7 +246,7 @@ export function MotionIcon({
       return;
     }
     progress.value = 0;
-    progress.value = withSpring(1, ICON_SPRING);
+    progress.value = withSpring(1, APPLE_SPRING_STANDARD);
   }, [progress, reduceMotion]);
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -174,21 +262,32 @@ const SlidingDigit = React.memo(function SlidingDigit({
   lineHeight,
   textStyle,
   allowFontScaling,
+  reduceMotion,
 }: {
   digit: number;
   lineHeight: number;
   textStyle: TextStyle;
   allowFontScaling?: boolean;
+  reduceMotion: boolean;
 }) {
   const translateY = useSharedValue(-digit * lineHeight);
 
   useEffect(() => {
-    translateY.value = withSpring(-digit * lineHeight, {
-      damping: 22,
-      stiffness: 240,
-      mass: 0.72,
-    });
-  }, [digit, lineHeight, translateY]);
+    const target = -digit * lineHeight;
+    if (reduceMotion) {
+      cancelAnimation(translateY);
+      translateY.value = target;
+      return;
+    }
+    translateY.value = withSpring(target, APPLE_SPRING_STANDARD);
+  }, [digit, lineHeight, reduceMotion, translateY]);
+
+  useEffect(
+    () => () => {
+      cancelAnimation(translateY);
+    },
+    [translateY],
+  );
 
   const railStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
@@ -266,6 +365,7 @@ export const SlidingNumber = React.memo(function SlidingNumber({
               lineHeight={lineHeight}
               textStyle={flatStyle}
               allowFontScaling={allowFontScaling}
+              reduceMotion={reduceMotion}
             />
           );
         }
@@ -331,6 +431,7 @@ export function ShimmerBar({
 
   useEffect(() => {
     if (reduceMotion) {
+      cancelAnimation(sweep);
       sweep.value = -1;
       return;
     }
@@ -340,6 +441,9 @@ export function ShimmerBar({
       -1,
       false,
     );
+    return () => {
+      cancelAnimation(sweep);
+    };
   }, [reduceMotion, sweep]);
 
   const highlightWidth = Math.max(36, Math.round(width * 0.42));
@@ -371,7 +475,7 @@ export function ShimmerBar({
 export function PulseRingDot({
   color = '#FF453A',
   size = 6,
-  paused = false,
+  paused: _paused = false,
   style,
 }: {
   color?: string;
@@ -379,52 +483,24 @@ export function PulseRingDot({
   paused?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
-  const { reduceMotion } = useAccessibilityPrefs();
-  const active = !reduceMotion && !paused;
-  const pulse = useSharedValue(0);
-
-  useEffect(() => {
-    if (!active) {
-      cancelAnimation(pulse);
-      pulse.value = 0;
-      return;
-    }
-    pulse.value = 0;
-    pulse.value = withRepeat(
-      withSequence(
-        withTiming(1, { duration: 1200, easing: REasing.out(REasing.cubic) }),
-        withDelay(950, withTiming(0, { duration: 0 })),
-      ),
-      -1,
-      false,
-    );
-    return () => {
-      cancelAnimation(pulse);
-    };
-  }, [active, pulse]);
-
-  const ringStyle = useAnimatedStyle(() => ({
-    opacity: 0.52 * (1 - pulse.value),
-    transform: [{ scale: 1 + 1.15 * pulse.value }],
-  }));
-
   const radius = size / 2;
+  const haloSize = Math.round(size * 1.9);
 
   return (
-    <View
-      renderToHardwareTextureAndroid={active}
-      style={[styles.pulseOuter, { width: size, height: size }, style]}
-    >
-      {active ? (
-        <Reanimated.View
-          pointerEvents="none"
-          style={[
-            styles.pulseRing,
-            { width: size, height: size, borderRadius: radius, backgroundColor: color },
-            ringStyle,
-          ]}
-        />
-      ) : null}
+    <View style={[styles.pulseOuter, { width: size, height: size }, style]}>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.pulseRing,
+          {
+            width: haloSize,
+            height: haloSize,
+            borderRadius: haloSize / 2,
+            backgroundColor: color,
+            opacity: 0.28,
+          },
+        ]}
+      />
       <View
         style={{
           width: size,

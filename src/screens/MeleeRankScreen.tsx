@@ -1,15 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Keyboard,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useNavigation } from '@react-navigation/native';
+import { AppRefreshControl } from '../components/AppRefreshControl';
+import { FadeInView } from '../components/Motion';
 import ScreenHeader from '../components/ScreenHeader';
 import { GlassSegmented } from '../components/GlassSegmented';
 import MemberPicker from '../components/MemberPicker';
@@ -44,6 +38,7 @@ import { Skeleton } from '../components/Skeleton';
 import { GlassSurface } from '../components/GlassSurface';
 import { useDockInset } from '../hooks/useDockInset';
 import { useMemberStore } from '../store';
+import { hapticSelection } from '../utils/haptics';
 
 type ViewMode = 'week' | 'members' | 'contribution';
 type ScanStatus = 'idle' | 'scanning' | 'done' | 'cancelled' | 'error';
@@ -712,11 +707,9 @@ export default function MeleeRankScreen() {
               onEndReached={loadMoreRank}
               onEndReachedThreshold={0.35}
               refreshControl={
-                <RefreshControl
+                <AppRefreshControl
                   refreshing={weekRefreshing}
                   onRefresh={() => void bootWeek(true)}
-                  tintColor={palette.tint}
-                  colors={[palette.tint]}
                 />
               }
               ListHeaderComponent={
@@ -792,15 +785,13 @@ export default function MeleeRankScreen() {
             windowSize={7}
             renderItem={renderScanHit}
             refreshControl={
-              <RefreshControl
+              <AppRefreshControl
                 refreshing={scanState.status === 'scanning'}
                 onRefresh={() => {
                   if (member && scanState.status !== 'scanning') {
                     void startMemberScan(member, true);
                   }
                 }}
-                tintColor={palette.tint}
-                colors={[palette.tint]}
               />
             }
             ListHeaderComponent={
@@ -843,11 +834,9 @@ export default function MeleeRankScreen() {
               windowSize={7}
               renderItem={renderContributionItem}
               refreshControl={
-                <RefreshControl
+                <AppRefreshControl
                   refreshing={contributionRefreshing}
                   onRefresh={() => void loadContribution(member, true)}
-                  tintColor={palette.tint}
-                  colors={[palette.tint]}
                 />
               }
               ListHeaderComponent={
@@ -908,7 +897,10 @@ const WeekRail = React.memo(function WeekRail({
       const latest = item.weekRankId === latestWeekId;
       return (
         <Pressable
-          onPress={() => onSelect(item)}
+          onPress={() => {
+            hapticSelection();
+            onSelect(item);
+          }}
           accessibilityRole="button"
           accessibilityLabel={item.weekRankName}
           accessibilityState={{ selected: active }}
@@ -974,13 +966,13 @@ function ListFooter({ loadingMore, hasMore }: { loadingMore: boolean; hasMore: b
   const { t } = useI18n();
   if (!loadingMore && !hasMore) {
     return (
-      <Text style={[styles.footerText, { color: palette.labelTertiary }]}>{t('没有更多了')}</Text>
+      <Text style={[styles.footerText, { color: palette.labelSecondary }]}>{t('没有更多了')}</Text>
     );
   }
   return (
     <View style={styles.footerLoading}>
       {loadingMore ? <ActivityIndicator size="small" color={palette.tint} /> : null}
-      <Text style={[styles.footerText, { color: palette.labelTertiary }]}>
+      <Text style={[styles.footerText, { color: palette.labelSecondary }]}>
         {loadingMore ? t('加载中…') : ''}
       </Text>
     </View>
@@ -1002,7 +994,10 @@ function InlineErrorBanner({ message, onRetry }: { message: string; onRetry: () 
         {message}
       </Text>
       <Pressable
-        onPress={onRetry}
+        onPress={() => {
+          hapticSelection();
+          onRetry();
+        }}
         style={styles.actionPress}
         accessibilityRole="button"
         accessibilityLabel={t('重试')}
@@ -1031,108 +1026,113 @@ const Podium = React.memo(function Podium({
   ].filter((slot) => !!slot.item);
 
   return (
-    <GlassSurface
-      radius={radiiAlias.card}
-      role="card"
-      frostedOnly
-      tintColor={palette.surface}
-      style={[styles.podiumCard, { borderColor: palette.innerStroke }]}
-    >
-      <View style={styles.podiumHead}>
-        <Text style={[styles.podiumTitle, { color: palette.label }]}>{t('领奖台')}</Text>
-        {weekName ? (
-          <Text style={[styles.podiumWeek, { color: palette.labelTertiary }]} numberOfLines={1}>
-            {weekName}
-          </Text>
-        ) : null}
-      </View>
-      <View style={styles.podiumRow}>
-        {order.map(({ item, rank }) => {
-          const user = getMeleeBaseUser(item);
-          const name = getMeleeUserName(user) || t('用户 {rank}', { rank });
-          const avatar = normalizeUrl(getMeleeUserAvatar(user));
-          const melee = getMeleeRankValue(item);
-          const isFirst = rank === 1;
-          const avatarSize = isFirst ? 62 : 50;
-          const barHeight = rank === 1 ? 54 : rank === 2 ? 40 : 32;
-          return (
-            <Pressable
-              key={rank}
-              accessibilityRole="button"
-              accessibilityLabel={name}
-              onPress={() => onSelectMember?.(item)}
-              style={({ pressed }) => [
-                styles.podiumCell,
-                { flex: isFirst ? 1.16 : 1, opacity: pressed ? 0.72 : 1 },
-              ]}
-            >
-              <View
-                style={[
-                  styles.podiumAvatarWrap,
-                  {
-                    width: avatarSize,
-                    height: avatarSize,
-                    borderRadius: avatarSize / 2,
-                    borderCurve: 'continuous',
-                    backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
-                  },
+    <FadeInView key={weekName || 'podium'} duration={160} distance={4}>
+      <GlassSurface
+        radius={radiiAlias.card}
+        role="card"
+        frostedOnly
+        tintColor={palette.surface}
+        style={[styles.podiumCard, { borderColor: palette.innerStroke }]}
+      >
+        <View style={styles.podiumHead}>
+          <Text style={[styles.podiumTitle, { color: palette.label }]}>{t('领奖台')}</Text>
+          {weekName ? (
+            <Text style={[styles.podiumWeek, { color: palette.labelSecondary }]} numberOfLines={1}>
+              {weekName}
+            </Text>
+          ) : null}
+        </View>
+        <View style={styles.podiumRow}>
+          {order.map(({ item, rank }) => {
+            const user = getMeleeBaseUser(item);
+            const name = getMeleeUserName(user) || t('用户 {rank}', { rank });
+            const avatar = normalizeUrl(getMeleeUserAvatar(user));
+            const melee = getMeleeRankValue(item);
+            const isFirst = rank === 1;
+            const avatarSize = isFirst ? 62 : 50;
+            const barHeight = rank === 1 ? 54 : rank === 2 ? 40 : 32;
+            return (
+              <Pressable
+                key={rank}
+                accessibilityRole="button"
+                accessibilityLabel={name}
+                onPress={() => {
+                  hapticSelection();
+                  onSelectMember?.(item);
+                }}
+                style={({ pressed }) => [
+                  styles.podiumCell,
+                  { flex: isFirst ? 1.16 : 1, opacity: pressed ? 0.72 : 1 },
                 ]}
               >
-                {avatar ? (
-                  <NetworkImage
-                    source={{ uri: avatar }}
-                    style={{ width: avatarSize, height: avatarSize }}
-                    thumbnail={160}
-                  />
-                ) : (
-                  <MaterialCommunityIcons
-                    name="account"
-                    size={isFirst ? 28 : 22}
-                    color={palette.labelTertiary}
-                  />
-                )}
-              </View>
-              <MaterialCommunityIcons
-                name={isFirst ? 'trophy' : 'medal-outline'}
-                size={isFirst ? 20 : 16}
-                color={isFirst ? palette.warning : palette.labelTertiary}
-                style={styles.podiumMedal}
-              />
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}
-                style={[
-                  styles.podiumName,
-                  { color: palette.label, fontWeight: isFirst ? '800' : '600' },
-                ]}
-              >
-                {name}
-              </Text>
-              <View
-                style={[
-                  styles.podiumBar,
-                  {
-                    height: barHeight,
-                    backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
-                  },
-                ]}
-              >
-                <Text
-                  numberOfLines={1}
+                <View
                   style={[
-                    styles.podiumMelee,
-                    { color: isFirst ? palette.tint : palette.labelSecondary },
+                    styles.podiumAvatarWrap,
+                    {
+                      width: avatarSize,
+                      height: avatarSize,
+                      borderRadius: avatarSize / 2,
+                      borderCurve: 'continuous',
+                      backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
+                    },
                   ]}
                 >
-                  {formatMeleeCount(melee)}
+                  {avatar ? (
+                    <NetworkImage
+                      source={{ uri: avatar }}
+                      style={{ width: avatarSize, height: avatarSize }}
+                      thumbnail={160}
+                    />
+                  ) : (
+                    <MaterialCommunityIcons
+                      name="account"
+                      size={isFirst ? 28 : 22}
+                      color={palette.labelTertiary}
+                    />
+                  )}
+                </View>
+                <MaterialCommunityIcons
+                  name={isFirst ? 'trophy' : 'medal-outline'}
+                  size={isFirst ? 20 : 16}
+                  color={isFirst ? palette.warning : palette.labelSecondary}
+                  style={styles.podiumMedal}
+                />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                  style={[
+                    styles.podiumName,
+                    { color: palette.label, fontWeight: isFirst ? '800' : '600' },
+                  ]}
+                >
+                  {name}
                 </Text>
-              </View>
-            </Pressable>
-          );
-        })}
-      </View>
-    </GlassSurface>
+                <View
+                  style={[
+                    styles.podiumBar,
+                    {
+                      height: barHeight,
+                      backgroundColor: isFirst ? palette.tintSoft : palette.fill2,
+                    },
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.podiumMelee,
+                      { color: isFirst ? palette.tint : palette.labelSecondary },
+                    ]}
+                  >
+                    {formatMeleeCount(melee)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </GlassSurface>
+    </FadeInView>
   );
 });
 
@@ -1164,7 +1164,10 @@ const RankRow = React.memo(function RankRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={name}
-      onPress={() => onPress?.(item)}
+      onPress={() => {
+        hapticSelection();
+        onPress?.(item);
+      }}
       style={({ pressed }) => (pressed ? { opacity: 0.78 } : undefined)}
     >
       <GlassSurface
@@ -1360,7 +1363,10 @@ function MemberScanHeader({
               })}
             </Text>
             <Pressable
-              onPress={onCancel}
+              onPress={() => {
+                hapticSelection();
+                onCancel();
+              }}
               style={styles.actionPress}
               accessibilityRole="button"
               accessibilityLabel={t('取消')}
@@ -1388,7 +1394,10 @@ function MemberScanHeader({
             {state.status === 'cancelled' ? t('已取消扫描') : state.error || t('加载失败')}
           </Text>
           <Pressable
-            onPress={onRetry}
+            onPress={() => {
+              hapticSelection();
+              onRetry();
+            }}
             style={styles.actionPress}
             accessibilityRole="button"
             accessibilityLabel={state.status === 'cancelled' ? t('重新扫描') : t('重试')}
@@ -1416,7 +1425,10 @@ const ScanHitRow = React.memo(function ScanHitRow({
   const melee = getMeleeRankValue(hit.item);
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => {
+        hapticSelection();
+        onPress?.();
+      }}
       accessibilityRole="button"
       accessibilityLabel={hit.week.weekRankName}
       style={({ pressed }) => (pressed ? { opacity: 0.82 } : undefined)}
@@ -1434,7 +1446,7 @@ const ScanHitRow = React.memo(function ScanHitRow({
           <Text style={[styles.hitWeekText, { color: palette.label, flex: 1 }]} numberOfLines={1}>
             {hit.week.weekRankName}
           </Text>
-          <MaterialCommunityIcons name="chevron-right" size={16} color={palette.labelTertiary} />
+          <MaterialCommunityIcons name="chevron-right" size={16} color={palette.labelSecondary} />
         </View>
         <View style={styles.hitBottomRow}>
           <Text style={[styles.hitRank, { color: palette.labelSecondary }]}>
@@ -1464,19 +1476,21 @@ function ContributionSummary({
   const palette = usePalette();
   const { t } = useI18n();
   return (
-    <GlassSurface
-      radius={radiiAlias.card}
-      role="card"
-      frostedOnly
-      tintColor={palette.surface}
-      style={[styles.summaryCard, { borderColor: palette.innerStroke }]}
-    >
-      <MemberIdentity member={member} />
-      <View style={styles.statRow}>
-        <StatCell label={t('总贡献值')} value={formatMeleeCount(total)} accent />
-        <StatCell label={t('贡献人数')} value={String(count)} />
-      </View>
-    </GlassSurface>
+    <FadeInView duration={160} distance={4}>
+      <GlassSurface
+        radius={radiiAlias.card}
+        role="card"
+        frostedOnly
+        tintColor={palette.surface}
+        style={[styles.summaryCard, { borderColor: palette.innerStroke }]}
+      >
+        <MemberIdentity member={member} />
+        <View style={styles.statRow}>
+          <StatCell label={t('总贡献值')} value={formatMeleeCount(total)} accent />
+          <StatCell label={t('贡献人数')} value={String(count)} />
+        </View>
+      </GlassSurface>
+    </FadeInView>
   );
 }
 
@@ -1576,7 +1590,7 @@ const ContributionRow = React.memo(function ContributionRow({
 function WeekSkeleton({ showRail = true }: { showRail?: boolean }) {
   const palette = usePalette();
   return (
-    <View style={styles.skeletonWrap}>
+    <FadeInView duration={160} distance={4} style={styles.skeletonWrap}>
       {showRail ? (
         <View style={styles.weekSkeletonRail}>
           {[0, 1, 2].map((index) => (
@@ -1616,14 +1630,14 @@ function WeekSkeleton({ showRail = true }: { showRail?: boolean }) {
           </View>
         ))}
       </View>
-    </View>
+    </FadeInView>
   );
 }
 
 function SkeletonRankList() {
   const palette = usePalette();
   return (
-    <View style={styles.skeletonWrap}>
+    <FadeInView duration={160} distance={4} style={styles.skeletonWrap}>
       <View style={{ gap: 6 }}>
         {[0, 1, 2, 3, 4, 5].map((index) => (
           <View key={index} style={[styles.skeletonRow, { backgroundColor: palette.surface }]}>
@@ -1637,7 +1651,7 @@ function SkeletonRankList() {
           </View>
         ))}
       </View>
-    </View>
+    </FadeInView>
   );
 }
 

@@ -14,13 +14,23 @@ export interface IosLiquidGlassNativeProps extends ViewProps {
   tintColorHex?: string;
 }
 
-function hasNativeLiquidGlassView(): boolean {
-  if (Platform.OS !== 'ios') return false;
+const IOS_MAJOR_VERSION =
+  Platform.OS === 'ios' ? parseInt(String(Platform.Version).split('.')[0] || '0', 10) : 0;
+
+export const isIos26OrNewer =
+  Platform.OS === 'ios' && Number.isFinite(IOS_MAJOR_VERSION) && IOS_MAJOR_VERSION >= 26;
+
+function getNativeLiquidGlassConfig(): any {
+  if (Platform.OS !== 'ios') return null;
   try {
-    return Boolean(UIManager.getViewManagerConfig?.('YayaLiquidGlassView'));
+    return UIManager.getViewManagerConfig?.('YayaLiquidGlassView') ?? null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function hasNativeLiquidGlassView(): boolean {
+  return Boolean(getNativeLiquidGlassConfig());
 }
 
 export const NativeIosLiquidGlassView =
@@ -38,6 +48,10 @@ export const NativeIosLiquidGlassView =
 export const isOfficialIosLiquidGlassSupported =
   Platform.OS === 'ios' &&
   Boolean(
+    getNativeLiquidGlassConfig()?.Constants?.supportsOfficialLiquidGlass ??
     (NativeModules as any)?.YayaLiquidGlassView?.supportsOfficialLiquidGlass ??
-    (NativeModules as any)?.YayaLiquidGlassViewManager?.supportsOfficialLiquidGlass,
+    (NativeModules as any)?.YayaLiquidGlassViewManager?.supportsOfficialLiquidGlass ??
+    (NativeIosLiquidGlassView !== null && isIos26OrNewer),
   );
+
+export const isIosNativeLiquidGlassDockSupported = isIos26OrNewer;

@@ -10,11 +10,13 @@ import ScreenHeader from '../components/ScreenHeader';
 import { showDialog } from '../components/AppDialog';
 import { RootStackParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore } from '../store';
+import { useShallow } from 'zustand/react/shallow';
 import { saveSettings } from '../services/settings';
 import { runBatchCheckinAllAccounts } from '../services/autoCheckin';
 import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n } from '../i18n';
 import { useDockInset } from '../hooks/useDockInset';
+import { hapticSelection } from '../utils/haptics';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'AutoTasksScreen'>;
 
@@ -65,7 +67,7 @@ function ToggleRow({
       <View style={styles.toggleInfo}>
         <Text style={[styles.toggleTitle, { color: palette.label }]}>{title}</Text>
         {note ? (
-          <Text style={[styles.toggleNote, { color: palette.labelTertiary }]}>{note}</Text>
+          <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>{note}</Text>
         ) : null}
       </View>
       <GlassToggle value={value} onValueChange={onValueChange} accessibilityLabel={title} />
@@ -76,7 +78,15 @@ function ToggleRow({
 export default function AutoTasksScreen() {
   const navigation = useNavigation<NavProp>();
   const palette = usePalette();
-  const settings = useSettingsStore((state) => state.settings);
+  const settings = useSettingsStore(
+    useShallow((state) => ({
+      yaya_auto_checkin_enabled: state.settings.yaya_auto_checkin_enabled,
+      yaya_auto_checkin_last_date: state.settings.yaya_auto_checkin_last_date,
+      yaya_auto_checkin_all_accounts: state.settings.yaya_auto_checkin_all_accounts,
+      yaya_auto_area48_experience_enabled: state.settings.yaya_auto_area48_experience_enabled,
+      yaya_auto_area48_experience_last_date: state.settings.yaya_auto_area48_experience_last_date,
+    })),
+  );
   const setSettings = useSettingsStore((state) => state.setSettings);
   const showToast = useUiStore((state) => state.showToast);
   const { t } = useI18n();
@@ -151,6 +161,7 @@ export default function AutoTasksScreen() {
             <ScalePressable
               onPress={async () => {
                 if (batchCheckinBusy) return;
+                hapticSelection();
                 setBatchCheckinBusy(true);
                 try {
                   const summary = await runBatchCheckinAllAccounts();
@@ -222,7 +233,7 @@ export default function AutoTasksScreen() {
           />
           <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
           <View style={styles.checkinActionWrap}>
-            <Text style={[styles.inlineNote, { color: palette.labelTertiary, marginTop: 0 }]}>
+            <Text style={[styles.inlineNote, { color: palette.labelSecondary, marginTop: 0 }]}>
               {t('启动时自动为社区最新帖子点赞与评论，每天一次')}
             </Text>
           </View>

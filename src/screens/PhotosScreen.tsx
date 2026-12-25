@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,6 +9,7 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { NetworkImage } from '../components/NetworkImage';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { ScalePressable } from '../components/Motion';
@@ -936,14 +936,7 @@ export default function PhotosScreen() {
             initialNumToRender={12}
             maxToRenderPerBatch={12}
             windowSize={7}
-            refreshControl={
-              <RefreshControl
-                refreshing={loading}
-                onRefresh={handleRefresh}
-                tintColor={palette.tint}
-                colors={[palette.tint]}
-              />
-            }
+            refreshControl={<AppRefreshControl refreshing={loading} onRefresh={handleRefresh} />}
           />
         )}
 

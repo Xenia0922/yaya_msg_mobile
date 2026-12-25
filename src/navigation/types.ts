@@ -60,6 +60,7 @@ export type TabParamList = {
         playTitle?: string;
         playCover?: string;
         playUrl?: string;
+        playItem?: any;
         playNonce?: number;
         fromRoom?: boolean;
         playPosition?: number;

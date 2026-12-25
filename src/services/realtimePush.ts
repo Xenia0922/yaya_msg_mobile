@@ -4,6 +4,8 @@ import {
   getPushStatus,
   isPushNotifyAvailable,
   setPushForegroundContext,
+  setPushForegroundLive,
+  setPushForegroundRoom,
   setPushPendingFlipsState,
   stopPushService,
   stopPushServiceAndClear,
@@ -314,6 +316,7 @@ export function syncRealtimePushService(options?: {
       const hasAnyFeature = flipEnabled || pmEnabled || roomEnabled || liveEnabled;
 
       if (!startToken) {
+        fgActiveLives.clear();
         await stopPushServiceAndClear();
         return getPushStatus();
       }
@@ -638,11 +641,138 @@ export async function toggleMemberRoomPush(
   return { action: 'enabled', masterAutoEnabled: autoEnable && !wasMasterEnabled };
 }
 
+interface ActivePushRoomContext {
+  memberId: string;
+  ownerId: string;
+  serverId: string;
+  channelId: string;
+}
+
+let fgAppInForeground = true;
+let fgCurrentRoute = '';
+let fgActiveRoom: ActivePushRoomContext | null = null;
+const MAX_FG_ACTIVE_LIVES = 120;
+const fgActiveLives = new Map<string, { liveId: string; memberId: string }>();
+
+function isRoomPushRoute(routeName: string): boolean {
+  const lower = String(routeName || '')
+    .trim()
+    .toLowerCase();
+  return lower.includes('room') || lower.includes('chat');
+}
+
+export function setRealtimePushActiveLive(
+  live: {
+    liveId?: string;
+    memberId?: string;
+  } | null,
+  source = 'default',
+): void {
+  if (!live) {
+    fgActiveLives.delete(source);
+  } else {
+    const liveId = String(live.liveId || '').trim();
+    const memberId = String(live.memberId || '').trim();
+    if (liveId || memberId) {
+      if (fgActiveLives.has(source)) {
+        fgActiveLives.delete(source);
+      }
+      fgActiveLives.set(source, { liveId, memberId });
+      while (fgActiveLives.size > MAX_FG_ACTIVE_LIVES) {
+        const oldestKey = fgActiveLives.keys().next().value;
+        if (oldestKey === undefined) break;
+        fgActiveLives.delete(oldestKey);
+      }
+    } else {
+      fgActiveLives.delete(source);
+    }
+  }
+  const latest = Array.from(fgActiveLives.values()).at(-1) || null;
+  setPushForegroundLive(latest?.liveId || '', latest?.memberId || '');
+}
+
+export function setRealtimePushActiveRoom(
+  room: {
+    memberId?: string;
+    ownerId?: string;
+    serverId?: string;
+    channelId?: string;
+  } | null,
+  inForeground?: boolean,
+): void {
+  if (typeof inForeground === 'boolean') {
+    fgAppInForeground = inForeground;
+  }
+  if (!room) {
+    fgActiveRoom = null;
+    setPushForegroundRoom('', '', '', '');
+    setPushForegroundContext(fgAppInForeground, fgCurrentRoute, '', '');
+    return;
+  }
+  const next: ActivePushRoomContext = {
+    memberId: String(room.memberId || '').trim(),
+    ownerId: String(room.ownerId || '').trim(),
+    serverId: String(room.serverId || '').trim(),
+    channelId: String(room.channelId || '').trim(),
+  };
+  const hasIdentity = Boolean(next.memberId || next.ownerId || next.serverId || next.channelId);
+  if (!hasIdentity) {
+    fgActiveRoom = null;
+    setPushForegroundRoom('', '', '', '');
+    setPushForegroundContext(fgAppInForeground, fgCurrentRoute, '', '');
+    return;
+  }
+  fgActiveRoom = next;
+  // Do not permanently overwrite fgCurrentRoute with 'Rooms' so clearing the room restores the real route.
+  const routeName = isRoomPushRoute(fgCurrentRoute) ? fgCurrentRoute : 'Rooms';
+  setPushForegroundRoom(next.memberId, next.ownerId, next.serverId, next.channelId);
+  setPushForegroundContext(
+    fgAppInForeground,
+    routeName,
+    next.memberId || next.ownerId || '',
+    next.serverId || '',
+  );
+}
+
 export function syncRealtimePushForegroundContext(
   inForeground: boolean,
   routeName: string,
-  memberId = '',
-  serverId = '',
+  memberId?: string,
+  serverId?: string,
 ): void {
-  setPushForegroundContext(inForeground, routeName, memberId, serverId);
+  const cleanRoute = String(routeName || '').trim();
+  fgAppInForeground = Boolean(inForeground);
+  fgCurrentRoute = cleanRoute;
+  const hasExplicitRoomArgs = memberId !== undefined || serverId !== undefined;
+  if (!isRoomPushRoute(cleanRoute)) {
+    fgActiveRoom = null;
+    setPushForegroundRoom('', '', '', '');
+    setPushForegroundContext(fgAppInForeground, cleanRoute, '', '');
+    return;
+  }
+  if (hasExplicitRoomArgs) {
+    const cleanMember = String(memberId || '').trim();
+    const cleanServer = String(serverId || '').trim();
+    fgActiveRoom =
+      cleanMember || cleanServer
+        ? {
+            memberId: cleanMember,
+            ownerId: fgActiveRoom?.ownerId || cleanMember,
+            serverId: cleanServer,
+            channelId: fgActiveRoom?.channelId || '',
+          }
+        : null;
+    setPushForegroundRoom(
+      fgActiveRoom?.memberId || '',
+      fgActiveRoom?.ownerId || '',
+      fgActiveRoom?.serverId || '',
+      fgActiveRoom?.channelId || '',
+    );
+  }
+  setPushForegroundContext(
+    fgAppInForeground,
+    cleanRoute,
+    fgActiveRoom?.memberId || fgActiveRoom?.ownerId || '',
+    fgActiveRoom?.serverId || '',
+  );
 }

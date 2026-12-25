@@ -1,6 +1,7 @@
 import React from 'react';
-import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { ScalePressable } from '../../components/Motion';
 import type { Palette } from '../../theme/colors';
 import type {
   RoomMessageDateFilter,
@@ -63,7 +64,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
             opt.key === 'all' ? selectedTypes.length === 0 : selectedTypes.includes(opt.key);
           const cnt = typeCounts[opt.key];
           return (
-            <TouchableOpacity
+            <ScalePressable
               key={opt.key}
               activeOpacity={0.72}
               onPress={() => onToggleType(opt.key)}
@@ -83,7 +84,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
               >
                 {cnt > 0 ? `${opt.label} ${cnt}` : opt.label}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           );
         })}
       </ScrollView>
@@ -93,7 +94,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.roomTypeFilterScroll}
       >
-        <TouchableOpacity
+        <ScalePressable
           key="__calendar_jump__"
           activeOpacity={0.72}
           onPress={onOpenCalendar}
@@ -120,11 +121,11 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
           >
             {customDateChipLabel}
           </Text>
-        </TouchableOpacity>
+        </ScalePressable>
         {dateOptions.map((opt) => {
           const active = selectedDate === opt.key;
           return (
-            <TouchableOpacity
+            <ScalePressable
               key={opt.key}
               activeOpacity={0.72}
               onPress={() => onSelectDate(opt.key)}
@@ -144,13 +145,13 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
               >
                 {opt.label}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           );
         })}
         {availableDates.map((d) => {
           const active = selectedDate === d.key;
           return (
-            <TouchableOpacity
+            <ScalePressable
               key={d.key}
               activeOpacity={0.72}
               onPress={() => onSelectDate(d.key)}
@@ -170,11 +171,11 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
               >
                 {`${d.label} ${d.count}`}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           );
         })}
         {hasActiveFilters ? (
-          <TouchableOpacity
+          <ScalePressable
             key="__reset__"
             activeOpacity={0.72}
             onPress={onReset}
@@ -189,7 +190,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
             <Text style={[styles.roomDateFilterChipText, { color: palette.tint }]}>
               {resetLabel}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
         ) : null}
       </ScrollView>
     </View>

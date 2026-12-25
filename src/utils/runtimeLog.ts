@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { APP_VERSION } from '../constants';
 import { BUILD_CHANNEL, BUILD_TAG } from '../constants/buildChannel';
 
@@ -20,12 +20,15 @@ export interface LogEntry {
 
 const STORAGE_KEY = 'yaya_runtime_log_v1';
 const MAX_ENTRIES = 500;
-const PERSIST_DEBOUNCE_MS = 8000;
+const PERSIST_DEBOUNCE_MS = 20000;
 
 let loaded = false;
 let buffer: LogEntry[] = [];
 let pending: LogEntry[] = [];
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let dirty = false;
+let flushWhenLoaded = false;
+let appStateInstalled = false;
 let consoleInstalled = false;
 
 function genId(): string {
@@ -37,6 +40,17 @@ function flushNow() {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
+  if (!loaded) {
+    if (pending.length > 0) {
+      flushWhenLoaded = true;
+    }
+    return;
+  }
+  if (pending.length > 0) {
+    buffer = trim(buffer.concat(pending));
+    pending = [];
+  }
+  dirty = false;
   AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(buffer)).catch(() => {});
 }
 
@@ -48,8 +62,25 @@ function persist(immediate = false) {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(buffer)).catch(() => {});
+    flushNow();
   }, PERSIST_DEBOUNCE_MS);
+}
+
+function installAppStateFlush() {
+  if (appStateInstalled) return;
+  appStateInstalled = true;
+  try {
+    if (AppState && typeof AppState.addEventListener === 'function') {
+      AppState.addEventListener('change', (nextState) => {
+        if (
+          (nextState === 'background' || nextState === 'inactive') &&
+          (dirty || pending.length > 0)
+        ) {
+          flushNow();
+        }
+      });
+    }
+  } catch {}
 }
 
 function trim(arr: LogEntry[]): LogEntry[] {
@@ -91,6 +122,7 @@ function write(entry: LogEntry, immediate = false) {
   }
   buffer.push(entry);
   buffer = trim(buffer);
+  dirty = true;
   persist(immediate);
 }
 
@@ -157,6 +189,12 @@ export function getLogCounts(): Record<LogLevel, number> {
 }
 
 export async function clearLog() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  dirty = false;
+  flushWhenLoaded = false;
   buffer = [];
   pending = [];
   await AsyncStorage.removeItem(STORAGE_KEY).catch(() => {});
@@ -196,8 +234,16 @@ export async function initRuntimeLog() {
     const hasCrash = pending.some((e) => e.level === 'crash');
     buffer = trim(buffer.concat(pending));
     pending = [];
-    if (hasCrash) persist(true);
+    dirty = true;
+    if (hasCrash || flushWhenLoaded) {
+      flushWhenLoaded = false;
+      persist(true);
+    }
+  } else if (flushWhenLoaded) {
+    flushWhenLoaded = false;
+    if (dirty) persist(true);
   }
+  installAppStateFlush();
   const os = `${Platform.OS} ${String(Platform.Version)}`;
   logInfo(`会话开始 · 牙牙消息 v${APP_VERSION} · ${buildLabel()} · ${os}`);
   installConsoleCapture();

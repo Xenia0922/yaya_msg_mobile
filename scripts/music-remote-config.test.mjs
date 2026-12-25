@@ -18,6 +18,7 @@ function plain(obj) {
 
 function createHarness(opts = {}) {
   const storage = new Map(Object.entries(opts.initialStorage || {}));
+  const removedKeys = [];
   const nativeCalls = [];
   const fetchCalls = [];
   let fakeNow = opts.startTime ?? 1_700_000_000_000;
@@ -68,6 +69,10 @@ function createHarness(opts = {}) {
           setItem: async (k, v) => {
             storage.set(k, v);
           },
+          removeItem: async (k) => {
+            removedKeys.push(k);
+            storage.delete(k);
+          },
         };
         return { default: api, ...api };
       }
@@ -109,6 +114,7 @@ function createHarness(opts = {}) {
   return {
     mod: moduleObj.exports,
     storage,
+    removedKeys,
     nativeCalls,
     fetchCalls,
     advanceTime: (ms) => {
@@ -220,6 +226,17 @@ test('hydrateR2MusicConfig loads AsyncStorage, pushes to native, notifies listen
   const fallbackEff = plain(await corrupt.mod.hydrateR2MusicConfig());
   assert.deepEqual(fallbackEff, { userAgent: 'BuildFallback/1', referer: '' });
   assert.deepEqual(corrupt.nativeCalls, [{ ua: 'BuildFallback/1', referer: '' }]);
+  assert.deepEqual(corrupt.removedKeys, ['yaya_r2_music_config_v1']);
+  assert.equal(corrupt.storage.has('yaya_r2_music_config_v1'), false);
+
+  const invalidShape = createHarness({
+    buildUa: 'BuildFallback/2',
+    initialStorage: { yaya_r2_music_config_v1: JSON.stringify({ unexpected: true }) },
+  });
+  const shapeEff = plain(await invalidShape.mod.hydrateR2MusicConfig());
+  assert.deepEqual(shapeEff, { userAgent: 'BuildFallback/2', referer: '' });
+  assert.deepEqual(invalidShape.removedKeys, ['yaya_r2_music_config_v1']);
+  assert.equal(invalidShape.storage.has('yaya_r2_music_config_v1'), false);
 });
 
 test('refreshR2MusicConfig deduplicates inflight, honors 30-min TTL, supports force and fallback URL', async () => {
@@ -322,6 +339,77 @@ test('refreshR2MusicConfig deduplicates inflight, honors 30-min TTL, supports fo
   assert.deepEqual(finalRes, {
     userAgent: 'RefreshedUA/3',
     referer: 'https://refreshed.example/',
+  });
+});
+
+test('refreshR2MusicConfig applies escalating failure backoff (60s -> 2min -> 5min) and force bypass', async () => {
+  let shouldSucceed = false;
+  const h = createHarness({
+    buildUa: 'BuildDefault/1',
+    fetchImpl: async () => {
+      if (!shouldSucceed) {
+        throw new Error('offline');
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            userAgent: 'RecoveredUA/1',
+            referer: 'https://recovered.example/',
+            updatedAt: '2026-12-26',
+          }),
+      };
+    },
+  });
+
+  // Failure #1 (primary + fallback = 2 calls) -> 60s backoff
+  assert.deepEqual(plain(await h.mod.refreshR2MusicConfig()), {
+    userAgent: 'BuildDefault/1',
+    referer: '',
+  });
+  assert.equal(h.fetchCalls.length, 2);
+
+  // Within 60s window: skipped
+  h.advanceTime(30 * 1000);
+  await h.mod.refreshR2MusicConfig();
+  assert.equal(h.fetchCalls.length, 2);
+
+  // Past 60s window -> Failure #2 (2 more calls = 4) -> 2min backoff
+  h.advanceTime(31 * 1000);
+  await h.mod.refreshR2MusicConfig();
+  assert.equal(h.fetchCalls.length, 4);
+
+  // Within 2min window: skipped
+  h.advanceTime(90 * 1000);
+  await h.mod.refreshR2MusicConfig();
+  assert.equal(h.fetchCalls.length, 4);
+
+  // Past 2min window -> Failure #3 (2 more calls = 6) -> 5min backoff
+  h.advanceTime(31 * 1000);
+  await h.mod.refreshR2MusicConfig();
+  assert.equal(h.fetchCalls.length, 6);
+
+  // Within 5min window: skipped
+  h.advanceTime(4 * 60 * 1000);
+  await h.mod.refreshR2MusicConfig();
+  assert.equal(h.fetchCalls.length, 6);
+
+  // force=true bypasses backoff -> Failure #4 (2 more calls = 8) -> capped at 5min backoff
+  await h.mod.refreshR2MusicConfig({ force: true });
+  assert.equal(h.fetchCalls.length, 8);
+  h.advanceTime(4 * 60 * 1000);
+  await h.mod.refreshR2MusicConfig();
+  assert.equal(h.fetchCalls.length, 8);
+
+  // After 5min passes and network recovers -> succeeds and resets backoff
+  h.advanceTime(61 * 1000);
+  shouldSucceed = true;
+  const recovered = plain(await h.mod.refreshR2MusicConfig());
+  assert.equal(h.fetchCalls.length, 9);
+  assert.deepEqual(recovered, {
+    userAgent: 'RecoveredUA/1',
+    referer: 'https://recovered.example/',
   });
 });
 

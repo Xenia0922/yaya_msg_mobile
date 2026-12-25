@@ -3,13 +3,12 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { usePalette, fontFamily } from '../theme';
 import { ASR_CONSENT_MIN_SECONDS } from '../utils/asrRules';
@@ -91,9 +90,10 @@ export function AsrCloudConsentModal({ visible, onCancel, onConfirm }: Props) {
           { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
         ]}
         contentContainerStyle={styles.scrollContent}
+        nestedScrollEnabled
         onScroll={handleScroll}
         onContentSizeChange={handleContentSizeChange}
-        scrollEventThrottle={100}
+        scrollEventThrottle={64}
         showsVerticalScrollIndicator
       >
         <Text style={[styles.sectionHead, { color: palette.label }]}>
@@ -169,15 +169,16 @@ export function AsrCloudConsentModal({ visible, onCancel, onConfirm }: Props) {
       </View>
 
       <View style={styles.btnRow}>
-        <TouchableOpacity
+        <ScalePressable
           onPress={onCancel}
           activeOpacity={0.8}
+          pressedScale={0.96}
           style={[styles.cancelBtn, { backgroundColor: palette.fill2 }]}
         >
           <Text style={[styles.cancelText, { color: palette.labelSecondary }]}>
             {t('暂不开启')}
           </Text>
-        </TouchableOpacity>
+        </ScalePressable>
         <ScalePressable
           disabled={!unlocked}
           onPress={onConfirm}

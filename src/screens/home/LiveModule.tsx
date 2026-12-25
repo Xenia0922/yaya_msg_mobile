@@ -80,7 +80,10 @@ function LiveBanner({
   return (
     <ScalePressable
       style={styles.liveBanner}
-      onPress={onPress}
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
       pressedScale={0.98}
       accessibilityRole="button"
       accessibilityLabel={item.nickname ? `${item.nickname} ${item.title}` : item.title}
@@ -108,7 +111,7 @@ function LiveBanner({
           />
         ) : (
           <View style={styles.liveBannerFallback}>
-            <MaterialCommunityIcons name="video" color={palette.labelTertiary} size={44} />
+            <MaterialCommunityIcons name="video" color={palette.labelSecondary} size={44} />
           </View>
         )}
 
@@ -359,36 +362,43 @@ export default React.memo(function LiveModule({
           style={{ marginTop: 0 }}
         />
       ) : livesError && !livesOk ? (
-        <GlassSurface
-          radius={20}
-          role="card"
-          frostedOnly
-          style={[
-            styles.liveStateCard,
-            { backgroundColor: 'transparent', borderColor: palette.innerStroke },
-          ]}
-        >
-          <MaterialCommunityIcons name="wifi-off" size={20} color={palette.labelTertiary} />
-          <Text style={[styles.liveStateText, { color: palette.labelSecondary }]} numberOfLines={2}>
-            {t('直播列表加载失败')}
-          </Text>
-          <Button title={t('重试')} variant="tinted" size="sm" onPress={onRetry} />
-        </GlassSurface>
+        <FadeInView delay={0} duration={220} distance={4}>
+          <GlassSurface
+            radius={20}
+            role="card"
+            frostedOnly
+            style={[
+              styles.liveStateCard,
+              { backgroundColor: 'transparent', borderColor: palette.innerStroke },
+            ]}
+          >
+            <MaterialCommunityIcons name="wifi-off" size={20} color={palette.labelSecondary} />
+            <Text
+              style={[styles.liveStateText, { color: palette.labelSecondary }]}
+              numberOfLines={2}
+            >
+              {t('直播列表加载失败')}
+            </Text>
+            <Button title={t('重试')} variant="tinted" size="sm" onPress={onRetry} />
+          </GlassSurface>
+        </FadeInView>
       ) : livesOk && lives.length === 0 ? (
-        <GlassSurface
-          radius={20}
-          role="card"
-          frostedOnly
-          style={[
-            styles.liveStateCard,
-            { backgroundColor: 'transparent', borderColor: palette.innerStroke },
-          ]}
-        >
-          <MaterialCommunityIcons name="video-off" size={20} color={palette.labelTertiary} />
-          <Text style={[styles.liveStateText, { color: palette.labelSecondary }]}>
-            {t('此时段暂无成员直播')}
-          </Text>
-        </GlassSurface>
+        <FadeInView delay={0} duration={220} distance={4}>
+          <GlassSurface
+            radius={20}
+            role="card"
+            frostedOnly
+            style={[
+              styles.liveStateCard,
+              { backgroundColor: 'transparent', borderColor: palette.innerStroke },
+            ]}
+          >
+            <MaterialCommunityIcons name="video-off" size={20} color={palette.labelSecondary} />
+            <Text style={[styles.liveStateText, { color: palette.labelSecondary }]}>
+              {t('此时段暂无成员直播')}
+            </Text>
+          </GlassSurface>
+        </FadeInView>
       ) : livesOk ? (
         <FadeInView delay={0} duration={320}>
           {bannerItems.length > 0 ? (
@@ -417,9 +427,13 @@ export default React.memo(function LiveModule({
                 }}
                 onMomentumScrollEnd={handleSettle}
               >
-                {bannerItems.map((live) => (
+                {bannerItems.map((live, i) => (
                   <View key={live.liveId} style={{ width: bannerW }}>
-                    <LiveBanner item={live} paused={dotPaused} onPress={() => onPressLive(live)} />
+                    <LiveBanner
+                      item={live}
+                      paused={dotPaused || i !== safeBannerIndex}
+                      onPress={() => onPressLive(live)}
+                    />
                   </View>
                 ))}
               </ScrollView>

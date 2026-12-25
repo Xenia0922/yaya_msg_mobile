@@ -142,6 +142,22 @@ export function PlayerCore({
   );
 
   const abSeekAtRef = useRef(0);
+  const lastPosEmitAtRef = useRef(0);
+  const lastPosEmitValRef = useRef(-1);
+  const forceNextPosEmitRef = useRef(true);
+
+  useEffect(() => {
+    lastPosEmitAtRef.current = 0;
+    lastPosEmitValRef.current = -1;
+    forceNextPosEmitRef.current = true;
+  }, [openToken, source?.url]);
+
+  useEffect(() => {
+    if (!seekNonce) return;
+    lastPosEmitAtRef.current = 0;
+    forceNextPosEmitRef.current = true;
+  }, [seekNonce]);
+
   const handleProgress = useCallback(
     (t: number) => {
       const st = usePlayerStore.getState();
@@ -155,13 +171,34 @@ export function PlayerCore({
         const now = Date.now();
         if (now - abSeekAtRef.current > 400) {
           abSeekAtRef.current = now;
+          forceNextPosEmitRef.current = true;
           st.setSeekTarget(st.abLoopStart);
           return;
         }
       }
-      if (state !== 'paused') setPosition(t);
-      if (t > 0.05 && source?.url && st.firstFrameUrl !== source.url) {
+      const isFirstFrame = t > 0.05 && !!source?.url && st.firstFrameUrl !== source.url;
+      if (isFirstFrame && source?.url) {
         st.markFirstFrame(source.url);
+      }
+      if (state !== 'paused' || forceNextPosEmitRef.current) {
+        const now = Date.now();
+        const jumpedBackOrLarge =
+          lastPosEmitValRef.current < 0 ||
+          t < lastPosEmitValRef.current ||
+          Math.abs(t - lastPosEmitValRef.current) >= 1;
+        const shouldEmit =
+          forceNextPosEmitRef.current ||
+          isFirstFrame ||
+          st.stickyUntil > now ||
+          jumpedBackOrLarge ||
+          (now - lastPosEmitAtRef.current >= 250 &&
+            Math.abs(t - lastPosEmitValRef.current) >= 0.25);
+        if (shouldEmit) {
+          forceNextPosEmitRef.current = false;
+          lastPosEmitAtRef.current = now;
+          lastPosEmitValRef.current = t;
+          setPosition(t);
+        }
       }
     },
     [state, setPosition, source?.kind, source?.url],
@@ -294,6 +331,9 @@ export function PlayerCore({
   useEffect(() => {
     const prev = prevStateRef.current;
     prevStateRef.current = state;
+    if (prev !== state && (state === 'paused' || prev === 'paused')) {
+      forceNextPosEmitRef.current = true;
+    }
     if (state === 'playing') {
       liveRetry.current.count = 0;
       if (prev === 'paused' || prev === 'error') {

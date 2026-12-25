@@ -39,6 +39,13 @@ export function setPipPlaying(playing: boolean, source = 'default') {
   syncPipPlaying();
 }
 
+export function setPipMediaPlaying(playing: boolean) {
+  if (Platform.OS !== 'android' || !Pip?.setPipMediaPlaying) return;
+  try {
+    Pip.setPipMediaPlaying(!!playing);
+  } catch {}
+}
+
 export function setPipEnabled(enabled: boolean) {
   if (Platform.OS !== 'android' || !Pip?.setPipEnabled) return;
   try {

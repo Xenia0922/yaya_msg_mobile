@@ -1,21 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { InteractionManager, Linking, StyleSheet, View } from 'react-native';
+import { Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { runWhenIdle } from '../utils/idle';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { ErrorState } from '../components/StateViews';
+import { FadeInView } from '../components/Motion';
 import { Skeleton } from '../components/Skeleton';
 import { useDockInset } from '../hooks/useDockInset';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { useI18n } from '../i18n';
 import { usePalette, radii } from '../theme';
+import { hapticSelection } from '../utils/haptics';
 
 const DB_URL = 'https://gnz.hk/database';
 
 function DatabaseSkeleton() {
   return (
-    <View style={styles.skeletonWrap} pointerEvents="none">
+    <FadeInView duration={160} distance={4} style={styles.skeletonWrap} pointerEvents="none">
       <Skeleton width="100%" height={44} radius={14} />
       <View style={styles.skeletonRow}>
         <Skeleton width="48%" height={110} radius={16} />
@@ -23,7 +26,7 @@ function DatabaseSkeleton() {
       </View>
       <Skeleton width="100%" height={84} radius={16} />
       <Skeleton width="100%" height={84} radius={16} />
-    </View>
+    </FadeInView>
   );
 }
 
@@ -48,11 +51,12 @@ export default function DatabaseScreen() {
   });
 
   useEffect(() => {
-    const task = InteractionManager.runAfterInteractions(() => setWebReady(true));
+    const task = runWhenIdle(() => setWebReady(true));
     return () => task.cancel();
   }, []);
 
   const handleRefresh = useCallback(() => {
+    hapticSelection();
     canGoBackRef.current = false;
     setFailed(false);
     setLoading(true);
@@ -60,6 +64,7 @@ export default function DatabaseScreen() {
   }, []);
 
   const handleOpenExternal = useCallback(() => {
+    hapticSelection();
     void Linking.openURL(DB_URL).catch(() => {});
   }, []);
 

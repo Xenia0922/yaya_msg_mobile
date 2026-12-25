@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  AppState,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Reanimated, {
   Easing as REasing,
@@ -20,6 +12,7 @@ import Reanimated, {
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { trackIdentityKey, useMusicPlayerStore } from '../store/musicPlayerStore';
 import { usePalette, makeShadows } from '../theme';
+import { APPLE_SPRING_SHEET, APPLE_SPRING_SNAPPY, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useSystemInsets } from '../hooks/useSafeAreaInsets';
 import { getMiniPlayerBottomOffset } from '../utils/safeAreaLayout';
@@ -34,9 +27,9 @@ import { computeTightLyricFontSize } from '../utils/lyricFit';
 import { hapticLight, hapticSelection } from '../utils/haptics';
 import { GlassSurface } from '../components/GlassSurface';
 
-const ENTER_SPRING = { damping: 24, stiffness: 320, mass: 0.74 };
-const RESET_SPRING = { damping: 22, stiffness: 340, mass: 0.72 };
-const COVER_SPRING = { damping: 20, stiffness: 280, mass: 0.72 };
+const ENTER_SPRING = APPLE_SPRING_SHEET;
+const RESET_SPRING = APPLE_SPRING_SNAPPY;
+const COVER_SPRING = APPLE_SPRING_STANDARD;
 
 const MiniProgressLine = React.memo(function MiniProgressLine({
   tintColor,
@@ -47,43 +40,33 @@ const MiniProgressLine = React.memo(function MiniProgressLine({
   trackColor: string;
   bufferColor: string;
 }) {
-  const duration = useMusicPlayerStore((s) => s.duration);
-  const position = useMusicPlayerStore((s) => s.position);
-  const buffered = useMusicPlayerStore((s) => s.buffered);
-
-  const progress = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
-  const bufRatio = duration > 0 ? Math.min(1, Math.max(progress, buffered / duration)) : progress;
-
-  const { reduceMotion } = useAccessibilityPrefs();
-  const displayPos = useSharedValue(progress);
-  useEffect(() => {
-    displayPos.value = reduceMotion
-      ? progress
-      : withTiming(progress, { duration: 200, easing: REasing.inOut(REasing.quad) });
-  }, [progress, reduceMotion, displayPos]);
-
-  const fillAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleX: displayPos.value }],
-  }));
+  const progressPct = useMusicPlayerStore((s) =>
+    s.duration > 0 ? Math.round(Math.min(1, Math.max(0, s.position / s.duration)) * 200) / 2 : 0,
+  );
+  const bufPct = useMusicPlayerStore((s) => {
+    if (s.duration <= 0) return 0;
+    const p = Math.min(1, Math.max(0, s.position / s.duration));
+    const b = Math.min(1, Math.max(p, s.buffered / s.duration));
+    return Math.round(b * 100);
+  });
 
   return (
     <View pointerEvents="none" style={[styles.progressTrack, { backgroundColor: trackColor }]}>
-      {bufRatio > 0 ? (
+      {bufPct > 0 ? (
         <View
           style={[
             styles.progressBuffer,
-            { backgroundColor: bufferColor, width: `${bufRatio * 100}%` as any },
+            { backgroundColor: bufferColor, width: `${bufPct}%` as any },
           ]}
         />
       ) : null}
-      <Reanimated.View
+      <View
         style={[
           styles.progressFill,
           {
             backgroundColor: tintColor,
-            transformOrigin: 'left',
+            width: `${progressPct}%` as any,
           },
-          fillAnimatedStyle,
         ]}
       />
     </View>
@@ -113,82 +96,20 @@ const MiniLyricSubtitle = React.memo(function MiniLyricSubtitle({
   fallback: string;
   color: string;
 }) {
-  const lyrics = useMusicPlayerStore((s) => s.lyrics);
-  const lyricOffset = useMusicPlayerStore((s) => {
+  const lyricText = useMusicPlayerStore((s) => {
+    if (!s.lyrics.length || s.playbackState === 'idle') return '';
     const k = trackIdentityKey(s.queue[s.currentIndex]);
-    return k ? Number(s.lyricOffsets?.[k]) || 0 : 0;
+    const offset = k ? Number(s.lyricOffsets?.[k]) || 0 : 0;
+    const hit = findLyricIndex(s.lyrics, Math.max(0, (Number(s.position) || 0) + offset));
+    return hit >= 0 ? String(s.lyrics[hit]?.text || '').trim() : '';
   });
-  const playbackState = useMusicPlayerStore((s) => s.playbackState);
-  const pausedPos = useMusicPlayerStore((s) =>
-    s.playbackState !== 'playing' && s.playbackState !== 'loading' ? s.position : 0,
-  );
-  const [lyricIdx, setLyricIdx] = useState(-1);
   const [boxWidth, setBoxWidth] = useState(0);
-  const lyricAnchor = useRef({ pos: 0, at: Date.now(), last: -1 });
-
-  useEffect(() => {
-    if (!lyrics.length || playbackState === 'idle') {
-      setLyricIdx(-1);
-      return undefined;
-    }
-    if (playbackState !== 'playing' && playbackState !== 'loading') {
-      setLyricIdx(findLyricIndex(lyrics, Math.max(0, pausedPos + lyricOffset)));
-      return undefined;
-    }
-    const initPos = Number(useMusicPlayerStore.getState().position) || 0;
-    lyricAnchor.current = { pos: initPos, at: Date.now(), last: initPos };
-
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const isForeground = () => !AppState.currentState || AppState.currentState === 'active';
-    const tick = () => {
-      if (!isForeground()) return;
-      const st = useMusicPlayerStore.getState();
-      const list = st.lyrics;
-      if (!list.length) {
-        setLyricIdx((v) => (v === -1 ? v : -1));
-        return;
-      }
-      const pos = Number(st.position) || 0;
-      const anchor = lyricAnchor.current;
-      if (pos !== anchor.last) {
-        lyricAnchor.current = { pos, at: Date.now(), last: pos };
-      }
-      const curAnchor = lyricAnchor.current;
-      const playing = st.playbackState === 'playing' || st.playbackState === 'loading';
-      const est = playing ? curAnchor.pos + (Date.now() - curAnchor.at) / 1000 : pos;
-      const curKey = trackIdentityKey(st.queue[st.currentIndex]);
-      const curOffset = curKey ? Number(st.lyricOffsets?.[curKey]) || 0 : 0;
-      const hit = findLyricIndex(list, Math.max(0, Math.max(pos, est) + curOffset));
-      setLyricIdx((v) => (v === hit ? v : hit));
-    };
-    const startTicker = () => {
-      if (!isForeground()) return;
-      tick();
-      if (!timer) timer = setInterval(tick, 500);
-    };
-    const stopTicker = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    startTicker();
-    const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') startTicker();
-      else stopTicker();
-    });
-    return () => {
-      appSub.remove();
-      stopTicker();
-    };
-  }, [lyrics, lyricOffset, playbackState, pausedPos]);
 
   const handleLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
     const w = Math.floor(e.nativeEvent.layout.width);
     if (w > 0) setBoxWidth((prev) => (prev === w ? prev : w));
   }, []);
 
-  const lyricText = lyricIdx >= 0 ? String(lyrics[lyricIdx]?.text || '').trim() : '';
   const { fontSize, lineHeight } = lyricText
     ? computeTightLyricFontSize(lyricText, boxWidth, { min: 8, max: 13, edgeReserve: 0.5 })
     : { fontSize: 12, lineHeight: 16 };
@@ -427,6 +348,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
   );
 
   const handleToggle = useCallback(() => {
+    hapticLight();
     try {
       const curState = useMusicPlayerStore.getState().playbackState;
       if (curState === 'loading') {
@@ -442,12 +364,15 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
   }, []);
 
   const handlePrev = useCallback(() => {
+    hapticSelection();
     void MusicEngine.prev().catch(() => {});
   }, []);
   const handleNext = useCallback(() => {
+    hapticSelection();
     void MusicEngine.next().catch(() => {});
   }, []);
   const handleClose = useCallback(() => {
+    hapticSelection();
     useMusicPlayerStore.getState().dismissMiniBar();
   }, []);
 
@@ -601,7 +526,10 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
   progressFill: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 0 },
   cover: {

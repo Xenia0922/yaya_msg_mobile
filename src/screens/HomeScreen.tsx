@@ -3,10 +3,8 @@ import {
   Platform,
   AppState,
   Linking,
-  RefreshControl,
   ScrollView,
   Text,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -19,6 +17,7 @@ import { useDockInset } from '../hooks/useDockInset';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import { RootStackParamList, TabParamList } from '../navigation/types';
 import { useSettingsStore, useMemberStore, useUiStore, useUpdateStore } from '../store';
+import { useShallow } from 'zustand/react/shallow';
 import { APP_VERSION } from '../constants';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { ALLOW_PRESENCE_PROBE } from '../constants/identityFeatures';
@@ -28,13 +27,15 @@ import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { MusicEngine } from '../services/musicPlayer';
 import { usePalette, spacing, getPageBackground } from '../theme';
 import { typography } from '../theme/typography';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import {
   FloatingHeaderAction,
   FloatingTabHeader,
   getFloatingHeaderOffset,
 } from '../components/FloatingTabHeader';
 import { GlassCard } from '../components/GlassCard';
-import { ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable } from '../components/Motion';
+import { hapticSelection } from '../utils/haptics';
 import { useI18n } from '../i18n';
 import {
   fetchFollowedIdsShared,
@@ -275,7 +276,15 @@ export default function HomeScreen() {
   const lastFollowedIdsAtRef = useRef(0);
   const lastLivesAtRef = useRef(0);
   const lastUnreadAtRef = useRef(0);
-  const settings = useSettingsStore((state) => state.settings);
+  const settings = useSettingsStore(
+    useShallow((state) => ({
+      home_modules_order: state.settings.home_modules_order,
+      home_modules_hidden: state.settings.home_modules_hidden,
+      p48Token: state.settings.p48Token,
+      yaya_pm_unread_badge: state.settings.yaya_pm_unread_badge,
+      customAppName: state.settings.customAppName,
+    })),
+  );
 
   const order = resolveHomeModules(settings.home_modules_order, settings.home_modules_hidden);
   const showLive = order.some((m) => m.key === 'live');
@@ -1159,19 +1168,23 @@ export default function HomeScreen() {
   );
 
   const openLivesAll = useCallback(() => {
+    hapticSelection();
     handleNav({ title: '', desc: '', route: 'Media', icon: '' });
   }, [handleNav]);
 
   const retryGongyan = useCallback(() => {
+    hapticSelection();
     setGongyanError('');
     void fetchGongyanStatus();
   }, [fetchGongyanStatus]);
 
   const openGongyanAll = useCallback(() => {
+    hapticSelection();
     handleNav({ title: '', desc: '', route: 'BilibiliLiveScreen', icon: '' });
   }, [handleNav]);
   const openGongyanRoom = useCallback(
     (room: PerformanceRoomItem) => {
+      hapticSelection();
       const rawRoomId = String(room.roomId || '');
       const isPocketOnly = rawRoomId.startsWith('pocket:');
       const info = mergedGongyanInfo[rawRoomId];
@@ -1263,9 +1276,11 @@ export default function HomeScreen() {
           paddingTop: headerOffset,
           paddingBottom: Platform.OS === 'web' ? 116 : bottomInset,
         }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl
+          <AppRefreshControl
             refreshing={homeRefreshing}
             onRefresh={() => void handleHomeRefresh()}
             tintColor={palette.tint}
@@ -1275,7 +1290,7 @@ export default function HomeScreen() {
         }
       >
         {hasUpdate && !IS_PLUS_BUILD && !updateCardDismissed ? (
-          <View style={{ paddingHorizontal: spacing.md }}>
+          <FadeInView duration={220} distance={4} style={{ paddingHorizontal: spacing.md }}>
             <GlassCard
               strong
               padding={12}
@@ -1287,6 +1302,7 @@ export default function HomeScreen() {
                   style={styles.updateCardMain}
                   pressedScale={0.98}
                   onPress={() => {
+                    hapticSelection();
                     if (isApkUpdaterAvailable) {
                       setUpdateVisible(true);
                     } else if (latestUrl) {
@@ -1323,25 +1339,32 @@ export default function HomeScreen() {
                     </Text>
                   </View>
                 </ScalePressable>
-                <TouchableOpacity
-                  onPress={() => setUpdateCardDismissed(true)}
+                <ScalePressable
+                  onPress={() => {
+                    hapticSelection();
+                    setUpdateCardDismissed(true);
+                  }}
+                  pressedScale={0.86}
                   hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel={t('关闭')}
                   style={styles.updateDismissBtn}
                 >
-                  <MaterialCommunityIcons name="close" size={16} color={palette.labelTertiary} />
-                </TouchableOpacity>
+                  <MaterialCommunityIcons name="close" size={16} color={palette.labelSecondary} />
+                </ScalePressable>
               </View>
             </GlassCard>
-          </View>
+          </FadeInView>
         ) : null}
 
         {!token ? (
-          <View style={{ paddingHorizontal: spacing.md }}>
+          <FadeInView duration={220} distance={4} style={{ paddingHorizontal: spacing.md }}>
             <ScalePressable
               style={{ marginBottom: spacing.xl }}
-              onPress={() => handleNav({ title: '', desc: '', route: 'LoginScreen', icon: '' })}
+              onPress={() => {
+                hapticSelection();
+                handleNav({ title: '', desc: '', route: 'LoginScreen', icon: '' });
+              }}
               pressedScale={0.98}
             >
               <GlassCard
@@ -1369,13 +1392,13 @@ export default function HomeScreen() {
                   </View>
                   <MaterialCommunityIcons
                     name="chevron-right"
-                    color={palette.labelTertiary}
+                    color={palette.labelSecondary}
                     size={20}
                   />
                 </View>
               </GlassCard>
             </ScalePressable>
-          </View>
+          </FadeInView>
         ) : null}
 
         {order.map((mod) => {
@@ -1452,7 +1475,7 @@ export default function HomeScreen() {
           style={[
             typography.caption1,
             {
-              color: palette.labelTertiary,
+              color: palette.labelSecondary,
               textAlign: 'center',
               marginTop: spacing.xl,
               marginBottom: 24,

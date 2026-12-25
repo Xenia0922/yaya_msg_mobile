@@ -1,10 +1,6 @@
 import { useCallback } from 'react';
 import { useSettingsStore } from '../store';
 import type { LanguageSetting } from '../types';
-import { zhHant } from './zh-Hant';
-import { en } from './en';
-import { ja } from './ja';
-import { ko } from './ko';
 
 export type { LanguageSetting };
 
@@ -19,13 +15,32 @@ export const LANGUAGE_OPTIONS: { label: string; value: LanguageSetting }[] = [
   { label: '한국어', value: 'ko' },
 ];
 
-const DICTS: Record<LanguageCode, Record<string, string>> = {
-  'zh-Hans': {},
-  'zh-Hant': zhHant,
-  en,
-  ja,
-  ko,
+const EMPTY_DICT: Record<string, string> = {};
+const dictCache: Partial<Record<LanguageCode, Record<string, string>>> = {
+  'zh-Hans': EMPTY_DICT,
 };
+
+/** 按需加载非简体中文词典，避免默认简体中文冷启动时同步解析 640KB 多语言包。 */
+function getDict(lang: LanguageCode): Record<string, string> {
+  const cached = dictCache[lang];
+  if (cached) return cached;
+  let loaded: Record<string, string> = EMPTY_DICT;
+  try {
+    if (lang === 'zh-Hant') {
+      loaded = (require('./zh-Hant') as { zhHant: Record<string, string> }).zhHant || EMPTY_DICT;
+    } else if (lang === 'en') {
+      loaded = (require('./en') as { en: Record<string, string> }).en || EMPTY_DICT;
+    } else if (lang === 'ja') {
+      loaded = (require('./ja') as { ja: Record<string, string> }).ja || EMPTY_DICT;
+    } else if (lang === 'ko') {
+      loaded = (require('./ko') as { ko: Record<string, string> }).ko || EMPTY_DICT;
+    }
+  } catch {
+    loaded = EMPTY_DICT;
+  }
+  dictCache[lang] = loaded;
+  return loaded;
+}
 
 export function detectSystemLanguage(): LanguageCode {
   try {
@@ -53,7 +68,7 @@ function render(text: string, vars?: Record<string, string | number>): string {
 
 export function translate(key: string, vars?: Record<string, string | number>): string {
   const setting = useSettingsStore.getState().settings.language ?? 'system';
-  const text = DICTS[resolveLanguage(setting)][key] || key;
+  const text = getDict(resolveLanguage(setting))[key] || key;
   return render(text, vars);
 }
 
@@ -63,7 +78,8 @@ export function useI18n() {
   const language = useSettingsStore((s) => s.settings.language ?? 'system');
   const lang = resolveLanguage(language);
   const t = useCallback(
-    (key: string, vars?: Record<string, string | number>) => render(DICTS[lang][key] || key, vars),
+    (key: string, vars?: Record<string, string | number>) =>
+      render(getDict(lang)[key] || key, vars),
     [lang],
   );
   return { t, lang };

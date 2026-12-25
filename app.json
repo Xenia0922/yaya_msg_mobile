@@ -2,7 +2,7 @@
   "expo": {
     "name": "牙牙消息",
     "slug": "yaya-msg-mobile",
-    "version": "2.14.1",
+    "version": "2.14.2",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -14,7 +14,7 @@
     },
     "ios": {
       "bundleIdentifier": "com.yk1z.yayamsg",
-      "buildNumber": "3000029",
+      "buildNumber": "3000030",
       "supportsTablet": true,
       "infoPlist": {
         "CFBundleDevelopmentRegion": "zh_CN",
@@ -75,7 +75,7 @@
       },
       "edgeToEdgeEnabled": true,
       "package": "com.yk1z.yayamsg",
-      "versionCode": 3000029,
+      "versionCode": 3000030,
       "usesCleartextTraffic": false,
       "permissions": [
         "INTERNET",

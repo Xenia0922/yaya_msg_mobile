@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AppleModalCard } from './AppleSheet';
+import { ScalePressable } from './Motion';
 import { useI18n } from '../i18n';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
 import {
@@ -193,7 +194,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
           style={[styles.headerSide, isYm && styles.headerSideHidden]}
           pointerEvents={isYm ? 'none' : 'auto'}
         >
-          <TouchableOpacity
+          <ScalePressable
             style={[styles.navBtn, isAtMinYear && styles.navBtnDisabled]}
             disabled={isYm || isAtMinYear}
             onPress={() => setView((v) => clampCalendarMonth(v.year - 1, v.month))}
@@ -203,8 +204,8 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
             accessibilityLabel={t('上一年')}
           >
             <MaterialCommunityIcons name="chevron-double-left" size={20} color={palette.label} />
-          </TouchableOpacity>
-          <TouchableOpacity
+          </ScalePressable>
+          <ScalePressable
             style={[styles.navBtn, isAtMinMonth && styles.navBtnDisabled]}
             disabled={isYm || isAtMinMonth}
             onPress={() => setView((v) => clampCalendarMonth(v.year, v.month - 1))}
@@ -214,10 +215,10 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
             accessibilityLabel={t('上个月')}
           >
             <MaterialCommunityIcons name="chevron-left" size={24} color={palette.label} />
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
 
-        <TouchableOpacity
+        <ScalePressable
           style={[styles.titleBtn, { backgroundColor: palette.fill2 }]}
           onPress={() => {
             if (isYm) {
@@ -242,13 +243,13 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
             color={palette.tint}
             style={styles.titleChevron}
           />
-        </TouchableOpacity>
+        </ScalePressable>
 
         <View
           style={[styles.headerSide, isYm && styles.headerSideHidden]}
           pointerEvents={isYm ? 'none' : 'auto'}
         >
-          <TouchableOpacity
+          <ScalePressable
             style={[styles.navBtn, isAtCurrentMonth && styles.navBtnDisabled]}
             disabled={isYm || isAtCurrentMonth}
             onPress={() => setView((v) => clampCalendarMonth(v.year, v.month + 1))}
@@ -258,8 +259,8 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
             accessibilityLabel={t('下个月')}
           >
             <MaterialCommunityIcons name="chevron-right" size={24} color={palette.label} />
-          </TouchableOpacity>
-          <TouchableOpacity
+          </ScalePressable>
+          <ScalePressable
             style={[styles.navBtn, isAtMaxYear && styles.navBtnDisabled]}
             disabled={isYm || isAtMaxYear}
             onPress={() => setView((v) => clampCalendarMonth(v.year + 1, v.month))}
@@ -269,7 +270,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
             accessibilityLabel={t('下一年')}
           >
             <MaterialCommunityIcons name="chevron-double-right" size={20} color={palette.label} />
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
       </View>
 
@@ -277,7 +278,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
         {quickOptions.map((opt) => {
           const active = Boolean(activeRangeKey && activeRangeKey === rangeKeyOf(opt.range));
           return (
-            <TouchableOpacity
+            <ScalePressable
               key={opt.key}
               style={[
                 styles.quickChip,
@@ -300,7 +301,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
               >
                 {opt.label}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           );
         })}
       </View>
@@ -315,7 +316,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
         >
           {hintText}
         </Text>
-        <TouchableOpacity
+        <ScalePressable
           style={[
             styles.jumpMonthBtn,
             isAtCurrentMonth && !isYm && styles.quickChipSubtle,
@@ -345,7 +346,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
           >
             {t('本月')}
           </Text>
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
 
       <View style={styles.body}>
@@ -360,7 +361,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                 {years.map((y) => {
                   const active = y === pickerYear;
                   return (
-                    <TouchableOpacity
+                    <ScalePressable
                       key={y}
                       style={[
                         styles.yearChip,
@@ -382,7 +383,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                       >
                         {y}
                       </Text>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   );
                 })}
               </ScrollView>
@@ -396,7 +397,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                     const isCurrentViewMonth = pickerYear === year && m === month;
                     const isRealCurrentMonth = pickerYear === todayYear && m === todayMonth;
                     return (
-                      <TouchableOpacity
+                      <ScalePressable
                         key={m}
                         disabled={disabled}
                         style={[
@@ -439,7 +440,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                         >
                           {t('{month}月', { month: m + 1 })}
                         </Text>
-                      </TouchableOpacity>
+                      </ScalePressable>
                     );
                   })}
                 </View>
@@ -466,7 +467,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                     hasMultiDayBand && cellMs > activeStartMs && cellMs < activeEndMs;
                   const isToday = cell.isToday;
                   return (
-                    <TouchableOpacity
+                    <ScalePressable
                       key={cell.key}
                       disabled={cell.isFuture}
                       style={styles.dayCell}
@@ -524,7 +525,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
                           {cell.day}
                         </Text>
                       </View>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   );
                 })}
               </View>
@@ -534,17 +535,17 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
       </View>
 
       <View style={[styles.footer, { borderTopColor: palette.hairline }]}>
-        <TouchableOpacity
+        <ScalePressable
           onPress={onClose}
           style={styles.cancel}
           accessibilityRole="button"
           accessibilityLabel={t('取消')}
         >
           <Text style={[styles.cancelText, { color: palette.labelSecondary }]}>{t('取消')}</Text>
-        </TouchableOpacity>
+        </ScalePressable>
         <View style={styles.footerRight}>
           {effectiveInitial && onClear ? (
-            <TouchableOpacity
+            <ScalePressable
               onPress={onClear}
               style={[styles.clearBtn, { backgroundColor: palette.fill2 }]}
               activeOpacity={0.8}
@@ -552,9 +553,9 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
               accessibilityLabel={t('清除')}
             >
               <Text style={[styles.cancelText, { color: palette.label }]}>{t('清除')}</Text>
-            </TouchableOpacity>
+            </ScalePressable>
           ) : null}
-          <TouchableOpacity
+          <ScalePressable
             disabled={!draftStart}
             onPress={() => {
               if (!draftStart) return;
@@ -570,7 +571,7 @@ export const MediaCalendarSheet = React.memo(function MediaCalendarSheet({
             accessibilityLabel={t('确定')}
           >
             <Text style={[styles.todayText, { color: palette.onTint }]}>{t('确定')}</Text>
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
       </View>
     </AppleModalCard>

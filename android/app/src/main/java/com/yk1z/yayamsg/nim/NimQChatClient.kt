@@ -80,6 +80,8 @@ class NimQChatClient(
   private val kickedClientTypes = mutableSetOf<Int>()
   @Volatile private var resetBootBackoff = false
   @Volatile private var resetQChatLinkBackoff = false
+  @Volatile private var bootSleeping = false
+  @Volatile private var linkSleeping = false
 
   fun setHeartbeatIntervalMs(ms: Long) {
     val clamped = ms.coerceAtLeast(10_000L)
@@ -185,7 +187,7 @@ class NimQChatClient(
             t.start()
           }
         }
-      } else {
+      } else if (bootSleeping) {
         try { boot?.interrupt() } catch (_: Throwable) {}
       }
       return
@@ -196,7 +198,7 @@ class NimQChatClient(
       if (resetBackoff) resetQChatLinkBackoff = true
       if (needRestartLink) {
         startQChat()
-      } else {
+      } else if (linkSleeping) {
         try { link?.interrupt() } catch (_: Throwable) {}
       }
     } else {
@@ -308,6 +310,7 @@ class NimQChatClient(
         post { listener.onStatus("reconnecting", errMsg) }
         val delay = min(30_000L, 1_500L * (1 shl min(attempt, 4)))
         attempt += 1
+        bootSleeping = true
         try {
           Thread.sleep(delay)
         } catch (_: InterruptedException) {
@@ -316,6 +319,8 @@ class NimQChatClient(
             resetBootBackoff = false
             attempt = 0
           }
+        } finally {
+          bootSleeping = false
         }
       }
     }
@@ -482,6 +487,7 @@ class NimQChatClient(
         post { listener.onStatus("reconnecting", errDetail) }
         val delay = min(30_000L, 2_000L * (1 shl min(retryRound, 4)))
         retryRound += 1
+        linkSleeping = true
         try {
           Thread.sleep(delay)
         } catch (_: InterruptedException) {
@@ -490,6 +496,8 @@ class NimQChatClient(
             resetQChatLinkBackoff = false
             retryRound = 0
           }
+        } finally {
+          linkSleeping = false
         }
       }
     }

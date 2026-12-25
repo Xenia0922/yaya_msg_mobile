@@ -6,6 +6,7 @@ import { SectionTitle } from '../../components/SectionTitle';
 import { GlassSurface } from '../../components/GlassSurface';
 import { usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
+import { hapticSelection } from '../../utils/haptics';
 import { styles } from './styles';
 import type { NavItem } from './types';
 
@@ -36,7 +37,10 @@ export default React.memo(function QuickModule({
             style={[styles.quickCell, { width: quickCellW }]}
           >
             <ScalePressable
-              onPress={() => onPressItem(item)}
+              onPress={() => {
+                hapticSelection();
+                onPressItem(item);
+              }}
               pressedScale={0.94}
               accessibilityRole="button"
               accessibilityLabel={item.title}

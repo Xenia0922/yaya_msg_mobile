@@ -7,7 +7,7 @@ import { fetchWithTimeout } from '../utils/network';
 const R2_MUSIC_URL = 'https://gnz.hk/api/r2-music?metadata_v=3';
 
 export const R2_MUSIC_CACHE_KEY = 'yaya_r2_music_cache_v2';
-export const R2_MUSIC_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const R2_MUSIC_CACHE_TTL_MS = 21 * 24 * 60 * 60 * 1000;
 export const R2_MANUAL_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 export const R2_REFRESH_RETRY_MIN_MS = 6 * 60 * 60 * 1000;
 

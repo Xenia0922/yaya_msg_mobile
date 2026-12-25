@@ -299,7 +299,7 @@ export const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '700',
   },
-  headerSeg: { width: 158, alignSelf: 'auto' },
+  headerSeg: { width: 124, alignSelf: 'auto' },
   roomTopBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -712,26 +712,6 @@ export const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderLeftWidth: 3,
   },
-  essenceBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.35)' },
-  essenceSheet: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    maxHeight: '78%',
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
-    borderCurve: 'continuous',
-  },
-  essenceHandle: {
-    alignSelf: 'center',
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(128,128,128,0.35)',
-    marginTop: 8,
-  },
   essenceHead: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1058,8 +1038,6 @@ export const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '800',
   },
-  roomModalShade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
-  roomMenuWrap: { width: '100%' },
   roomMenuPanel: {
     padding: 10,
     paddingBottom: 16,
@@ -1093,7 +1071,6 @@ export const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
 
-  userCardWrap: { width: '100%' },
   userCardPanel: {
     paddingHorizontal: 20,
     paddingTop: 10,
@@ -1137,8 +1114,6 @@ export const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
   userCardBtnText: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700' },
-  roomRankHandleWrap: { alignItems: 'center', paddingTop: 2, paddingBottom: 10 },
-  roomRankHandle: { width: 40, height: 5, borderRadius: 3, borderCurve: 'continuous' },
   roomRankHeader: {
     flexDirection: 'row',
     alignItems: 'center',

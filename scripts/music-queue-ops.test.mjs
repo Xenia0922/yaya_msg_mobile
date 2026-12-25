@@ -62,8 +62,16 @@ vm.runInNewContext(compiled, {
   },
 });
 
-const { insertTrackNextInQueue, appendRecentTrackId, trackIdentityKey, useMusicPlayerStore } =
-  moduleObj.exports;
+const {
+  MUSIC_SPEED_OPTIONS,
+  LYRIC_OFFSETS_MAX,
+  getNextMusicSpeed,
+  pruneLyricOffsets,
+  insertTrackNextInQueue,
+  appendRecentTrackId,
+  trackIdentityKey,
+  useMusicPlayerStore,
+} = moduleObj.exports;
 
 const mk = (id) => ({ id, musicId: id, title: `Track ${id}` });
 
@@ -302,36 +310,36 @@ const staleTrack = {
 };
 r2Store.set(
   r2Mod.R2_MUSIC_CACHE_KEY,
-  JSON.stringify({ t: fakeNow - 20 * DAY_MS, list: [staleTrack] }),
+  JSON.stringify({ t: fakeNow - 22 * DAY_MS, list: [staleTrack] }),
 );
 const hydrated = await catalogMod.hydrateMusicCatalogFromCache();
 assert.equal(hydrated?.length, 1);
 assert.equal(fetchCalls, 0, '启动水合过期本地缓存时也不得请求网络');
 
-// Fresh 13-day cache on loadMusicCatalog(false) -> 0 network requests (within 14-day TTL)
+// Fresh 20-day cache on loadMusicCatalog(false) -> 0 network requests (within 21-day TTL)
 r2Mod.resetR2MusicCacheForTest();
 catalogMod.resetMusicCatalogForTest();
 r2Store.set(
   r2Mod.R2_MUSIC_CACHE_KEY,
-  JSON.stringify({ t: fakeNow - 13 * DAY_MS, list: [staleTrack] }),
+  JSON.stringify({ t: fakeNow - 20 * DAY_MS, list: [staleTrack] }),
 );
-const fresh13 = await catalogMod.loadMusicCatalog(false);
+const fresh20 = await catalogMod.loadMusicCatalog(false);
 await new Promise((r) => setTimeout(r, 15));
-assert.equal(fresh13.songs.length, 1);
-assert.equal(fetchCalls, 0, '14 天有效期内打开曲库不得触发任何后台或前台请求');
+assert.equal(fresh20.songs.length, 1);
+assert.equal(fetchCalls, 0, '21 天有效期内打开曲库不得触发任何后台或前台请求');
 
-// 15-day-old cache triggers single background refresh; failure triggers 6h retry backoff
+// 22-day-old cache triggers single background refresh; failure triggers 6h retry backoff
 r2Mod.resetR2MusicCacheForTest();
 catalogMod.resetMusicCatalogForTest();
 r2Store.set(
   r2Mod.R2_MUSIC_CACHE_KEY,
-  JSON.stringify({ t: fakeNow - 15 * DAY_MS, list: [staleTrack] }),
+  JSON.stringify({ t: fakeNow - 22 * DAY_MS, list: [staleTrack] }),
 );
 failFetch = true;
 const staleLoad = await catalogMod.loadMusicCatalog(false);
 await new Promise((r) => setTimeout(r, 20));
-assert.equal(staleLoad.songs[0].title, 'Cached Track', '超过 14 天时应先秒开返回本地缓存');
-assert.equal(fetchCalls, 1, '超过 14 天应触发 1 次后台静默刷新');
+assert.equal(staleLoad.songs[0].title, 'Cached Track', '超过 21 天时应先秒开返回本地缓存');
+assert.equal(fetchCalls, 1, '超过 21 天应触发 1 次后台静默刷新');
 
 fakeNow += 2 * HOUR_MS;
 await catalogMod.loadMusicCatalog(false);
@@ -372,5 +380,95 @@ serverTracks = [
 const manualRefreshed = await catalogMod.loadMusicCatalog(true);
 assert.equal(fetchCalls, 3, '超过 5 分钟手动冷却后手动刷新应拉取最新曲库');
 assert.equal(manualRefreshed.songs.length, 2);
+
+// 7b. speed options, next speed cycling, and clamping alignment
+assert.equal(
+  JSON.stringify(MUSIC_SPEED_OPTIONS),
+  JSON.stringify([0.5, 0.75, 1.0, 1.25, 1.5, 2.0]),
+  '统一倍速档位常量应与播放器约定一致',
+);
+assert.equal(getNextMusicSpeed(0.5), 0.75);
+assert.equal(getNextMusicSpeed(0.75), 1.0);
+assert.equal(getNextMusicSpeed(1.0), 1.25);
+assert.equal(getNextMusicSpeed(1.25), 1.5);
+assert.equal(getNextMusicSpeed(1.5), 2.0);
+assert.equal(getNextMusicSpeed(2.0), 0.5);
+assert.equal(getNextMusicSpeed(1.1), 1.25, '非档位倍速应向上取最近更大档位');
+assert.equal(getNextMusicSpeed(0.3), 0.5, '低于最小档位应向上取 0.5');
+assert.equal(getNextMusicSpeed(2.5), 0.5, '超出最大档位应回绕到首档');
+assert.equal(getNextMusicSpeed(1.0001), 1.25, '浮点微小误差应匹配所在档位并切下一档');
+assert.equal(getNextMusicSpeed(Number.NaN), 1.0, '非有限数值应回退到 1.0');
+st.getState().setSpeed(0.1);
+assert.equal(st.getState().speed, 0.5, 'setSpeed 下限应夹取到 0.5');
+st.getState().setSpeed(3.0);
+assert.equal(st.getState().speed, 2.0, 'setSpeed 上限应夹取到 2.0');
+
+// 7c. pruneLyricOffsets normalization (-0 / tiny / NaN) and cap trimming
+assert.equal(LYRIC_OFFSETS_MAX, 200);
+const cleaned = pruneLyricOffsets({
+  negZero: -0,
+  zero: 0,
+  tinyPos: 0.02,
+  tinyNeg: -0.02,
+  bad: Number.NaN,
+  keepA: 0.5,
+  keepB: -1.2,
+});
+assert.deepEqual(Object.keys(cleaned), ['keepA', 'keepB']);
+assert.equal(Object.is(cleaned.keepA, -0), false);
+assert.equal(cleaned.keepB, -1.2);
+
+const overSized = {};
+for (let i = 1; i <= 205; i += 1) {
+  overSized[`k-${i}`] = 0.5;
+}
+const pruned200 = pruneLyricOffsets(overSized);
+assert.equal(Object.keys(pruned200).length, 200, 'pruneLyricOffsets 默认裁剪上限应为 200');
+assert.equal('k-1' in pruned200, false, '应淘汰最早写入的键');
+assert.equal('k-5' in pruned200, false);
+assert.equal('k-6' in pruned200, true);
+assert.equal('k-205' in pruned200, true);
+
+// adjustLyricOffset zero-delete branch must also prune historical oversized maps and strip -0
+const historical = {};
+for (let i = 1; i <= 205; i += 1) {
+  historical[`hist-${i}`] = 0.5;
+}
+historical['zero-me'] = -0.1;
+historical['neg-zero'] = -0;
+st.setState({ lyricOffsets: historical });
+st.getState().adjustLyricOffset('zero-me', 0.1);
+const afterZeroDel = st.getState().lyricOffsets;
+assert.equal('zero-me' in afterZeroDel, false, '归零项应被删除');
+assert.equal('neg-zero' in afterZeroDel, false, '历史 -0 项应被清理');
+assert.equal(Object.keys(afterZeroDel).length, 200, '归零删除分支也应将历史超限 map 裁剪至 200');
+assert.equal(
+  Object.values(afterZeroDel).some((v) => Object.is(v, -0)),
+  false,
+);
+
+// adjustLyricOffset write branch must prune and keep newest entry
+const historicalWrite = {};
+for (let i = 1; i <= 205; i += 1) {
+  historicalWrite[`w-${i}`] = 0.2;
+}
+st.setState({ lyricOffsets: historicalWrite });
+st.getState().adjustLyricOffset('new-key', 0.4);
+const afterWrite = st.getState().lyricOffsets;
+assert.equal(Object.keys(afterWrite).length, 200, '写入分支应将 map 裁剪至 200');
+assert.equal(afterWrite['new-key'], 0.4);
+assert.equal('w-1' in afterWrite, false);
+
+// resetLyricOffset branch also prunes historical oversized maps
+const historicalReset = {};
+for (let i = 1; i <= 205; i += 1) {
+  historicalReset[`r-${i}`] = 0.3;
+}
+historicalReset['drop-me'] = 1.0;
+st.setState({ lyricOffsets: historicalReset });
+st.getState().resetLyricOffset('drop-me');
+const afterReset = st.getState().lyricOffsets;
+assert.equal('drop-me' in afterReset, false);
+assert.equal(Object.keys(afterReset).length, 200, 'resetLyricOffset 分支也应裁剪历史超限 map');
 
 console.log('music-queue-ops.test: ok');

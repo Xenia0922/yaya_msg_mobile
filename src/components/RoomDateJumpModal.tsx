@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useI18n } from '../i18n';
-import { useSystemInsets } from '../hooks/useSafeAreaInsets';
 import { fontFamily, radii, usePalette } from '../theme';
 import { formatLocalDateKey, type RoomMessageDateFilter } from '../utils/roomTimeline';
+import { hapticSelection } from '../utils/haptics';
+import { AppleModalCard } from './AppleSheet';
 import { ScalePressable } from './Motion';
 
 export interface RoomDateJumpModalProps {
@@ -26,7 +27,6 @@ export function RoomDateJumpModal({
 }: RoomDateJumpModalProps) {
   const palette = usePalette();
   const { t } = useI18n();
-  const insets = useSystemInsets();
 
   const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState(() => new Date().getMonth());
@@ -51,6 +51,7 @@ export function RoomDateJumpModal({
   const canGoNext = viewYear < todayYear || (viewYear === todayYear && viewMonth < todayMonth);
 
   const handlePrevMonth = () => {
+    hapticSelection();
     if (viewMonth === 0) {
       setViewYear((y) => y - 1);
       setViewMonth(11);
@@ -61,6 +62,7 @@ export function RoomDateJumpModal({
 
   const handleNextMonth = () => {
     if (!canGoNext) return;
+    hapticSelection();
     if (viewMonth === 11) {
       setViewYear((y) => y + 1);
       setViewMonth(0);
@@ -115,198 +117,175 @@ export function RoomDateJumpModal({
   );
 
   const chooseAndClose = (next: RoomMessageDateFilter) => {
+    hapticSelection();
     onSelectDate(next);
     onClose();
   };
 
   return (
-    <Modal
+    <AppleModalCard
       visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
+      onClose={onClose}
+      backdropColor="rgba(0,0,0,0.42)"
+      cardStyle={[
+        styles.card,
+        {
+          backgroundColor: palette.surfaceElevated,
+          borderColor: palette.hairline,
+        },
+      ]}
     >
-      <TouchableOpacity style={styles.shade} activeOpacity={1} onPress={onClose}>
-        <TouchableOpacity
-          activeOpacity={1}
-          onPress={() => {}}
-          style={[styles.wrap, { paddingBottom: Math.max(16, insets.bottom + 8) }]}
+      <View style={styles.header}>
+        <View style={styles.headerLeft}>
+          <MaterialCommunityIcons name="calendar-month-outline" size={18} color={palette.tint} />
+          <Text style={[styles.title, { color: palette.label }]}>{t('按日期跳转消息')}</Text>
+        </View>
+        <ScalePressable
+          pressedScale={0.9}
+          onPress={() => {
+            hapticSelection();
+            onClose();
+          }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityLabel={t('关闭')}
+          style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
         >
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: palette.surfaceElevated,
-                borderColor: palette.hairline,
-              },
-            ]}
-          >
-            <View style={styles.header}>
-              <View style={styles.headerLeft}>
-                <MaterialCommunityIcons
-                  name="calendar-month-outline"
-                  size={18}
-                  color={palette.tint}
-                />
-                <Text style={[styles.title, { color: palette.label }]}>{t('按日期跳转消息')}</Text>
-              </View>
-              <ScalePressable
-                pressedScale={0.9}
-                onPress={onClose}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                accessibilityLabel={t('关闭')}
-                style={[styles.closeBtn, { backgroundColor: palette.fill2 }]}
-              >
-                <MaterialCommunityIcons name="close" size={16} color={palette.labelSecondary} />
-              </ScalePressable>
-            </View>
+          <MaterialCommunityIcons name="close" size={16} color={palette.labelSecondary} />
+        </ScalePressable>
+      </View>
 
-            <View style={styles.quickRow}>
-              {quickOptions.map((opt) => {
-                const active = selectedDate === opt.key;
-                return (
-                  <ScalePressable
-                    key={opt.key}
-                    pressedScale={0.95}
-                    onPress={() => chooseAndClose(opt.key)}
-                    style={[
-                      styles.quickChip,
-                      {
-                        backgroundColor: active ? palette.tint : palette.fill2,
-                        borderColor: active ? palette.tint : palette.hairline,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.quickChipText,
-                        { color: active ? palette.onTint : palette.labelSecondary },
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                  </ScalePressable>
-                );
-              })}
-            </View>
-
-            <View style={styles.monthBar}>
-              <ScalePressable
-                pressedScale={0.9}
-                onPress={handlePrevMonth}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={[styles.monthNavBtn, { backgroundColor: palette.fill2 }]}
-              >
-                <MaterialCommunityIcons name="chevron-left" size={18} color={palette.label} />
-              </ScalePressable>
-              <Text style={[styles.monthLabel, { color: palette.label }]}>
-                {t('{year}年{month}月', { year: viewYear, month: viewMonth + 1 })}
-              </Text>
-              <ScalePressable
-                pressedScale={0.9}
-                disabled={!canGoNext}
-                onPress={handleNextMonth}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+      <View style={styles.quickRow}>
+        {quickOptions.map((opt) => {
+          const active = selectedDate === opt.key;
+          return (
+            <ScalePressable
+              key={opt.key}
+              pressedScale={0.95}
+              onPress={() => chooseAndClose(opt.key)}
+              style={[
+                styles.quickChip,
+                {
+                  backgroundColor: active ? palette.tint : palette.fill2,
+                  borderColor: active ? palette.tint : palette.hairline,
+                },
+              ]}
+            >
+              <Text
                 style={[
-                  styles.monthNavBtn,
-                  { backgroundColor: palette.fill2, opacity: canGoNext ? 1 : 0.35 },
+                  styles.quickChipText,
+                  { color: active ? palette.onTint : palette.labelSecondary },
                 ]}
               >
-                <MaterialCommunityIcons name="chevron-right" size={18} color={palette.label} />
-              </ScalePressable>
-            </View>
+                {opt.label}
+              </Text>
+            </ScalePressable>
+          );
+        })}
+      </View>
 
-            <View style={styles.weekRow}>
-              {weekdays.map((wd) => (
-                <Text key={wd} style={[styles.weekText, { color: palette.labelTertiary }]}>
-                  {wd}
-                </Text>
-              ))}
-            </View>
+      <View style={styles.monthBar}>
+        <ScalePressable
+          pressedScale={0.9}
+          onPress={handlePrevMonth}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={[styles.monthNavBtn, { backgroundColor: palette.fill2 }]}
+        >
+          <MaterialCommunityIcons name="chevron-left" size={18} color={palette.label} />
+        </ScalePressable>
+        <Text style={[styles.monthLabel, { color: palette.label }]}>
+          {t('{year}年{month}月', { year: viewYear, month: viewMonth + 1 })}
+        </Text>
+        <ScalePressable
+          pressedScale={0.9}
+          disabled={!canGoNext}
+          onPress={handleNextMonth}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={[
+            styles.monthNavBtn,
+            { backgroundColor: palette.fill2, opacity: canGoNext ? 1 : 0.35 },
+          ]}
+        >
+          <MaterialCommunityIcons name="chevron-right" size={18} color={palette.label} />
+        </ScalePressable>
+      </View>
 
-            <View style={styles.grid}>
-              {calendarCells.map((cell, idx) => {
-                if (!cell) {
-                  return <View key={`empty:${idx}`} style={styles.dayCellSlot} />;
-                }
-                return (
-                  <ScalePressable
-                    key={cell.key}
-                    pressedScale={0.92}
-                    disabled={cell.disabled}
-                    onPress={() => chooseAndClose(cell.key)}
-                    style={[
-                      styles.dayCellSlot,
-                      styles.dayCellBtn,
-                      cell.selected
-                        ? { backgroundColor: palette.tint }
-                        : cell.isToday
-                          ? { backgroundColor: palette.tintSoft }
-                          : null,
-                      cell.disabled ? styles.dayCellDisabled : null,
-                    ]}
-                  >
-                    <Text
-                      allowFontScaling={false}
-                      style={[
-                        styles.dayNum,
-                        {
-                          color: cell.selected
-                            ? palette.onTint
-                            : cell.isToday
-                              ? palette.tint
-                              : cell.count > 0
-                                ? palette.label
-                                : palette.labelSecondary,
-                        },
-                        cell.count > 0 || cell.selected ? styles.dayNumBold : null,
-                      ]}
-                    >
-                      {cell.day}
-                    </Text>
-                    <View
-                      style={[
-                        styles.dot,
-                        {
-                          backgroundColor:
-                            cell.count > 0
-                              ? cell.selected
-                                ? palette.onTint
-                                : palette.tint
-                              : 'transparent',
-                        },
-                      ]}
-                    />
-                  </ScalePressable>
-                );
-              })}
-            </View>
+      <View style={styles.weekRow}>
+        {weekdays.map((wd) => (
+          <Text key={wd} style={[styles.weekText, { color: palette.labelTertiary }]}>
+            {wd}
+          </Text>
+        ))}
+      </View>
 
-            <Text style={[styles.hint, { color: palette.labelTertiary }]}>
-              {t('带圆点日期表示当前已加载消息，选定日期后将自动回溯拉取该日记录')}
-            </Text>
-          </View>
-        </TouchableOpacity>
-      </TouchableOpacity>
-    </Modal>
+      <View style={styles.grid}>
+        {calendarCells.map((cell, idx) => {
+          if (!cell) {
+            return <View key={`empty:${idx}`} style={styles.dayCellSlot} />;
+          }
+          return (
+            <ScalePressable
+              key={cell.key}
+              pressedScale={0.92}
+              disabled={cell.disabled}
+              onPress={() => chooseAndClose(cell.key)}
+              style={[
+                styles.dayCellSlot,
+                styles.dayCellBtn,
+                cell.selected
+                  ? { backgroundColor: palette.tint }
+                  : cell.isToday
+                    ? { backgroundColor: palette.tintSoft }
+                    : null,
+                cell.disabled ? styles.dayCellDisabled : null,
+              ]}
+            >
+              <Text
+                allowFontScaling={false}
+                style={[
+                  styles.dayNum,
+                  {
+                    color: cell.selected
+                      ? palette.onTint
+                      : cell.isToday
+                        ? palette.tint
+                        : cell.count > 0
+                          ? palette.label
+                          : palette.labelSecondary,
+                  },
+                  cell.count > 0 || cell.selected ? styles.dayNumBold : null,
+                ]}
+              >
+                {cell.day}
+              </Text>
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor:
+                      cell.count > 0
+                        ? cell.selected
+                          ? palette.onTint
+                          : palette.tint
+                        : 'transparent',
+                  },
+                ]}
+              />
+            </ScalePressable>
+          );
+        })}
+      </View>
+
+      <Text style={[styles.hint, { color: palette.labelTertiary }]}>
+        {t('带圆点日期表示当前已加载消息，选定日期后将自动回溯拉取该日记录')}
+      </Text>
+    </AppleModalCard>
   );
 }
 
 const styles = StyleSheet.create({
-  shade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.42)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-  },
-  wrap: {
-    width: '100%',
-    maxWidth: 356,
-  },
   card: {
+    width: '90%',
+    maxWidth: 356,
     borderRadius: radii.xl,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,

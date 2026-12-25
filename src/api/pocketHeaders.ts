@@ -102,7 +102,6 @@ export function createHeaders(
     'User-Agent': modern
       ? UA_IOS_7135
       : `PocketFans201807/${APP_VERSION} (iPhone; iOS 16.3.1; Scale/2.00)`,
-    Host: 'pocketapi.48.cn',
     'Accept-Language': 'zh-Hans-CN;q=1',
     Accept: '*/*',
     appInfo: JSON.stringify(appInfo(modern, deviceId)),
@@ -143,7 +142,6 @@ export function createPocketAndroidHeaders(token?: string, pa?: string | null): 
     'User-Agent': UA_ANDROID_7143,
     'Accept-Language': 'zh-Hans-CN;q=1',
     Accept: '*/*',
-    Host: 'pocketapi.48.cn',
     appInfo: JSON.stringify({
       IMEI: DEVICE_ID_IOS_HEX,
       appBuild: '26070701',
@@ -270,7 +268,6 @@ export function createArea48Headers(token?: string, pa?: string | null): Headers
     Accept: '*/*',
     'Accept-Language': 'zh-Hans-CN;q=1',
     'User-Agent': UA_AREA48_6022,
-    Host: 'pocketapi.48.cn',
     appInfo: JSON.stringify({
       IMEI: '6172656134383a303030303030',
       appBuild: '201128',
@@ -313,7 +310,6 @@ export function createInvoiceHeaders(
   const headers: HeadersMap = {
     'Content-Type': 'application/json; charset=utf-8',
     Accept: 'application/json, text/plain, */*',
-    Host: 'pocketapi.48.cn',
     Origin: 'https://h5.48.cn',
     Referer: 'https://h5.48.cn/2022apppage/invoice/',
     'User-Agent':

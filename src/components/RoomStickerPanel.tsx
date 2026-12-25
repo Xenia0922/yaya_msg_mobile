@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -17,6 +16,7 @@ import { useI18n } from '../i18n';
 import { errorMessage, normalizeUrl, pickText, unwrapList } from '../utils/data';
 import emojiAssets from '../utils/emojiAssets';
 import { NetworkImage } from './NetworkImage';
+import { ScalePressable } from './Motion';
 import { ALLOW_VIP_STICKERS, VIP_FEATURE_NOTICE } from '../constants/identityFeatures';
 
 type Group = { name: string; vip: boolean; stickers: RoomSticker[] };
@@ -116,6 +116,36 @@ export default function RoomStickerPanel({
           })),
     [groups, selected],
   );
+  const stickerKeyExtractor = useCallback((item: Item) => item.key, []);
+
+  const renderStickerItem = useCallback(
+    ({ item }: { item: Item }) => (
+      <ScalePressable
+        pressedScale={0.92}
+        style={styles.cell}
+        disabled={disabled}
+        onPress={() => (item.emoji ? onEmoji(item.emoji) : item.sticker && onSticker(item.sticker))}
+        accessibilityLabel={item.emoji || item.sticker?.sourceName || t('发送表情包')}
+      >
+        {item.emoji ? (
+          <Image
+            source={emojiAssets[item.emoji]}
+            style={selected === 0 ? styles.emoji : styles.sticker}
+            resizeMode="contain"
+          />
+        ) : (
+          <NetworkImage
+            source={{ uri: normalizeUrl(item.sticker?.sourcePath) }}
+            style={selected === 0 ? styles.emoji : styles.sticker}
+            resizeMode="contain"
+            fallback={false}
+          />
+        )}
+      </ScalePressable>
+    ),
+    [disabled, onEmoji, onSticker, selected, t],
+  );
+
   return (
     <View style={[styles.panel, { height: 166 + tabHeight }]}>
       <ScrollView
@@ -126,8 +156,9 @@ export default function RoomStickerPanel({
       >
         {[t('基础表情'), ...groups.map((g) => `${g.name}${g.vip ? ' · VIP' : ''}`)].map(
           (name, i) => (
-            <TouchableOpacity
+            <ScalePressable
               key={`${i}-${name}`}
+              pressedScale={0.95}
               onPress={() => setSelected(i)}
               style={[
                 styles.tab,
@@ -144,7 +175,7 @@ export default function RoomStickerPanel({
               >
                 {name}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           ),
         )}
         {loading ? <ActivityIndicator size="small" color={palette.tint} /> : null}
@@ -178,36 +209,12 @@ export default function RoomStickerPanel({
         key={selected === 0 ? 'emoji' : 'stickers'}
         data={items}
         numColumns={5}
-        keyExtractor={(item) => item.key}
+        keyExtractor={stickerKeyExtractor}
         keyboardShouldPersistTaps="always"
         nestedScrollEnabled
         initialNumToRender={20}
         windowSize={3}
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={styles.cell}
-            disabled={disabled}
-            onPress={() =>
-              item.emoji ? onEmoji(item.emoji) : item.sticker && onSticker(item.sticker)
-            }
-            accessibilityLabel={item.emoji || item.sticker?.sourceName || t('发送表情包')}
-          >
-            {item.emoji ? (
-              <Image
-                source={emojiAssets[item.emoji]}
-                style={selected === 0 ? styles.emoji : styles.sticker}
-                resizeMode="contain"
-              />
-            ) : (
-              <NetworkImage
-                source={{ uri: normalizeUrl(item.sticker?.sourcePath) }}
-                style={selected === 0 ? styles.emoji : styles.sticker}
-                resizeMode="contain"
-                fallback={false}
-              />
-            )}
-          </TouchableOpacity>
-        )}
+        renderItem={renderStickerItem}
       />
     </View>
   );

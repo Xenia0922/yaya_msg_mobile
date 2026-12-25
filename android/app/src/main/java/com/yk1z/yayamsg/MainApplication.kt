@@ -1,6 +1,7 @@
 package com.yk1z.yayamsg
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.fonts.Font
@@ -8,6 +9,7 @@ import android.graphics.fonts.FontFamily
 import android.os.Build
 import androidx.core.content.res.ResourcesCompat
 
+import com.facebook.drawee.backends.pipeline.Fresco
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
@@ -63,6 +65,10 @@ class MainApplication : Application(), ReactApplication {
 
       add(ContinuousCornerPackage())
 
+      add(YayaHapticsPackage())
+
+      add(YayaRefreshFixPackage())
+
       add(com.yk1z.yayamsg.nim.PocketNimChatroomPackage())
 
       add(com.yk1z.yayamsg.rtc.NetfaceRtcPackage())
@@ -70,9 +76,11 @@ class MainApplication : Application(), ReactApplication {
       add(com.th3rdwave.safeareacontext.SafeAreaContextPackage())
     }
 
+  private val cachedPackages: List<ReactPackage> by lazy { buildPackages() }
+
   override val reactNativeHost: ReactNativeHost =
       object : DefaultReactNativeHost(this) {
-          override fun getPackages(): List<ReactPackage> = buildPackages()
+          override fun getPackages(): List<ReactPackage> = cachedPackages
 
           override fun getJSMainModuleName(): String = ".expo/.virtual-metro-entry"
 
@@ -82,7 +90,7 @@ class MainApplication : Application(), ReactApplication {
       }
 
   override val reactHost: ReactHost
-    get() = ExpoReactHostFactory.getDefaultReactHost(applicationContext, buildPackages())
+    get() = ExpoReactHostFactory.getDefaultReactHost(applicationContext, cachedPackages)
 
   override fun onCreate() {
 
@@ -149,6 +157,28 @@ class MainApplication : Application(), ReactApplication {
           .build()
       }
     )
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+      try {
+        if (Fresco.hasBeenInitialized()) {
+          Fresco.getImagePipeline().clearMemoryCaches()
+        }
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  override fun onLowMemory() {
+    super.onLowMemory()
+    try {
+      if (Fresco.hasBeenInitialized()) {
+        Fresco.getImagePipeline().clearMemoryCaches()
+      }
+    } catch (_: Throwable) {
+    }
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

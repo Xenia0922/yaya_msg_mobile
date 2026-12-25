@@ -3,14 +3,10 @@ import {
   ActivityIndicator,
   AppState,
   Image,
-  KeyboardAvoidingView,
-  Modal,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -23,6 +19,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { showDialog } from '../components/AppDialog';
+import { AppleBottomSheet } from '../components/AppleSheet';
 import DanmakuListSheet, {
   type DanmakuListEntry,
   type DanmakuListSheetProps,
@@ -38,7 +35,9 @@ import ScreenHeader from '../components/ScreenHeader';
 import { EmptyState } from '../components/StateViews';
 import { UserProfileSheet, type UserProfileTarget } from '../components/UserProfileSheet';
 import { VoiceMessageBar } from '../components/VoiceMessageBar';
+import ZoomImageModal from '../components/ZoomImageModal';
 import { useDockInset } from '../hooks/useDockInset';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
@@ -90,6 +89,7 @@ import {
   removeRecentWatch,
 } from '../utils/resumePosition';
 import { isBatteryOptimizationIgnored, requestBatteryWhitelist } from '../utils/batteryWhitelist';
+import { hapticSelection } from '../utils/haptics';
 
 type CategoryKey = DownloadCategoryKey;
 
@@ -917,6 +917,12 @@ export default function DownloadScreen() {
   playingTaskRef.current = playingTask;
 
   const [trimTask, setTrimTask] = useState<DownloadItem | null>(null);
+  const lastTrimTaskRef = useRef<DownloadItem | null>(null);
+  if (trimTask) {
+    lastTrimTaskRef.current = trimTask;
+  }
+  const displayTrimTask = trimTask ?? lastTrimTaskRef.current;
+  const trimKbHeight = useKeyboardHeight(Boolean(trimTask));
   const [trimStartText, setTrimStartText] = useState('00:00');
   const [trimEndText, setTrimEndText] = useState('01:00');
   const [trimBusy, setTrimBusy] = useState(false);
@@ -1980,15 +1986,16 @@ export default function DownloadScreen() {
                   {t('切后台易中断下载 · 点此加入电池白名单')}
                 </Text>
               </ScalePressable>
-              <TouchableOpacity
+              <ScalePressable
                 onPress={handleDismissBatteryBanner}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                pressedScale={0.9}
                 accessibilityRole="button"
                 accessibilityLabel={t('关闭')}
                 style={styles.batteryBannerClose}
               >
                 <MaterialCommunityIcons name="close" size={15} color={palette.labelSecondary} />
-              </TouchableOpacity>
+              </ScalePressable>
             </View>
           </View>
         ) : null}
@@ -2019,209 +2026,164 @@ export default function DownloadScreen() {
         />
       </View>
 
-      {imgPreview ? (
-        <Modal
-          visible
-          transparent
-          animationType="fade"
-          statusBarTranslucent
-          navigationBarTranslucent
-          onRequestClose={() => setImgPreview(null)}
-        >
-          <View style={styles.imgModal}>
-            <TouchableOpacity
-              style={[styles.imgCloseTop, { top: Math.max(insets.top + 10, 18) }]}
-              onPress={() => setImgPreview(null)}
-              accessibilityLabel={t('关闭')}
-            >
-              <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
-            </TouchableOpacity>
-            <ScalePressable
-              style={styles.imgStage}
-              activeOpacity={1}
-              onPress={() => setImgPreview(null)}
-            >
-              <NetworkImage
-                source={{ uri: imgPreview.localUri || imgPreview.url }}
-                style={styles.imgFull}
-                resizeMode="contain"
-              />
-            </ScalePressable>
-            <View
-              style={[styles.imgActionBar, { paddingBottom: Math.max(insets.bottom + 14, 24) }]}
-            >
-              <TouchableOpacity
-                style={styles.imgActionBtn}
-                disabled={savingGallery}
-                onPress={() => void handleSaveImageToGallery(imgPreview)}
-              >
-                <MaterialCommunityIcons name="content-save-outline" size={20} color="#FFFFFF" />
-                <Text style={styles.imgActionText}>{t('存到相册')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.imgActionBtn}
-                onPress={() => void handleShareImage(imgPreview)}
-              >
-                <MaterialCommunityIcons name="share-variant-outline" size={20} color="#FFFFFF" />
-                <Text style={styles.imgActionText}>{t('分享')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.imgActionBtn}
-                onPress={() =>
-                  remove(imgPreview, () => {
-                    setImgPreview(null);
-                  })
-                }
-              >
-                <MaterialCommunityIcons name="delete-outline" size={20} color="#FF6B6B" />
-                <Text style={[styles.imgActionText, { color: '#FF6B6B' }]}>{t('删除')}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
-      ) : null}
+      <ZoomImageModal
+        url={imgPreview ? imgPreview.localUri || imgPreview.url : ''}
+        onClose={() => setImgPreview(null)}
+        onDownload={imgPreview ? () => handleSaveImageToGallery(imgPreview) : undefined}
+        onShare={
+          imgPreview
+            ? () => {
+                void handleShareImage(imgPreview);
+              }
+            : undefined
+        }
+      />
 
-      <Modal
+      <AppleBottomSheet
         visible={Boolean(trimTask)}
-        transparent
-        statusBarTranslucent
-        navigationBarTranslucent
-        animationType="slide"
-        onRequestClose={() => {
+        swipeToDismiss={!trimBusy}
+        radius={24}
+        backdropColor="rgba(0,0,0,0.52)"
+        onClose={() => {
           if (!trimBusy) setTrimTask(null);
         }}
+        sheetStyle={[
+          styles.trimSheet,
+          {
+            paddingBottom: trimKbHeight > 0 ? trimKbHeight + 12 : Math.max(insets.bottom, 18),
+          },
+        ]}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.trimShade}
-        >
-          <Pressable
-            style={StyleSheet.absoluteFill}
+        <View style={styles.trimHeader}>
+          <Text style={[styles.trimTitle, { color: palette.label }]}>{t('无损切片导出')}</Text>
+          <ScalePressable
             onPress={() => {
-              if (!trimBusy) setTrimTask(null);
+              if (!trimBusy) {
+                hapticSelection();
+                setTrimTask(null);
+              }
             }}
-          />
-          <View
-            style={[
-              styles.trimSheet,
-              { backgroundColor: palette.surface, paddingBottom: Math.max(insets.bottom, 18) },
-            ]}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            pressedScale={0.9}
+            style={[styles.trimCloseBtn, { backgroundColor: palette.fill2 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
           >
-            <View style={styles.trimHeader}>
-              <Text style={[styles.trimTitle, { color: palette.label }]}>{t('无损切片导出')}</Text>
-              <TouchableOpacity
-                onPress={() => {
-                  if (!trimBusy) setTrimTask(null);
-                }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <MaterialCommunityIcons name="close" size={20} color={palette.labelSecondary} />
-              </TouchableOpacity>
-            </View>
-            {trimTask ? (
-              <Text style={[styles.trimSub, { color: palette.labelSecondary }]} numberOfLines={2}>
-                {stripMediaExtension(trimTask.name)}
-              </Text>
-            ) : null}
-            <View style={styles.trimFieldRow}>
-              <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
-                {t('开始时间')}
-              </Text>
-              <View style={styles.trimInputGroup}>
-                <ScalePressable
-                  onPress={() => shiftTrimInput('start', -10_000)}
-                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-                >
-                  <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
-                </ScalePressable>
-                <TextInput
-                  style={[
-                    styles.trimInput,
-                    { color: palette.label, backgroundColor: palette.fill2 },
-                  ]}
-                  value={trimStartText}
-                  onChangeText={setTrimStartText}
-                  placeholder="00:00"
-                  placeholderTextColor={palette.labelTertiary}
-                />
-                <ScalePressable
-                  onPress={() => shiftTrimInput('start', 10_000)}
-                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-                >
-                  <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
-                </ScalePressable>
-              </View>
-            </View>
-            <View style={styles.trimFieldRow}>
-              <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
-                {t('结束时间')}
-              </Text>
-              <View style={styles.trimInputGroup}>
-                <ScalePressable
-                  onPress={() => shiftTrimInput('end', -10_000)}
-                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-                >
-                  <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
-                </ScalePressable>
-                <TextInput
-                  style={[
-                    styles.trimInput,
-                    { color: palette.label, backgroundColor: palette.fill2 },
-                  ]}
-                  value={trimEndText}
-                  onChangeText={setTrimEndText}
-                  placeholder="01:00"
-                  placeholderTextColor={palette.labelTertiary}
-                />
-                <ScalePressable
-                  onPress={() => shiftTrimInput('end', 10_000)}
-                  style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-                >
-                  <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
-                </ScalePressable>
-              </View>
-            </View>
-            <Text style={[styles.trimHint, { color: palette.labelTertiary }]}>
-              {t('直接重封装原流音视频轨，不重编码；实际起点会自动对齐最近关键帧')}
-            </Text>
-            {trimResult ? (
-              <View style={[styles.trimResultBox, { backgroundColor: palette.tintSoft }]}>
-                <Text style={[styles.trimResultText, { color: palette.tint }]} numberOfLines={2}>
-                  {trimResult.fileName} · {formatBytes(trimResult.sizeBytes)}
-                </Text>
-                <TouchableOpacity
-                  style={[styles.trimShareBtn, { backgroundColor: palette.tint }]}
-                  onPress={() => {
-                    void Sharing.shareAsync(trimResult.cacheUri, { mimeType: 'video/mp4' }).catch(
-                      () => {},
-                    );
-                  }}
-                >
-                  <Text style={[styles.trimShareText, { color: palette.onTint }]}>
-                    {t('分享切片')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-            <TouchableOpacity
-              style={[
-                styles.trimExportBtn,
-                { backgroundColor: palette.tint, opacity: trimBusy ? 0.65 : 1 },
-              ]}
-              disabled={trimBusy}
-              onPress={() => void runTrimExport()}
+            <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+          </ScalePressable>
+        </View>
+        {displayTrimTask ? (
+          <Text style={[styles.trimSub, { color: palette.labelSecondary }]} numberOfLines={2}>
+            {stripMediaExtension(displayTrimTask.name)}
+          </Text>
+        ) : null}
+        <View style={styles.trimFieldRow}>
+          <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
+            {t('开始时间')}
+          </Text>
+          <View style={styles.trimInputGroup}>
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                shiftTrimInput('start', -10_000);
+              }}
+              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
             >
-              {trimBusy ? (
-                <ActivityIndicator size="small" color={palette.onTint} />
-              ) : (
-                <Text style={[styles.trimExportText, { color: palette.onTint }]}>
-                  {t('开始无损导出')}
-                </Text>
-              )}
-            </TouchableOpacity>
+              <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
+            </ScalePressable>
+            <TextInput
+              style={[styles.trimInput, { color: palette.label, backgroundColor: palette.fill2 }]}
+              value={trimStartText}
+              onChangeText={setTrimStartText}
+              placeholder="00:00"
+              placeholderTextColor={palette.labelTertiary}
+            />
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                shiftTrimInput('start', 10_000);
+              }}
+              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+            >
+              <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
+            </ScalePressable>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        </View>
+        <View style={styles.trimFieldRow}>
+          <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
+            {t('结束时间')}
+          </Text>
+          <View style={styles.trimInputGroup}>
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                shiftTrimInput('end', -10_000);
+              }}
+              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+            >
+              <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
+            </ScalePressable>
+            <TextInput
+              style={[styles.trimInput, { color: palette.label, backgroundColor: palette.fill2 }]}
+              value={trimEndText}
+              onChangeText={setTrimEndText}
+              placeholder="01:00"
+              placeholderTextColor={palette.labelTertiary}
+            />
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                shiftTrimInput('end', 10_000);
+              }}
+              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
+            >
+              <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
+            </ScalePressable>
+          </View>
+        </View>
+        <Text style={[styles.trimHint, { color: palette.labelTertiary }]}>
+          {t('直接重封装原流音视频轨，不重编码；实际起点会自动对齐最近关键帧')}
+        </Text>
+        {trimResult ? (
+          <View style={[styles.trimResultBox, { backgroundColor: palette.tintSoft }]}>
+            <Text style={[styles.trimResultText, { color: palette.tint }]} numberOfLines={2}>
+              {trimResult.fileName} · {formatBytes(trimResult.sizeBytes)}
+            </Text>
+            <ScalePressable
+              style={[styles.trimShareBtn, { backgroundColor: palette.tint }]}
+              pressedScale={0.95}
+              onPress={() => {
+                hapticSelection();
+                void Sharing.shareAsync(trimResult.cacheUri, { mimeType: 'video/mp4' }).catch(
+                  () => {},
+                );
+              }}
+            >
+              <Text style={[styles.trimShareText, { color: palette.onTint }]}>{t('分享切片')}</Text>
+            </ScalePressable>
+          </View>
+        ) : null}
+        <ScalePressable
+          style={[
+            styles.trimExportBtn,
+            { backgroundColor: palette.tint, opacity: trimBusy ? 0.65 : 1 },
+          ]}
+          pressedScale={0.97}
+          disabled={trimBusy}
+          onPress={() => {
+            hapticSelection();
+            void runTrimExport();
+          }}
+        >
+          {trimBusy ? (
+            <ActivityIndicator size="small" color={palette.onTint} />
+          ) : (
+            <Text style={[styles.trimExportText, { color: palette.onTint }]}>
+              {t('开始无损导出')}
+            </Text>
+          )}
+        </ScalePressable>
+      </AppleBottomSheet>
     </View>
   );
 }
@@ -2447,63 +2409,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  imgModal: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.95)',
-  },
-  imgCloseTop: {
-    position: 'absolute',
-    right: 16,
-    zIndex: 10,
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  imgStage: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  imgFull: { width: '100%', height: '82%' },
-  imgActionBar: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 18,
-    paddingHorizontal: 20,
-    paddingTop: 12,
-  },
-  imgActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 999,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,255,255,0.14)',
-  },
-  imgActionText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
-  },
-  trimShade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.52)',
-    justifyContent: 'flex-end',
-  },
   trimSheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    borderCurve: 'continuous',
     paddingHorizontal: 16,
-    paddingTop: 14,
+    paddingTop: 2,
+  },
+  trimCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   trimHeader: {
     flexDirection: 'row',

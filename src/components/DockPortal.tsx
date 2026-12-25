@@ -7,12 +7,25 @@ export interface BottomDockState {
   activeKey: string;
   onSelect: (key: string) => void;
   hidden: boolean;
+  nativeIosDock?: boolean;
 }
 
 let bottomDockState: BottomDockState | null = null;
 const bottomListeners = new Set<() => void>();
 
 export function setBottomDockState(next: BottomDockState | null) {
+  if (
+    bottomDockState === next ||
+    (bottomDockState &&
+      next &&
+      bottomDockState.items === next.items &&
+      bottomDockState.activeKey === next.activeKey &&
+      bottomDockState.onSelect === next.onSelect &&
+      bottomDockState.hidden === next.hidden &&
+      Boolean(bottomDockState.nativeIosDock) === Boolean(next.nativeIosDock))
+  ) {
+    return;
+  }
   bottomDockState = next;
   for (const listener of bottomListeners) listener();
 }
@@ -43,14 +56,15 @@ export const BottomDockHost = React.memo(function BottomDockHost() {
     getBottomDockSnapshot,
     getBottomDockSnapshot,
   );
-  return state ? (
+  if (!state || state.nativeIosDock) return null;
+  return (
     <AppTabBar
       items={state.items}
       activeKey={state.activeKey}
       onSelect={state.onSelect}
       hidden={state.hidden}
     />
-  ) : null;
+  );
 });
 
 const topDockMap = new Map<string, TopDockEntry>();

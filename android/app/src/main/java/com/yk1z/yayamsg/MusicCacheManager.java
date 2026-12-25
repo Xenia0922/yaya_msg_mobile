@@ -860,23 +860,6 @@ public final class MusicCacheManager {
     }
   }
 
-  public static void precacheHeadAsync(
-      final Context ctx,
-      final String url,
-      final Map<String, String> headers) {
-    if (ctx == null || url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return;
-    // R2 曲库不做 512KB Range 试探，直接由整首顺序缓存按需完成。
-    if (isR2MusicUrl(url)) return;
-    enqueueFullCache(ctx, url, headers, false);
-  }
-
-  public static void precacheFullTrackAsync(
-      final Context ctx,
-      final String url,
-      final Map<String, String> headers) {
-    enqueueFullCache(ctx, url, headers, false);
-  }
-
   private static long dirSize(File f) {
     if (f == null || !f.exists()) return 0L;
     if (f.isFile()) return f.length();

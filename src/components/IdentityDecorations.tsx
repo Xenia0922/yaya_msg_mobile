@@ -1,14 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { AppleBottomSheet } from './AppleSheet';
+import { ScalePressable } from './Motion';
 import { NetworkImage } from './NetworkImage';
 import pocketApi from '../api/pocket48';
 import { useMemberStore } from '../store';
@@ -16,6 +10,7 @@ import { OFFICIAL_TEAM_LOGOS } from '../utils/members';
 import { usePalette, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
 import { errorMessage, normalizeUrl } from '../utils/data';
+import { hapticSelection } from '../utils/haptics';
 import {
   ALLOW_CUSTOM_SENDER_PROFILE,
   ALLOW_CUSTOM_TEAM_LOGO,
@@ -103,6 +98,9 @@ export default function IdentityDecorations({
   const [picker, setPicker] = useState<
     'team' | 'frame' | 'badge' | 'bubble' | 'liveEffect' | 'liveBubble' | null
   >(null);
+  const lastPickerRef = useRef<typeof picker>(null);
+  if (picker !== null) lastPickerRef.current = picker;
+  const displayPicker = picker ?? lastPickerRef.current;
   const [pendingBadges, setPendingBadges] = useState<string[]>([]);
 
   useEffect(() => {
@@ -145,6 +143,9 @@ export default function IdentityDecorations({
       setEffectOptions([]);
       setLiveBubbleOptions([]);
       setAccountFrame('');
+      setPendingBadges([]);
+      setPicker(null);
+      lastPickerRef.current = null;
     }
     setBubblesFailed(false);
     setStatus(manualRefreshRef.current ? '正在刷新装扮…' : '');
@@ -353,7 +354,7 @@ export default function IdentityDecorations({
       {options.map((option) => {
         const selected = option.id === selectedId;
         return (
-          <TouchableOpacity
+          <ScalePressable
             key={option.id}
             onPress={() => onPick(option)}
             style={[
@@ -384,7 +385,7 @@ export default function IdentityDecorations({
             {selected ? (
               <Text style={[styles.vip, { color: palette.tint }]}>{t('已选')}</Text>
             ) : null}
-          </TouchableOpacity>
+          </ScalePressable>
         );
       })}
     </View>
@@ -399,7 +400,7 @@ export default function IdentityDecorations({
         const locked = option.owned === false;
         const uri = normalizeUrl(locked && option.greyUrl ? option.greyUrl : option.url);
         return (
-          <TouchableOpacity
+          <ScalePressable
             key={`${option.id}-${index}`}
             onPress={() => choose(option)}
             style={[
@@ -428,7 +429,7 @@ export default function IdentityDecorations({
             {selected(option) ? (
               <Text style={[styles.vip, { color: palette.tint }]}>{t('已选')}</Text>
             ) : null}
-          </TouchableOpacity>
+          </ScalePressable>
         );
       })}
     </View>
@@ -441,8 +442,11 @@ export default function IdentityDecorations({
     preview: string | undefined,
     onPress: () => void,
   ) => (
-    <TouchableOpacity
-      onPress={onPress}
+    <ScalePressable
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
       activeOpacity={0.8}
       style={[
         styles.decorationRow,
@@ -471,10 +475,10 @@ export default function IdentityDecorations({
         </Text>
       </View>
       <MaterialCommunityIcons name="chevron-right" size={22} color={palette.labelTertiary} />
-    </TouchableOpacity>
+    </ScalePressable>
   );
   const actionButton = (label: string, icon: string, onPress: () => void, disabled = false) => (
-    <TouchableOpacity
+    <ScalePressable
       onPress={onPress}
       disabled={disabled}
       style={[
@@ -488,7 +492,7 @@ export default function IdentityDecorations({
     >
       <MaterialCommunityIcons name={icon} size={15} color={palette.tint} />
       <Text style={[styles.actionButtonText, { color: palette.label }]}>{label}</Text>
-    </TouchableOpacity>
+    </ScalePressable>
   );
 
   return (
@@ -517,7 +521,7 @@ export default function IdentityDecorations({
             </View>
           ) : null}
           {teamLogo ? (
-            <TouchableOpacity
+            <ScalePressable
               onPress={() => onChange({ yaya_send_is_star: isStar === 'on' ? '' : 'on' })}
               activeOpacity={0.8}
               style={[
@@ -541,7 +545,7 @@ export default function IdentityDecorations({
                   {t('开启后以成员身份（isStar）发送；官方可能校验，风险自担')}
                 </Text>
               </View>
-            </TouchableOpacity>
+            </ScalePressable>
           ) : null}
         </>
       ) : null}
@@ -678,230 +682,221 @@ export default function IdentityDecorations({
           ) : null}
         </>
       ) : null}
-      <Modal
+      <AppleBottomSheet
         visible={picker !== null}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setPicker(null)}
+        onClose={() => setPicker(null)}
+        backdropColor="rgba(0,0,0,0.45)"
+        radius={22}
+        sheetStyle={[
+          styles.sheet,
+          {
+            backgroundColor: palette.surface,
+            paddingBottom: Math.max(18, insets.bottom + 12),
+          },
+        ]}
       >
-        <View style={styles.shade}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setPicker(null)} />
-          <View
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom: Math.max(18, insets.bottom + 12),
-              },
-            ]}
+        <View style={styles.sheetHeader}>
+          <Text style={[styles.section, { color: palette.label, marginTop: 0 }]}>
+            {displayPicker === 'team'
+              ? t('选择队标')
+              : displayPicker === 'frame'
+                ? t('选择头像框')
+                : displayPicker === 'badge'
+                  ? t('选择勋章（已选 {n}）', { n: pendingBadges.length })
+                  : displayPicker === 'liveEffect'
+                    ? t('直播进场特效')
+                    : displayPicker === 'liveBubble'
+                      ? t('直播弹幕气泡')
+                      : t('口袋官方消息气泡')}
+          </Text>
+          <ScalePressable
+            onPress={() => {
+              hapticSelection();
+              if (picker === 'badge') onChange({ yaya_send_badge: pendingBadges.join(',') });
+              setPicker(null);
+            }}
           >
-            <View
-              style={{
-                width: 38,
-                height: 4,
-                borderRadius: 2,
-                borderCurve: 'continuous',
-                backgroundColor: palette.fill3,
-                alignSelf: 'center',
-                marginBottom: 10,
-              }}
-            />
-            <View style={styles.sheetHeader}>
-              <Text style={[styles.section, { color: palette.label, marginTop: 0 }]}>
-                {picker === 'team'
-                  ? t('选择队标')
-                  : picker === 'frame'
-                    ? t('选择头像框')
-                    : picker === 'badge'
-                      ? t('选择勋章（已选 {n}）', { n: pendingBadges.length })
-                      : picker === 'liveEffect'
-                        ? t('直播进场特效')
-                        : picker === 'liveBubble'
-                          ? t('直播弹幕气泡')
-                          : t('口袋官方消息气泡')}
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  if (picker === 'badge') onChange({ yaya_send_badge: pendingBadges.join(',') });
-                  setPicker(null);
-                }}
-              >
-                <Text style={[styles.action, { color: palette.tint }]}>{t('完成')}</Text>
-              </TouchableOpacity>
-            </View>
-            {picker === 'badge' ? (
-              <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                {t('可多选，再次点击取消选择。')}
-              </Text>
-            ) : null}
-            <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
-              {picker === 'team'
-                ? renderOptions(
-                    teams,
-                    (option) => normalizeUrl(option.url) === normalizeUrl(teamLogo),
-                    (option) => {
-                      onChange({ yaya_send_teamlogo: option.url });
-                      setPicker(null);
-                    },
-                  )
-                : null}
-              {picker === 'frame'
-                ? renderOptions(
-                    frames,
-                    (option) => normalizeUrl(option.url) === normalizeUrl(frame),
-                    (option) => {
-                      onChange({ yaya_send_pfurl: option.url });
-                      setPicker(null);
-                    },
-                  )
-                : null}
-              {picker === 'badge'
-                ? renderOptions(
-                    badgeOptions,
-                    (option) =>
-                      pendingBadges.some((url) => normalizeUrl(url) === normalizeUrl(option.url)),
-                    (option) =>
-                      setPendingBadges((current) =>
-                        current.some((url) => normalizeUrl(url) === normalizeUrl(option.url))
-                          ? current.filter((url) => normalizeUrl(url) !== normalizeUrl(option.url))
-                          : [...current, option.url],
-                      ),
-                  )
-                : null}
-              {picker === 'bubble' ? (
-                <>
-                  {bubbleOptions.length ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                      {t('共 {n} 款 · 已拥有 {m} 款', {
-                        n: bubbleOptions.length,
-                        m: bubbleOptions.filter((option) => option.owned).length,
-                      })}
-                    </Text>
-                  ) : null}
-                  {bubbleOptions.length ? (
-                    <View style={styles.options}>
-                      {bubbleOptions.map((option, index) => {
-                        const selected = option.id === bubbleId;
-                        return (
-                          <TouchableOpacity
-                            key={`${option.id}-${index}`}
-                            onPress={() => selectOfficialBubble(option)}
-                            style={[
-                              styles.option,
-                              {
-                                borderColor: selected ? palette.tint : palette.hairline,
-                                backgroundColor: palette.fill2,
-                                opacity: option.owned ? 1 : 0.55,
-                              },
-                            ]}
-                          >
-                            {option.previewPath ? (
-                              <NetworkImage
-                                source={{ uri: normalizeUrl(option.previewPath) }}
-                                style={styles.image}
-                                resizeMode="contain"
-                                fallback={false}
-                              />
-                            ) : (
-                              <MaterialCommunityIcons
-                                name="message-text-outline"
-                                size={25}
-                                color={palette.tint}
-                              />
-                            )}
-                            <Text style={[styles.name, { color: palette.label }]} numberOfLines={1}>
-                              {option.name}
-                            </Text>
-                            {selected ? (
-                              <Text style={[styles.vip, { color: palette.tint }]}>{t('已选')}</Text>
-                            ) : option.inUse ? (
-                              <Text style={[styles.vip, { color: palette.labelTertiary }]}>
-                                {t('使用中')}
-                              </Text>
-                            ) : !option.owned ? (
-                              <MaterialCommunityIcons
-                                name="lock"
-                                size={10}
-                                color={palette.labelTertiary}
-                              />
-                            ) : null}
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  ) : !loading && bubblesFailed ? (
-                    <TouchableOpacity onPress={() => setReload((value) => value + 1)}>
-                      <Text style={[styles.hint, { color: palette.tint }]}>
-                        {t('官方气泡加载失败，点击重试')}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : !loading ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                      {t('暂无官方气泡')}
-                    </Text>
-                  ) : null}
-                  {status && !bubblesFailed ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>{status}</Text>
-                  ) : null}
-                  <Text style={[styles.hint, { color: palette.labelTertiary }]}>
-                    {t(
-                      '带锁的气泡账号未拥有，仍可发送；对方客户端是否渲染取决于官方校验。选择后同步到口袋账号，发言消息也携带气泡 ID。',
-                    )}
-                  </Text>
-                </>
-              ) : null}
-              {picker === 'liveEffect' ? (
-                <>
-                  {effectOptions.length ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                      {t('共 {n} 款', { n: effectOptions.length })}
-                    </Text>
-                  ) : null}
-                  {effectOptions.length ? (
-                    renderLiveOptions(effectOptions, liveEffectId, (option) =>
-                      applyLiveDecoration('effect', option),
-                    )
-                  ) : !loading ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                      {t('暂无直播进场特效')}
-                    </Text>
-                  ) : null}
-                  <Text style={[styles.hint, { color: palette.labelTertiary }]}>
-                    {t(
-                      '选中后同步到口袋账号，进入直播间时官方客户端会播放该进场动画。官方对未拥有/已过期的特效会返回「特效已过期」，此时只记住本机选择。',
-                    )}
-                  </Text>
-                </>
-              ) : null}
-              {picker === 'liveBubble' ? (
-                <>
-                  {liveBubbleOptions.length ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                      {t('共 {n} 款', { n: liveBubbleOptions.length })}
-                    </Text>
-                  ) : null}
-                  {liveBubbleOptions.length ? (
-                    renderLiveOptions(liveBubbleOptions, liveBubbleId, (option) =>
-                      applyLiveDecoration('bubble', option),
-                    )
-                  ) : !loading ? (
-                    <Text style={[styles.hint, { color: palette.labelSecondary }]}>
-                      {t('暂无直播弹幕气泡')}
-                    </Text>
-                  ) : null}
-                  <Text style={[styles.hint, { color: palette.labelTertiary }]}>
-                    {t(
-                      '直播弹幕气泡作用在直播间发言上，选中即同步到口袋账号；未拥有/已下架的气泡官方会返回「无权限设置该气泡」。',
-                    )}
-                  </Text>
-                </>
-              ) : null}
-            </ScrollView>
-          </View>
+            <Text style={[styles.action, { color: palette.tint }]}>{t('完成')}</Text>
+          </ScalePressable>
         </View>
-      </Modal>
+        {displayPicker === 'badge' ? (
+          <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+            {t('可多选，再次点击取消选择。')}
+          </Text>
+        ) : null}
+        <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
+          {displayPicker === 'team'
+            ? renderOptions(
+                teams,
+                (option) => normalizeUrl(option.url) === normalizeUrl(teamLogo),
+                (option) => {
+                  hapticSelection();
+                  onChange({ yaya_send_teamlogo: option.url });
+                  setPicker(null);
+                },
+              )
+            : null}
+          {displayPicker === 'frame'
+            ? renderOptions(
+                frames,
+                (option) => normalizeUrl(option.url) === normalizeUrl(frame),
+                (option) => {
+                  hapticSelection();
+                  onChange({ yaya_send_pfurl: option.url });
+                  setPicker(null);
+                },
+              )
+            : null}
+          {displayPicker === 'badge'
+            ? renderOptions(
+                badgeOptions,
+                (option) =>
+                  pendingBadges.some((url) => normalizeUrl(url) === normalizeUrl(option.url)),
+                (option) => {
+                  hapticSelection();
+                  setPendingBadges((current) =>
+                    current.some((url) => normalizeUrl(url) === normalizeUrl(option.url))
+                      ? current.filter((url) => normalizeUrl(url) !== normalizeUrl(option.url))
+                      : [...current, option.url],
+                  );
+                },
+              )
+            : null}
+          {displayPicker === 'bubble' ? (
+            <>
+              {bubbleOptions.length ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+                  {t('共 {n} 款 · 已拥有 {m} 款', {
+                    n: bubbleOptions.length,
+                    m: bubbleOptions.filter((option) => option.owned).length,
+                  })}
+                </Text>
+              ) : null}
+              {bubbleOptions.length ? (
+                <View style={styles.options}>
+                  {bubbleOptions.map((option, index) => {
+                    const selected = option.id === bubbleId;
+                    return (
+                      <ScalePressable
+                        key={`${option.id}-${index}`}
+                        onPress={() => {
+                          hapticSelection();
+                          void selectOfficialBubble(option);
+                        }}
+                        style={[
+                          styles.option,
+                          {
+                            borderColor: selected ? palette.tint : palette.hairline,
+                            backgroundColor: palette.fill2,
+                            opacity: option.owned ? 1 : 0.55,
+                          },
+                        ]}
+                      >
+                        {option.previewPath ? (
+                          <NetworkImage
+                            source={{ uri: normalizeUrl(option.previewPath) }}
+                            style={styles.image}
+                            resizeMode="contain"
+                            fallback={false}
+                          />
+                        ) : (
+                          <MaterialCommunityIcons
+                            name="message-text-outline"
+                            size={25}
+                            color={palette.tint}
+                          />
+                        )}
+                        <Text style={[styles.name, { color: palette.label }]} numberOfLines={1}>
+                          {option.name}
+                        </Text>
+                        {selected ? (
+                          <Text style={[styles.vip, { color: palette.tint }]}>{t('已选')}</Text>
+                        ) : option.inUse ? (
+                          <Text style={[styles.vip, { color: palette.labelTertiary }]}>
+                            {t('使用中')}
+                          </Text>
+                        ) : !option.owned ? (
+                          <MaterialCommunityIcons
+                            name="lock"
+                            size={10}
+                            color={palette.labelTertiary}
+                          />
+                        ) : null}
+                      </ScalePressable>
+                    );
+                  })}
+                </View>
+              ) : !loading && bubblesFailed ? (
+                <ScalePressable onPress={() => setReload((value) => value + 1)}>
+                  <Text style={[styles.hint, { color: palette.tint }]}>
+                    {t('官方气泡加载失败，点击重试')}
+                  </Text>
+                </ScalePressable>
+              ) : !loading ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+                  {t('暂无官方气泡')}
+                </Text>
+              ) : null}
+              {status && !bubblesFailed ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>{status}</Text>
+              ) : null}
+              <Text style={[styles.hint, { color: palette.labelTertiary }]}>
+                {t(
+                  '带锁的气泡账号未拥有，仍可发送；对方客户端是否渲染取决于官方校验。选择后同步到口袋账号，发言消息也携带气泡 ID。',
+                )}
+              </Text>
+            </>
+          ) : null}
+          {displayPicker === 'liveEffect' ? (
+            <>
+              {effectOptions.length ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+                  {t('共 {n} 款', { n: effectOptions.length })}
+                </Text>
+              ) : null}
+              {effectOptions.length ? (
+                renderLiveOptions(effectOptions, liveEffectId, (option) => {
+                  hapticSelection();
+                  void applyLiveDecoration('effect', option);
+                })
+              ) : !loading ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+                  {t('暂无直播进场特效')}
+                </Text>
+              ) : null}
+              <Text style={[styles.hint, { color: palette.labelTertiary }]}>
+                {t(
+                  '选中后同步到口袋账号，进入直播间时官方客户端会播放该进场动画。官方对未拥有/已过期的特效会返回「特效已过期」，此时只记住本机选择。',
+                )}
+              </Text>
+            </>
+          ) : null}
+          {displayPicker === 'liveBubble' ? (
+            <>
+              {liveBubbleOptions.length ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+                  {t('共 {n} 款', { n: liveBubbleOptions.length })}
+                </Text>
+              ) : null}
+              {liveBubbleOptions.length ? (
+                renderLiveOptions(liveBubbleOptions, liveBubbleId, (option) => {
+                  hapticSelection();
+                  void applyLiveDecoration('bubble', option);
+                })
+              ) : !loading ? (
+                <Text style={[styles.hint, { color: palette.labelSecondary }]}>
+                  {t('暂无直播弹幕气泡')}
+                </Text>
+              ) : null}
+              <Text style={[styles.hint, { color: palette.labelTertiary }]}>
+                {t(
+                  '直播弹幕气泡作用在直播间发言上，选中即同步到口袋账号；未拥有/已下架的气泡官方会返回「无权限设置该气泡」。',
+                )}
+              </Text>
+            </>
+          ) : null}
+        </ScrollView>
+      </AppleBottomSheet>
     </View>
   );
 }
@@ -974,14 +969,10 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   noticeText: { flex: 1, fontSize: 11, fontFamily: fontFamily.system, lineHeight: 16 },
-  shade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
   sheet: {
     maxHeight: '75%',
     paddingHorizontal: 16,
-    paddingTop: 16,
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    borderCurve: 'continuous',
+    paddingTop: 4,
   },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
 });

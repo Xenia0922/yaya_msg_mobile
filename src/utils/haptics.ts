@@ -6,55 +6,57 @@ interface YayaHapticsNative {
   notification?: (kind: 'success' | 'warning' | 'error') => void;
 }
 
+const SUPPORTS_NATIVE_HAPTICS = Platform.OS === 'ios' || Platform.OS === 'android';
+
 function getHaptics(): YayaHapticsNative | undefined {
   return (NativeModules as { YayaHaptics?: YayaHapticsNative })?.YayaHaptics;
 }
 
 export function hapticSelection(): void {
-  if (Platform.OS !== 'ios') return;
+  if (!SUPPORTS_NATIVE_HAPTICS) return;
   try {
     getHaptics()?.selection?.();
   } catch {}
 }
 
 export function hapticLight(): void {
-  if (Platform.OS !== 'ios') return;
+  if (!SUPPORTS_NATIVE_HAPTICS) return;
   try {
     getHaptics()?.impact?.('light');
   } catch {}
 }
 
 export function hapticMedium(): void {
-  if (Platform.OS === 'ios') {
-    try {
-      getHaptics()?.impact?.('medium');
-    } catch {}
-    return;
-  }
-  if (Platform.OS === 'android') {
-    try {
+  if (!SUPPORTS_NATIVE_HAPTICS) return;
+  try {
+    const mod = getHaptics();
+    if (mod?.impact) {
+      mod.impact('medium');
+      return;
+    }
+    if (Platform.OS === 'android') {
       Vibration.vibrate(12);
-    } catch {}
-  }
+    }
+  } catch {}
 }
 
 export function hapticSuccess(): void {
-  if (Platform.OS !== 'ios') return;
+  if (!SUPPORTS_NATIVE_HAPTICS) return;
   try {
     getHaptics()?.notification?.('success');
   } catch {}
 }
 
 export function hapticError(): void {
-  if (Platform.OS === 'ios') {
-    try {
-      getHaptics()?.notification?.('error');
-    } catch {}
-    return;
-  }
-  if (Platform.OS === 'android') {
-    try {
+  if (!SUPPORTS_NATIVE_HAPTICS) return;
+  try {
+    const mod = getHaptics();
+    if (mod?.notification) {
+      mod.notification('error');
+      return;
+    }
+    if (Platform.OS === 'android') {
       Vibration.vibrate(24);
-    } catch {}
-  }
+    }
+  } catch {}
 }

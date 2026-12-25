@@ -1,23 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Image,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Image, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { openExternalUrl } from '../utils/externalBrowser';
 import { useNavigation } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import ScreenHeader from '../components/ScreenHeader';
+import { AppleBottomSheet } from '../components/AppleSheet';
 import { GlassSurface } from '../components/GlassSurface';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { Button } from '../components/Button';
+import { ScalePressable } from '../components/Motion';
 import RuntimeLogViewer from '../components/RuntimeLogViewer';
 import UpdateInstaller from '../components/UpdateInstaller';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -28,6 +20,7 @@ import { DONATE_QR_URL, DONATE_QR_ASSET } from '../constants/donate';
 import { useUpdateStore, useUiStore } from '../store';
 import { isApkUpdaterAvailable } from '../native/ApkUpdater';
 import { runManualUpdateCheck } from '../utils/appUpdateAction';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
 import { useI18n } from '../i18n';
 import { usePalette, getPageBackground, fontFamily } from '../theme';
 
@@ -77,7 +70,13 @@ function Row({
 }) {
   const palette = usePalette();
   return (
-    <TouchableOpacity style={styles.row} activeOpacity={0.9} onPress={onPress} disabled={!onPress}>
+    <ScalePressable
+      style={styles.row}
+      pressedScale={0.985}
+      activeOpacity={0.9}
+      onPress={onPress}
+      disabled={!onPress}
+    >
       <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
         <MaterialCommunityIcons name={icon} size={16} color={palette.tint} />
       </View>
@@ -92,7 +91,7 @@ function Row({
       {onPress ? (
         <MaterialCommunityIcons name="chevron-right" size={20} color={palette.labelTertiary} />
       ) : null}
-    </TouchableOpacity>
+    </ScalePressable>
   );
 }
 
@@ -107,6 +106,7 @@ export default function AboutScreen() {
   const [updateVisible, setUpdateVisible] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [feedbackVisible, setFeedbackVisible] = useState(false);
+  const feedbackKbHeight = useKeyboardHeight(feedbackVisible);
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackKind, setFeedbackKind] = useState<'bug' | 'idea'>('bug');
   const [donateVisible, setDonateVisible] = useState(false);
@@ -125,12 +125,15 @@ export default function AboutScreen() {
 
   const checkVersion = useCallback(() => {
     if (checkingUpdate || !mountedRef.current) return;
+    hapticSelection();
     setCheckingUpdate(true);
     void runManualUpdateCheck({
       onOpenInstaller: () => {
+        hapticSuccess();
         if (mountedRef.current) setUpdateVisible(true);
       },
       onAlreadyLatest: () => {
+        hapticSuccess();
         if (mountedRef.current) showToast(t('已是最新版本'));
       },
       onError: () => {
@@ -152,6 +155,7 @@ export default function AboutScreen() {
       return;
     }
     Clipboard.setString(feedbackBody());
+    hapticSuccess();
     showToast(t('反馈内容已复制'));
   };
 
@@ -297,253 +301,195 @@ export default function AboutScreen() {
         <ListBottomSpacer base={16} hasDock={false} routeName="AboutScreen" />
       </ScrollView>
 
-      <Modal
+      <AppleBottomSheet
         visible={feedbackVisible}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setFeedbackVisible(false)}
+        onClose={() => setFeedbackVisible(false)}
+        backdropColor="rgba(0,0,0,0.42)"
+        radius={24}
+        sheetStyle={[
+          styles.sheet,
+          {
+            paddingBottom:
+              feedbackKbHeight > 0 ? feedbackKbHeight + 12 : Math.max(20, insets.bottom + 12),
+          },
+        ]}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.kavWrap}
-        >
-          <TouchableOpacity
-            style={styles.shade}
-            activeOpacity={1}
-            onPress={() => setFeedbackVisible(false)}
+        <View style={styles.sheetHead}>
+          <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('问题与建议')}</Text>
+          <ScalePressable
+            pressedScale={0.9}
+            onPress={() => {
+              hapticSelection();
+              setFeedbackVisible(false);
+            }}
+            hitSlop={8}
+            style={[styles.sheetCloseBtn, { backgroundColor: palette.fill2 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
           >
-            <TouchableOpacity
-              activeOpacity={1}
+            <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+          </ScalePressable>
+        </View>
+        <View style={styles.kindRow}>
+          {(
+            [
+              ['bug', t('问题反馈')],
+              ['idea', t('功能建议')],
+            ] as const
+          ).map(([k, label]) => (
+            <ScalePressable
+              key={k}
+              pressedScale={0.95}
+              onPress={() => {
+                hapticSelection();
+                setFeedbackKind(k);
+              }}
               style={[
-                styles.sheet,
-                {
-                  backgroundColor: palette.surface,
-                  paddingBottom: Math.max(20, insets.bottom + 12),
-                },
+                styles.kindChip,
+                { backgroundColor: feedbackKind === k ? palette.tint : palette.fill2 },
               ]}
-              onPress={() => {}}
             >
-              <View
+              <Text
                 style={{
-                  width: 38,
-                  height: 4,
-                  borderRadius: 2,
-                  borderCurve: 'continuous',
-                  backgroundColor: palette.fill3,
-                  alignSelf: 'center',
-                  marginBottom: 10,
+                  color: feedbackKind === k ? palette.onTint : palette.labelSecondary,
+                  fontSize: 12,
+                  fontFamily: fontFamily.system,
+                  fontWeight: '700',
                 }}
-              />
-              <View style={styles.sheetHead}>
-                <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('问题与建议')}</Text>
-                <TouchableOpacity onPress={() => setFeedbackVisible(false)}>
-                  <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
-                </TouchableOpacity>
-              </View>
-              <View style={styles.kindRow}>
-                {(
-                  [
-                    ['bug', t('问题反馈')],
-                    ['idea', t('功能建议')],
-                  ] as const
-                ).map(([k, label]) => (
-                  <TouchableOpacity
-                    key={k}
-                    onPress={() => setFeedbackKind(k)}
-                    style={[
-                      styles.kindChip,
-                      { backgroundColor: feedbackKind === k ? palette.tint : palette.fill2 },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: feedbackKind === k ? palette.onTint : palette.labelSecondary,
-                        fontSize: 12,
-                        fontFamily: fontFamily.system,
-                        fontWeight: '700',
-                      }}
-                    >
-                      {label}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <TextInput
-                value={feedbackText}
-                onChangeText={setFeedbackText}
-                multiline
-                placeholder={t('请描述你遇到的问题或建议…')}
-                placeholderTextColor={palette.labelTertiary}
-                style={[
-                  styles.feedbackInput,
-                  { color: palette.label, backgroundColor: palette.fill2 },
-                ]}
-                textAlignVertical="top"
-                maxLength={1000}
-              />
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={() => openExternalUrl(WEIBO_FEEDBACK_URL).catch(() => {})}
-                style={[
-                  styles.weiboCard,
-                  { backgroundColor: palette.tintSoft, borderColor: palette.innerStroke },
-                ]}
-                accessibilityRole="link"
-                accessibilityLabel={t('微博问我 · @仙欲喵')}
               >
-                <MaterialCommunityIcons name="sina-weibo" size={18} color={palette.tint} />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.weiboTitle, { color: palette.tint }]}>
-                    {t('微博问我 · @仙欲喵')}
-                  </Text>
-                  <Text style={[styles.weiboSub, { color: palette.labelSecondary }]}>
-                    {t('点击打开微博主页（可私信或评论反馈）')}
-                  </Text>
-                </View>
-                <MaterialCommunityIcons name="open-in-new" size={16} color={palette.tint} />
-              </TouchableOpacity>
-              <View style={styles.actions}>
-                <Button
-                  title={t('复制反馈内容')}
-                  variant="tinted"
-                  size="md"
-                  onPress={copyFeedback}
-                />
-                <Button
-                  title={t('GitHub 提交')}
-                  variant="filled"
-                  size="md"
-                  onPress={openFeedbackIssue}
-                />
-              </View>
-            </TouchableOpacity>
-          </TouchableOpacity>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      <Modal
-        visible={donateVisible}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setDonateVisible(false)}
-      >
-        <TouchableOpacity
-          style={styles.shade}
-          activeOpacity={1}
-          onPress={() => setDonateVisible(false)}
+                {label}
+              </Text>
+            </ScalePressable>
+          ))}
+        </View>
+        <TextInput
+          value={feedbackText}
+          onChangeText={setFeedbackText}
+          multiline
+          placeholder={t('请描述你遇到的问题或建议…')}
+          placeholderTextColor={palette.labelTertiary}
+          style={[styles.feedbackInput, { color: palette.label, backgroundColor: palette.fill2 }]}
+          textAlignVertical="top"
+          maxLength={1000}
+        />
+        <ScalePressable
+          pressedScale={0.98}
+          activeOpacity={0.85}
+          onPress={() => {
+            hapticSelection();
+            openExternalUrl(WEIBO_FEEDBACK_URL).catch(() => {});
+          }}
+          style={[
+            styles.weiboCard,
+            { backgroundColor: palette.tintSoft, borderColor: palette.innerStroke },
+          ]}
+          accessibilityRole="link"
+          accessibilityLabel={t('微博问我 · @仙欲喵')}
         >
-          <TouchableOpacity
-            activeOpacity={1}
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom: Math.max(20, insets.bottom + 12),
-              },
-            ]}
-            onPress={() => {}}
-          >
-            <View
-              style={{
-                width: 38,
-                height: 4,
-                borderRadius: 2,
-                borderCurve: 'continuous',
-                backgroundColor: palette.fill3,
-                alignSelf: 'center',
-                marginBottom: 10,
-              }}
-            />
-            <View style={styles.sheetHead}>
-              <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('赞赏支持')}</Text>
-              <TouchableOpacity onPress={() => setDonateVisible(false)}>
-                <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
-              </TouchableOpacity>
-            </View>
-            {donateUri ? (
-              <Image source={{ uri: donateUri }} style={styles.qr} resizeMode="contain" />
-            ) : DONATE_QR_ASSET ? (
-              <Image source={DONATE_QR_ASSET} style={styles.qr} resizeMode="contain" />
-            ) : (
-              <View style={[styles.qrPlaceholder, { backgroundColor: palette.fill2 }]}>
-                <MaterialCommunityIcons name="qrcode-scan" size={42} color={palette.tint} />
-                <Text style={[styles.qrTitle, { color: palette.labelSecondary }]}>
-                  {t('赞赏码待配置')}
-                </Text>
-                <Text style={[styles.qrNote, { color: palette.labelTertiary }]}>
-                  {t('请开发者在 src/constants/donate.ts 配置赞赏码图片')}
-                </Text>
-              </View>
-            )}
-            <Text style={[styles.qrNote, { color: palette.labelTertiary }]}>
-              {t('感谢支持，赞赏不提供任何特权。')}
+          <MaterialCommunityIcons name="sina-weibo" size={18} color={palette.tint} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.weiboTitle, { color: palette.tint }]}>
+              {t('微博问我 · @仙欲喵')}
             </Text>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
+            <Text style={[styles.weiboSub, { color: palette.labelSecondary }]}>
+              {t('点击打开微博主页（可私信或评论反馈）')}
+            </Text>
+          </View>
+          <MaterialCommunityIcons name="open-in-new" size={16} color={palette.tint} />
+        </ScalePressable>
+        <View style={styles.actions}>
+          <Button title={t('复制反馈内容')} variant="tinted" size="md" onPress={copyFeedback} />
+          <Button title={t('GitHub 提交')} variant="filled" size="md" onPress={openFeedbackIssue} />
+        </View>
+      </AppleBottomSheet>
 
-      <Modal
-        visible={privacyVisible}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setPrivacyVisible(false)}
+      <AppleBottomSheet
+        visible={donateVisible}
+        onClose={() => setDonateVisible(false)}
+        backdropColor="rgba(0,0,0,0.42)"
+        radius={24}
+        sheetStyle={[
+          styles.sheet,
+          {
+            paddingBottom: Math.max(20, insets.bottom + 12),
+          },
+        ]}
       >
-        <TouchableOpacity
-          style={styles.shade}
-          activeOpacity={1}
-          onPress={() => setPrivacyVisible(false)}
-        >
-          <TouchableOpacity
-            activeOpacity={1}
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom: Math.max(20, insets.bottom + 12),
-              },
-            ]}
-            onPress={() => {}}
+        <View style={styles.sheetHead}>
+          <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('赞赏支持')}</Text>
+          <ScalePressable
+            pressedScale={0.9}
+            onPress={() => {
+              hapticSelection();
+              setDonateVisible(false);
+            }}
+            hitSlop={8}
+            style={[styles.sheetCloseBtn, { backgroundColor: palette.fill2 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
           >
-            <View
-              style={{
-                width: 38,
-                height: 4,
-                borderRadius: 2,
-                borderCurve: 'continuous',
-                backgroundColor: palette.fill3,
-                alignSelf: 'center',
-                marginBottom: 10,
-              }}
-            />
-            <View style={styles.sheetHead}>
-              <Text style={[styles.sheetTitle, { color: palette.label }]}>
-                {t('开源协议与隐私')}
-              </Text>
-              <TouchableOpacity onPress={() => setPrivacyVisible(false)}>
-                <MaterialCommunityIcons name="close" size={20} color={palette.labelTertiary} />
-              </TouchableOpacity>
-            </View>
-            <ScrollView style={{ maxHeight: 330 }} showsVerticalScrollIndicator={false}>
-              <Text style={[styles.legalText, { color: palette.labelSecondary }]}>
-                {PRIVACY_BODY}
-              </Text>
-            </ScrollView>
-            <Button
-              title={t('关闭')}
-              variant="tinted"
-              size="md"
-              onPress={() => setPrivacyVisible(false)}
-              style={{ marginTop: 14 }}
-            />
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </Modal>
+            <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+          </ScalePressable>
+        </View>
+        {donateUri ? (
+          <Image source={{ uri: donateUri }} style={styles.qr} resizeMode="contain" />
+        ) : DONATE_QR_ASSET ? (
+          <Image source={DONATE_QR_ASSET} style={styles.qr} resizeMode="contain" />
+        ) : (
+          <View style={[styles.qrPlaceholder, { backgroundColor: palette.fill2 }]}>
+            <MaterialCommunityIcons name="qrcode-scan" size={42} color={palette.tint} />
+            <Text style={[styles.qrTitle, { color: palette.labelSecondary }]}>
+              {t('赞赏码待配置')}
+            </Text>
+            <Text style={[styles.qrNote, { color: palette.labelTertiary }]}>
+              {t('请开发者在 src/constants/donate.ts 配置赞赏码图片')}
+            </Text>
+          </View>
+        )}
+        <Text style={[styles.qrNote, { color: palette.labelTertiary }]}>
+          {t('感谢支持，赞赏不提供任何特权。')}
+        </Text>
+      </AppleBottomSheet>
+
+      <AppleBottomSheet
+        visible={privacyVisible}
+        onClose={() => setPrivacyVisible(false)}
+        backdropColor="rgba(0,0,0,0.42)"
+        radius={24}
+        sheetStyle={[
+          styles.sheet,
+          {
+            paddingBottom: Math.max(20, insets.bottom + 12),
+          },
+        ]}
+      >
+        <View style={styles.sheetHead}>
+          <Text style={[styles.sheetTitle, { color: palette.label }]}>{t('开源协议与隐私')}</Text>
+          <ScalePressable
+            pressedScale={0.9}
+            onPress={() => {
+              hapticSelection();
+              setPrivacyVisible(false);
+            }}
+            hitSlop={8}
+            style={[styles.sheetCloseBtn, { backgroundColor: palette.fill2 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+          >
+            <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+          </ScalePressable>
+        </View>
+        <ScrollView style={{ maxHeight: 330 }} showsVerticalScrollIndicator={false}>
+          <Text style={[styles.legalText, { color: palette.labelSecondary }]}>{PRIVACY_BODY}</Text>
+        </ScrollView>
+        <Button
+          title={t('关闭')}
+          variant="tinted"
+          size="md"
+          onPress={() => setPrivacyVisible(false)}
+          style={{ marginTop: 14 }}
+        />
+      </AppleBottomSheet>
 
       <RuntimeLogViewer visible={logVisible} onClose={() => setLogVisible(false)} />
 
@@ -636,15 +582,19 @@ const styles = StyleSheet.create({
   },
   rowValue: { fontSize: 12, flexShrink: 1, maxWidth: '45%', textAlign: 'right' },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: 54 },
-  shade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.35)' },
-  kavWrap: { flex: 1 },
   sheet: {
+    maxHeight: '88%',
     paddingHorizontal: 20,
-    paddingTop: 16,
+    paddingTop: 2,
     paddingBottom: 30,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+  },
+  sheetCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sheetHead: {
     flexDirection: 'row',

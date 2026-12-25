@@ -2,21 +2,18 @@ import { useIsFocused, useNavigation } from '@react-navigation/native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
+  AppState,
   type FlatList,
   Keyboard,
-  Modal,
-  Pressable,
   Platform,
-  RefreshControl,
   StyleSheet,
   Text,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { AppleBottomSheet } from '../components/AppleSheet';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { useSystemInsets } from '../hooks/useSafeAreaInsets';
 import {
@@ -51,14 +48,18 @@ import CoverArt from '../components/CoverArt';
 import { NetworkImage } from '../components/NetworkImage';
 import { Skeleton } from '../components/Skeleton';
 import { EmptyState, ErrorState } from '../components/StateViews';
-import { ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable, SpringIconPop } from '../components/Motion';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { usePalette, fontFamily, radii } from '../theme';
 import { useI18n } from '../i18n';
 import { GlassSegmentedScroll } from '../components/GlassSegmented';
 import { SearchBar } from '../components/SearchBar';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
 
 const TRACK_ROW_HEIGHT = 66;
+
+const EQ_PLAYING_SCALES = [0.55, 0.96, 0.68] as const;
+const EQ_PAUSED_SCALES = [0.36, 0.48, 0.36] as const;
 
 function EqualizerBars({
   color,
@@ -69,51 +70,19 @@ function EqualizerBars({
   size?: number;
   active?: boolean;
 }) {
-  const bars = useMemo(
-    () => [new Animated.Value(0.35), new Animated.Value(0.35), new Animated.Value(0.35)],
-    [],
-  );
-  useEffect(() => {
-    if (!active) {
-      bars.forEach((v) => {
-        v.stopAnimation();
-        v.setValue(0.35);
-      });
-      return;
-    }
-    const loops = bars.map((v, i) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(v, {
-            toValue: 1,
-            duration: 340 + i * 120,
-            easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(v, {
-            toValue: 0.35,
-            duration: 340 + i * 120,
-            easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
-          }),
-        ]),
-      ),
-    );
-    loops.forEach((l) => l.start());
-    return () => loops.forEach((l) => l.stop());
-  }, [bars, active]);
+  const scales = active ? EQ_PLAYING_SCALES : EQ_PAUSED_SCALES;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 2, height: size }}>
-      {bars.map((v, i) => (
-        <Animated.View
+      {scales.map((scale, i) => (
+        <View
           key={i}
           style={{
             width: 3,
-            height: size,
+            height: Math.max(4, Math.round(size * scale)),
             borderRadius: 1.5,
             borderCurve: 'continuous',
             backgroundColor: color,
-            transform: [{ scaleY: v }],
+            opacity: active ? 1 : 0.6,
           }}
         />
       ))}
@@ -200,13 +169,13 @@ const AlbumGridCard = React.memo(function AlbumGridCard({
   onPress: (album: { groupLabel: string; album: string; cover: string }) => void;
 }) {
   return (
-    <Pressable
-      onPress={() => onPress({ groupLabel: item.groupLabel, album: item.album, cover: item.cover })}
-      style={({ pressed }) => [
-        styles.albumItem,
-        { width: cardWidth },
-        pressed && styles.albumPressed,
-      ]}
+    <ScalePressable
+      pressedScale={0.97}
+      onPress={() => {
+        hapticSelection();
+        onPress({ groupLabel: item.groupLabel, album: item.album, cover: item.cover });
+      }}
+      style={[styles.albumItem, { width: cardWidth }]}
     >
       <CoverArt
         uri={item.cover || undefined}
@@ -221,7 +190,7 @@ const AlbumGridCard = React.memo(function AlbumGridCard({
       <Text numberOfLines={1} style={[styles.albumSub, { color: labelSecondaryColor }]}>
         {`${item.groupLabel || unknownGroupText} · ${item.count} ${songsUnitText}`}
       </Text>
-    </Pressable>
+    </ScalePressable>
   );
 });
 
@@ -281,8 +250,9 @@ const TrackRow = React.memo(function TrackRow({
   ).padStart(2, '0');
 
   return (
-    <TouchableOpacity
-      activeOpacity={0.7}
+    <ScalePressable
+      pressedScale={0.985}
+      activeOpacity={0.82}
       onPress={() => onPlay(item)}
       onLongPress={() => onOpenMenu(item)}
       style={[
@@ -354,34 +324,47 @@ const TrackRow = React.memo(function TrackRow({
         {dur > 0 ? (
           <Text style={[styles.rowDur, { color: labelTertiaryColor }]}>{formatDuration(dur)}</Text>
         ) : null}
-        <Pressable
+        <ScalePressable
+          pressedScale={0.84}
           onPress={() => onToggleFav(item)}
           hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
-          style={({ pressed }) => [styles.rowIconBtn, pressed && styles.rowBtnPressed]}
+          style={styles.rowIconBtn}
         >
-          <MaterialCommunityIcons
-            name={isFav ? 'heart' : 'heart-outline'}
-            size={18}
-            color={isFav ? dangerColor : labelTertiaryColor}
-          />
-        </Pressable>
-        <Pressable
+          <SpringIconPop active={isFav}>
+            <MaterialCommunityIcons
+              name={isFav ? 'heart' : 'heart-outline'}
+              size={18}
+              color={isFav ? dangerColor : labelTertiaryColor}
+            />
+          </SpringIconPop>
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.86}
           onPress={() => onOpenMenu(item)}
           hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
           accessibilityRole="button"
           accessibilityLabel={moreA11yLabel}
-          style={({ pressed }) => [styles.rowIconBtn, pressed && styles.rowBtnPressed]}
+          style={styles.rowIconBtn}
         >
           <MaterialCommunityIcons name="dots-horizontal" size={19} color={labelTertiaryColor} />
-        </Pressable>
+        </ScalePressable>
       </View>
-    </TouchableOpacity>
+    </ScalePressable>
   );
 });
 
 export default function MusicLibraryScreen() {
   const navigation = useNavigation();
   const screenFocused = useIsFocused();
+  const [appActive, setAppActive] = useState(
+    () => !AppState.currentState || AppState.currentState === 'active',
+  );
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
   const { navMode, ...insets } = useSystemInsets();
   const { width: winW } = useWindowDimensions();
   const palette = usePalette();
@@ -424,6 +407,11 @@ export default function MusicLibraryScreen() {
   const [actionTrack, setActionTrack] = useState<any | null>(null);
   const actionTrackRef = useRef(actionTrack);
   actionTrackRef.current = actionTrack;
+  const lastActionTrackRef = useRef<any | null>(null);
+  if (actionTrack) {
+    lastActionTrackRef.current = actionTrack;
+  }
+  const displayActionTrack = actionTrack ?? lastActionTrackRef.current;
   const albumFilterRef = useRef(albumFilter);
   albumFilterRef.current = albumFilter;
   const searchOpenRef = useRef(searchOpen);
@@ -728,6 +716,7 @@ export default function MusicLibraryScreen() {
   filteredSongsRef.current = filteredSongs;
 
   const playSong = useCallback((item: any) => {
+    hapticSelection();
     const st = useMusicPlayerStore.getState();
     const cur = st.queue[st.currentIndex];
     const sameAsCurrent = !!cur && (cur.musicId || cur.id) === (item.musicId || item.id);
@@ -774,9 +763,15 @@ export default function MusicLibraryScreen() {
     [showToast, t],
   );
 
+  const openActionMenu = useCallback((item: any) => {
+    hapticSelection();
+    setActionTrack(item);
+  }, []);
+
   const handleBatchCache = useCallback(
     async (list: any[]) => {
       if (!list.length) return;
+      hapticSelection();
       const truncated = list.length > 60;
       const capped = list.slice(0, 60);
       const urls: string[] = [];
@@ -825,7 +820,16 @@ export default function MusicLibraryScreen() {
   const handleToggleFav = useCallback(
     (item: any) => {
       const fid = String(item.musicId || item.id || '');
-      if (fid) toggleFavorite(fid, item);
+      if (fid) {
+        const before = useMusicPlayerStore.getState().favorites.length;
+        toggleFavorite(fid, item);
+        const after = useMusicPlayerStore.getState().favorites.length;
+        if (after > before) {
+          hapticSuccess();
+        } else {
+          hapticSelection();
+        }
+      }
     },
     [toggleFavorite],
   );
@@ -833,6 +837,7 @@ export default function MusicLibraryScreen() {
   const playAllFiltered = useCallback(() => {
     const list = filteredSongsRef.current;
     if (!list.length) return;
+    hapticSelection();
     useMusicPlayerStore.getState().setMode('sequential');
     void MusicEngine.playTrack(list[0], [...list]);
   }, []);
@@ -840,6 +845,7 @@ export default function MusicLibraryScreen() {
   const shuffleFiltered = useCallback(() => {
     const list = filteredSongsRef.current;
     if (!list.length) return;
+    hapticSelection();
     useMusicPlayerStore.getState().setMode('random');
     const pick = list[Math.floor(Math.random() * list.length)];
     void MusicEngine.playTrack(pick, [...list]);
@@ -869,7 +875,7 @@ export default function MusicLibraryScreen() {
   const untitledText = t('无标题');
   const officialText = t('官方音乐');
   const moreA11yLabel = t('更多');
-  const playingNow = screenFocused && playbackState === 'playing';
+  const playingNow = screenFocused && appActive && playbackState === 'playing';
   const loadingNow = playbackState === 'loading';
 
   const renderAlbumItem = useCallback(
@@ -917,13 +923,13 @@ export default function MusicLibraryScreen() {
           onTintColor={palette.onTint}
           labelColor={palette.label}
           labelSecondaryColor={palette.labelSecondary}
-          labelTertiaryColor={palette.labelTertiary}
+          labelTertiaryColor={palette.name === 'light' ? '#63636A' : palette.labelTertiary}
           untitledText={untitledText}
           officialText={officialText}
           moreA11yLabel={moreA11yLabel}
           onPlay={playSong}
           onToggleFav={handleToggleFav}
-          onOpenMenu={setActionTrack}
+          onOpenMenu={openActionMenu}
         />
       );
     },
@@ -935,6 +941,7 @@ export default function MusicLibraryScreen() {
       favSet,
       fullyCachedSet,
       activeCacheUrl,
+      palette.name,
       palette.tint,
       palette.tintSoft,
       palette.danger,
@@ -948,6 +955,7 @@ export default function MusicLibraryScreen() {
       moreA11yLabel,
       playSong,
       handleToggleFav,
+      openActionMenu,
     ],
   );
 
@@ -968,7 +976,7 @@ export default function MusicLibraryScreen() {
               source={{ uri: heroCover }}
               blurRadius={32}
               resizeMode="cover"
-              style={[StyleSheet.absoluteFill, { opacity: 0.24 }]}
+              style={[StyleSheet.absoluteFill, { opacity: 0.18 }]}
               fallback={false}
             />
           ) : null}
@@ -1123,9 +1131,9 @@ export default function MusicLibraryScreen() {
     [listBottomSpacerHeight],
   );
 
-  const actionFav = actionTrack ? isTrackInFavSet(favSet, actionTrack) : false;
-  const actionAlbum = actionTrack ? String(actionTrack.album || '').trim() : '';
-  const actionUrl = actionTrack ? getTrackPlayableUrlSync(actionTrack) : '';
+  const actionFav = displayActionTrack ? isTrackInFavSet(favSet, displayActionTrack) : false;
+  const actionAlbum = displayActionTrack ? String(displayActionTrack.album || '').trim() : '';
+  const actionUrl = displayActionTrack ? getTrackPlayableUrlSync(displayActionTrack) : '';
   const actionCached = !!actionUrl && fullyCachedSet.has(actionUrl);
   const actionCaching = !!actionUrl && !actionCached && activeCacheUrl === actionUrl;
 
@@ -1174,14 +1182,19 @@ export default function MusicLibraryScreen() {
       />
 
       {showSearch && !albumFilter ? (
-        <View style={{ paddingTop: headerOffset }}>
+        <FadeInView
+          key="search-bar"
+          duration={160}
+          distance={4}
+          style={{ paddingTop: headerOffset }}
+        >
           <SearchBar
             value={queryInput}
             onChangeText={setQueryInput}
             placeholder={t('搜索歌曲、成员、专辑')}
             style={styles.searchBar}
           />
-        </View>
+        </FadeInView>
       ) : null}
 
       {!albumFilter ? (
@@ -1200,7 +1213,9 @@ export default function MusicLibraryScreen() {
 
       {status ? (
         statusIsError && songs.length === 0 ? (
-          <ErrorState title={t('加载失败')} hint={status} onAction={() => void loadAll()} />
+          <FadeInView key="error-state" duration={180} distance={6}>
+            <ErrorState title={t('加载失败')} hint={status} onAction={() => void loadAll()} />
+          </FadeInView>
         ) : (
           <View pointerEvents="none" style={styles.statusInfo}>
             <Text style={[styles.status, { color: statusIsError ? palette.danger : palette.tint }]}>
@@ -1212,7 +1227,7 @@ export default function MusicLibraryScreen() {
 
       {songs.length === 0 && (loading || !listReady) ? (
         viewMode === 'albums' && !albumFilter ? (
-          <View style={styles.listContent}>
+          <FadeInView key="skeleton-albums" duration={160} distance={4} style={styles.listContent}>
             {[0, 1].map((row) => (
               <View key={row} style={styles.albumColumnWrap}>
                 {[0, 1].map((col) => (
@@ -1224,9 +1239,9 @@ export default function MusicLibraryScreen() {
                 ))}
               </View>
             ))}
-          </View>
+          </FadeInView>
         ) : (
-          <View style={styles.listContent}>
+          <FadeInView key="skeleton-songs" duration={160} distance={4} style={styles.listContent}>
             {[0, 1, 2, 3, 4, 5].map((row) => (
               <View key={row} style={styles.skeletonRow}>
                 <Skeleton width={50} height={50} radius={10} />
@@ -1237,10 +1252,10 @@ export default function MusicLibraryScreen() {
                 <Skeleton width={32} height={12} radius={6} />
               </View>
             ))}
-          </View>
+          </FadeInView>
         )
       ) : !loading && songs.length === 0 && !status ? (
-        <View style={styles.emptyWrap}>
+        <FadeInView key="empty-library" duration={180} distance={6} style={styles.emptyWrap}>
           <EmptyState
             icon="music-off"
             title={t('暂无音乐')}
@@ -1248,9 +1263,14 @@ export default function MusicLibraryScreen() {
             actionLabel={t('重试')}
             onAction={() => void loadAll(true)}
           />
-        </View>
+        </FadeInView>
       ) : !loading && filteredSongs.length === 0 ? (
-        <View style={styles.emptyWrap}>
+        <FadeInView
+          key={`empty-filtered-${group}`}
+          duration={180}
+          distance={6}
+          style={styles.emptyWrap}
+        >
           <EmptyState
             icon={
               group === 'CACHED'
@@ -1280,235 +1300,225 @@ export default function MusicLibraryScreen() {
                     : t('换个关键词或分团试试')
             }
           />
-        </View>
+        </FadeInView>
       ) : viewMode === 'albums' && !albumFilter ? (
-        <PerfFlatList
-          ref={albumsListRef}
-          data={displayAlbums}
-          key="albums-grid"
-          keyExtractor={albumKeyExtractor}
-          numColumns={2}
-          initialNumToRender={8}
-          maxToRenderPerBatch={6}
-          windowSize={5}
-          updateCellsBatchingPeriod={30}
-          columnWrapperStyle={styles.albumColumnWrap}
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.listContent}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => void handleRefresh()}
-              progressViewOffset={headerOffset}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-              progressBackgroundColor={palette.surface}
-            />
-          }
-          ListFooterComponent={listFooter}
-          renderItem={renderAlbumItem}
-        />
+        <FadeInView key="albums-grid-wrap" duration={200} distance={4} style={styles.listStage}>
+          <PerfFlatList
+            ref={albumsListRef}
+            data={displayAlbums}
+            key="albums-grid"
+            keyExtractor={albumKeyExtractor}
+            numColumns={2}
+            initialNumToRender={8}
+            maxToRenderPerBatch={6}
+            windowSize={5}
+            updateCellsBatchingPeriod={30}
+            columnWrapperStyle={styles.albumColumnWrap}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <AppRefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void handleRefresh()}
+                progressViewOffset={headerOffset}
+                tintColor={palette.tint}
+                colors={[palette.tint]}
+                progressBackgroundColor={palette.surface}
+              />
+            }
+            ListFooterComponent={listFooter}
+            renderItem={renderAlbumItem}
+          />
+        </FadeInView>
       ) : (
-        <PerfFlatList
-          ref={songsListRef}
-          data={displaySongs}
-          key="songs-rows"
-          extraData={`${activeTrackSig}:${playbackState}:${favorites.length}:${cacheRevision}:${activeCacheUrl}`}
-          initialNumToRender={12}
-          maxToRenderPerBatch={8}
-          windowSize={5}
-          updateCellsBatchingPeriod={30}
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-          keyExtractor={songKeyExtractor}
-          getItemLayout={!albumFilter ? getSongItemLayout : undefined}
-          contentContainerStyle={styles.listContent}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => void handleRefresh()}
-              progressViewOffset={headerOffset}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-              progressBackgroundColor={palette.surface}
-            />
-          }
-          ListHeaderComponent={songToolbarHeader}
-          ListFooterComponent={listFooter}
-          renderItem={renderSongItem}
-        />
+        <FadeInView key="songs-rows-wrap" duration={200} distance={4} style={styles.listStage}>
+          <PerfFlatList
+            ref={songsListRef}
+            data={displaySongs}
+            key="songs-rows"
+            extraData={`${activeTrackSig}:${playbackState}:${favorites.length}:${cacheRevision}:${activeCacheUrl}`}
+            initialNumToRender={12}
+            maxToRenderPerBatch={8}
+            windowSize={5}
+            updateCellsBatchingPeriod={30}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
+            keyExtractor={songKeyExtractor}
+            getItemLayout={!albumFilter ? getSongItemLayout : undefined}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <AppRefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void handleRefresh()}
+                progressViewOffset={headerOffset}
+                tintColor={palette.tint}
+                colors={[palette.tint]}
+                progressBackgroundColor={palette.surface}
+              />
+            }
+            ListHeaderComponent={songToolbarHeader}
+            ListFooterComponent={listFooter}
+            renderItem={renderSongItem}
+          />
+        </FadeInView>
       )}
 
-      {actionTrack ? (
-        <Modal
-          visible
-          transparent
-          animationType="fade"
-          statusBarTranslucent
-          navigationBarTranslucent
-          onRequestClose={() => setActionTrack(null)}
-        >
-          <TouchableOpacity
-            style={[
-              styles.sheetMask,
-              {
-                backgroundColor:
-                  palette.name === 'dark' ? 'rgba(0,0,0,0.58)' : 'rgba(12,14,22,0.44)',
-              },
-            ]}
-            activeOpacity={1}
-            onPress={() => setActionTrack(null)}
-          >
-            <View
-              style={[
-                styles.actionSheet,
-                {
-                  backgroundColor: palette.surfaceElevated,
-                  borderTopColor: palette.hairline,
-                  paddingBottom: Math.max(20, insets.bottom + 12),
-                },
-              ]}
-              onStartShouldSetResponder={() => true}
-            >
-              <View style={[styles.sheetHandle, { backgroundColor: palette.fill3 }]} />
-              <View style={styles.sheetHeader}>
-                <CoverArt
-                  uri={actionTrack.coverUrl || actionTrack.cover || undefined}
-                  title={actionTrack.title || '♪'}
-                  size={48}
-                  borderRadius={10}
-                  thumbnail={120}
-                />
-                <View style={styles.sheetHeaderMeta}>
-                  <Text numberOfLines={1} style={[styles.sheetTitle, { color: palette.label }]}>
-                    {actionTrack.title || t('未知')}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.sheetSub, { color: palette.labelSecondary }]}
-                  >
-                    {formatTrackSubtitle(actionTrack) || t('官方音乐')}
-                  </Text>
-                </View>
+      <AppleBottomSheet
+        visible={Boolean(actionTrack)}
+        onClose={() => setActionTrack(null)}
+        backdropColor={palette.name === 'dark' ? 'rgba(0,0,0,0.58)' : 'rgba(12,14,22,0.44)'}
+        radius={radii.sheet}
+        sheetStyle={[
+          styles.actionSheet,
+          {
+            paddingBottom: Math.max(20, insets.bottom + 12),
+          },
+        ]}
+      >
+        {displayActionTrack ? (
+          <>
+            <View style={styles.sheetHeader}>
+              <CoverArt
+                uri={displayActionTrack.coverUrl || displayActionTrack.cover || undefined}
+                title={displayActionTrack.title || '♪'}
+                size={48}
+                borderRadius={10}
+                thumbnail={120}
+              />
+              <View style={styles.sheetHeaderMeta}>
+                <Text numberOfLines={1} style={[styles.sheetTitle, { color: palette.label }]}>
+                  {displayActionTrack.title || t('未知')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.sheetSub, { color: palette.labelSecondary }]}
+                >
+                  {formatTrackSubtitle(displayActionTrack) || t('官方音乐')}
+                </Text>
               </View>
+            </View>
 
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                const tr = displayActionTrack;
+                setActionTrack(null);
+                const st = useMusicPlayerStore.getState();
+                if (!st.queue.length || st.playbackState === 'idle') {
+                  void MusicEngine.playTrack(tr, [tr]);
+                } else {
+                  st.insertNextInQueue(tr);
+                  showToast(t('已设为下一首播放'));
+                }
+              }}
+              pressedScale={0.98}
+              style={styles.sheetActionItem}
+            >
+              <MaterialCommunityIcons name="playlist-play" size={22} color={palette.tint} />
+              <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
+                {t('下一首播放')}
+              </Text>
+            </ScalePressable>
+
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                const tr = displayActionTrack;
+                setActionTrack(null);
+                const st = useMusicPlayerStore.getState();
+                if (!st.queue.length || st.playbackState === 'idle') {
+                  void MusicEngine.playTrack(tr, [tr]);
+                } else {
+                  st.addToQueue(tr);
+                  showToast(t('已加入播放队列'));
+                }
+              }}
+              pressedScale={0.98}
+              style={styles.sheetActionItem}
+            >
+              <MaterialCommunityIcons name="playlist-plus" size={22} color={palette.label} />
+              <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
+                {t('加入播放队列')}
+              </Text>
+            </ScalePressable>
+
+            {actionAlbum ? (
               <ScalePressable
                 onPress={() => {
-                  const tr = actionTrack;
+                  hapticSelection();
+                  const tr = displayActionTrack;
                   setActionTrack(null);
-                  const st = useMusicPlayerStore.getState();
-                  if (!st.queue.length || st.playbackState === 'idle') {
-                    void MusicEngine.playTrack(tr, [tr]);
-                  } else {
-                    st.insertNextInQueue(tr);
-                    showToast(t('已设为下一首播放'));
-                  }
+                  openAlbumFilter({
+                    groupLabel: String(tr.groupLabel || ''),
+                    album: String(tr.album || ''),
+                    cover: String(tr.coverUrl || tr.cover || ''),
+                  });
                 }}
                 pressedScale={0.98}
                 style={styles.sheetActionItem}
               >
-                <MaterialCommunityIcons name="playlist-play" size={22} color={palette.tint} />
+                <MaterialCommunityIcons name="album" size={21} color={palette.label} />
                 <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
-                  {t('下一首播放')}
+                  {t('查看所属专辑')}
                 </Text>
               </ScalePressable>
+            ) : null}
 
+            {Platform.OS === 'android' ? (
               <ScalePressable
                 onPress={() => {
-                  const tr = actionTrack;
+                  hapticSelection();
+                  const tr = displayActionTrack;
                   setActionTrack(null);
-                  const st = useMusicPlayerStore.getState();
-                  if (!st.queue.length || st.playbackState === 'idle') {
-                    void MusicEngine.playTrack(tr, [tr]);
-                  } else {
-                    st.addToQueue(tr);
-                    showToast(t('已加入播放队列'));
-                  }
-                }}
-                pressedScale={0.98}
-                style={styles.sheetActionItem}
-              >
-                <MaterialCommunityIcons name="playlist-plus" size={22} color={palette.label} />
-                <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
-                  {t('加入播放队列')}
-                </Text>
-              </ScalePressable>
-
-              {actionAlbum ? (
-                <ScalePressable
-                  onPress={() => {
-                    const tr = actionTrack;
-                    setActionTrack(null);
-                    openAlbumFilter({
-                      groupLabel: String(tr.groupLabel || ''),
-                      album: String(tr.album || ''),
-                      cover: String(tr.coverUrl || tr.cover || ''),
-                    });
-                  }}
-                  pressedScale={0.98}
-                  style={styles.sheetActionItem}
-                >
-                  <MaterialCommunityIcons name="album" size={21} color={palette.label} />
-                  <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
-                    {t('查看所属专辑')}
-                  </Text>
-                </ScalePressable>
-              ) : null}
-
-              {Platform.OS === 'android' ? (
-                <ScalePressable
-                  onPress={() => {
-                    const tr = actionTrack;
-                    setActionTrack(null);
-                    void handleCacheTrack(tr);
-                  }}
-                  pressedScale={0.98}
-                  style={styles.sheetActionItem}
-                >
-                  <MaterialCommunityIcons
-                    name={
-                      actionCached
-                        ? 'check-circle-outline'
-                        : actionCaching
-                          ? 'progress-download'
-                          : 'cloud-download-outline'
-                    }
-                    size={21}
-                    color={actionCached ? palette.success : palette.tint}
-                  />
-                  <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
-                    {actionCached
-                      ? t('已离线缓存 · 点按移除')
-                      : actionCaching
-                        ? t('正在缓存这首歌…')
-                        : t('离线缓存这首歌')}
-                  </Text>
-                </ScalePressable>
-              ) : null}
-
-              <ScalePressable
-                onPress={() => {
-                  const tr = actionTrack;
-                  setActionTrack(null);
-                  handleToggleFav(tr);
+                  void handleCacheTrack(tr);
                 }}
                 pressedScale={0.98}
                 style={styles.sheetActionItem}
               >
                 <MaterialCommunityIcons
-                  name={actionFav ? 'heart' : 'heart-outline'}
+                  name={
+                    actionCached
+                      ? 'check-circle-outline'
+                      : actionCaching
+                        ? 'progress-download'
+                        : 'cloud-download-outline'
+                  }
                   size={21}
-                  color={actionFav ? palette.danger : palette.label}
+                  color={actionCached ? palette.success : palette.tint}
                 />
                 <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
-                  {actionFav ? t('取消收藏') : t('收藏')}
+                  {actionCached
+                    ? t('已离线缓存 · 点按移除')
+                    : actionCaching
+                      ? t('正在缓存这首歌…')
+                      : t('离线缓存这首歌')}
                 </Text>
               </ScalePressable>
-            </View>
-          </TouchableOpacity>
-        </Modal>
-      ) : null}
+            ) : null}
+
+            <ScalePressable
+              onPress={() => {
+                hapticSelection();
+                const tr = displayActionTrack;
+                setActionTrack(null);
+                handleToggleFav(tr);
+              }}
+              pressedScale={0.98}
+              style={styles.sheetActionItem}
+            >
+              <MaterialCommunityIcons
+                name={actionFav ? 'heart' : 'heart-outline'}
+                size={21}
+                color={actionFav ? palette.danger : palette.label}
+              />
+              <Text style={[styles.sheetActionLabel, { color: palette.label }]}>
+                {actionFav ? t('取消收藏') : t('收藏')}
+              </Text>
+            </ScalePressable>
+          </>
+        ) : null}
+      </AppleBottomSheet>
     </View>
   );
 }
@@ -1533,6 +1543,7 @@ const styles = StyleSheet.create({
   status: { fontSize: 12, fontWeight: '700' },
   statusInfo: { paddingVertical: 6, alignItems: 'center' },
   listContent: { paddingHorizontal: 14, paddingTop: 4, paddingBottom: 16 },
+  listStage: { flex: 1 },
   emptyWrap: { flex: 1, alignItems: 'stretch' },
   skeletonRow: {
     flexDirection: 'row',
@@ -1614,6 +1625,8 @@ const styles = StyleSheet.create({
   },
   rowActiveOverlay: {
     ...StyleSheet.absoluteFillObject,
+    borderRadius: 10,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.44)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1659,9 +1672,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rowBtnPressed: {
-    opacity: 0.55,
-  },
   albumColumnWrap: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -1669,10 +1679,6 @@ const styles = StyleSheet.create({
   },
   albumItem: {
     paddingBottom: 2,
-  },
-  albumPressed: {
-    opacity: 0.85,
-    transform: [{ scale: 0.97 }],
   },
   albumTitle: {
     fontSize: 14,
@@ -1748,25 +1754,9 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '600',
   },
-  sheetMask: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
   actionSheet: {
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
-    borderCurve: 'continuous',
-    borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 18,
-  },
-  sheetHandle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 12,
+    paddingTop: 2,
   },
   sheetHeader: {
     flexDirection: 'row',
@@ -1791,7 +1781,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 14,
     paddingVertical: 14,
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+    borderCurve: 'continuous',
   },
   sheetActionLabel: {
     fontSize: 15,

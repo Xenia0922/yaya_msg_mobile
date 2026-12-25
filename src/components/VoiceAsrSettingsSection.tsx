@@ -1,12 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import {
   cancelAsrPluginDownload,
@@ -28,6 +21,7 @@ import {
   type AsrPluginModelMeta,
 } from '../services/voiceAsr';
 import { useSettingsStore, useUiStore } from '../store';
+import { useShallow } from 'zustand/react/shallow';
 import { useI18n } from '../i18n';
 import { usePalette, fontFamily } from '../theme';
 import {
@@ -70,7 +64,19 @@ export function VoiceAsrSettingsSection({
 }) {
   const { t } = useI18n();
   const palette = usePalette();
-  const settings = useSettingsStore((s) => s.settings);
+  const settings = useSettingsStore(
+    useShallow((s) => ({
+      yaya_asr_cloud_api_key: s.settings.yaya_asr_cloud_api_key,
+      yaya_asr_cloud_base_url: s.settings.yaya_asr_cloud_base_url,
+      yaya_asr_cloud_model: s.settings.yaya_asr_cloud_model,
+      yaya_asr_mode: s.settings.yaya_asr_mode,
+      yaya_asr_cloud_consent_version: s.settings.yaya_asr_cloud_consent_version,
+      yaya_asr_cloud_provider: s.settings.yaya_asr_cloud_provider,
+      yaya_asr_local_model: s.settings.yaya_asr_local_model,
+      yaya_asr_language: s.settings.yaya_asr_language,
+      yaya_asr_cloud_block_private: s.settings.yaya_asr_cloud_block_private,
+    })),
+  );
   const showToast = useUiStore((s) => s.showToast);
 
   const [models, setModels] = useState<AsrPluginModelMeta[]>(FALLBACK_ASR_MANIFEST.models);
@@ -395,12 +401,13 @@ export function VoiceAsrSettingsSection({
               ? t('正在解压模型…')
               : t('下载中 {pct}%', { pct })}
         </Text>
-        <TouchableOpacity
+        <ScalePressable
+          pressedScale={0.95}
           onPress={() => void cancelAsrPluginDownload()}
           style={[styles.smallBtn, { backgroundColor: palette.fill3 }]}
         >
           <Text style={[styles.smallBtnText, { color: palette.label }]}>{t('取消')}</Text>
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
     );
   };
@@ -720,14 +727,15 @@ export function VoiceAsrSettingsSection({
                       ]}
                     >
                       {installed ? (
-                        <TouchableOpacity
+                        <ScalePressable
+                          pressedScale={0.98}
                           activeOpacity={0.75}
                           disabled={busyAny}
                           onPress={() => void handleSelectModel(m)}
                           style={styles.modelHead}
                         >
                           {headContent}
-                        </TouchableOpacity>
+                        </ScalePressable>
                       ) : (
                         <View style={styles.modelHead}>{headContent}</View>
                       )}
@@ -977,7 +985,8 @@ export function VoiceAsrSettingsSection({
                     )}
                   </Text>
                 </View>
-                <TouchableOpacity
+                <ScalePressable
+                  pressedScale={0.95}
                   onPress={() => {
                     void onUpdateSetting('yaya_asr_mode', 'off', {
                       yaya_asr_cloud_consent_version: 0,
@@ -989,7 +998,7 @@ export function VoiceAsrSettingsSection({
                   <Text style={[styles.smallBtnText, { color: palette.labelSecondary }]}>
                     {t('撤回并关闭')}
                   </Text>
-                </TouchableOpacity>
+                </ScalePressable>
               </View>
 
               <View style={[styles.privateGuardRow, { borderColor: palette.innerStroke }]}>
@@ -1042,7 +1051,8 @@ export function VoiceAsrSettingsSection({
                   autoCorrect={false}
                   style={[styles.inputField, { color: palette.label }]}
                 />
-                <TouchableOpacity
+                <ScalePressable
+                  pressedScale={0.92}
                   onPress={() => setShowKeyText((v) => !v)}
                   style={{ paddingHorizontal: 8 }}
                 >
@@ -1051,13 +1061,14 @@ export function VoiceAsrSettingsSection({
                     size={18}
                     color={palette.labelSecondary}
                   />
-                </TouchableOpacity>
-                <TouchableOpacity
+                </ScalePressable>
+                <ScalePressable
+                  pressedScale={0.95}
                   onPress={() => void onUpdateSetting('yaya_asr_cloud_api_key', apiKeyDraft.trim())}
                   style={[styles.saveKeyBtn, { backgroundColor: palette.tint }]}
                 >
                   <Text style={[styles.saveKeyText, { color: palette.onTint }]}>{t('保存')}</Text>
-                </TouchableOpacity>
+                </ScalePressable>
               </View>
 
               {cloudProvider === 'custom' ? (

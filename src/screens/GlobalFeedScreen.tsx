@@ -4,7 +4,6 @@ import {
   FlatList,
   Platform,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,6 +14,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { GlassSurface } from '../components/GlassSurface';
@@ -1366,12 +1366,7 @@ export default function GlobalFeedScreen() {
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.35}
           refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => void handleRefresh()}
-              tintColor={palette.tint}
-              colors={[palette.tint]}
-            />
+            <AppRefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
           }
           initialNumToRender={12}
           maxToRenderPerBatch={12}

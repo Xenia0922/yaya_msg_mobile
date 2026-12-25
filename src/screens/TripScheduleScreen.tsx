@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { Linking, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import pocketApi from '../api/pocket48';
 import { useI18n } from '../i18n';
@@ -21,6 +21,7 @@ import { HeaderAction } from '../components/HeaderAction';
 import { SearchBar } from '../components/SearchBar';
 import { Skeleton } from '../components/Skeleton';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import { ScalePressable } from '../components/Motion';
@@ -447,11 +448,7 @@ export default function TripScheduleScreen() {
           renderItem={renderItem}
           contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset }]}
           refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => void loadSchedule(true)}
-              tintColor={palette.tint}
-            />
+            <AppRefreshControl refreshing={refreshing} onRefresh={() => void loadSchedule(true)} />
           }
           ListEmptyComponent={
             <EmptyState

@@ -5,18 +5,18 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { fontFamily, usePalette } from '../theme';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { findMemberBySender } from '../utils/members';
 import { AppleBottomSheet } from './AppleSheet';
+import { ScalePressable } from './Motion';
 
 export interface DanmakuListEntry {
   id: string;
@@ -310,10 +310,9 @@ export function DanmakuListSheet({
         isMemberStar?: boolean;
       };
     }) => (
-      <TouchableOpacity
+      <ScalePressable
         style={[styles.row, item.isMemberStar && styles.starRow]}
         activeOpacity={0.75}
-
         onPress={() => filterByUser(item.nick)}
       >
         <MaterialCommunityIcons
@@ -349,7 +348,7 @@ export function DanmakuListSheet({
           color="rgba(255,255,255,0.5)"
           style={{ marginLeft: 6 }}
         />
-      </TouchableOpacity>
+      </ScalePressable>
     ),
     [filterByUser, onOpenProfile, t],
   );
@@ -386,7 +385,7 @@ export function DanmakuListSheet({
             : `${filtered.length}/${entries.length}`}
         </Text>
         {!live && onSeek ? (
-          <TouchableOpacity
+          <ScalePressable
             onPress={toggleFollow}
             activeOpacity={0.75}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
@@ -403,24 +402,25 @@ export function DanmakuListSheet({
             <Text style={[styles.followText, follow && { color: palette.onTint }]}>
               {t('跟随')}
             </Text>
-          </TouchableOpacity>
+          </ScalePressable>
         ) : null}
-        <TouchableOpacity
+        <ScalePressable
           onPress={onClose}
+          pressedScale={0.92}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
           accessibilityLabel={t('关闭')}
           activeOpacity={0.7}
         >
           <MaterialCommunityIcons name="close" size={18} color="rgba(255,255,255,0.85)" />
-        </TouchableOpacity>
+        </ScalePressable>
       </View>
 
       <View style={styles.tabRow}>
         {(['list', 'users'] as const).map((key) => {
           const on = tab === key;
           return (
-            <TouchableOpacity
+            <ScalePressable
               key={key}
               activeOpacity={0.8}
               onPress={() => setTab(key)}
@@ -429,7 +429,7 @@ export function DanmakuListSheet({
               <Text style={[styles.tabText, on && styles.tabTextOn]}>
                 {key === 'list' ? t('弹幕') : t('发送者')}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
           );
         })}
       </View>
@@ -447,7 +447,7 @@ export function DanmakuListSheet({
               returnKeyType="search"
             />
             {query ? (
-              <TouchableOpacity
+              <ScalePressable
                 onPress={() => setQuery('')}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
@@ -456,11 +456,11 @@ export function DanmakuListSheet({
                   size={14}
                   color="rgba(255,255,255,0.5)"
                 />
-              </TouchableOpacity>
+              </ScalePressable>
             ) : null}
           </View>
           <View style={styles.filterChipsRow}>
-            <TouchableOpacity
+            <ScalePressable
               onPress={() => setOnlyMembers((prev) => !prev)}
               activeOpacity={0.8}
               style={[styles.memberFilterChip, onlyMembers && styles.memberFilterChipActive]}
@@ -475,18 +475,18 @@ export function DanmakuListSheet({
                   ? `★ ${t('仅看成员')} (${memberEntryCount})`
                   : `★ ${t('仅看成员')}`}
               </Text>
-            </TouchableOpacity>
+            </ScalePressable>
             {nickFilter ? (
               <View style={styles.filterRowInline}>
                 <Text style={styles.filterLabel} numberOfLines={1}>
                   {t('只看：{name}', { name: nickFilter })}
                 </Text>
-                <TouchableOpacity
+                <ScalePressable
                   onPress={() => setNickFilter('')}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                 >
                   <Text style={styles.filterClear}>{t('清除')}</Text>
-                </TouchableOpacity>
+                </ScalePressable>
               </View>
             ) : null}
           </View>
@@ -533,7 +533,7 @@ export function DanmakuListSheet({
               </Text>
             }
           />
-          <TouchableOpacity
+          <ScalePressable
             style={styles.scrollBottomBtn}
             onPress={() => {
               if (live) listRef.current?.scrollToOffset({ offset: 0, animated: true });
@@ -543,7 +543,7 @@ export function DanmakuListSheet({
             accessibilityLabel={t('回到底部')}
           >
             <MaterialCommunityIcons name="chevron-down" size={22} color="#FFFFFF" />
-          </TouchableOpacity>
+          </ScalePressable>
         </>
       ) : (
         <FlatList

@@ -11,7 +11,6 @@ import {
 import {
   Linking,
   Platform,
-  Alert,
   NativeEventEmitter,
   NativeModules,
   DeviceEventEmitter,
@@ -1411,7 +1410,9 @@ export async function openDownloadItem(item: DownloadItem) {
     target = item.url;
   }
   if (!target) {
-    Alert.alert('无法打开', '本地文件已失效，且无法在线打开');
+    const { showDialog } =
+      require('../components/AppDialog') as typeof import('../components/AppDialog');
+    showDialog('无法打开', '本地文件已失效，且无法在线打开');
     return;
   }
 

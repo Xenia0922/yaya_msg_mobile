@@ -5,6 +5,7 @@ import { usePalette } from '../theme';
 import { typography } from '../theme/typography';
 import { useI18n } from '../i18n';
 import { Button } from './Button';
+import { FadeInView } from './Motion';
 
 interface StateViewProps {
   icon?: string;
@@ -30,7 +31,7 @@ export function StateView({
   const { t } = useI18n();
   const glyph = icon || (error ? 'alert-circle-outline' : 'file-search-outline');
   return (
-    <View style={[styles.wrap, style]}>
+    <FadeInView duration={200} distance={6} style={[styles.wrap, style]}>
       <View
         style={[
           styles.iconWrap,
@@ -59,7 +60,7 @@ export function StateView({
           <Button title={actionLabel || t('重试')} onPress={onAction} variant="filled" size="md" />
         </View>
       ) : null}
-    </View>
+    </FadeInView>
   );
 }
 
@@ -82,7 +83,7 @@ const styles = StyleSheet.create({
   iconWrap: {
     width: 64,
     height: 64,
-    borderRadius: 36,
+    borderRadius: 32,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',

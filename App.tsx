@@ -5,18 +5,25 @@ import {
   Modal,
   Image,
   ScrollView,
-  TouchableOpacity,
   Linking,
   StyleSheet,
   Animated,
   Easing,
-  InteractionManager,
   AppState,
   Appearance,
   DeviceEventEmitter,
   Platform,
+  Pressable,
   ToastAndroid,
 } from 'react-native';
+import Reanimated, {
+  cancelAnimation,
+  Easing as REasing,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { StatusBar } from 'expo-status-bar';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { APP_VERSION, NOTICE_FALLBACK_URL, NOTICE_URL, USER_AGENT } from './src/constants';
@@ -41,7 +48,7 @@ import {
   useUiStore,
   localTodayKey,
 } from './src/store';
-import { loadMembers } from './src/utils/members';
+import { indexMembers, loadMembers, normalizeMember } from './src/utils/members';
 import { fetchJson } from './src/utils/network';
 import { loadCachedMemberData } from './src/services/memberData';
 import { hydrateMusicCatalogFromCache } from './src/services/musicCatalog';
@@ -111,12 +118,16 @@ import {
   resetExoArm,
 } from './src/services/musicPlayer';
 import { useMusicCacheStore } from './src/store/musicCacheStore';
-import { FadeInView } from './src/components/Motion';
+import { ScalePressable } from './src/components/Motion';
+import { useAccessibilityPrefs } from './src/hooks/useAccessibilityPrefs';
+import { APPLE_SPRING_SHEET } from './src/theme/motion';
+import { hapticLight, hapticSelection } from './src/utils/haptics';
 import { runAutoCheckinIfNeeded } from './src/services/autoCheckin';
 import { runAutoArea48ExperienceIfNeeded } from './src/services/area48Auto';
 import { startSignatureHealthCheck } from './src/services/signatureHealth';
 import { startNativeModuleCheck } from './src/services/nativeHealth';
 import { initRuntimeLog, logCrash, logInfo, logWarn } from './src/utils/runtimeLog';
+import { runWhenIdle } from './src/utils/idle';
 import { fetchCoverToFile, normalizeCoverUrl, peekCoverFile } from './src/utils/coverToFile';
 import { lyricIndexAt } from './src/utils/lyrics';
 import { Palettes, usePalette } from './src/theme/colors';
@@ -179,6 +190,25 @@ function showPlatformToast(message: string) {
   } else {
     useUiStore.getState().showToast(message);
   }
+}
+
+function checkSleepTimerExpiry(): boolean {
+  const st = useMusicPlayerStore.getState();
+  const endAt = st.sleepTimerEndAt;
+  if (!endAt || Date.now() < endAt) return false;
+  if (st.playbackState === 'playing' || st.playbackState === 'loading' || st.buffering) {
+    if (st.playbackState === 'playing') {
+      MusicEngine.togglePause();
+    } else {
+      st.setPlaybackState('paused');
+    }
+    if (isNativeExoActive()) {
+      exoControl('pause');
+    }
+  }
+  st.clearSleepTimer();
+  showPlatformToast(translate('定时关闭已触发，已暂停播放'));
+  return true;
 }
 
 function installGlobalErrorHandler() {
@@ -632,20 +662,34 @@ function MusicForegroundBridge({
 
   useEffect(() => {
     if (!sleepTimerEndAtG) return;
-    const check = () => {
-      const endAt = useMusicPlayerStore.getState().sleepTimerEndAt;
-      if (!endAt) return;
-      if (Date.now() >= endAt) {
-        const st = useMusicPlayerStore.getState();
-        st.clearSleepTimer();
-        if (st.playbackState === 'playing') {
-          MusicEngine.togglePause();
-        }
-        showPlatformToast(translate('定时关闭已触发，已暂停播放'));
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
       }
     };
-    const id = setInterval(check, 1000);
-    return () => clearInterval(id);
+    const arm = () => {
+      clearTimer();
+      const endAt = useMusicPlayerStore.getState().sleepTimerEndAt;
+      if (!endAt) return;
+      if (checkSleepTimerExpiry()) return;
+      const remaining = Math.min(Math.max(0, endAt - Date.now()), 2_147_483_647);
+      timer = setTimeout(() => {
+        timer = null;
+        arm();
+      }, remaining);
+    };
+    arm();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        arm();
+      }
+    });
+    return () => {
+      clearTimer();
+      sub.remove();
+    };
   }, [sleepTimerEndAtG]);
 
   useEffect(() => {
@@ -690,6 +734,10 @@ function MusicForegroundBridge({
           if (type === 'progress') {
             const playingN = !!p?.playing;
             lastNativePlayingRef.current = playingN;
+            if (checkSleepTimerExpiry()) {
+              clearSyncResume();
+              return;
+            }
             if (playingN) {
               if (!isNativeExoActive()) setNativeExoActive(true);
               if (!radioStoppedRef.current) {
@@ -1379,6 +1427,7 @@ export default function App() {
   const [splashDismissed, setSplashDismissed] = useState(false);
   const appTheme = useResolvedTheme();
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
   const systemScheme = Appearance.getColorScheme();
   const effectiveSplashTheme = settingsReady
     ? appTheme
@@ -1390,7 +1439,20 @@ export default function App() {
     setNativeWindowTheme(effectiveSplashTheme === 'dark');
   }, [effectiveSplashTheme]);
   useEffect(() => {
-    void hydrateR2MusicConfig().then(() => refreshR2MusicConfig());
+    let alive = true;
+    let task: { cancel: () => void } | null = null;
+    void hydrateR2MusicConfig()
+      .catch(() => {})
+      .finally(() => {
+        if (!alive) return;
+        task = runWhenIdle(() => {
+          if (alive) void refreshR2MusicConfig();
+        }, 1500);
+      });
+    return () => {
+      alive = false;
+      task?.cancel();
+    };
   }, []);
   useEffect(() => {
     if (Platform.OS === 'ios') {
@@ -1408,21 +1470,108 @@ export default function App() {
   const [dailyUpdateVisible, setDailyUpdateVisible] = useState(false);
   const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
   const [announceModal, setAnnounceModal] = useState<AnnouncementModalData | null>(null);
+  const [displayAnnounce, setDisplayAnnounce] = useState<AnnouncementModalData | null>(null);
+  const [announceMounted, setAnnounceMounted] = useState(false);
+  const announceMountedRef = useRef(false);
+  const announceWasOpenRef = useRef(false);
+  const announceExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const announceAnim = React.useRef(new Animated.Value(0)).current;
+  const announceBackdrop = useSharedValue(0);
+  const announceOpacity = useSharedValue(0);
+  const announceScale = useSharedValue(0.93);
+  const announceY = useSharedValue(14);
+
+  useEffect(
+    () => () => {
+      if (announceExitTimerRef.current) {
+        clearTimeout(announceExitTimerRef.current);
+        announceExitTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
-    if (announceModal) {
-      announceAnim.setValue(0);
-      Animated.spring(announceAnim, {
-        toValue: 1,
-        damping: 16,
-        mass: 0.9,
-        stiffness: 190,
-        overshootClamping: false,
-        useNativeDriver: true,
-      }).start();
+    if (announceExitTimerRef.current) {
+      clearTimeout(announceExitTimerRef.current);
+      announceExitTimerRef.current = null;
     }
-  }, [announceModal, announceAnim]);
+    if (announceModal) {
+      const wasOpen = announceWasOpenRef.current;
+      announceWasOpenRef.current = true;
+      announceMountedRef.current = true;
+      setDisplayAnnounce(announceModal);
+      setAnnounceMounted(true);
+      cancelAnimation(announceBackdrop);
+      cancelAnimation(announceOpacity);
+      cancelAnimation(announceScale);
+      cancelAnimation(announceY);
+      if (reduceMotion || wasOpen) {
+        announceBackdrop.value = 1;
+        announceOpacity.value = 1;
+        announceScale.value = 1;
+        announceY.value = 0;
+        return;
+      }
+      announceBackdrop.value = 0;
+      announceOpacity.value = 0;
+      announceScale.value = 0.93;
+      announceY.value = 14;
+      announceBackdrop.value = withTiming(1, {
+        duration: 180,
+        easing: REasing.bezier(0.22, 1, 0.36, 1),
+      });
+      announceOpacity.value = withTiming(1, {
+        duration: 165,
+        easing: REasing.bezier(0.22, 1, 0.36, 1),
+      });
+      announceScale.value = withSpring(1, APPLE_SPRING_SHEET);
+      announceY.value = withSpring(0, APPLE_SPRING_SHEET);
+      return;
+    }
+    if (!announceMountedRef.current) {
+      announceWasOpenRef.current = false;
+      setDisplayAnnounce(null);
+      setAnnounceMounted(false);
+      return;
+    }
+    cancelAnimation(announceBackdrop);
+    cancelAnimation(announceOpacity);
+    cancelAnimation(announceScale);
+    cancelAnimation(announceY);
+    if (reduceMotion) {
+      announceBackdrop.value = 0;
+      announceOpacity.value = 0;
+      announceScale.value = 0.93;
+      announceY.value = 14;
+      announceWasOpenRef.current = false;
+      announceMountedRef.current = false;
+      setAnnounceMounted(false);
+      setDisplayAnnounce(null);
+      return;
+    }
+    const exitEase = REasing.bezier(0.32, 0, 0.67, 0);
+    announceBackdrop.value = withTiming(0, { duration: 150, easing: exitEase });
+    announceOpacity.value = withTiming(0, { duration: 150, easing: exitEase });
+    announceScale.value = withTiming(0.95, { duration: 150, easing: exitEase });
+    announceY.value = withTiming(10, { duration: 150, easing: exitEase });
+    announceExitTimerRef.current = setTimeout(() => {
+      announceExitTimerRef.current = null;
+      announceWasOpenRef.current = false;
+      announceMountedRef.current = false;
+      setAnnounceMounted(false);
+      setDisplayAnnounce(null);
+    }, 150);
+  }, [announceBackdrop, announceModal, announceOpacity, announceScale, announceY, reduceMotion]);
+
+  const announceBackdropAnimStyle = useAnimatedStyle(() => ({
+    opacity: announceBackdrop.value,
+  }));
+
+  const announceCardAnimStyle = useAnimatedStyle(() => ({
+    opacity: announceOpacity.value,
+    transform: [{ scale: announceScale.value }, { translateY: announceY.value }],
+  }));
 
   useEffect(() => {
     if (!hydrated) return;
@@ -1462,13 +1611,13 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+    let idleMemberTask: { cancel: () => void } | null = null;
 
     (async () => {
-      const backup = require('./assets/members.json');
-      const [settingsRes, , membersRes] = await Promise.allSettled([
+      const [settingsRes, , cachedMembersRes] = await Promise.allSettled([
         loadSettings(),
         loadPlayerPrefs(),
-        loadMembers(backup),
+        loadCachedMemberData(),
       ]);
 
       recoverInterruptedDownloads().catch(() => {});
@@ -1483,28 +1632,108 @@ export default function App() {
       }
       if (mounted) setSettingsReady(true);
 
-      let localLen = 0;
-      if (membersRes.status === 'fulfilled') {
-        localLen = membersRes.value.length;
-        useMemberStore.getState().setMembers(membersRes.value);
+      const cachedMembers =
+        cachedMembersRes.status === 'fulfilled' && Array.isArray(cachedMembersRes.value)
+          ? cachedMembersRes.value
+          : null;
+      if (cachedMembers && cachedMembers.length > 0) {
+        indexMembers(cachedMembers);
+        useMemberStore.getState().setMembers(cachedMembers);
+      } else {
+        try {
+          const backup = require('./assets/members.json');
+          const bundledMembers = await loadMembers(backup);
+          if (bundledMembers.length > 0) {
+            useMemberStore.getState().setMembers(bundledMembers);
+          }
+        } catch (err) {
+          logWarn(
+            `[members] bundled load failed: ${err instanceof Error ? err.message : String(err)}`,
+            'members',
+          );
+        }
       }
 
       if (mounted) setReady(true);
 
+      if (mounted && cachedMembers && cachedMembers.length > 0) {
+        idleMemberTask = runWhenIdle(() => {
+          if (!mounted) return;
+          try {
+            const backup = require('./assets/members.json');
+            const rawArr = Array.isArray(backup)
+              ? backup
+              : backup?.roomId ||
+                backup?.data ||
+                backup?.content ||
+                backup?.list ||
+                backup?.members ||
+                [];
+            if (!Array.isArray(rawArr) || rawArr.length === 0) return;
+            const current = useMemberStore.getState().members;
+            if (current.length === 0) {
+              void loadMembers(backup)
+                .then((bundledMembers) => {
+                  if (!mounted || bundledMembers.length === 0) return;
+                  const latest = useMemberStore.getState().members;
+                  if (latest.length === 0) {
+                    indexMembers(bundledMembers);
+                    useMemberStore.getState().setMembers(bundledMembers);
+                  } else {
+                    indexMembers(latest);
+                  }
+                })
+                .catch((err) => {
+                  logWarn(
+                    `[members] bundled idle load failed: ${err instanceof Error ? err.message : String(err)}`,
+                    'members',
+                  );
+                });
+            } else if (rawArr.length > current.length) {
+              const seenIds = new Set(current.map((m) => String(m.id)));
+              const merged = [...current];
+              let added = 0;
+              for (const raw of rawArr) {
+                if (
+                  !raw ||
+                  !(
+                    raw.id ||
+                    raw.memberId ||
+                    raw.userId ||
+                    raw.ownerName ||
+                    raw.starName ||
+                    raw.name
+                  )
+                ) {
+                  continue;
+                }
+                const m = normalizeMember(raw);
+                if (!m.id || !m.ownerName || seenIds.has(String(m.id))) continue;
+                seenIds.add(String(m.id));
+                merged.push(m);
+                added += 1;
+              }
+              if (added > 0) {
+                indexMembers(merged);
+                useMemberStore.getState().setMembers(merged);
+              }
+            }
+          } catch (err) {
+            logWarn(
+              `[members] bundled idle merge failed: ${err instanceof Error ? err.message : String(err)}`,
+              'members',
+            );
+          }
+        }, 1500);
+      }
+
       initRoomBgCache().catch(() => {});
       loadRoomMetaCache().catch(() => {});
-
-      loadCachedMemberData()
-        .then((cached) => {
-          if (cached && cached.length >= localLen) {
-            useMemberStore.getState().setMembers(cached);
-          }
-        })
-        .catch(() => {});
     })();
 
     return () => {
       mounted = false;
+      idleMemberTask?.cancel();
     };
   }, []);
 
@@ -1532,6 +1761,12 @@ export default function App() {
       };
     }
 
+    if (reduceMotion) {
+      splashOpacity.setValue(0);
+      setSplashDismissed(true);
+      return;
+    }
+
     const rafId = requestAnimationFrame(() => {
       fallbackTimer = setTimeout(() => {
         if (alive) setSplashDismissed(true);
@@ -1554,7 +1789,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       if (fallbackTimer) clearTimeout(fallbackTimer);
     };
-  }, [ready, splashOpacity]);
+  }, [ready, reduceMotion, splashOpacity]);
 
   useEffect(() => {
     if (!ready) return;
@@ -1565,17 +1800,16 @@ export default function App() {
       runAutoArea48ExperienceIfNeeded().catch(() => {});
     }, 3000);
 
-    useUpdateStore
-      .getState()
-      .checkUpdate()
-      .catch(() => {});
+    const updateTask = runWhenIdle(() => {
+      useUpdateStore
+        .getState()
+        .checkUpdate()
+        .catch(() => {});
+    }, 1500);
 
-    let prefCancel: { cancel?: () => void } | null = null;
-    const r2Timer = setTimeout(() => {
-      prefCancel = InteractionManager.runAfterInteractions(() => {
-        hydrateMusicCatalogFromCache().catch(() => {});
-      });
-    }, 2500);
+    const r2Task = runWhenIdle(() => {
+      hydrateMusicCatalogFromCache().catch(() => {});
+    }, 2000);
 
     const activeSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active' && useUpdateStore.getState().lastCheckedDate !== localTodayKey()) {
@@ -1589,8 +1823,8 @@ export default function App() {
     return () => {
       clearTimeout(timer);
       clearTimeout(area48AutoTimer);
-      clearTimeout(r2Timer);
-      prefCancel?.cancel?.();
+      updateTask.cancel();
+      r2Task.cancel();
       activeSub.remove();
     };
   }, [ready]);
@@ -1605,9 +1839,11 @@ export default function App() {
 
   useEffect(() => {
     if (!ready) return;
-    startSignatureHealthCheck();
-
-    startNativeModuleCheck();
+    const healthTask = runWhenIdle(() => {
+      startSignatureHealthCheck();
+      startNativeModuleCheck();
+    }, 1800);
+    return () => healthTask.cancel();
   }, [ready]);
 
   const content = (
@@ -1618,15 +1854,34 @@ export default function App() {
         </SafeAreaBridge>
 
         <Modal
-          visible={!!announceModal}
+          visible={announceMounted}
           transparent
-          animationType="fade"
+          animationType="none"
           statusBarTranslucent
           navigationBarTranslucent
-          onRequestClose={() => setAnnounceModal(null)}
+          onRequestClose={() => {
+            if (!displayAnnounce?.force) {
+              hapticSelection();
+              setAnnounceModal(null);
+            }
+          }}
         >
           <View style={anStyles.overlay}>
-            <Animated.View
+            <Reanimated.View
+              pointerEvents="none"
+              style={[anStyles.backdrop, announceBackdropAnimStyle]}
+            />
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              disabled={Boolean(displayAnnounce?.force)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭公告"
+              onPress={() => {
+                hapticSelection();
+                setAnnounceModal(null);
+              }}
+            />
+            <Reanimated.View
               style={[
                 anStyles.cardShadowWrap,
                 {
@@ -1634,22 +1889,8 @@ export default function App() {
                   shadowOpacity: palette.name === 'dark' ? 0.42 : 0.16,
                   shadowRadius: 24,
                   shadowOffset: { width: 0, height: 12 },
-                  opacity: announceAnim,
-                  transform: [
-                    {
-                      scale: announceAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0.92, 1],
-                      }),
-                    },
-                    {
-                      translateY: announceAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [16, 0],
-                      }),
-                    },
-                  ],
                 },
+                announceCardAnimStyle,
               ]}
             >
               <SquircleView
@@ -1664,93 +1905,99 @@ export default function App() {
                   },
                 ]}
               >
-                {announceModal?.header ? (
+                {displayAnnounce?.header ? (
                   <View style={anStyles.headerRow}>
                     <MaterialCommunityIcons
-                      name={announceModal.tone === 'warning' ? 'alert-circle' : 'information'}
+                      name={displayAnnounce.tone === 'warning' ? 'alert-circle' : 'information'}
                       size={18}
-                      color={announceModal.tone === 'warning' ? palette.danger : palette.tint}
+                      color={displayAnnounce.tone === 'warning' ? palette.danger : palette.tint}
                     />
                     <Text
                       style={[
                         anStyles.header,
-                        { color: announceModal.tone === 'warning' ? palette.danger : palette.tint },
+                        {
+                          color: displayAnnounce.tone === 'warning' ? palette.danger : palette.tint,
+                        },
                       ]}
                     >
-                      {announceModal.header}
+                      {displayAnnounce.header}
                     </Text>
-                    {announceModal.force ? (
+                    {displayAnnounce.force ? (
                       <View style={[anStyles.forcePill, { backgroundColor: palette.danger }]}>
                         <Text style={anStyles.forcePillText}>重要</Text>
                       </View>
                     ) : null}
                   </View>
                 ) : null}
-                {announceModal?.title ? (
+                {displayAnnounce?.title ? (
                   <Text style={[anStyles.title, { color: palette.label }]}>
-                    {announceModal.title}
+                    {displayAnnounce.title}
                   </Text>
                 ) : null}
-                {announceModal?.imageUrl ? (
+                {displayAnnounce?.imageUrl ? (
                   <Image
-                    source={{ uri: announceModal.imageUrl }}
+                    source={{ uri: displayAnnounce.imageUrl }}
                     style={anStyles.image}
                     resizeMode="contain"
                   />
                 ) : null}
-                {announceModal?.content ? (
+                {displayAnnounce?.content ? (
                   <ScrollView
                     style={anStyles.contentScroll}
                     contentContainerStyle={anStyles.contentInner}
                     showsVerticalScrollIndicator={false}
                   >
                     <Text style={[anStyles.content, { color: palette.labelSecondary }]}>
-                      {announceModal.content}
+                      {displayAnnounce.content}
                     </Text>
                   </ScrollView>
                 ) : null}
                 <View style={[anStyles.btnRow, { borderTopColor: palette.hairline }]}>
-                  {announceModal?.link ? (
-                    <TouchableOpacity
-                      activeOpacity={0.82}
+                  {displayAnnounce?.link ? (
+                    <ScalePressable
+                      pressedScale={0.96}
                       style={[anStyles.btn, anStyles.btnPrimary, { backgroundColor: palette.tint }]}
                       onPress={() => {
-                        if (announceModal?.link)
-                          Linking.openURL(announceModal.link).catch(() => {});
+                        hapticLight();
+                        if (displayAnnounce?.link)
+                          Linking.openURL(displayAnnounce.link).catch(() => {});
                       }}
                     >
                       <Text style={anStyles.btnText} numberOfLines={1}>
-                        {announceModal.linkLabel}
+                        {displayAnnounce.linkLabel}
                       </Text>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
-                  <TouchableOpacity
-                    activeOpacity={0.82}
+                  <ScalePressable
+                    pressedScale={0.96}
                     style={[
                       anStyles.btn,
                       {
-                        backgroundColor: announceModal?.force
+                        backgroundColor: displayAnnounce?.force
                           ? palette.tint
                           : palette.name === 'dark'
                             ? 'rgba(255,255,255,0.12)'
                             : 'rgba(128,128,128,0.16)',
                       },
                     ]}
-                    onPress={() => setAnnounceModal(null)}
+                    onPress={() => {
+                      hapticSelection();
+                      setAnnounceModal(null);
+                    }}
                   >
                     <Text
                       style={[
                         anStyles.btnText,
-                        { color: announceModal?.force ? palette.onTint : palette.label },
+                        { color: displayAnnounce?.force ? palette.onTint : palette.label },
                       ]}
                       numberOfLines={1}
                     >
-                      {announceModal?.force ? '我知道了' : '关闭'}
+                      {displayAnnounce?.force ? '我知道了' : '关闭'}
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 </View>
               </SquircleView>
-            </Animated.View>
+            </Reanimated.View>
           </View>
         </Modal>
 
@@ -1794,7 +2041,7 @@ export default function App() {
         />
       ) : null}
 
-      {ready ? <WebViewSignerHost /> : null}
+      <WebViewSignerHost />
 
       <MusicForegroundBridge ready={ready} settingsLoaded={settingsLoaded} />
 
@@ -1815,10 +2062,13 @@ const anStyles = StyleSheet.create({
   },
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 24,
+  },
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.5)',
   },
   cardShadowWrap: {
     maxWidth: 400,

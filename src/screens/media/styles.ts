@@ -338,16 +338,6 @@ export const styles = StyleSheet.create({
   },
   memberHitText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
   memberHitTeam: { fontSize: 9, marginLeft: 6, opacity: 0.85 },
-  modalShade: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.72)' },
-  sheetHandle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(255,255,255,0.28)',
-    alignSelf: 'center',
-    marginBottom: 10,
-  },
   sheetCloseBtn: {
     width: 30,
     height: 30,

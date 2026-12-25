@@ -1,18 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  AppState,
-  Modal,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Reanimated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useI18n } from '../i18n';
 import { usePalette, radiiAlias, fontFamily } from '../theme';
-import { SquircleView } from './SquircleView';
+import { AppleModalCard } from './AppleSheet';
+import { ScalePressable } from './Motion';
 import { APP_VERSION } from '../constants';
 import {
   cancelApkDownload,
@@ -29,6 +28,8 @@ import { IS_PLUS_BUILD } from '../constants/channel';
 
 type Phase = 'checking' | 'ready' | 'perm' | 'downloading' | 'installing' | 'error';
 
+const NOOP = () => {};
+
 export default function UpdateInstaller({
   visible,
   version,
@@ -42,6 +43,7 @@ export default function UpdateInstaller({
 }) {
   const palette = usePalette();
   const { t } = useI18n();
+  const { reduceMotion } = useAccessibilityPrefs();
   const [phase, setPhase] = useState<Phase>('checking');
   const [percent, setPercent] = useState(0);
   const [received, setReceived] = useState(0);
@@ -51,11 +53,28 @@ export default function UpdateInstaller({
   const apkPathRef = useRef('');
   const abiRef = useRef('');
   const unsubRef = useRef<(() => void) | null>(null);
+  const progressSV = useSharedValue(0);
 
   const downloadInFlightRef = useRef(false);
 
   const phaseRef = useRef<Phase>('checking');
   phaseRef.current = phase;
+
+  useEffect(() => {
+    const target =
+      phase === 'installing'
+        ? 1
+        : phase === 'downloading'
+          ? Math.max(0.02, Math.min(1, percent / 100))
+          : 0;
+    progressSV.value = reduceMotion
+      ? target
+      : withTiming(target, { duration: 180, easing: Easing.out(Easing.cubic) });
+  }, [percent, phase, progressSV, reduceMotion]);
+
+  const progressFillStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: progressSV.value }],
+  }));
 
   let asset: ReturnType<typeof buildApkAsset> | null = null;
   if (version) {
@@ -220,138 +239,123 @@ export default function UpdateInstaller({
   const showProgressTrack = phase === 'downloading' || phase === 'installing';
 
   return (
-    <Modal
+    <AppleModalCard
       visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={busy ? () => {} : onClose}
-      statusBarTranslucent
-      navigationBarTranslucent
+      onClose={busy ? NOOP : onClose}
+      onRequestClose={busy ? NOOP : onClose}
+      backdropColor="rgba(0,0,0,0.45)"
+      cardStyle={[
+        styles.card,
+        { backgroundColor: palette.surfaceElevated, borderColor: palette.hairline },
+      ]}
     >
-      <View style={styles.backdrop}>
-        <SquircleView
-          radius={radiiAlias.card}
-          smoothCurve
-          style={[
-            styles.card,
-            { backgroundColor: palette.surfaceElevated, borderColor: palette.hairline },
-          ]}
-        >
-          <View style={styles.head}>
-            <View style={[styles.iconWrap, { backgroundColor: palette.tintSoft }]}>
-              <MaterialCommunityIcons name="cellphone-arrow-down" size={22} color={palette.tint} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.title, { color: palette.label }]} numberOfLines={1}>
-                {t('发现新版本 {v}', { v: version })}
-              </Text>
-              <Text style={[styles.sub, { color: palette.labelSecondary }]} numberOfLines={1}>
-                {t('当前 v{v} · {abi}', {
-                  v: APP_VERSION,
-                  abi: asset?.abiTag === 'v8a' ? 'arm64-v8a' : asset?.abiTag || 'universal',
-                })}
-              </Text>
-            </View>
-          </View>
-
-          {showNotes ? (
-            <ScrollView
-              style={[styles.notesBox, { backgroundColor: palette.fill2 }]}
-              contentContainerStyle={styles.notesContent}
-              showsVerticalScrollIndicator
-            >
-              <Text style={[styles.notesText, { color: palette.labelSecondary }]}>
-                {trimmedNotes}
-              </Text>
-            </ScrollView>
-          ) : null}
-
-          {showProgressTrack ? (
-            <View style={[styles.track, { backgroundColor: palette.fill2 }]}>
-              <View
-                style={[
-                  styles.fill,
-                  {
-                    backgroundColor: palette.tint,
-                    width: `${phase === 'downloading' ? Math.max(percent, 2) : 100}%`,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-          <Text
-            style={[
-              styles.meta,
-              { color: palette.labelTertiary, marginTop: showProgressTrack ? 8 : 0 },
-            ]}
-            numberOfLines={1}
-          >
-            {phase === 'downloading'
-              ? `${t('下载中')}${percent > 0 ? ` · ${percent}%` : ''}${sizeText ? ` · ${sizeText}` : ''}`
-              : phase === 'installing'
-                ? t('已下载完成，请在系统弹窗里点「安装」')
-                : phase === 'perm'
-                  ? t('需要「安装未知应用」权限才能安装')
-                  : phase === 'error'
-                    ? error || t('下载失败')
-                    : t('APK 会安装到当前应用，数据不会丢失')}
+      <View style={styles.head}>
+        <View style={[styles.iconWrap, { backgroundColor: palette.tintSoft }]}>
+          <MaterialCommunityIcons name="cellphone-arrow-down" size={22} color={palette.tint} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.title, { color: palette.label }]} numberOfLines={1}>
+            {t('发现新版本 {v}', { v: version })}
           </Text>
-
-          {phase === 'perm' && !granted ? (
-            <Text style={[styles.tip, { color: palette.labelSecondary }]}>
-              {t('在系统设置里打开「允许来自此来源的应用」后返回本页，会自动继续。')}
-            </Text>
-          ) : null}
-
-          <View style={styles.actions}>
-            <TouchableOpacity
-              style={[styles.btn, { backgroundColor: palette.fill2 }]}
-              onPress={onClose}
-              activeOpacity={0.8}
-            >
-              <Text style={[styles.btnText, { color: palette.label }]}>
-                {phase === 'downloading'
-                  ? t('后台下载')
-                  : phase === 'installing'
-                    ? t('完成')
-                    : t('稍后')}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.btn, styles.btnPrimary, { backgroundColor: palette.tint }]}
-              onPress={onPrimary}
-              activeOpacity={0.85}
-              disabled={phase === 'checking' || phase === 'installing'}
-            >
-              {phase === 'checking' ? (
-                <ActivityIndicator size="small" color={palette.onTint} />
-              ) : (
-                <Text style={[styles.btnText, { color: palette.onTint }]}>{primaryLabel}</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-
-          {phase === 'installing' ? (
-            <Text style={[styles.footnote, { color: palette.labelTertiary }]}>
-              {t('安装包已交给系统，安装完成后重新打开应用即可')}
-            </Text>
-          ) : null}
-        </SquircleView>
+          <Text style={[styles.sub, { color: palette.labelSecondary }]} numberOfLines={1}>
+            {t('当前 v{v} · {abi}', {
+              v: APP_VERSION,
+              abi: asset?.abiTag === 'v8a' ? 'arm64-v8a' : asset?.abiTag || 'universal',
+            })}
+          </Text>
+        </View>
       </View>
-    </Modal>
+
+      {showNotes ? (
+        <ScrollView
+          style={[styles.notesBox, { backgroundColor: palette.fill2 }]}
+          contentContainerStyle={styles.notesContent}
+          showsVerticalScrollIndicator
+        >
+          <Text style={[styles.notesText, { color: palette.labelSecondary }]}>{trimmedNotes}</Text>
+        </ScrollView>
+      ) : null}
+
+      {showProgressTrack ? (
+        <View style={[styles.track, { backgroundColor: palette.fill2 }]}>
+          <Reanimated.View
+            style={[
+              styles.fill,
+              {
+                backgroundColor: palette.tint,
+                transformOrigin: 'left',
+              },
+              progressFillStyle,
+            ]}
+          />
+        </View>
+      ) : null}
+      <Text
+        style={[
+          styles.meta,
+          { color: palette.labelTertiary, marginTop: showProgressTrack ? 8 : 0 },
+        ]}
+        numberOfLines={1}
+      >
+        {phase === 'downloading'
+          ? `${t('下载中')}${percent > 0 ? ` · ${percent}%` : ''}${sizeText ? ` · ${sizeText}` : ''}`
+          : phase === 'installing'
+            ? t('已下载完成，请在系统弹窗里点「安装」')
+            : phase === 'perm'
+              ? t('需要「安装未知应用」权限才能安装')
+              : phase === 'error'
+                ? error || t('下载失败')
+                : t('APK 会安装到当前应用，数据不会丢失')}
+      </Text>
+
+      {phase === 'perm' && !granted ? (
+        <Text style={[styles.tip, { color: palette.labelSecondary }]}>
+          {t('在系统设置里打开「允许来自此来源的应用」后返回本页，会自动继续。')}
+        </Text>
+      ) : null}
+
+      <View style={styles.actions}>
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.btn, { backgroundColor: palette.fill2 }]}
+          onPress={onClose}
+          activeOpacity={0.8}
+        >
+          <Text style={[styles.btnText, { color: palette.label }]}>
+            {phase === 'downloading'
+              ? t('后台下载')
+              : phase === 'installing'
+                ? t('完成')
+                : t('稍后')}
+          </Text>
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.btn, styles.btnPrimary, { backgroundColor: palette.tint }]}
+          onPress={onPrimary}
+          activeOpacity={0.85}
+          disabled={phase === 'checking' || phase === 'installing'}
+        >
+          {phase === 'checking' ? (
+            <ActivityIndicator size="small" color={palette.onTint} />
+          ) : (
+            <Text style={[styles.btnText, { color: palette.onTint }]}>{primaryLabel}</Text>
+          )}
+        </ScalePressable>
+      </View>
+
+      {phase === 'installing' ? (
+        <Text style={[styles.footnote, { color: palette.labelTertiary }]}>
+          {t('安装包已交给系统，安装完成后重新打开应用即可')}
+        </Text>
+      ) : null}
+    </AppleModalCard>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 28,
-  },
   card: {
-    width: '100%',
+    width: '88%',
     maxWidth: 420,
     borderRadius: radiiAlias.card,
     borderCurve: 'continuous',
@@ -378,7 +382,7 @@ const styles = StyleSheet.create({
   notesContent: { paddingHorizontal: 12, paddingVertical: 10 },
   notesText: { fontSize: 12.5, fontFamily: fontFamily.system, lineHeight: 19 },
   track: { height: 6, borderRadius: 3, borderCurve: 'continuous', overflow: 'hidden' },
-  fill: { height: 6, borderRadius: 3, borderCurve: 'continuous' },
+  fill: { width: '100%', height: 6, borderRadius: 3, borderCurve: 'continuous' },
   meta: { fontSize: 12, fontFamily: fontFamily.system, marginTop: 8, lineHeight: 17 },
   tip: { fontSize: 12, marginTop: 8, lineHeight: 18 },
   actions: { flexDirection: 'row', gap: 10, marginTop: 18 },

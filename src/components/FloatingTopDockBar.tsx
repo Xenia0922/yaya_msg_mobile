@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import Reanimated, {
   Easing,
   useAnimatedStyle,
@@ -90,12 +90,19 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
     transform: [{ translateX: dockShiftX.value }],
   }));
 
-  const leftGlassStyle = [
-    styles.leftGlass,
-    entry.leftFlush ? styles.leftGlassFlush : null,
-    { borderColor: innerRimColor },
-    entry.leftStyle,
-  ];
+  const leftGlassStyle = React.useMemo(
+    () => [
+      styles.leftGlass,
+      entry.leftFlush ? styles.leftGlassFlush : null,
+      { borderColor: innerRimColor },
+      entry.leftStyle,
+    ],
+    [entry.leftFlush, entry.leftStyle, innerRimColor],
+  );
+  const rightGlassStyle = React.useMemo(
+    () => [styles.rightGlass, { borderColor: innerRimColor }],
+    [innerRimColor],
+  );
 
   const leftNode = entry.leftIsland ? (
     <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
@@ -133,18 +140,23 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
     >
       <View pointerEvents="box-none" style={[styles.row, { paddingTop: insets.top + 8 }]}>
         {leftNode}
-        {entry.right ? (
-          <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
-            <GlassSurface
-              role="dock"
-              radius={FLOATING_BAR_HEIGHT / 2}
-              frostedOnly={useFrosted}
-              style={[styles.rightGlass, { borderColor: innerRimColor }]}
-            >
-              {entry.right}
-            </GlassSurface>
-          </View>
-        ) : null}
+        <View
+          pointerEvents={entry.right ? 'auto' : 'none'}
+          style={[
+            styles.islandShadow,
+            { borderColor: outerContourColor },
+            !entry.right && styles.hiddenRightIsland,
+          ]}
+        >
+          <GlassSurface
+            role="dock"
+            radius={FLOATING_BAR_HEIGHT / 2}
+            frostedOnly={useFrosted}
+            style={rightGlassStyle}
+          >
+            {entry.right}
+          </GlassSurface>
+        </View>
       </View>
     </Reanimated.View>
   );
@@ -201,5 +213,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+  },
+  hiddenRightIsland: {
+    opacity: 0,
+    width: 0,
+    overflow: 'hidden',
+    borderWidth: 0,
   },
 });

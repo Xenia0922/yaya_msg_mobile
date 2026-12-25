@@ -383,13 +383,18 @@ object LiveStartPoller {
         val inQuietHours = PushKeepAliveService.isInQuietHours(config)
         val hasPerm = PushOemHelper.isPostNotificationsGranted(context)
         for (live in newlyStarted) {
-          val posted = runCatching { onNewLive(live) }
-            .onFailure { t -> Log.w(TAG, "onNewLive threw for ${live.liveId}: ${t.message}") }
-            .getOrDefault(false)
-          if (!posted && (inQuietHours || !hasPerm)) {
+          val viewingLive = PushNotifyModule.isViewingLive(live.liveId, live.memberId)
+          val posted = if (viewingLive) {
+            false
+          } else {
+            runCatching { onNewLive(live) }
+              .onFailure { t -> Log.w(TAG, "onNewLive threw for ${live.liveId}: ${t.message}") }
+              .getOrDefault(false)
+          }
+          if (!posted && (inQuietHours || !hasPerm || viewingLive)) {
             Log.i(
               TAG,
-              "Live notification suppressed for ${live.liveId} (quietHours=$inQuietHours hasPerm=$hasPerm); already marked seen",
+              "Live notification suppressed for ${live.liveId} (quietHours=$inQuietHours hasPerm=$hasPerm viewingLive=$viewingLive); already marked seen",
             )
           }
         }

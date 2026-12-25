@@ -3,17 +3,7 @@
  * 大厅活动/场次浏览、15秒叫号倒计时、设备自检与 ZEGO Express 3.25.0 1v1 音视频通话全链路。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  AppState,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  Vibration,
-  View,
-} from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useIsFocused, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -22,9 +12,11 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { PerfFlatList } from '../components/PerfFlatList';
+import { AppRefreshControl } from '../components/AppRefreshControl';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { FadeInView, ScalePressable } from '../components/Motion';
+import { hapticMedium } from '../utils/haptics';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { Skeleton } from '../components/Skeleton';
 import { useDockInset } from '../hooks/useDockInset';
@@ -597,9 +589,7 @@ export default function NetfaceScreen() {
                 setEntrySecondsLeft(
                   Math.max(1, Math.ceil((res.entryCall.deadline - Date.now()) / 1000)),
                 );
-                try {
-                  Vibration.vibrate([0, 180, 110, 180]);
-                } catch {}
+                hapticMedium();
                 showToast(
                   t('{name}的云握手可以入场了，请在 15 秒内进入', {
                     name: res.entryCall.starName,
@@ -2045,9 +2035,10 @@ export default function NetfaceScreen() {
                     >
                       {t('当前活动')}
                     </Text>
-                    <TouchableOpacity
+                    <ScalePressable
                       style={[styles.untestedBadge, { backgroundColor: palette.warningSoft }]}
-                      activeOpacity={0.75}
+                      pressedScale={0.94}
+                      activeOpacity={0.82}
                       hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                       onPress={() => setExperimentalOpen(true)}
                       accessibilityRole="button"
@@ -2064,7 +2055,7 @@ export default function NetfaceScreen() {
                       >
                         {t('未实测')}
                       </Text>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   </View>
                   <View style={styles.signalBadge}>
                     <View style={[styles.signalDot, { backgroundColor: signalColor }]} />
@@ -2392,10 +2383,11 @@ export default function NetfaceScreen() {
               {t('00:00 放号倒计时 {time}', { time: formatCountdownMmSs(midnightSecs) })}
             </Text>
           </View>
-          <TouchableOpacity
+          <ScalePressable
             onPress={() => void loadLobby(true)}
             disabled={loading}
-            activeOpacity={0.75}
+            pressedScale={0.95}
+            activeOpacity={0.82}
             style={[styles.midnightRefreshBtn, { backgroundColor: palette.tint }]}
             accessibilityRole="button"
             accessibilityLabel={t('立即刷新')}
@@ -2407,7 +2399,7 @@ export default function NetfaceScreen() {
                 {t('立即刷新')}
               </Text>
             )}
-          </TouchableOpacity>
+          </ScalePressable>
         </View>
       ) : null}
       <PerfFlatList
@@ -2423,11 +2415,9 @@ export default function NetfaceScreen() {
         maxToRenderPerBatch={8}
         windowSize={7}
         refreshControl={
-          <RefreshControl
+          <AppRefreshControl
             refreshing={loading && loadedOnce}
             onRefresh={() => void loadLobby(true)}
-            tintColor={palette.tint}
-            colors={[palette.tint]}
           />
         }
       />

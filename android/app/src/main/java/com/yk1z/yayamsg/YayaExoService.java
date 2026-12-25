@@ -95,6 +95,9 @@ public class YayaExoService extends Service {
   private volatile String artRequestUrl = "";
 
   private final Map<String, TrackMeta> queueMeta = new HashMap<>();
+  private final List<TrackMeta> queueItems = new ArrayList<>();
+  private int activeQueuePos = -1;
+  private long lastBgEmitTimeMs = 0L;
   private String lastMetaSig = "";
   private String lastNotifySig = "";
   private long lastPushStateTimeMs = 0L;
@@ -104,7 +107,6 @@ public class YayaExoService extends Service {
   private String nextUrl = "", nextTrackId = "", nextTitle = "", nextArtist = "", nextAlbum = "", nextArt = "";
   private String prevUrl = "", prevTrackId = "", prevTitle = "", prevArtist = "", prevAlbum = "", prevArt = "";
   private int nextIndexHint = -1, prevIndexHint = -1;
-  private String lastFullPrecachedNextUrl = "";
   private String lastCheckedCurrentCacheUrl = "";
   private String lastCompletedNotifyUrl = "";
   private String lastErroredUrl = "";
@@ -164,7 +166,6 @@ public class YayaExoService extends Service {
       boolean playing = isPlaying();
       boolean buffering = exo.getPlaybackState() == Player.STATE_BUFFERING;
       long durationMs = exo.getDuration();
-      long posMs = Math.max(0L, exo.getCurrentPosition());
       long bufferedMs = Math.max(0L, exo.getBufferedPosition());
       if (lastTrackUrl != null && !lastTrackUrl.isEmpty() && !lastTrackUrl.equals(lastErroredUrl)) {
         if (durationMs > 0L && bufferedMs >= durationMs - 1500L && !lastTrackUrl.equals(lastCheckedCurrentCacheUrl)) {
@@ -175,7 +176,7 @@ public class YayaExoService extends Service {
               getApplicationContext(),
               urlToCheck,
               currentHeaders,
-              true,
+              false,
               shouldNotify,
               () -> h.post(() -> {
                 if (urlToCheck.equals(lastTrackUrl)) {
@@ -184,17 +185,28 @@ public class YayaExoService extends Service {
               }));
         }
       }
-      if (playing && currentRepeat != Player.REPEAT_MODE_ONE && exo.hasNextMediaItem()) {
-        if (durationMs > 25_000L && durationMs - posMs <= 20_000L) {
-          precacheNextFullInPlayer();
-        }
-      }
-      emitProgress();
       long now = android.os.SystemClock.elapsedRealtime();
-      if (playing || buffering || now - lastPushStateTimeMs >= 1500L) {
+      boolean fg = RadioExoModule.isHostResumed();
+      if (fg) {
+        emitProgress();
+      } else if (playing && now - lastBgEmitTimeMs >= 5000L) {
+        lastBgEmitTimeMs = now;
+        emitProgress();
+      }
+      int currentPbState = buffering
+          ? PlaybackState.STATE_BUFFERING
+          : (playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED);
+      boolean stateChanged = currentPbState != lastPushedState;
+      boolean driftSyncDue = (playing || buffering)
+          ? (now - lastPushStateTimeMs >= 10_000L)
+          : (now - lastPushStateTimeMs >= 30_000L);
+      if (stateChanged || driftSyncDue) {
         pushState();
       }
-      h.postDelayed(this, (playing || buffering) ? 500L : 1500L);
+      long nextDelayMs = fg
+          ? ((playing || buffering) ? 500L : 1500L)
+          : ((playing || buffering) ? 2500L : 5000L);
+      h.postDelayed(this, nextDelayMs);
     }
   };
 
@@ -206,7 +218,7 @@ public class YayaExoService extends Service {
         getApplicationContext(),
         urlToCheck,
         currentHeaders,
-        listenedMs >= 3000L,
+        false,
         shouldNotify,
         () -> h.post(() -> {
           lastCompletedNotifyUrl = urlToCheck;
@@ -217,8 +229,19 @@ public class YayaExoService extends Service {
     @Override
     public void onPlaybackStateChanged(int state) {
       if (state == Player.STATE_ENDED) {
-        musicActuallyPlaying = false;
         completeTrackCacheIfListened(lastTrackUrl, 3000L);
+        if (exo != null && exo.getPlayWhenReady() && !queueItems.isEmpty() && activeQueuePos >= 0) {
+          int nextPos = activeQueuePos + 1;
+          if (nextPos >= queueItems.size() && currentRepeat == Player.REPEAT_MODE_ALL) {
+            nextPos = 0;
+          }
+          if (nextPos >= 0 && nextPos < queueItems.size()) {
+            if (playQueueIndex(nextPos, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)) {
+              return;
+            }
+          }
+        }
+        musicActuallyPlaying = false;
         RadioExoModule.emitJs(getApplicationContext(), "ended", null);
       } else {
         musicActuallyPlaying = isPlaying();
@@ -231,7 +254,6 @@ public class YayaExoService extends Service {
           if (lastTrackUrl != null && lastTrackUrl.equals(lastErroredUrl)) {
             lastErroredUrl = "";
           }
-          precacheNextInPlayer();
         }
       }
     }
@@ -257,7 +279,6 @@ public class YayaExoService extends Service {
       if (previousUrl != null && !previousUrl.equals(lastTrackUrl)) {
         completeTrackCacheIfListened(previousUrl, prevListenedMs);
       }
-      precacheNextInPlayer();
       emitProgress();
       pushState();
       updateNotification(true);
@@ -312,32 +333,11 @@ public class YayaExoService extends Service {
     return url == null ? null : queueMeta.get(url);
   }
 
-  private void precacheNextInPlayer() {
-    if (exo == null || currentRepeat == Player.REPEAT_MODE_ONE) return;
-    if (!exo.hasNextMediaItem()) return;
-    int nextIdx = exo.getNextMediaItemIndex();
-    if (nextIdx < 0 || nextIdx >= exo.getMediaItemCount()) return;
-    String nextUri = mediaUrlOf(exo.getMediaItemAt(nextIdx));
-    if (nextUri != null && !nextUri.isEmpty()) {
-      MusicCacheManager.precacheHeadAsync(getApplicationContext(), nextUri, currentHeaders);
-    }
-  }
-
-  private void precacheNextFullInPlayer() {
-    if (exo == null || currentRepeat == Player.REPEAT_MODE_ONE) return;
-    if (!exo.hasNextMediaItem()) return;
-    int nextIdx = exo.getNextMediaItemIndex();
-    if (nextIdx < 0 || nextIdx >= exo.getMediaItemCount()) return;
-    String nextUri = mediaUrlOf(exo.getMediaItemAt(nextIdx));
-    if (nextUri == null || nextUri.isEmpty()) return;
-    if (nextUri.equals(lastFullPrecachedNextUrl)) return;
-    lastFullPrecachedNextUrl = nextUri;
-    MusicCacheManager.precacheFullTrackAsync(getApplicationContext(), nextUri, currentHeaders);
-  }
-
   private void stopServiceCleanly() {
     stopPolling();
     MusicCacheManager.cancelAutoPrecache();
+    queueItems.clear();
+    activeQueuePos = -1;
     musicActuallyPlaying = false;
     isForegroundStarted = false;
     artRequestUrl = "";
@@ -521,9 +521,6 @@ public class YayaExoService extends Service {
   private void applyTrackMeta(TrackMeta meta) {
     if (meta == null) return;
     boolean trackChanged = !meta.url.equals(lastTrackUrl) || !meta.trackId.equals(lastTrackId);
-    if (trackChanged) {
-      lastFullPrecachedNextUrl = "";
-    }
     title = meta.title;
     artist = meta.artist;
     album = meta.album;
@@ -797,24 +794,96 @@ public class YayaExoService extends Service {
     }
   }
 
+  public static void onHostForegrounded() {
+    final YayaExoService inst = runningInstance;
+    if (inst == null) return;
+    h.post(() -> {
+      if (inst.exo == null) return;
+      inst.lastEmitPosMs = Long.MIN_VALUE;
+      inst.emitProgress();
+      if (inst.pollRunning) {
+        h.removeCallbacks(inst.progressPoller);
+        h.postDelayed(inst.progressPoller, inst.isPlaying() ? 500L : 1500L);
+      }
+    });
+  }
+
+  private static MediaItem buildMediaItem(TrackMeta meta) {
+    return new MediaItem.Builder()
+        .setUri(meta.url)
+        .setMediaId(meta.mediaKey())
+        .setTag(meta)
+        .build();
+  }
+
+  private boolean playQueueIndex(int targetPos, int transitionReason) {
+    if (exo == null || targetPos < 0 || targetPos >= queueItems.size()) return false;
+    String previousUrl = lastTrackUrl;
+    long prevListenedMs = Math.max(0L, exo.getCurrentPosition());
+    TrackMeta meta = queueItems.get(targetPos);
+    activeQueuePos = targetPos;
+    applyTrackMeta(meta);
+    exo.setVolume(meta.volume);
+    lastCheckedCurrentCacheUrl = "";
+    lastErroredUrl = "";
+    if (previousUrl != null && !previousUrl.isEmpty() && !previousUrl.equals(lastTrackUrl)) {
+      completeTrackCacheIfListened(previousUrl, prevListenedMs);
+    }
+    try {
+      exo.setMediaItem(buildMediaItem(meta), 0L);
+      exo.prepare();
+      exo.play();
+    } catch (Throwable t) {
+      Map<String, Object> extra = new HashMap<>();
+      extra.put("message", "queueStep err " + t.getMessage());
+      extra.put("trackId", lastTrackId);
+      extra.put("url", lastTrackUrl);
+      extra.put("index", currentQueueIndex);
+      RadioExoModule.emitJs(getApplicationContext(), "track_error", extra);
+      return false;
+    }
+    startPolling();
+    lastEmitPosMs = Long.MIN_VALUE;
+    emitProgress();
+    pushState();
+    updateNotification(true);
+
+    Map<String, Object> ev = new HashMap<>();
+    ev.put("reason", transitionReason);
+    ev.put("index", currentQueueIndex);
+    ev.put("url", lastTrackUrl);
+    ev.put("trackId", lastTrackId);
+    ev.put("title", title);
+    ev.put("artist", artist);
+    ev.put("album", album);
+    RadioExoModule.emitJs(getApplicationContext(), "track_changed", ev);
+    return true;
+  }
+
   private void skipNextOrFallback() {
     if (exo == null) return;
-    if (exo.hasNextMediaItem()) {
-      exo.seekToNextMediaItem();
-      exo.play();
-      startPolling();
-      return;
+    if (!queueItems.isEmpty() && activeQueuePos >= 0) {
+      int nextPos = activeQueuePos + 1;
+      if (nextPos >= queueItems.size() && currentRepeat == Player.REPEAT_MODE_ALL && queueItems.size() > 1) {
+        nextPos = 0;
+      }
+      if (nextPos >= 0 && nextPos < queueItems.size()) {
+        if (playQueueIndex(nextPos, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)) return;
+      }
     }
     localSkip(true);
   }
 
   private void skipPrevOrFallback() {
     if (exo == null) return;
-    if (exo.hasPreviousMediaItem()) {
-      exo.seekToPreviousMediaItem();
-      exo.play();
-      startPolling();
-      return;
+    if (!queueItems.isEmpty() && activeQueuePos >= 0) {
+      int prevPos = activeQueuePos - 1;
+      if (prevPos < 0 && currentRepeat == Player.REPEAT_MODE_ALL && queueItems.size() > 1) {
+        prevPos = queueItems.size() - 1;
+      }
+      if (prevPos >= 0 && prevPos < queueItems.size()) {
+        if (playQueueIndex(prevPos, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)) return;
+      }
     }
     localSkip(false);
   }
@@ -915,7 +984,6 @@ public class YayaExoService extends Service {
         boolean playing = intent.getBooleanExtra("playing", true);
         boolean forceReload = intent.getBooleanExtra("forceReload", false);
         JSONArray arr = new JSONArray(queueJson == null ? "[]" : queueJson);
-        List<MediaItem> items = new ArrayList<>();
         List<TrackMeta> metas = new ArrayList<>();
         queueMeta.clear();
 
@@ -938,15 +1006,13 @@ public class YayaExoService extends Service {
               itemVol);
           queueMeta.put(url, meta);
           metas.add(meta);
-          items.add(new MediaItem.Builder()
-              .setUri(url)
-              .setMediaId(meta.mediaKey())
-              .setTag(meta)
-              .build());
         }
-        if (items.isEmpty()) throw new IllegalStateException("empty queue");
+        if (metas.isEmpty()) throw new IllegalStateException("empty queue");
 
-        int safeIndex = Math.max(0, Math.min(index, items.size() - 1));
+        int safeIndex = Math.max(0, Math.min(index, metas.size() - 1));
+        queueItems.clear();
+        queueItems.addAll(metas);
+        activeQueuePos = safeIndex;
         TrackMeta targetMeta = metas.get(safeIndex);
 
         if (intent.hasExtra("speed")) {
@@ -981,20 +1047,20 @@ public class YayaExoService extends Service {
           } else if (exo.getPlayWhenReady()) {
             exo.pause();
           }
-          syncSurroundingMediaItems(items, safeIndex);
           lastEmitPosMs = Long.MIN_VALUE;
           emitProgress();
         } else {
           lastCheckedCurrentCacheUrl = "";
-          lastFullPrecachedNextUrl = "";
           lastErroredUrl = "";
           if (prevUrlBeforeSwitch != null
               && !prevUrlBeforeSwitch.isEmpty()
               && !prevUrlBeforeSwitch.equals(targetMeta.url)) {
             completeTrackCacheIfListened(prevUrlBeforeSwitch, prevPosBeforeSwitch);
           }
-          Log.i("YayaExo", "SET-QUEUE count=" + items.size() + " safeIndex=" + safeIndex + " posMs=" + posMs);
-          exo.setMediaItems(items, safeIndex, Math.max(0L, posMs));
+          Log.i("YayaExo", "SET-TRACK queueCount=" + metas.size() + " safeIndex=" + safeIndex + " posMs=" + posMs);
+          // Load ONLY the current track into ExoPlayer so it never speculatively pre-fetches
+          // the next song(s) over the network; queueItems handles seamless native auto-advance.
+          exo.setMediaItem(buildMediaItem(targetMeta), Math.max(0L, posMs));
           exo.prepare();
           if (playing) exo.play();
         }
@@ -1002,7 +1068,6 @@ public class YayaExoService extends Service {
         startPolling();
         pushState();
         updateNotification(true);
-        precacheNextInPlayer();
       } catch (Throwable t) {
         Map<String, Object> extra = new HashMap<>();
         extra.put("message", "queue err " + t.getMessage());
@@ -1116,7 +1181,6 @@ public class YayaExoService extends Service {
       } else if ("repeat".equals(cmd)) {
         int rep = intent.hasExtra("repeat") ? intent.getIntExtra("repeat", 0) : (int) intent.getDoubleExtra("position", 0);
         applyRepeatMode(rep);
-        precacheNextInPlayer();
       } else if ("speed".equals(cmd)) {
         float sp = (float) intent.getDoubleExtra("speed", intent.getDoubleExtra("position", 1.0));
         sp = Math.max(0.5f, Math.min(2.0f, sp));
@@ -1132,31 +1196,13 @@ public class YayaExoService extends Service {
     return START_NOT_STICKY;
   }
 
-  private void syncSurroundingMediaItems(List<MediaItem> items, int safeIndex) {
-    if (exo == null || items.isEmpty()) return;
-    int curIdx = exo.getCurrentMediaItemIndex();
-    if (curIdx < 0 || curIdx >= exo.getMediaItemCount()) return;
-    if (curIdx > 0) {
-      exo.removeMediaItems(0, curIdx);
-    }
-    if (safeIndex > 0) {
-      exo.addMediaItems(0, items.subList(0, safeIndex));
-    }
-    int newCur = safeIndex;
-    if (exo.getMediaItemCount() > newCur + 1) {
-      exo.removeMediaItems(newCur + 1, exo.getMediaItemCount());
-    }
-    if (safeIndex + 1 < items.size()) {
-      exo.addMediaItems(items.subList(safeIndex + 1, items.size()));
-    }
-  }
-
   private void applyRepeatMode(int rep) {
     int mapped = rep == 1 ? Player.REPEAT_MODE_ONE : rep == 2 ? Player.REPEAT_MODE_ALL : Player.REPEAT_MODE_OFF;
-    if (mapped != currentRepeat) {
-      currentRepeat = mapped;
-      if (exo != null) {
-        exo.setRepeatMode(mapped);
+    currentRepeat = mapped;
+    if (exo != null) {
+      int exoRepeat = mapped == Player.REPEAT_MODE_ONE ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF;
+      if (exo.getRepeatMode() != exoRepeat) {
+        exo.setRepeatMode(exoRepeat);
       }
     }
   }
@@ -1539,6 +1585,8 @@ public class YayaExoService extends Service {
     isForegroundStarted = false;
     stopPolling();
     MusicCacheManager.cancelAutoPrecache();
+    queueItems.clear();
+    activeQueuePos = -1;
     try { artLoader.shutdownNow(); } catch (Throwable ignored) {}
     try {
       ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);

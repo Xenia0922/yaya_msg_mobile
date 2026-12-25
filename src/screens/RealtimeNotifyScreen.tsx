@@ -7,13 +7,13 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import { useShallow } from 'zustand/react/shallow';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassToggle } from '../components/GlassToggle';
@@ -65,6 +65,7 @@ import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { fontFamily, getPageBackground, usePalette } from '../theme';
 import type { Member } from '../types';
 import { requestBatteryWhitelist } from '../utils/batteryWhitelist';
+import { hapticSelection } from '../utils/haptics';
 import { isRoomMember, memberSearchText } from '../utils/members';
 import { ensureNotificationPermission } from '../utils/notifications';
 
@@ -130,7 +131,7 @@ function ToggleRow({
       <View style={styles.toggleInfo}>
         <Text style={[styles.toggleTitle, { color: palette.label }]}>{title}</Text>
         {note ? (
-          <Text style={[styles.toggleNote, { color: palette.labelTertiary }]}>{note}</Text>
+          <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>{note}</Text>
         ) : null}
       </View>
       <GlassToggle
@@ -160,10 +161,17 @@ function CheckRow({
 }) {
   const palette = usePalette();
   return (
-    <ScalePressable onPress={onPress} pressedScale={0.98} style={styles.checkRow}>
+    <ScalePressable
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
+      pressedScale={0.98}
+      style={styles.checkRow}
+    >
       <View style={styles.checkInfo}>
         <Text style={[styles.checkTitle, { color: palette.label }]}>{title}</Text>
-        <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>{subtitle}</Text>
+        <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>{subtitle}</Text>
       </View>
       <View
         style={[
@@ -183,7 +191,7 @@ function CheckRow({
           {ready ? readyLabel : pendingLabel}
         </Text>
       </View>
-      <MaterialCommunityIcons name="chevron-right" size={18} color={palette.labelTertiary} />
+      <MaterialCommunityIcons name="chevron-right" size={18} color={palette.labelSecondary} />
     </ScalePressable>
   );
 }
@@ -205,7 +213,26 @@ export default function RealtimeNotifyScreen() {
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(28, false, 'RealtimeNotifyScreen');
-  const settings = useSettingsStore((s) => s.settings);
+  const settings = useSettingsStore(
+    useShallow((s) => ({
+      p48Token: s.settings.p48Token,
+      yaya_realtime_push_enabled: s.settings.yaya_realtime_push_enabled,
+      yaya_realtime_push_flip: s.settings.yaya_realtime_push_flip,
+      yaya_realtime_push_pm: s.settings.yaya_realtime_push_pm,
+      yaya_realtime_push_live: s.settings.yaya_realtime_push_live,
+      yaya_realtime_push_live_scope: s.settings.yaya_realtime_push_live_scope,
+      yaya_realtime_push_flip_interval_sec: s.settings.yaya_realtime_push_flip_interval_sec,
+      yaya_realtime_push_flip_pending_only: s.settings.yaya_realtime_push_flip_pending_only,
+      yaya_realtime_push_room: s.settings.yaya_realtime_push_room,
+      yaya_realtime_push_include_guest_idols: s.settings.yaya_realtime_push_include_guest_idols,
+      yaya_realtime_push_room_scopes: s.settings.yaya_realtime_push_room_scopes,
+      yaya_realtime_push_boot_autostart: s.settings.yaya_realtime_push_boot_autostart,
+      yaya_realtime_push_quiet_hours: s.settings.yaya_realtime_push_quiet_hours,
+      yaya_exclude_from_recents: s.settings.yaya_exclude_from_recents,
+      yaya_realtime_push_room_ids: s.settings.yaya_realtime_push_room_ids,
+      yaya_realtime_push_group_ids: s.settings.yaya_realtime_push_group_ids,
+    })),
+  );
   const setSettings = useSettingsStore((s) => s.setSettings);
   const showToast = useUiStore((s) => s.showToast);
   const members = useMemberStore((s) => s.members);
@@ -857,9 +884,12 @@ export default function RealtimeNotifyScreen() {
             },
           ]}
         >
-          <TouchableOpacity
+          <ScalePressable
             activeOpacity={0.75}
-            onPress={() => setDisclaimerExpanded((v) => !v)}
+            onPress={() => {
+              hapticSelection();
+              setDisclaimerExpanded((v) => !v);
+            }}
             style={[
               styles.disclaimerHeader,
               disclaimerExpanded ? styles.disclaimerHeaderOpen : null,
@@ -877,7 +907,7 @@ export default function RealtimeNotifyScreen() {
               size={18}
               color={palette.labelSecondary}
             />
-          </TouchableOpacity>
+          </ScalePressable>
           {disclaimerExpanded ? (
             <SpringDisclosure>
               {isAndroid ? (
@@ -973,10 +1003,13 @@ export default function RealtimeNotifyScreen() {
                     </Text>
                   </DynamicPill>
 
-                  <TouchableOpacity
+                  <ScalePressable
                     activeOpacity={globalFeedConnected ? 1 : 0.72}
                     disabled={globalFeedConnected}
-                    onPress={() => void handleReconnectChannels()}
+                    onPress={() => {
+                      hapticSelection();
+                      void handleReconnectChannels();
+                    }}
                   >
                     <DynamicPill
                       style={[
@@ -1021,13 +1054,16 @@ export default function RealtimeNotifyScreen() {
                             : '房间通道未连'}
                       </Text>
                     </DynamicPill>
-                  </TouchableOpacity>
+                  </ScalePressable>
 
                   {includeGuestIdols ? (
-                    <TouchableOpacity
+                    <ScalePressable
                       activeOpacity={qchatConnected ? 1 : 0.72}
                       disabled={qchatConnected}
-                      onPress={() => void handleReconnectChannels()}
+                      onPress={() => {
+                        hapticSelection();
+                        void handleReconnectChannels();
+                      }}
                     >
                       <DynamicPill
                         style={[
@@ -1072,7 +1108,7 @@ export default function RealtimeNotifyScreen() {
                               : '串门通道未连'}
                         </Text>
                       </DynamicPill>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
 
                   {keepAliveGuarded ? (
@@ -1092,7 +1128,7 @@ export default function RealtimeNotifyScreen() {
                   </DynamicPill>
                 </DynamicPill>
 
-                <Text style={[styles.metaText, { color: palette.labelTertiary }]}>
+                <Text style={[styles.metaText, { color: palette.labelSecondary }]}>
                   上次检查：{formatCheckTime(latestCheckAt)}
                   {runtime?.pendingFlipCount != null
                     ? ` · 待回复翻牌 ${runtime.pendingFlipCount}`
@@ -1103,9 +1139,12 @@ export default function RealtimeNotifyScreen() {
                 </Text>
 
                 {includeGuestIdols && roomEnabled && !qchatConnected && qchatErrorDetail ? (
-                  <TouchableOpacity
+                  <ScalePressable
                     activeOpacity={0.75}
-                    onPress={() => void handleReconnectChannels()}
+                    onPress={() => {
+                      hapticSelection();
+                      void handleReconnectChannels();
+                    }}
                     style={[styles.errorBox, { backgroundColor: palette.warningSoft }]}
                   >
                     <MaterialCommunityIcons
@@ -1116,13 +1155,16 @@ export default function RealtimeNotifyScreen() {
                     <Text style={[styles.errorText, { color: palette.warning }]}>
                       串门通道异常：{qchatErrorDetail}（点此重试）
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ) : null}
 
                 {roomEnabled && !globalFeedConnected && globalFeedDetail ? (
-                  <TouchableOpacity
+                  <ScalePressable
                     activeOpacity={0.75}
-                    onPress={() => void handleReconnectChannels()}
+                    onPress={() => {
+                      hapticSelection();
+                      void handleReconnectChannels();
+                    }}
                     style={[styles.errorBox, { backgroundColor: palette.warningSoft }]}
                   >
                     <MaterialCommunityIcons
@@ -1133,7 +1175,7 @@ export default function RealtimeNotifyScreen() {
                     <Text style={[styles.errorText, { color: palette.warning }]}>
                       房间通道异常：{globalFeedDetail}（点此重试）
                     </Text>
-                  </TouchableOpacity>
+                  </ScalePressable>
                 ) : null}
 
                 {lastFlipError ? (
@@ -1205,7 +1247,7 @@ export default function RealtimeNotifyScreen() {
                     height={34}
                     frostedOnly
                   />
-                  <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                  <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                     检查越勤越及时，但也越费电；推荐选择 2 分钟或 5 分钟。
                   </Text>
                 </View>
@@ -1221,7 +1263,10 @@ export default function RealtimeNotifyScreen() {
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <View style={styles.actionRowWrap}>
                   <ScalePressable
-                    onPress={() => void handleCheckFlipNow()}
+                    onPress={() => {
+                      hapticSelection();
+                      void handleCheckFlipNow();
+                    }}
                     disabled={checkingFlip || !isNativeReady}
                     pressedScale={0.96}
                     style={[
@@ -1266,7 +1311,7 @@ export default function RealtimeNotifyScreen() {
                     frostedOnly
                   />
                   <SpringDisclosure key={liveScope}>
-                    <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                    <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                       {liveScope === 'followed'
                         ? `将提醒当前已关注的 ${followedIds.size} 位成员开播；检查频率与上方定时检查保持一致。`
                         : liveScope === 'watched'
@@ -1326,7 +1371,10 @@ export default function RealtimeNotifyScreen() {
                         return (
                           <ScalePressable
                             key={grp.id}
-                            onPress={() => handleToggleGroup(grp.id)}
+                            onPress={() => {
+                              hapticSelection();
+                              handleToggleGroup(grp.id);
+                            }}
                             pressedScale={0.96}
                             style={[
                               styles.groupChip,
@@ -1355,7 +1403,7 @@ export default function RealtimeNotifyScreen() {
                       })}
                     </View>
                   ) : (
-                    <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                    <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                       暂无自定义分组，可在「房间」页创建分组后回来一键勾选。
                     </Text>
                   )}
@@ -1370,7 +1418,10 @@ export default function RealtimeNotifyScreen() {
                     </Text>
                     <View style={styles.quickActionRow}>
                       <ScalePressable
-                        onPress={() => void handleSelectPinnedRooms()}
+                        onPress={() => {
+                          hapticSelection();
+                          void handleSelectPinnedRooms();
+                        }}
                         pressedScale={0.95}
                         style={[
                           styles.quickActionBtn,
@@ -1383,7 +1434,10 @@ export default function RealtimeNotifyScreen() {
                         </Text>
                       </ScalePressable>
                       <ScalePressable
-                        onPress={handleClearSelectedRooms}
+                        onPress={() => {
+                          hapticSelection();
+                          handleClearSelectedRooms();
+                        }}
                         pressedScale={0.95}
                         style={[
                           styles.quickActionBtn,
@@ -1417,22 +1471,25 @@ export default function RealtimeNotifyScreen() {
                       autoCorrect={false}
                     />
                     {memberSearch ? (
-                      <TouchableOpacity
-                        onPress={() => setMemberSearch('')}
+                      <ScalePressable
+                        onPress={() => {
+                          hapticSelection();
+                          setMemberSearch('');
+                        }}
                         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       >
                         <MaterialCommunityIcons
                           name="close-circle"
                           size={15}
-                          color={palette.labelTertiary}
+                          color={palette.labelSecondary}
                         />
-                      </TouchableOpacity>
+                      </ScalePressable>
                     ) : null}
                   </View>
 
                   <View style={styles.memberList}>
                     {candidateMembers.length === 0 ? (
-                      <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                      <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                         {memberSearch.trim()
                           ? '未找到匹配的成员房间'
                           : '暂未读取到关注成员，可输入成员名搜索'}
@@ -1458,7 +1515,10 @@ export default function RealtimeNotifyScreen() {
                               ]}
                             >
                               <ScalePressable
-                                onPress={() => handleToggleMember(member)}
+                                onPress={() => {
+                                  hapticSelection();
+                                  handleToggleMember(member);
+                                }}
                                 pressedScale={0.98}
                                 style={styles.memberRowMain}
                               >
@@ -1474,7 +1534,7 @@ export default function RealtimeNotifyScreen() {
                                       <Text
                                         style={[
                                           styles.memberMeta,
-                                          { color: palette.labelTertiary },
+                                          { color: palette.labelSecondary },
                                         ]}
                                       >
                                         {member.team}
@@ -1500,9 +1560,10 @@ export default function RealtimeNotifyScreen() {
                               {isWatched && scope ? (
                                 <View style={styles.scopePillRow}>
                                   <ScalePressable
-                                    onPress={() =>
-                                      handleToggleMemberScope(member, canonicalId, 'big')
-                                    }
+                                    onPress={() => {
+                                      hapticSelection();
+                                      handleToggleMemberScope(member, canonicalId, 'big');
+                                    }}
                                     pressedScale={0.92}
                                     style={[
                                       styles.scopePill,
@@ -1523,7 +1584,7 @@ export default function RealtimeNotifyScreen() {
                                         {
                                           color: scope.notifyBigRoom
                                             ? palette.tint
-                                            : palette.labelTertiary,
+                                            : palette.labelSecondary,
                                         },
                                       ]}
                                     >
@@ -1531,9 +1592,10 @@ export default function RealtimeNotifyScreen() {
                                     </Text>
                                   </ScalePressable>
                                   <ScalePressable
-                                    onPress={() =>
-                                      handleToggleMemberScope(member, canonicalId, 'small')
-                                    }
+                                    onPress={() => {
+                                      hapticSelection();
+                                      handleToggleMemberScope(member, canonicalId, 'small');
+                                    }}
                                     pressedScale={0.92}
                                     style={[
                                       styles.scopePill,
@@ -1554,7 +1616,7 @@ export default function RealtimeNotifyScreen() {
                                         {
                                           color: scope.notifySmallRoom
                                             ? palette.tint
-                                            : palette.labelTertiary,
+                                            : palette.labelSecondary,
                                         },
                                       ]}
                                     >
@@ -1563,8 +1625,11 @@ export default function RealtimeNotifyScreen() {
                                   </ScalePressable>
                                 </View>
                               ) : null}
-                              <TouchableOpacity
-                                onPress={() => handleToggleMember(member)}
+                              <ScalePressable
+                                onPress={() => {
+                                  hapticSelection();
+                                  handleToggleMember(member);
+                                }}
                                 hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                                 activeOpacity={0.7}
                               >
@@ -1583,7 +1648,7 @@ export default function RealtimeNotifyScreen() {
                                         : palette.labelTertiary
                                   }
                                 />
-                              </TouchableOpacity>
+                              </ScalePressable>
                             </View>
                           );
                         },
@@ -1592,15 +1657,18 @@ export default function RealtimeNotifyScreen() {
                   </View>
 
                   {!memberSearch.trim() ? (
-                    <TouchableOpacity
-                      onPress={() => setMembersExpanded((prev) => !prev)}
+                    <ScalePressable
+                      onPress={() => {
+                        hapticSelection();
+                        setMembersExpanded((prev) => !prev);
+                      }}
                       style={styles.expandBtn}
                       activeOpacity={0.7}
                     >
                       <Text style={[styles.expandBtnText, { color: palette.tint }]}>
                         {membersExpanded ? '收起至关注与已选成员' : '展开全部成员房间'}
                       </Text>
-                    </TouchableOpacity>
+                    </ScalePressable>
                   ) : null}
                 </View>
               </Section>
@@ -1666,12 +1734,13 @@ export default function RealtimeNotifyScreen() {
                 <Text style={[styles.checkTitle, { color: palette.label }]}>
                   厂商自启动 / 后台运行设置（{brandLabel}）
                 </Text>
-                <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>
+                <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>
                   不同手机品牌需额外开启「自启动」并设为「无限制后台运行」，防止切后台被杀进程。
                 </Text>
                 <View style={styles.oemBtnRow}>
                   <ScalePressable
                     onPress={async () => {
+                      hapticSelection();
                       const ok = await openOemAutostartSettings();
                       if (!ok) showToast('未能直达自启动设置，请在系统手机管家中手动开启');
                     }}
@@ -1697,6 +1766,7 @@ export default function RealtimeNotifyScreen() {
                   </ScalePressable>
                   <ScalePressable
                     onPress={async () => {
+                      hapticSelection();
                       const ok = await openOemBatterySettings();
                       if (!ok) showToast('未能打开后台耗电设置');
                     }}
@@ -1721,7 +1791,7 @@ export default function RealtimeNotifyScreen() {
                     </Text>
                   </ScalePressable>
                 </View>
-                <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
+                <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                   提示：ColorOS / HyperOS / OriginOS 杀后台较严，建议同时开启「电池优化白名单 +
                   允许后台自启动/完全后台运行 +
                   隐藏后台卡片/多任务加锁」三件套。开启提醒后已自动内置 12 分钟防休眠心跳与 15
@@ -1762,12 +1832,15 @@ export default function RealtimeNotifyScreen() {
                 <Text style={[styles.checkTitle, { color: palette.label }]}>
                   多任务卡片加锁提示
                 </Text>
-                <Text style={[styles.checkSubtitle, { color: palette.labelTertiary }]}>
+                <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>
                   打开手机最近任务界面，下拉或长按「牙牙消息」卡片点击锁图标锁定后台，可防止一键清理时被强杀。
                 </Text>
                 <View style={styles.testBtnWrap}>
                   <ScalePressable
-                    onPress={() => void handleSendTest()}
+                    onPress={() => {
+                      hapticSelection();
+                      void handleSendTest();
+                    }}
                     disabled={sendingTest || !isNativeReady}
                     pressedScale={0.96}
                     style={[
@@ -1904,7 +1977,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderCurve: 'continuous',
   },
-  pillDot: { width: 6, height: 6, borderRadius: 3 },
+  pillDot: { width: 6, height: 6, borderRadius: 3, borderCurve: 'continuous' },
   pillText: {
     fontSize: 11.5,
     fontFamily: fontFamily.system,

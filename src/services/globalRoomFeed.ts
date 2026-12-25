@@ -334,6 +334,8 @@ let hasMoreHistory = true;
 let retainerCount = 0;
 let connectInFlight: Promise<void> | null = null;
 let connectSeq = 0;
+let loadMoreCooldownUntil = 0;
+let loadMoreFailStreak = 0;
 let hydrateInFlight: Promise<void> | null = null;
 let loadMoreInFlight: Promise<number> | null = null;
 let hasHydrated = false;
@@ -621,7 +623,12 @@ async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
     return { ok: true };
   } catch (e: any) {
     if (epoch !== getNimSessionEpoch()) return { ok: true };
-    logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${e?.message || String(e)}`, 'nim');
+    const msg = e?.message || String(e);
+    if (msg.includes('超时')) {
+      logInfo(`[globalRoomFeed] 13/9 历史预热超时（不影响实时推送）：${msg}`, 'nim');
+    } else {
+      logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${msg}`, 'nim');
+    }
     return { ok: false, error: e };
   } finally {
     if (epoch === getNimSessionEpoch()) {
@@ -633,6 +640,9 @@ async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
 export async function loadMoreGlobalRoomFeedHistory(): Promise<number> {
   if (loadMoreInFlight) return loadMoreInFlight;
   if (!isPocketNimChatroomAvailable() || status !== 'connected' || !hasMoreHistory) {
+    return 0;
+  }
+  if (Date.now() < loadMoreCooldownUntil) {
     return 0;
   }
 
@@ -656,6 +666,8 @@ export async function loadMoreGlobalRoomFeedHistory(): Promise<number> {
         anchorTime,
       );
       if (epoch !== getNimSessionEpoch()) return 0;
+      loadMoreFailStreak = 0;
+      loadMoreCooldownUntil = 0;
       if (!history.length) {
         hasMoreHistory = false;
         return 0;
@@ -675,6 +687,9 @@ export async function loadMoreGlobalRoomFeedHistory(): Promise<number> {
       return added;
     } catch (e: any) {
       if (epoch !== getNimSessionEpoch()) return 0;
+      loadMoreFailStreak += 1;
+      const backoffMs = loadMoreFailStreak >= 2 ? 120_000 : 30_000;
+      loadMoreCooldownUntil = Date.now() + backoffMs;
       logWarn(`[globalRoomFeed] 加载更早历史失败：${e?.message || String(e)}`, 'nim');
       return 0;
     } finally {
@@ -834,6 +849,8 @@ export async function refreshGlobalRoomFeed(): Promise<void> {
 export function stopGlobalRoomFeed(): void {
   connectSeq += 1;
   connectInFlight = null;
+  loadMoreFailStreak = 0;
+  loadMoreCooldownUntil = 0;
   if (stopTimer) {
     clearTimeout(stopTimer);
     stopTimer = null;

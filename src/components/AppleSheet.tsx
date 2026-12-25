@@ -1,13 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Modal,
-  PanResponder,
-  Pressable,
-  StyleSheet,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Modal, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Reanimated, {
   Easing,
   cancelAnimation,
@@ -16,25 +9,27 @@ import Reanimated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useI18n } from '../i18n';
 import { usePalette } from '../theme';
+import { APPLE_SPRING_SHEET, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { hapticSelection } from '../utils/haptics';
 
 const SHEET_ENTER_OFFSET = 420;
 const SHEET_BACKDROP_ENTER_DURATION = 190;
 const SHEET_EXIT_DURATION = 175;
+const SHEET_SWIPE_EXIT_FALLBACK_MS = 280;
 const SHEET_DISMISS_DY = 84;
-const SHEET_DISMISS_VY = 0.65;
-const SHEET_RUBBER_FACTOR = 0.14;
+const SHEET_DISMISS_VY = 650;
+const SHEET_RUBBER_LIMIT = 46;
 const SHEET_BACKDROP_FADE_RANGE = 360;
-const SHEET_SPRING = { damping: 28, stiffness: 320, mass: 0.78 } as const;
 
 const CARD_ENTER_SCALE = 0.94;
 const CARD_ENTER_TRANSLATE_Y = 10;
 const CARD_BACKDROP_ENTER_DURATION = 170;
 const CARD_EXIT_DURATION = 150;
-const CARD_SPRING = { damping: 24, stiffness: 340, mass: 0.74 } as const;
+const CARD_EXIT_EASE = Easing.bezier(0.32, 0, 0.67, 0);
 
 export interface AppleBottomSheetProps {
   visible: boolean;
@@ -49,7 +44,7 @@ export interface AppleBottomSheetProps {
   radius?: number;
 }
 
-export function AppleBottomSheet({
+export const AppleBottomSheet = React.memo(function AppleBottomSheet({
   visible,
   onClose,
   onRequestClose,
@@ -67,45 +62,80 @@ export function AppleBottomSheet({
 
   const [mounted, setMounted] = useState(visible);
   const mountedRef = useRef(false);
+  const visibleRef = useRef(visible);
+  const exitingBySwipeRef = useRef(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dismissedBySwipeRef = useRef(false);
   const onCloseRef = useRef(onClose);
-  const swipeToDismissRef = useRef(swipeToDismiss);
-  const reduceMotionRef = useRef(reduceMotion);
 
   const backdropOpacity = useSharedValue(0);
   const sheetY = useSharedValue(SHEET_ENTER_OFFSET);
   const dragY = useSharedValue(0);
+  const reduceMotionSV = useSharedValue(reduceMotion);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   useEffect(() => {
-    swipeToDismissRef.current = swipeToDismiss;
-  }, [swipeToDismiss]);
+    visibleRef.current = visible;
+  }, [visible]);
 
   useEffect(() => {
-    reduceMotionRef.current = reduceMotion;
-  }, [reduceMotion]);
+    reduceMotionSV.value = reduceMotion;
+  }, [reduceMotion, reduceMotionSV]);
 
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-    };
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
   }, []);
+
+  useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+  const finalizeSwipeClose = useCallback(() => {
+    clearCloseTimer();
+    exitingBySwipeRef.current = false;
+    if (visibleRef.current) {
+      // 父组件未关闭 visible 时自动回弹，防止面板停在屏幕外
+      dragY.value = 0;
+      if (reduceMotionSV.value) {
+        backdropOpacity.value = 1;
+        sheetY.value = 0;
+      } else {
+        backdropOpacity.value = withTiming(1, {
+          duration: SHEET_BACKDROP_ENTER_DURATION,
+          easing: Easing.out(Easing.cubic),
+        });
+        sheetY.value = withSpring(0, APPLE_SPRING_SHEET);
+      }
+      return;
+    }
+    mountedRef.current = false;
+    setMounted(false);
+  }, [backdropOpacity, clearCloseTimer, dragY, reduceMotionSV, sheetY]);
+
+  const notifySwipeDismiss = useCallback(() => {
+    hapticSelection();
+    exitingBySwipeRef.current = true;
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(
+      () => {
+        closeTimerRef.current = null;
+        exitingBySwipeRef.current = false;
+        mountedRef.current = false;
+        setMounted(false);
+      },
+      reduceMotionSV.value ? 0 : SHEET_SWIPE_EXIT_FALLBACK_MS,
+    );
+    onCloseRef.current();
+  }, [clearCloseTimer, reduceMotionSV]);
 
   useEffect(() => {
     if (visible) {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
+      clearCloseTimer();
       const wasMounted = mountedRef.current;
-      dismissedBySwipeRef.current = false;
+      exitingBySwipeRef.current = false;
       mountedRef.current = true;
       cancelAnimation(backdropOpacity);
       cancelAnimation(sheetY);
@@ -124,7 +154,7 @@ export function AppleBottomSheet({
           duration: SHEET_BACKDROP_ENTER_DURATION,
           easing: Easing.out(Easing.cubic),
         });
-        sheetY.value = withSpring(0, SHEET_SPRING);
+        sheetY.value = withSpring(0, APPLE_SPRING_SHEET);
       }
       setMounted(true);
       return;
@@ -134,15 +164,16 @@ export function AppleBottomSheet({
       cancelAnimation(backdropOpacity);
       cancelAnimation(sheetY);
       cancelAnimation(dragY);
-      dismissedBySwipeRef.current = false;
+      exitingBySwipeRef.current = false;
       return;
     }
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
+
+    // 手势已触发退场动画，跳过二次退场避免重启动画造成闪烁
+    if (exitingBySwipeRef.current) {
+      return;
     }
 
-    dismissedBySwipeRef.current = false;
+    clearCloseTimer();
     cancelAnimation(backdropOpacity);
     cancelAnimation(sheetY);
     cancelAnimation(dragY);
@@ -156,7 +187,6 @@ export function AppleBottomSheet({
       return;
     }
 
-    sheetY.value = sheetY.value + dragY.value;
     dragY.value = 0;
     backdropOpacity.value = withTiming(0, {
       duration: SHEET_EXIT_DURATION,
@@ -164,7 +194,7 @@ export function AppleBottomSheet({
     });
     sheetY.value = withTiming(SHEET_ENTER_OFFSET, {
       duration: SHEET_EXIT_DURATION,
-      easing: Easing.out(Easing.cubic),
+      easing: Easing.bezier(0.32, 0, 0.67, 0),
     });
 
     closeTimerRef.current = setTimeout(() => {
@@ -172,60 +202,81 @@ export function AppleBottomSheet({
       mountedRef.current = false;
       setMounted(false);
     }, SHEET_EXIT_DURATION);
-  }, [backdropOpacity, dragY, reduceMotion, sheetY, visible]);
+  }, [backdropOpacity, clearCloseTimer, dragY, reduceMotion, sheetY, visible]);
 
-  const panResponder = useMemo(
+  const panGesture = useMemo(
     () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => swipeToDismissRef.current,
-        onMoveShouldSetPanResponder: (_evt, gesture) =>
-          swipeToDismissRef.current && Math.abs(gesture.dy) > 2,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
+      Gesture.Pan()
+        .enabled(swipeToDismiss)
+        .activeOffsetY([-4, 4])
+        .onStart(() => {
+          'worklet';
           cancelAnimation(dragY);
-        },
-        onPanResponderMove: (_evt, gesture) => {
-          dragY.value = gesture.dy >= 0 ? gesture.dy : gesture.dy * SHEET_RUBBER_FACTOR;
-        },
-        onPanResponderRelease: (_evt, gesture) => {
-          if (gesture.dy > SHEET_DISMISS_DY || gesture.vy > SHEET_DISMISS_VY) {
-            hapticSelection();
-            if (reduceMotionRef.current) {
+        })
+        .onUpdate((e) => {
+          'worklet';
+          const dy = e.translationY;
+          if (dy >= 0) {
+            dragY.value = dy;
+          } else {
+            // 柔和渐近橡皮筋阻力，向上拖动克制自然
+            const abs = -dy * 0.35;
+            dragY.value = -((abs * SHEET_RUBBER_LIMIT) / (abs + SHEET_RUBBER_LIMIT));
+          }
+        })
+        .onEnd((e, success) => {
+          'worklet';
+          const rm = reduceMotionSV.value;
+          if (success && (e.translationY > SHEET_DISMISS_DY || e.velocityY > SHEET_DISMISS_VY)) {
+            if (rm) {
               dragY.value = 0;
-              onCloseRef.current();
+              backdropOpacity.value = 0;
+              sheetY.value = SHEET_ENTER_OFFSET;
+              scheduleOnRN(notifySwipeDismiss);
               return;
             }
-            dismissedBySwipeRef.current = true;
             cancelAnimation(backdropOpacity);
             cancelAnimation(sheetY);
             sheetY.value = sheetY.value + dragY.value;
             dragY.value = 0;
+            scheduleOnRN(notifySwipeDismiss);
             backdropOpacity.value = withTiming(0, {
               duration: SHEET_EXIT_DURATION,
               easing: Easing.out(Easing.cubic),
             });
-            sheetY.value = withTiming(SHEET_ENTER_OFFSET, {
-              duration: SHEET_EXIT_DURATION,
-              easing: Easing.out(Easing.cubic),
-            });
-            onCloseRef.current();
+            sheetY.value = withSpring(
+              SHEET_ENTER_OFFSET,
+              {
+                ...APPLE_SPRING_SHEET,
+                velocity: Math.max(e.velocityY, 900),
+                overshootClamping: true,
+              },
+              (finished) => {
+                if (finished) {
+                  scheduleOnRN(finalizeSwipeClose);
+                }
+              },
+            );
             return;
           }
-          if (reduceMotionRef.current) {
+          if (rm) {
             dragY.value = 0;
           } else {
-            dragY.value = withSpring(0, SHEET_SPRING);
+            dragY.value = withSpring(0, {
+              ...APPLE_SPRING_SHEET,
+              velocity: e.velocityY,
+            });
           }
-        },
-        onPanResponderTerminate: () => {
-          if (reduceMotionRef.current) {
-            dragY.value = 0;
-          } else {
-            dragY.value = withSpring(0, SHEET_SPRING);
-          }
-        },
-      }),
-    [backdropOpacity, dragY, sheetY],
+        }),
+    [
+      backdropOpacity,
+      dragY,
+      finalizeSwipeClose,
+      notifySwipeDismiss,
+      reduceMotionSV,
+      sheetY,
+      swipeToDismiss,
+    ],
   );
 
   const backdropAnimStyle = useAnimatedStyle(() => {
@@ -249,11 +300,12 @@ export function AppleBottomSheet({
       visible={mounted}
       transparent
       animationType="none"
+      supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={onRequestClose ?? onClose}
     >
-      <View style={styles.sheetRoot}>
+      <GestureHandlerRootView style={styles.sheetRoot}>
         <Reanimated.View
           pointerEvents="none"
           style={[styles.backdrop, { backgroundColor: backdropColor }, backdropAnimStyle]}
@@ -281,19 +333,28 @@ export function AppleBottomSheet({
           ]}
         >
           {showHandle ? (
-            <View
-              {...(swipeToDismiss ? panResponder.panHandlers : undefined)}
-              style={styles.handleWrap}
-            >
-              <View style={[styles.handleBar, { backgroundColor: handleColor ?? palette.fill3 }]} />
-            </View>
+            swipeToDismiss ? (
+              <GestureDetector gesture={panGesture}>
+                <View style={styles.handleWrap}>
+                  <View
+                    style={[styles.handleBar, { backgroundColor: handleColor ?? palette.fill3 }]}
+                  />
+                </View>
+              </GestureDetector>
+            ) : (
+              <View style={styles.handleWrap}>
+                <View
+                  style={[styles.handleBar, { backgroundColor: handleColor ?? palette.fill3 }]}
+                />
+              </View>
+            )
           ) : null}
           {children}
         </Reanimated.View>
-      </View>
+      </GestureHandlerRootView>
     </Modal>
   );
-}
+});
 
 export interface AppleModalCardProps {
   visible: boolean;
@@ -304,7 +365,7 @@ export interface AppleModalCardProps {
   backdropColor?: string;
 }
 
-export function AppleModalCard({
+export const AppleModalCard = React.memo(function AppleModalCard({
   visible,
   onClose,
   onRequestClose,
@@ -362,14 +423,14 @@ export function AppleModalCard({
         }
         backdropOpacity.value = withTiming(1, {
           duration: CARD_BACKDROP_ENTER_DURATION,
-          easing: Easing.out(Easing.cubic),
+          easing: Easing.bezier(0.22, 1, 0.36, 1),
         });
         cardOpacity.value = withTiming(1, {
           duration: CARD_BACKDROP_ENTER_DURATION,
-          easing: Easing.out(Easing.quad),
+          easing: Easing.bezier(0.22, 1, 0.36, 1),
         });
-        cardScale.value = withSpring(1, CARD_SPRING);
-        cardY.value = withSpring(0, CARD_SPRING);
+        cardScale.value = withSpring(1, APPLE_SPRING_STANDARD);
+        cardY.value = withSpring(0, APPLE_SPRING_STANDARD);
       }
       mountedRef.current = true;
       setMounted(true);
@@ -407,19 +468,19 @@ export function AppleModalCard({
     cancelAnimation(cardY);
     backdropOpacity.value = withTiming(0, {
       duration: CARD_EXIT_DURATION,
-      easing: Easing.out(Easing.cubic),
+      easing: CARD_EXIT_EASE,
     });
     cardOpacity.value = withTiming(0, {
       duration: CARD_EXIT_DURATION,
-      easing: Easing.out(Easing.cubic),
+      easing: CARD_EXIT_EASE,
     });
     cardScale.value = withTiming(CARD_ENTER_SCALE, {
       duration: CARD_EXIT_DURATION,
-      easing: Easing.out(Easing.cubic),
+      easing: CARD_EXIT_EASE,
     });
     cardY.value = withTiming(CARD_ENTER_TRANSLATE_Y, {
       duration: CARD_EXIT_DURATION,
-      easing: Easing.out(Easing.cubic),
+      easing: CARD_EXIT_EASE,
     });
 
     closeTimerRef.current = setTimeout(() => {
@@ -446,6 +507,7 @@ export function AppleModalCard({
       visible={mounted}
       transparent
       animationType="none"
+      supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={onRequestClose ?? onClose}
@@ -463,7 +525,7 @@ export function AppleModalCard({
         />
         <Reanimated.View
           accessibilityViewIsModal
-          onStartShouldSetResponder={() => true}
+          collapsable={false}
           style={[
             styles.card,
             { backgroundColor: palette.surfaceElevated },
@@ -476,7 +538,7 @@ export function AppleModalCard({
       </View>
     </Modal>
   );
-}
+});
 
 const styles = StyleSheet.create({
   sheetRoot: {

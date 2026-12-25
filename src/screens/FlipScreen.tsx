@@ -6,7 +6,6 @@ import { CenterSpinner } from '../components/Loaders';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -25,7 +24,9 @@ import { HeaderAction } from '../components/HeaderAction';
 import { Pill } from '../components/Pill';
 import { Button } from '../components/Button';
 import { showDialog } from '../components/AppDialog';
-import { ScalePressable } from '../components/Motion';
+import { AppleBottomSheet } from '../components/AppleSheet';
+import { FadeInView, ScalePressable } from '../components/Motion';
+import { hapticSelection } from '../utils/haptics';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import { LoginPrompt } from '../components/LoginPrompt';
 import { RootStackParamList } from '../navigation/types';
@@ -392,6 +393,7 @@ export default function FlipScreen() {
     (text: string) => {
       const trimmed = String(text || '').trim();
       if (!trimmed) return;
+      hapticSelection();
       Clipboard.setString(trimmed);
       showToast(t('已复制到剪贴板'));
     },
@@ -997,6 +999,7 @@ export default function FlipScreen() {
   }, [minCost, selectedPrice]);
 
   const selectMemberForPrice = async (member: Member) => {
+    hapticSelection();
     const requestId = ++priceRequestRef.current;
     const draft = getFlipDraft(draftsRef.current, member.id);
     setSelectedMember(member);
@@ -1032,6 +1035,7 @@ export default function FlipScreen() {
   };
 
   const sendFlip = async () => {
+    hapticSelection();
     const finalCost = toNumber(cost);
     if (!selectedMember) {
       flashStatus(t('请先选择成员'));
@@ -1492,6 +1496,7 @@ export default function FlipScreen() {
   loadAllFlipsRef.current = loadAllFlips;
   // 稳定回调，配合 FlipFunReportModal 的 React.memo，避免父级重渲染时连带重渲染报表
   const handleLoadAllFlips = useCallback(() => {
+    hapticSelection();
     void loadAllFlips({ silent: false });
   }, [loadAllFlips]);
   const closeFunReport = useCallback(() => setFunReportOpen(false), []);
@@ -1773,7 +1778,10 @@ export default function FlipScreen() {
             <View style={[styles.funEntryDivider, { backgroundColor: palette.hairline }]} />
             <ScalePressable
               pressedScale={0.98}
-              onPress={() => setFunReportOpen(true)}
+              onPress={() => {
+                hapticSelection();
+                setFunReportOpen(true);
+              }}
               style={styles.funEntryRow}
             >
               <View style={styles.funEntryLeft}>
@@ -1839,7 +1847,10 @@ export default function FlipScreen() {
             {flipStatsView.memberRank.length > 3 ? (
               <ScalePressable
                 pressedScale={0.94}
-                onPress={() => setRankExpanded((v) => !v)}
+                onPress={() => {
+                  hapticSelection();
+                  setRankExpanded((v) => !v);
+                }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
                 <Text style={[styles.rankToggleText, { color: palette.tint }]}>
@@ -1858,7 +1869,10 @@ export default function FlipScreen() {
                 key={`${m.name}-${idx}`}
                 pressedScale={0.98}
                 activeOpacity={0.85}
-                onPress={() => setMemberFilter((prev) => (prev === m.name ? '' : m.name))}
+                onPress={() => {
+                  hapticSelection();
+                  setMemberFilter((prev) => (prev === m.name ? '' : m.name));
+                }}
                 style={[styles.rankRow, active && { backgroundColor: palette.tintSoft }]}
               >
                 <Text
@@ -1927,6 +1941,7 @@ export default function FlipScreen() {
               <ScalePressable
                 pressedScale={0.96}
                 onPress={() => {
+                  hapticSelection();
                   setMemberSheetQuery('');
                   setMemberSheetOpen(true);
                 }}
@@ -1953,7 +1968,10 @@ export default function FlipScreen() {
               </ScalePressable>
               <ScalePressable
                 pressedScale={0.9}
-                onPress={() => setMemberFilter('')}
+                onPress={() => {
+                  hapticSelection();
+                  setMemberFilter('');
+                }}
                 hitSlop={{ top: 8, bottom: 8, left: 4, right: 8 }}
                 accessibilityLabel={t('清除')}
                 style={styles.memberFilterClearBtn}
@@ -1966,6 +1984,7 @@ export default function FlipScreen() {
               pressedScale={0.95}
               activeOpacity={0.85}
               onPress={() => {
+                hapticSelection();
                 setMemberSheetQuery('');
                 setMemberSheetOpen(true);
               }}
@@ -2023,7 +2042,10 @@ export default function FlipScreen() {
               <ScalePressable
                 key={String(opt.key)}
                 pressedScale={0.95}
-                onPress={() => setTypeFilter(opt.key)}
+                onPress={() => {
+                  hapticSelection();
+                  setTypeFilter(opt.key);
+                }}
                 style={[
                   styles.typeFilterChip,
                   {
@@ -2065,6 +2087,738 @@ export default function FlipScreen() {
     </View>
   );
 
+  const flipRowKeyExtractor = useCallback((row: { key: string }) => row.key, []);
+
+  const renderFlipRow = useCallback(
+    ({ item }: { item: { type: 'header' | 'item'; key: string; title?: string; item?: any } }) => {
+      if (item.type === 'header') {
+        return (
+          <Text style={[styles.monthGroup, { color: palette.labelTertiary }]}>{item.title}</Text>
+        );
+      }
+      const flip = item.item as any;
+      const parsed = parseAnswer(flip, t('语音回复'), t('视频回复'));
+      const answer = parsed.text;
+      const answerUrl = parsed.url;
+      const flipAnswerType = Number(flip.answerType);
+      const answerKey = answerUrl ? `${item.key}:${answerUrl}` : '';
+      const isPlayingThisCard = Boolean(answerKey && playingAnswerKey === answerKey);
+      const isAudioAnswer = flipAnswerType === 2;
+      const isRefundedFlip = Number(flip.status) === 3 || Number(flip.status) === 4;
+      const cardInnerW = Math.max(240, winWidth - 60);
+      const inlineVideoHeight =
+        !isAudioAnswer &&
+        playingVideoAspect?.key === answerKey &&
+        playingVideoAspect.w > 0 &&
+        playingVideoAspect.h > 0
+          ? Math.round(
+              Math.min(
+                440,
+                Math.max(240, cardInnerW * (playingVideoAspect.h / playingVideoAspect.w)),
+              ),
+            )
+          : 340;
+      const ansDur = parsed.duration;
+      const qTime = toMs(flip.qtime || flip.createTime || 0);
+      const aTime = toMs(flip.answerTime || 0);
+      const deadline = flipDeadline(qTime);
+      const remaining = deadline - Date.now();
+      const remainingDays = Math.max(0, Math.floor(remaining / 86400000));
+      const remainingHours = Math.max(0, Math.floor((remaining % 86400000) / 3600000));
+      const remainingMinutes = Math.max(0, Math.floor((remaining % 3600000) / 60000));
+      const isPending = Number(flip.status) === 1 || Number(flip.status) === 5;
+      const remainingStr =
+        isPending && qTime
+          ? remaining > 0
+            ? t('剩{time}', {
+                time: `${remainingDays > 0 ? t('{m}天', { m: remainingDays }) : ''}${remainingHours > 0 ? t('{m}小时', { m: remainingHours }) : ''}${t('{m}分', { m: remainingMinutes })}`,
+              })
+            : t('已过期')
+          : '';
+      const elapsed = aTime && qTime ? aTime - qTime : 0;
+      const elapsedDays = Math.floor(elapsed / 86400000);
+      const elapsedHours = Math.floor((elapsed % 86400000) / 3600000);
+      const elapsedMinutes = Math.floor((elapsed % 3600000) / 60000);
+      const elapsedStr =
+        elapsed > 0
+          ? t('耗时 {time}', {
+              time: `${elapsedDays > 0 ? t('{m}天', { m: elapsedDays }) : ''}${elapsedHours > 0 ? t('{m}小时', { m: elapsedHours }) : ''}${t('{m}分', { m: elapsedMinutes })}`,
+            })
+          : '';
+      const cardMemberName = memberName(flip, t('成员'));
+      const cardMemberAvatar = resolveFlipMemberAvatar(cardMemberName, flip);
+      const durText =
+        ansDur > 0 ? `${Math.floor(ansDur / 60)}:${String(ansDur % 60).padStart(2, '0')}` : '';
+      const isDark = palette.name === 'dark';
+      const qText = questionText(flip);
+      const qYear = qTime > 0 ? new Date(qTime).getFullYear() : 0;
+      const isTextFlip = flipAnswerType === 1;
+      const hasVoiceAnswer = Boolean(answerUrl && flipAnswerType === 2);
+      const hasAnswer = hasVoiceAnswer || Boolean(answer);
+      const aCountText =
+        isTextFlip && answer ? formatFlipCountSummary(countFlipTextStats(answer), t) : '';
+      const rawCopyAnswer = hasVoiceAnswer
+        ? answer && answer !== t('语音回复') && answer !== '语音回复' && answer !== answerUrl
+          ? answer
+          : ''
+        : flipAnswerType === 3 &&
+            (answer === t('视频回复') || answer === '视频回复' || answer === answerUrl)
+          ? ''
+          : answer;
+      const copyableAnswer = String(rawCopyAnswer || '').trim();
+      const posterAnswerText =
+        copyableAnswer ||
+        (hasVoiceAnswer && answerUrl ? String(asrTranscripts[answerUrl]?.text || '').trim() : '');
+      const openFlipPoster = () => {
+        if (!posterAnswerText) return;
+        hapticSelection();
+        setPosterData({
+          memberName: cardMemberName,
+          memberAvatar: cardMemberAvatar || undefined,
+          team: String(flip.starTeamName || flip.teamName || '').trim() || undefined,
+          question: qText,
+          answer: posterAnswerText,
+          askerName:
+            String(
+              flip.userNickName ||
+                flip.nickName ||
+                flip.userName ||
+                flip.nickname ||
+                accountSummary?.name ||
+                '',
+            ).trim() || undefined,
+          askTime: qCardTime || formatTimestamp(flip.qtime || flip.createTime),
+          answerTime: replyCardTime || undefined,
+          flipTypeLabel: t(answerTypeLabel(flip.answerType)),
+        });
+      };
+      const answerCardStyle = [
+        styles.qaAnswerCard,
+        {
+          backgroundColor: isDark ? 'rgba(255, 143, 168, 0.09)' : 'rgba(255, 111, 145, 0.055)',
+          borderColor: isDark ? 'rgba(255, 143, 168, 0.22)' : 'rgba(255, 111, 145, 0.18)',
+        },
+      ];
+      const qCardTime = formatCardDateTime(flip.qtime || flip.createTime);
+      const replyCardTime = flip.answerTime
+        ? formatCardDateTime(flip.answerTime, qYear || undefined)
+        : '';
+      return (
+        <GlassSurface
+          radius={radiiAlias.card}
+          role="card"
+          frostedOnly
+          style={[
+            styles.card,
+            {
+              backgroundColor: 'transparent',
+              borderColor: palette.innerStroke,
+              borderWidth: StyleSheet.hairlineWidth,
+            },
+          ]}
+        >
+          <View style={styles.cardTop}>
+            <View style={styles.tagRow}>
+              <View style={[styles.typeTag, { backgroundColor: palette.tintSoft }]}>
+                <Text style={[styles.typeTagText, { color: palette.tint }]}>
+                  {t(answerTypeLabel(flip.answerType))}
+                </Text>
+              </View>
+              <View style={[styles.privacyTag, { backgroundColor: palette.fill3 }]}>
+                <Text style={[styles.privacyTagText, { color: palette.labelSecondary }]}>
+                  {t(privacyLabel(flip.type))}
+                </Text>
+              </View>
+
+              {Number(flip.status) === 1 ? (
+                <View style={[styles.statusBadge, { backgroundColor: palette.tintSoft }]}>
+                  <Text style={[styles.statusBadgeText, { color: palette.tint }]}>
+                    {t(statusLabel(flip.status))}
+                  </Text>
+                </View>
+              ) : Number(flip.status) === 2 ? (
+                <View style={[styles.statusBadge, { backgroundColor: 'rgba(52,199,89,0.14)' }]}>
+                  <Text style={[styles.statusBadgeText, { color: palette.success }]}>
+                    {t(statusLabel(flip.status))}
+                  </Text>
+                </View>
+              ) : Number(flip.status) === 5 ? (
+                <View style={[styles.statusBadge, { backgroundColor: 'rgba(24,144,255,0.14)' }]}>
+                  <Text style={[styles.statusBadgeText, { color: '#1890ff' }]}>
+                    {t(statusLabel(flip.status))}
+                  </Text>
+                </View>
+              ) : (
+                <View
+                  style={[
+                    styles.statusBadge,
+                    {
+                      backgroundColor: isRefundedFlip ? 'rgba(255,59,48,0.12)' : palette.fill3,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusBadgeText,
+                      {
+                        color: isRefundedFlip ? palette.danger : palette.labelSecondary,
+                      },
+                    ]}
+                  >
+                    {t(statusLabel(flip.status))}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Text style={[styles.cardDate, { color: palette.labelTertiary }]}>
+              {qCardTime || formatTimestamp(flip.qtime || flip.createTime)}
+            </Text>
+          </View>
+
+          <View style={styles.cardMemberRow}>
+            <Pressable
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={cardMemberName}
+              onPress={() => {
+                const rawMid = extractFlipMemberId(flip);
+                const short = cardMemberName.split('-').pop() || cardMemberName;
+                const matched =
+                  (rawMid
+                    ? members.find(
+                        (m) =>
+                          String(m.id || '') === rawMid ||
+                          String(m.userId || '') === rawMid ||
+                          String(m.memberId || '') === rawMid,
+                      )
+                    : undefined) ||
+                  members.find(
+                    (m) =>
+                      m.ownerName === cardMemberName ||
+                      (m.ownerName.split('-').pop() || m.ownerName) === short,
+                  );
+                const targetId = rawMid || matched?.id || '';
+                if (!targetId && !matched) return;
+                navigation.navigate('ProfileScreen', {
+                  memberId: targetId || undefined,
+                  member: matched,
+                  nonce: Date.now(),
+                });
+              }}
+              style={({ pressed }) => [styles.cardMemberLeft, pressed && { opacity: 0.7 }]}
+            >
+              {cardMemberAvatar ? (
+                <NetworkImage
+                  source={{ uri: cardMemberAvatar }}
+                  style={[
+                    styles.cardMemberAvatar,
+                    { backgroundColor: palette.fill2 },
+                    hasAnswer && { borderWidth: 1.5, borderColor: palette.tintSoft },
+                  ]}
+                  fallbackIcon="account"
+                  thumbnail={64}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.cardMemberAvatar,
+                    { backgroundColor: palette.fill2 },
+                    hasAnswer && { borderWidth: 1.5, borderColor: palette.tintSoft },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="account" size={13} color={palette.labelTertiary} />
+                </View>
+              )}
+              <Text style={[styles.memberName, { color: palette.label }]} numberOfLines={1}>
+                {cardMemberName}
+              </Text>
+              {hasVoiceAnswer ? (
+                <View style={[styles.qaAnswerBadge, { backgroundColor: palette.tintSoft }]}>
+                  <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+            {(() => {
+              const qid = collectDirectFlipIds(flip)[0] || '';
+              const opMode = qid ? getFlipOperationMode(flip.status) : null;
+              const isWithdraw = opMode === 'withdraw';
+              const isOperatingThis = Boolean(qid && operatingFlipId === qid);
+              const opColor = isWithdraw ? palette.danger : palette.labelSecondary;
+              return (
+                <View style={styles.cardMemberRight}>
+                  {hasVoiceAnswer && posterAnswerText ? (
+                    <ScalePressable
+                      style={styles.copyIconBtn}
+                      pressedScale={0.88}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel={t('生成海报')}
+                      onPress={openFlipPoster}
+                    >
+                      <MaterialCommunityIcons
+                        name="card-text-outline"
+                        size={15}
+                        color={isDark ? '#F3B4C3' : '#B54865'}
+                      />
+                    </ScalePressable>
+                  ) : null}
+                  {hasVoiceAnswer && copyableAnswer ? (
+                    <ScalePressable
+                      style={styles.copyIconBtn}
+                      pressedScale={0.88}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel={t('复制文字')}
+                      onPress={() => copyText(copyableAnswer)}
+                    >
+                      <MaterialCommunityIcons
+                        name="content-copy"
+                        size={14}
+                        color={isDark ? '#F3B4C3' : '#B54865'}
+                      />
+                    </ScalePressable>
+                  ) : null}
+                  {opMode ? (
+                    <ScalePressable
+                      style={[
+                        styles.cardOpBtn,
+                        {
+                          backgroundColor: isWithdraw ? 'rgba(255,59,48,0.10)' : palette.fill3,
+                          opacity: operatingFlipId && !isOperatingThis ? 0.5 : 1,
+                        },
+                      ]}
+                      pressedScale={0.94}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      disabled={Boolean(operatingFlipId)}
+                      accessibilityRole="button"
+                      accessibilityLabel={isWithdraw ? t('撤回') : t('删除')}
+                      onPress={() => confirmOperateFlip(flip, answerKey)}
+                    >
+                      {isOperatingThis ? (
+                        <ActivityIndicator size="small" color={opColor} />
+                      ) : (
+                        <Text style={[styles.cardOpBtnText, { color: opColor }]}>
+                          {isWithdraw ? t('撤回') : t('删除')}
+                        </Text>
+                      )}
+                    </ScalePressable>
+                  ) : null}
+                </View>
+              );
+            })()}
+          </View>
+
+          {hasVoiceAnswer ? (
+            <View style={styles.voiceFlipWrap}>
+              {answer &&
+              answer !== t('语音回复') &&
+              answer !== '语音回复' &&
+              answer !== answerUrl ? (
+                <Text style={[styles.voiceFlipNote, { color: palette.label }]}>{answer}</Text>
+              ) : null}
+              <VoiceMessageBar
+                url={answerUrl}
+                duration={ansDur}
+                fullWidth
+                asrScene="flip"
+                onBeforePlay={() => {
+                  if (playingAnswerKeyRef.current) {
+                    const pst = usePlayerStore.getState();
+                    if (
+                      pst.fullscreen &&
+                      openedInlineUrlRef.current &&
+                      pst.source?.url === openedInlineUrlRef.current
+                    ) {
+                      pst.setFullscreen(false);
+                    }
+                    openedInlineUrlRef.current = '';
+                    setPlayingAnswerKey('');
+                    setPlayingVideoAspect(null);
+                  }
+                }}
+                onFallbackPlay={() => {
+                  useVoicePlayerStore.getState().stop();
+                  logFlipAnswer(flip);
+                  setPlayingAnswerKey((prev) => {
+                    const next = prev === answerKey ? '' : answerKey;
+                    openedInlineUrlRef.current = next ? answerUrl : '';
+                    return next;
+                  });
+                  setPlayingVideoAspect(null);
+                }}
+                trailingAction={
+                  <ScalePressable
+                    style={[styles.answerDlBtn, { backgroundColor: palette.fill2 }]}
+                    pressedScale={0.95}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityLabel={t('下载')}
+                    onPress={() => {
+                      const flipTs =
+                        aTime ||
+                        qTime ||
+                        flip.answerTime ||
+                        flip.qtime ||
+                        flip.createTime ||
+                        undefined;
+                      void enqueueDownload({
+                        url: answerUrl,
+                        type: 'voice',
+                        name: buildMediaDownloadName({
+                          date: flipTs,
+                          nickname: cardMemberName,
+                          kind: t('语音翻牌'),
+                          snippet: qText,
+                          fallbackPrefix: 'flip-voice',
+                        }),
+                        replayMeta: {
+                          nickname: cardMemberName || undefined,
+                          avatar: cardMemberAvatar || undefined,
+                          startTime: flipTs,
+                          durationSec: ansDur || undefined,
+                        },
+                      })
+                        .then(() => showToast(t('已加入下载管理')))
+                        .catch((e) => showToast(t('下载失败：{msg}', { msg: errorMessage(e) })));
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name="download-outline"
+                      size={16}
+                      color={palette.labelSecondary}
+                    />
+                  </ScalePressable>
+                }
+              />
+            </View>
+          ) : answer ? (
+            <View style={answerCardStyle}>
+              <View style={[styles.qaAnswerAccent, { backgroundColor: palette.tint }]} />
+              <View style={styles.qaAnswerHeader}>
+                <View style={[styles.qaAnswerBadge, { backgroundColor: palette.tintSoft }]}>
+                  <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
+                </View>
+                {(isTextFlip && aCountText) || copyableAnswer ? (
+                  <View style={styles.cardMemberRight}>
+                    {isTextFlip && aCountText ? (
+                      <Text
+                        style={[styles.qaCountText, { color: isDark ? '#F3B4C3' : '#B54865' }]}
+                        numberOfLines={1}
+                      >
+                        {aCountText}
+                      </Text>
+                    ) : null}
+                    {copyableAnswer ? (
+                      <>
+                        <ScalePressable
+                          style={styles.copyIconBtn}
+                          pressedScale={0.88}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityLabel={t('生成海报')}
+                          onPress={openFlipPoster}
+                        >
+                          <MaterialCommunityIcons
+                            name="card-text-outline"
+                            size={15}
+                            color={isDark ? '#F3B4C3' : '#B54865'}
+                          />
+                        </ScalePressable>
+                        <ScalePressable
+                          style={styles.copyIconBtn}
+                          pressedScale={0.88}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityLabel={t('复制文字')}
+                          onPress={() => copyText(copyableAnswer)}
+                        >
+                          <MaterialCommunityIcons
+                            name="content-copy"
+                            size={14}
+                            color={isDark ? '#F3B4C3' : '#B54865'}
+                          />
+                        </ScalePressable>
+                      </>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+              <View style={styles.answerRow}>
+                <Text style={[styles.qaAnswerText, { color: palette.label }]}>{answer}</Text>
+
+                {answerUrl && flipAnswerType === 3 ? (
+                  <View style={styles.answerActions}>
+                    <ScalePressable
+                      style={[styles.answerPlayPill, { backgroundColor: palette.tintSoft }]}
+                      onPress={() => {
+                        hapticSelection();
+                        const willPlay = playingAnswerKey !== answerKey;
+                        if (willPlay) {
+                          useVoicePlayerStore.getState().stop();
+                          logFlipAnswer(flip);
+                          openedInlineUrlRef.current = answerUrl;
+                          setPlayingVideoAspect(null);
+                          setPlayingAnswerKey(answerKey);
+                        } else {
+                          openedInlineUrlRef.current = '';
+                          setPlayingVideoAspect(null);
+                          setPlayingAnswerKey('');
+                        }
+                      }}
+                      pressedScale={0.95}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    >
+                      <MaterialCommunityIcons
+                        name={isPlayingThisCard ? 'chevron-up' : 'play'}
+                        size={16}
+                        color={palette.tint}
+                      />
+                      {durText ? (
+                        <Text style={[styles.answerPlayText, { color: palette.tint }]}>
+                          {durText}
+                        </Text>
+                      ) : null}
+                    </ScalePressable>
+
+                    <ScalePressable
+                      style={[styles.answerDlBtn, { backgroundColor: palette.fill2 }]}
+                      pressedScale={0.95}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      onPress={() => {
+                        const flipTs =
+                          aTime ||
+                          qTime ||
+                          flip.answerTime ||
+                          flip.qtime ||
+                          flip.createTime ||
+                          undefined;
+                        void enqueueDownload({
+                          url: answerUrl,
+                          type: 'video',
+                          name: buildMediaDownloadName({
+                            date: flipTs,
+                            nickname: cardMemberName,
+                            kind: t('视频翻牌'),
+                            snippet: qText,
+                            fallbackPrefix: 'flip-video',
+                          }),
+                          replayMeta: {
+                            nickname: cardMemberName || undefined,
+                            avatar: cardMemberAvatar || undefined,
+                            startTime: flipTs,
+                            durationSec: ansDur || undefined,
+                          },
+                        })
+                          .then(() => showToast(t('已加入下载管理')))
+                          .catch((e) => showToast(t('下载失败：{msg}', { msg: errorMessage(e) })));
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="download"
+                        size={15}
+                        color={palette.labelSecondary}
+                      />
+                    </ScalePressable>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {isPlayingThisCard && answerUrl ? (
+            <View
+              style={[styles.answerMediaCard, { height: isAudioAnswer ? 72 : inlineVideoHeight }]}
+            >
+              <PlayerScreen
+                key={answerKey}
+                inline
+                source={{
+                  kind: isAudioAnswer ? 'audio' : 'vod',
+                  url: answerUrl,
+                  headers: buildPocketHeaders(),
+                }}
+                meta={{ title: t('翻牌答案') }}
+                features={{ kernelSwitch: true, rate: true }}
+                onVideoSize={
+                  !isAudioAnswer
+                    ? (w, h) => {
+                        if (w > 0 && h > 0) {
+                          setPlayingVideoAspect((prev) =>
+                            prev && prev.key === answerKey && prev.w === w && prev.h === h
+                              ? prev
+                              : { key: answerKey, w, h },
+                          );
+                        }
+                      }
+                    : undefined
+                }
+                onClose={() => {
+                  openedInlineUrlRef.current = '';
+                  setPlayingAnswerKey('');
+                  setPlayingVideoAspect(null);
+                }}
+              />
+              {!isAudioAnswer ? (
+                <ScalePressable
+                  style={styles.answerFullscreenBtn}
+                  pressedScale={0.9}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityLabel={t('全屏')}
+                  onPress={() => {
+                    hapticSelection();
+                    usePlayerStore.getState().setFullscreen(true);
+                  }}
+                >
+                  <MaterialCommunityIcons name="fullscreen" size={18} color="#fff" />
+                </ScalePressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          <View
+            style={[
+              styles.qaQuestionQuote,
+              {
+                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : palette.fill3,
+                marginTop: hasAnswer ? 9 : 0,
+              },
+            ]}
+          >
+            <View style={styles.qaQuoteHeader}>
+              <View
+                style={[
+                  styles.qaQuestionBadge,
+                  {
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.06)',
+                  },
+                ]}
+              >
+                <Text style={[styles.qaQuestionBadgeText, { color: palette.labelTertiary }]}>
+                  {t('问')}
+                </Text>
+              </View>
+              {qText.trim() ? (
+                <ScalePressable
+                  style={styles.copyIconBtn}
+                  pressedScale={0.88}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityLabel={t('复制文字')}
+                  onPress={() => copyText(qText)}
+                >
+                  <MaterialCommunityIcons
+                    name="content-copy"
+                    size={13}
+                    color={palette.labelTertiary}
+                  />
+                </ScalePressable>
+              ) : null}
+            </View>
+            <Text
+              style={[
+                styles.qaQuestionText,
+                {
+                  color: hasAnswer ? palette.labelSecondary : isDark ? '#D2D4DC' : '#353841',
+                },
+              ]}
+            >
+              {qText || t('未返回问题内容')}
+            </Text>
+          </View>
+
+          {!hasAnswer ? (
+            <View style={[styles.qaPendingStrip, { backgroundColor: palette.fill3 }]}>
+              <MaterialCommunityIcons
+                name={isRefundedFlip ? 'cash-refund' : 'timer-sand'}
+                size={14}
+                color={
+                  isRefundedFlip
+                    ? palette.danger
+                    : Number(flip.status) === 1 || Number(flip.status) === 5
+                      ? palette.tint
+                      : palette.labelSecondary
+                }
+              />
+              <Text
+                style={[
+                  styles.qaPendingText,
+                  {
+                    color: isRefundedFlip
+                      ? palette.danger
+                      : Number(flip.status) === 1 || Number(flip.status) === 5
+                        ? palette.tint
+                        : palette.labelSecondary,
+                  },
+                ]}
+              >
+                {t(statusLabel(flip.status))}
+              </Text>
+            </View>
+          ) : null}
+
+          <View style={[styles.cardFooter, { borderTopColor: palette.hairline }]}>
+            <Text
+              style={[
+                styles.cardFooterText,
+                styles.cardFooterLeft,
+                { color: palette.labelTertiary },
+              ]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              {t('{cost} 鸡腿', { cost: flip.cost || 0 })}
+              {elapsedStr ? ` · ${elapsedStr}` : ''}
+            </Text>
+            {replyCardTime ? (
+              <Text
+                style={[
+                  styles.cardFooterText,
+                  styles.cardFooterRight,
+                  { color: palette.labelSecondary },
+                ]}
+                numberOfLines={1}
+              >
+                {t('回复于 {time}', { time: replyCardTime })}
+              </Text>
+            ) : remainingStr ? (
+              <Text
+                style={[
+                  styles.cardFooterText,
+                  styles.cardFooterRight,
+                  { color: remaining > 0 ? palette.labelSecondary : palette.danger },
+                ]}
+                numberOfLines={1}
+              >
+                {remainingStr}
+              </Text>
+            ) : isRefundedFlip ? (
+              <Text
+                style={[
+                  styles.cardFooterText,
+                  styles.cardFooterRight,
+                  { color: palette.labelTertiary },
+                ]}
+                numberOfLines={1}
+              >
+                {t('鸡腿已退回')}
+              </Text>
+            ) : null}
+          </View>
+        </GlassSurface>
+      );
+    },
+    [
+      accountSummary?.name,
+      asrTranscripts,
+      confirmOperateFlip,
+      copyText,
+      members,
+      navigation,
+      operatingFlipId,
+      palette,
+      playingAnswerKey,
+      playingVideoAspect,
+      resolveFlipMemberAvatar,
+      showToast,
+      t,
+      winWidth,
+    ],
+  );
+
   if (mode === 'send') {
     return (
       <KeyboardAvoidingView
@@ -2077,7 +2831,7 @@ export default function FlipScreen() {
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingBottom: listBottomInset }}
         >
-          <>
+          <FadeInView duration={220} distance={5}>
             <GlassSurface
               radius={22}
               role="card"
@@ -2135,7 +2889,10 @@ export default function FlipScreen() {
                       key={String(item.answerType)}
                       label={t('{type}翻牌', { type: t(answerTypeLabel(item.answerType)) })}
                       selected={active}
-                      onPress={() => setAnswerType(item.answerType)}
+                      onPress={() => {
+                        hapticSelection();
+                        setAnswerType(item.answerType);
+                      }}
                       style={styles.optionPill}
                     />
                   );
@@ -2173,7 +2930,14 @@ export default function FlipScreen() {
                       key={item.value}
                       label={`${t(item.label)}${selectedPrice ? ` ${itemCost || t('未开放')}` : ''}`}
                       selected={!disabled && active}
-                      onPress={disabled ? undefined : () => setPrivacyType(item.value)}
+                      onPress={
+                        disabled
+                          ? undefined
+                          : () => {
+                              hapticSelection();
+                              setPrivacyType(item.value);
+                            }
+                      }
                       style={[styles.optionPill, disabled && styles.optionDisabled]}
                     />
                   );
@@ -2198,7 +2962,7 @@ export default function FlipScreen() {
                 {selectedMember &&
                 draftRestoredMemberId === String(selectedMember.id) &&
                 content.trim() ? (
-                  <View style={styles.draftRowRight}>
+                  <FadeInView duration={180} distance={3} style={styles.draftRowRight}>
                     <View style={[styles.draftBadge, { backgroundColor: palette.tintSoft }]}>
                       <Text style={[styles.draftBadgeText, { color: palette.tint }]}>
                         {t('已恢复草稿')}
@@ -2206,6 +2970,7 @@ export default function FlipScreen() {
                     </View>
                     <ScalePressable
                       onPress={() => {
+                        hapticSelection();
                         setContent('');
                         setDraftRestoredMemberId('');
                         const tok = String(tokenRef.current || '').trim();
@@ -2220,7 +2985,7 @@ export default function FlipScreen() {
                         {t('清空草稿')}
                       </Text>
                     </ScalePressable>
-                  </View>
+                  </FadeInView>
                 ) : null}
               </View>
               <TextInput
@@ -2256,7 +3021,10 @@ export default function FlipScreen() {
                   />
                   <ScalePressable
                     style={styles.rechargeBtn}
-                    onPress={() => navigation.navigate('RechargeScreen')}
+                    onPress={() => {
+                      hapticSelection();
+                      navigation.navigate('RechargeScreen');
+                    }}
                     activeOpacity={0.7}
                     pressedScale={0.97}
                   >
@@ -2295,11 +3063,13 @@ export default function FlipScreen() {
                 </Text>
               ) : null}
             </View>
-          </>
+          </FadeInView>
         </ScrollView>
       </KeyboardAvoidingView>
     );
   }
+
+  const isFlipInitialLoading = Boolean(p48Token) && loading && flips.length === 0;
 
   return (
     <View style={pageStyle}>
@@ -2340,10 +3110,15 @@ export default function FlipScreen() {
           />
         </View>
       ) : null}
-      <View style={{ flex: 1 }}>
+      <FadeInView
+        key={`flip-list-${isFlipInitialLoading ? 'loading' : 'ready'}`}
+        duration={220}
+        distance={4}
+        style={{ flex: 1 }}
+      >
         <PerfFlatList
           data={flipRows}
-          keyExtractor={(row) => row.key}
+          keyExtractor={flipRowKeyExtractor}
           ListHeaderComponent={statsHeader}
 
           contentContainerStyle={{ paddingBottom: listBottomInset }}
@@ -2355,744 +3130,7 @@ export default function FlipScreen() {
           onRefresh={() => {
             void loadFlips(1, true);
           }}
-          renderItem={({ item }) => {
-            if (item.type === 'header') {
-              return (
-                <Text style={[styles.monthGroup, { color: palette.labelTertiary }]}>
-                  {item.title}
-                </Text>
-              );
-            }
-            const flip = item.item as any;
-            const parsed = parseAnswer(flip, t('语音回复'), t('视频回复'));
-            const answer = parsed.text;
-            const answerUrl = parsed.url;
-            const flipAnswerType = Number(flip.answerType);
-            const answerKey = answerUrl ? `${item.key}:${answerUrl}` : '';
-            const isPlayingThisCard = Boolean(answerKey && playingAnswerKey === answerKey);
-            const isAudioAnswer = flipAnswerType === 2;
-            const isRefundedFlip = Number(flip.status) === 3 || Number(flip.status) === 4;
-            const cardInnerW = Math.max(240, winWidth - 60);
-            const inlineVideoHeight =
-              !isAudioAnswer &&
-              playingVideoAspect?.key === answerKey &&
-              playingVideoAspect.w > 0 &&
-              playingVideoAspect.h > 0
-                ? Math.round(
-                    Math.min(
-                      440,
-                      Math.max(240, cardInnerW * (playingVideoAspect.h / playingVideoAspect.w)),
-                    ),
-                  )
-                : 340;
-            const ansDur = parsed.duration;
-            const qTime = toMs(flip.qtime || flip.createTime || 0);
-            const aTime = toMs(flip.answerTime || 0);
-            const deadline = flipDeadline(qTime);
-            const remaining = deadline - Date.now();
-            const remainingDays = Math.max(0, Math.floor(remaining / 86400000));
-            const remainingHours = Math.max(0, Math.floor((remaining % 86400000) / 3600000));
-            const remainingMinutes = Math.max(0, Math.floor((remaining % 3600000) / 60000));
-            const isPending = Number(flip.status) === 1 || Number(flip.status) === 5;
-            const remainingStr =
-              isPending && qTime
-                ? remaining > 0
-                  ? t('剩{time}', {
-                      time: `${remainingDays > 0 ? t('{m}天', { m: remainingDays }) : ''}${remainingHours > 0 ? t('{m}小时', { m: remainingHours }) : ''}${t('{m}分', { m: remainingMinutes })}`,
-                    })
-                  : t('已过期')
-                : '';
-            const elapsed = aTime && qTime ? aTime - qTime : 0;
-            const elapsedDays = Math.floor(elapsed / 86400000);
-            const elapsedHours = Math.floor((elapsed % 86400000) / 3600000);
-            const elapsedMinutes = Math.floor((elapsed % 3600000) / 60000);
-            const elapsedStr =
-              elapsed > 0
-                ? t('耗时 {time}', {
-                    time: `${elapsedDays > 0 ? t('{m}天', { m: elapsedDays }) : ''}${elapsedHours > 0 ? t('{m}小时', { m: elapsedHours }) : ''}${t('{m}分', { m: elapsedMinutes })}`,
-                  })
-                : '';
-            const cardMemberName = memberName(flip, t('成员'));
-            const cardMemberAvatar = resolveFlipMemberAvatar(cardMemberName, flip);
-            const durText =
-              ansDur > 0
-                ? `${Math.floor(ansDur / 60)}:${String(ansDur % 60).padStart(2, '0')}`
-                : '';
-            const isDark = palette.name === 'dark';
-            const qText = questionText(flip);
-            const qYear = qTime > 0 ? new Date(qTime).getFullYear() : 0;
-            const isTextFlip = flipAnswerType === 1;
-            const hasVoiceAnswer = Boolean(answerUrl && flipAnswerType === 2);
-            const hasAnswer = hasVoiceAnswer || Boolean(answer);
-            const aCountText =
-              isTextFlip && answer ? formatFlipCountSummary(countFlipTextStats(answer), t) : '';
-            const rawCopyAnswer = hasVoiceAnswer
-              ? answer && answer !== t('语音回复') && answer !== '语音回复' && answer !== answerUrl
-                ? answer
-                : ''
-              : flipAnswerType === 3 &&
-                  (answer === t('视频回复') || answer === '视频回复' || answer === answerUrl)
-                ? ''
-                : answer;
-            const copyableAnswer = String(rawCopyAnswer || '').trim();
-            const posterAnswerText =
-              copyableAnswer ||
-              (hasVoiceAnswer && answerUrl
-                ? String(asrTranscripts[answerUrl]?.text || '').trim()
-                : '');
-            const openFlipPoster = () => {
-              if (!posterAnswerText) return;
-              setPosterData({
-                memberName: cardMemberName,
-                memberAvatar: cardMemberAvatar || undefined,
-                team: String(flip.starTeamName || flip.teamName || '').trim() || undefined,
-                question: qText,
-                answer: posterAnswerText,
-                askerName:
-                  String(
-                    flip.userNickName ||
-                      flip.nickName ||
-                      flip.userName ||
-                      flip.nickname ||
-                      accountSummary?.name ||
-                      '',
-                  ).trim() || undefined,
-                askTime: qCardTime || formatTimestamp(flip.qtime || flip.createTime),
-                answerTime: replyCardTime || undefined,
-                flipTypeLabel: t(answerTypeLabel(flip.answerType)),
-              });
-            };
-            const answerCardStyle = [
-              styles.qaAnswerCard,
-              {
-                backgroundColor: isDark
-                  ? 'rgba(255, 143, 168, 0.09)'
-                  : 'rgba(255, 111, 145, 0.055)',
-                borderColor: isDark ? 'rgba(255, 143, 168, 0.22)' : 'rgba(255, 111, 145, 0.18)',
-              },
-            ];
-            const qCardTime = formatCardDateTime(flip.qtime || flip.createTime);
-            const replyCardTime = flip.answerTime
-              ? formatCardDateTime(flip.answerTime, qYear || undefined)
-              : '';
-            return (
-              <GlassSurface
-                radius={radiiAlias.card}
-                role="card"
-                frostedOnly
-                style={[
-                  styles.card,
-                  {
-                    backgroundColor: 'transparent',
-                    borderColor: palette.innerStroke,
-                    borderWidth: StyleSheet.hairlineWidth,
-                  },
-                ]}
-              >
-                <View style={styles.cardTop}>
-                  <View style={styles.tagRow}>
-                    <View style={[styles.typeTag, { backgroundColor: palette.tintSoft }]}>
-                      <Text style={[styles.typeTagText, { color: palette.tint }]}>
-                        {t(answerTypeLabel(flip.answerType))}
-                      </Text>
-                    </View>
-                    <View style={[styles.privacyTag, { backgroundColor: palette.fill3 }]}>
-                      <Text style={[styles.privacyTagText, { color: palette.labelSecondary }]}>
-                        {t(privacyLabel(flip.type))}
-                      </Text>
-                    </View>
-
-                    {Number(flip.status) === 1 ? (
-                      <View style={[styles.statusBadge, { backgroundColor: palette.tintSoft }]}>
-                        <Text style={[styles.statusBadgeText, { color: palette.tint }]}>
-                          {t(statusLabel(flip.status))}
-                        </Text>
-                      </View>
-                    ) : Number(flip.status) === 2 ? (
-                      <View
-                        style={[styles.statusBadge, { backgroundColor: 'rgba(52,199,89,0.14)' }]}
-                      >
-                        <Text style={[styles.statusBadgeText, { color: palette.success }]}>
-                          {t(statusLabel(flip.status))}
-                        </Text>
-                      </View>
-                    ) : Number(flip.status) === 5 ? (
-                      <View
-                        style={[styles.statusBadge, { backgroundColor: 'rgba(24,144,255,0.14)' }]}
-                      >
-                        <Text style={[styles.statusBadgeText, { color: '#1890ff' }]}>
-                          {t(statusLabel(flip.status))}
-                        </Text>
-                      </View>
-                    ) : (
-                      <View
-                        style={[
-                          styles.statusBadge,
-                          {
-                            backgroundColor: isRefundedFlip
-                              ? 'rgba(255,59,48,0.12)'
-                              : palette.fill3,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.statusBadgeText,
-                            {
-                              color: isRefundedFlip ? palette.danger : palette.labelSecondary,
-                            },
-                          ]}
-                        >
-                          {t(statusLabel(flip.status))}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text style={[styles.cardDate, { color: palette.labelTertiary }]}>
-                    {qCardTime || formatTimestamp(flip.qtime || flip.createTime)}
-                  </Text>
-                </View>
-
-                <View style={styles.cardMemberRow}>
-                  <Pressable
-                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={cardMemberName}
-                    onPress={() => {
-                      const rawMid = extractFlipMemberId(flip);
-                      const short = cardMemberName.split('-').pop() || cardMemberName;
-                      const matched =
-                        (rawMid
-                          ? members.find(
-                              (m) =>
-                                String(m.id || '') === rawMid ||
-                                String(m.userId || '') === rawMid ||
-                                String(m.memberId || '') === rawMid,
-                            )
-                          : undefined) ||
-                        members.find(
-                          (m) =>
-                            m.ownerName === cardMemberName ||
-                            (m.ownerName.split('-').pop() || m.ownerName) === short,
-                        );
-                      const targetId = rawMid || matched?.id || '';
-                      if (!targetId && !matched) return;
-                      navigation.navigate('ProfileScreen', {
-                        memberId: targetId || undefined,
-                        member: matched,
-                        nonce: Date.now(),
-                      });
-                    }}
-                    style={({ pressed }) => [styles.cardMemberLeft, pressed && { opacity: 0.7 }]}
-                  >
-                    {cardMemberAvatar ? (
-                      <NetworkImage
-                        source={{ uri: cardMemberAvatar }}
-                        style={[
-                          styles.cardMemberAvatar,
-                          { backgroundColor: palette.fill2 },
-                          hasAnswer && { borderWidth: 1.5, borderColor: palette.tintSoft },
-                        ]}
-                        fallbackIcon="account"
-                        thumbnail={64}
-                      />
-                    ) : (
-                      <View
-                        style={[
-                          styles.cardMemberAvatar,
-                          { backgroundColor: palette.fill2 },
-                          hasAnswer && { borderWidth: 1.5, borderColor: palette.tintSoft },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name="account"
-                          size={13}
-                          color={palette.labelTertiary}
-                        />
-                      </View>
-                    )}
-                    <Text style={[styles.memberName, { color: palette.label }]} numberOfLines={1}>
-                      {cardMemberName}
-                    </Text>
-                    {hasVoiceAnswer ? (
-                      <View style={[styles.qaAnswerBadge, { backgroundColor: palette.tintSoft }]}>
-                        <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
-                      </View>
-                    ) : null}
-                  </Pressable>
-                  {(() => {
-                    const qid = collectDirectFlipIds(flip)[0] || '';
-                    const opMode = qid ? getFlipOperationMode(flip.status) : null;
-                    const isWithdraw = opMode === 'withdraw';
-                    const isOperatingThis = Boolean(qid && operatingFlipId === qid);
-                    const opColor = isWithdraw ? palette.danger : palette.labelSecondary;
-                    return (
-                      <View style={styles.cardMemberRight}>
-                        {hasVoiceAnswer && posterAnswerText ? (
-                          <ScalePressable
-                            style={styles.copyIconBtn}
-                            pressedScale={0.88}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            accessibilityLabel={t('生成海报')}
-                            onPress={openFlipPoster}
-                          >
-                            <MaterialCommunityIcons
-                              name="card-text-outline"
-                              size={15}
-                              color={isDark ? '#F3B4C3' : '#B54865'}
-                            />
-                          </ScalePressable>
-                        ) : null}
-                        {hasVoiceAnswer && copyableAnswer ? (
-                          <ScalePressable
-                            style={styles.copyIconBtn}
-                            pressedScale={0.88}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            accessibilityLabel={t('复制文字')}
-                            onPress={() => copyText(copyableAnswer)}
-                          >
-                            <MaterialCommunityIcons
-                              name="content-copy"
-                              size={14}
-                              color={isDark ? '#F3B4C3' : '#B54865'}
-                            />
-                          </ScalePressable>
-                        ) : null}
-                        {opMode ? (
-                          <ScalePressable
-                            style={[
-                              styles.cardOpBtn,
-                              {
-                                backgroundColor: isWithdraw
-                                  ? 'rgba(255,59,48,0.10)'
-                                  : palette.fill3,
-                                opacity: operatingFlipId && !isOperatingThis ? 0.5 : 1,
-                              },
-                            ]}
-                            pressedScale={0.94}
-                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                            disabled={Boolean(operatingFlipId)}
-                            accessibilityRole="button"
-                            accessibilityLabel={isWithdraw ? t('撤回') : t('删除')}
-                            onPress={() => confirmOperateFlip(flip, answerKey)}
-                          >
-                            {isOperatingThis ? (
-                              <ActivityIndicator size="small" color={opColor} />
-                            ) : (
-                              <Text style={[styles.cardOpBtnText, { color: opColor }]}>
-                                {isWithdraw ? t('撤回') : t('删除')}
-                              </Text>
-                            )}
-                          </ScalePressable>
-                        ) : null}
-                      </View>
-                    );
-                  })()}
-                </View>
-
-                {hasVoiceAnswer ? (
-                  <View style={styles.voiceFlipWrap}>
-                    {answer &&
-                    answer !== t('语音回复') &&
-                    answer !== '语音回复' &&
-                    answer !== answerUrl ? (
-                      <Text style={[styles.voiceFlipNote, { color: palette.label }]}>{answer}</Text>
-                    ) : null}
-                    <VoiceMessageBar
-                      url={answerUrl}
-                      duration={ansDur}
-                      fullWidth
-                      asrScene="flip"
-                      onBeforePlay={() => {
-                        if (playingAnswerKeyRef.current) {
-                          const pst = usePlayerStore.getState();
-                          if (
-                            pst.fullscreen &&
-                            openedInlineUrlRef.current &&
-                            pst.source?.url === openedInlineUrlRef.current
-                          ) {
-                            pst.setFullscreen(false);
-                          }
-                          openedInlineUrlRef.current = '';
-                          setPlayingAnswerKey('');
-                          setPlayingVideoAspect(null);
-                        }
-                      }}
-                      onFallbackPlay={() => {
-                        useVoicePlayerStore.getState().stop();
-                        logFlipAnswer(flip);
-                        setPlayingAnswerKey((prev) => {
-                          const next = prev === answerKey ? '' : answerKey;
-                          openedInlineUrlRef.current = next ? answerUrl : '';
-                          return next;
-                        });
-                        setPlayingVideoAspect(null);
-                      }}
-                      trailingAction={
-                        <ScalePressable
-                          style={[styles.answerDlBtn, { backgroundColor: palette.fill2 }]}
-                          pressedScale={0.95}
-                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                          accessibilityLabel={t('下载')}
-                          onPress={() => {
-                            const flipTs =
-                              aTime ||
-                              qTime ||
-                              flip.answerTime ||
-                              flip.qtime ||
-                              flip.createTime ||
-                              undefined;
-                            void enqueueDownload({
-                              url: answerUrl,
-                              type: 'voice',
-                              name: buildMediaDownloadName({
-                                date: flipTs,
-                                nickname: cardMemberName,
-                                kind: t('语音翻牌'),
-                                snippet: qText,
-                                fallbackPrefix: 'flip-voice',
-                              }),
-                              replayMeta: {
-                                nickname: cardMemberName || undefined,
-                                avatar: cardMemberAvatar || undefined,
-                                startTime: flipTs,
-                                durationSec: ansDur || undefined,
-                              },
-                            })
-                              .then(() => showToast(t('已加入下载管理')))
-                              .catch((e) =>
-                                showToast(t('下载失败：{msg}', { msg: errorMessage(e) })),
-                              );
-                          }}
-                        >
-                          <MaterialCommunityIcons
-                            name="download-outline"
-                            size={16}
-                            color={palette.labelSecondary}
-                          />
-                        </ScalePressable>
-                      }
-                    />
-                  </View>
-                ) : answer ? (
-                  <View style={answerCardStyle}>
-                    <View style={[styles.qaAnswerAccent, { backgroundColor: palette.tint }]} />
-                    <View style={styles.qaAnswerHeader}>
-                      <View style={[styles.qaAnswerBadge, { backgroundColor: palette.tintSoft }]}>
-                        <Text style={[styles.qaBadgeText, { color: palette.tint }]}>{t('答')}</Text>
-                      </View>
-                      {(isTextFlip && aCountText) || copyableAnswer ? (
-                        <View style={styles.cardMemberRight}>
-                          {isTextFlip && aCountText ? (
-                            <Text
-                              style={[
-                                styles.qaCountText,
-                                { color: isDark ? '#F3B4C3' : '#B54865' },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {aCountText}
-                            </Text>
-                          ) : null}
-                          {copyableAnswer ? (
-                            <>
-                              <ScalePressable
-                                style={styles.copyIconBtn}
-                                pressedScale={0.88}
-                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                                accessibilityLabel={t('生成海报')}
-                                onPress={openFlipPoster}
-                              >
-                                <MaterialCommunityIcons
-                                  name="card-text-outline"
-                                  size={15}
-                                  color={isDark ? '#F3B4C3' : '#B54865'}
-                                />
-                              </ScalePressable>
-                              <ScalePressable
-                                style={styles.copyIconBtn}
-                                pressedScale={0.88}
-                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                                accessibilityLabel={t('复制文字')}
-                                onPress={() => copyText(copyableAnswer)}
-                              >
-                                <MaterialCommunityIcons
-                                  name="content-copy"
-                                  size={14}
-                                  color={isDark ? '#F3B4C3' : '#B54865'}
-                                />
-                              </ScalePressable>
-                            </>
-                          ) : null}
-                        </View>
-                      ) : null}
-                    </View>
-                    <View style={styles.answerRow}>
-                      <Text style={[styles.qaAnswerText, { color: palette.label }]}>{answer}</Text>
-
-                      {answerUrl && flipAnswerType === 3 ? (
-                        <View style={styles.answerActions}>
-                          <ScalePressable
-                            style={[styles.answerPlayPill, { backgroundColor: palette.tintSoft }]}
-                            onPress={() => {
-                              const willPlay = playingAnswerKey !== answerKey;
-                              if (willPlay) {
-                                useVoicePlayerStore.getState().stop();
-                                logFlipAnswer(flip);
-                                openedInlineUrlRef.current = answerUrl;
-                                setPlayingVideoAspect(null);
-                                setPlayingAnswerKey(answerKey);
-                              } else {
-                                openedInlineUrlRef.current = '';
-                                setPlayingVideoAspect(null);
-                                setPlayingAnswerKey('');
-                              }
-                            }}
-                            pressedScale={0.95}
-                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                          >
-                            <MaterialCommunityIcons
-                              name={isPlayingThisCard ? 'chevron-up' : 'play'}
-                              size={16}
-                              color={palette.tint}
-                            />
-                            {durText ? (
-                              <Text style={[styles.answerPlayText, { color: palette.tint }]}>
-                                {durText}
-                              </Text>
-                            ) : null}
-                          </ScalePressable>
-
-                          <ScalePressable
-                            style={[styles.answerDlBtn, { backgroundColor: palette.fill2 }]}
-                            pressedScale={0.95}
-                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                            onPress={() => {
-                              const flipTs =
-                                aTime ||
-                                qTime ||
-                                flip.answerTime ||
-                                flip.qtime ||
-                                flip.createTime ||
-                                undefined;
-                              void enqueueDownload({
-                                url: answerUrl,
-                                type: 'video',
-                                name: buildMediaDownloadName({
-                                  date: flipTs,
-                                  nickname: cardMemberName,
-                                  kind: t('视频翻牌'),
-                                  snippet: qText,
-                                  fallbackPrefix: 'flip-video',
-                                }),
-                                replayMeta: {
-                                  nickname: cardMemberName || undefined,
-                                  avatar: cardMemberAvatar || undefined,
-                                  startTime: flipTs,
-                                  durationSec: ansDur || undefined,
-                                },
-                              })
-                                .then(() => showToast(t('已加入下载管理')))
-                                .catch((e) =>
-                                  showToast(t('下载失败：{msg}', { msg: errorMessage(e) })),
-                                );
-                            }}
-                          >
-                            <MaterialCommunityIcons
-                              name="download"
-                              size={15}
-                              color={palette.labelSecondary}
-                            />
-                          </ScalePressable>
-                        </View>
-                      ) : null}
-                    </View>
-                  </View>
-                ) : null}
-
-                {isPlayingThisCard && answerUrl ? (
-                  <View
-                    style={[
-                      styles.answerMediaCard,
-                      { height: isAudioAnswer ? 72 : inlineVideoHeight },
-                    ]}
-                  >
-                    <PlayerScreen
-                      key={answerKey}
-                      inline
-                      source={{
-                        kind: isAudioAnswer ? 'audio' : 'vod',
-                        url: answerUrl,
-                        headers: buildPocketHeaders(),
-                      }}
-                      meta={{ title: t('翻牌答案') }}
-                      features={{ kernelSwitch: true, rate: true }}
-                      onVideoSize={
-                        !isAudioAnswer
-                          ? (w, h) => {
-                              if (w > 0 && h > 0) {
-                                setPlayingVideoAspect((prev) =>
-                                  prev && prev.key === answerKey && prev.w === w && prev.h === h
-                                    ? prev
-                                    : { key: answerKey, w, h },
-                                );
-                              }
-                            }
-                          : undefined
-                      }
-                      onClose={() => {
-                        openedInlineUrlRef.current = '';
-                        setPlayingAnswerKey('');
-                        setPlayingVideoAspect(null);
-                      }}
-                    />
-                    {!isAudioAnswer ? (
-                      <ScalePressable
-                        style={styles.answerFullscreenBtn}
-                        pressedScale={0.9}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        accessibilityLabel={t('全屏')}
-                        onPress={() => usePlayerStore.getState().setFullscreen(true)}
-                      >
-                        <MaterialCommunityIcons name="fullscreen" size={18} color="#fff" />
-                      </ScalePressable>
-                    ) : null}
-                  </View>
-                ) : null}
-
-                <View
-                  style={[
-                    styles.qaQuestionQuote,
-                    {
-                      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : palette.fill3,
-                      marginTop: hasAnswer ? 9 : 0,
-                    },
-                  ]}
-                >
-                  <View style={styles.qaQuoteHeader}>
-                    <View
-                      style={[
-                        styles.qaQuestionBadge,
-                        {
-                          backgroundColor: isDark
-                            ? 'rgba(255, 255, 255, 0.09)'
-                            : 'rgba(0, 0, 0, 0.06)',
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.qaQuestionBadgeText, { color: palette.labelTertiary }]}>
-                        {t('问')}
-                      </Text>
-                    </View>
-                    {qText.trim() ? (
-                      <ScalePressable
-                        style={styles.copyIconBtn}
-                        pressedScale={0.88}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        accessibilityLabel={t('复制文字')}
-                        onPress={() => copyText(qText)}
-                      >
-                        <MaterialCommunityIcons
-                          name="content-copy"
-                          size={13}
-                          color={palette.labelTertiary}
-                        />
-                      </ScalePressable>
-                    ) : null}
-                  </View>
-                  <Text
-                    style={[
-                      styles.qaQuestionText,
-                      {
-                        color: hasAnswer ? palette.labelSecondary : isDark ? '#D2D4DC' : '#353841',
-                      },
-                    ]}
-                  >
-                    {qText || t('未返回问题内容')}
-                  </Text>
-                </View>
-
-                {!hasAnswer ? (
-                  <View style={[styles.qaPendingStrip, { backgroundColor: palette.fill3 }]}>
-                    <MaterialCommunityIcons
-                      name={isRefundedFlip ? 'cash-refund' : 'timer-sand'}
-                      size={14}
-                      color={
-                        isRefundedFlip
-                          ? palette.danger
-                          : Number(flip.status) === 1 || Number(flip.status) === 5
-                            ? palette.tint
-                            : palette.labelSecondary
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.qaPendingText,
-                        {
-                          color: isRefundedFlip
-                            ? palette.danger
-                            : Number(flip.status) === 1 || Number(flip.status) === 5
-                              ? palette.tint
-                              : palette.labelSecondary,
-                        },
-                      ]}
-                    >
-                      {t(statusLabel(flip.status))}
-                    </Text>
-                  </View>
-                ) : null}
-
-                <View style={[styles.cardFooter, { borderTopColor: palette.hairline }]}>
-                  <Text
-                    style={[
-                      styles.cardFooterText,
-                      styles.cardFooterLeft,
-                      { color: palette.labelTertiary },
-                    ]}
-                    numberOfLines={1}
-                    ellipsizeMode="tail"
-                  >
-                    {t('{cost} 鸡腿', { cost: flip.cost || 0 })}
-                    {elapsedStr ? ` · ${elapsedStr}` : ''}
-                  </Text>
-                  {replyCardTime ? (
-                    <Text
-                      style={[
-                        styles.cardFooterText,
-                        styles.cardFooterRight,
-                        { color: palette.labelSecondary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {t('回复于 {time}', { time: replyCardTime })}
-                    </Text>
-                  ) : remainingStr ? (
-                    <Text
-                      style={[
-                        styles.cardFooterText,
-                        styles.cardFooterRight,
-                        { color: remaining > 0 ? palette.labelSecondary : palette.danger },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {remainingStr}
-                    </Text>
-                  ) : isRefundedFlip ? (
-                    <Text
-                      style={[
-                        styles.cardFooterText,
-                        styles.cardFooterRight,
-                        { color: palette.labelTertiary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {t('鸡腿已退回')}
-                    </Text>
-                  ) : null}
-                </View>
-              </GlassSurface>
-            );
-          }}
+          renderItem={renderFlipRow}
           onEndReached={() => {
             if (loadingRef.current || !hasMoreRef.current) return;
             const nextPage = pageRef.current + 1;
@@ -3104,7 +3142,9 @@ export default function FlipScreen() {
             !useSettingsStore.getState().settings.p48Token ? (
               <LoginPrompt hint={t('查看翻牌记录需要登录')} />
             ) : loading && flips.length === 0 ? (
-              <CenterSpinner />
+              <FadeInView duration={180} distance={4}>
+                <CenterSpinner />
+              </FadeInView>
             ) : statusError ? (
               <ErrorState
                 title={t('加载失败')}
@@ -3122,6 +3162,7 @@ export default function FlipScreen() {
                 hint={t('可切换翻牌类型或成员筛选')}
                 actionLabel={t('重置筛选')}
                 onAction={() => {
+                  hapticSelection();
                   setMemberFilter('');
                   setTypeFilter(0);
                 }}
@@ -3135,126 +3176,103 @@ export default function FlipScreen() {
             )
           }
         />
-      </View>
+      </FadeInView>
 
-      {memberSheetOpen ? (
-        <Modal
-          visible
-          transparent
-          animationType="slide"
-          statusBarTranslucent
-          navigationBarTranslucent
-          onRequestClose={() => setMemberSheetOpen(false)}
+      <AppleBottomSheet
+        visible={memberSheetOpen}
+        onClose={() => setMemberSheetOpen(false)}
+        backdropColor="rgba(0,0,0,0.42)"
+        radius={radii.sheet}
+        sheetStyle={[
+          styles.sheetPanel,
+          {
+            backgroundColor: palette.surface,
+            borderColor: palette.hairline,
+            paddingBottom: kbHeight > 0 ? kbHeight + 10 : Math.max(20, insets.bottom + 10),
+          },
+        ]}
+      >
+        <View style={styles.sheetHead}>
+          <Text style={[styles.groupLabel, { color: palette.label }]}>{t('筛选成员')}</Text>
+          <ScalePressable
+            pressedScale={0.94}
+            onPress={() => setMemberSheetOpen(false)}
+            style={[styles.sheetCloseBtn, { backgroundColor: palette.fill2 }]}
+          >
+            <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
+          </ScalePressable>
+        </View>
+        <SearchBar
+          value={memberSheetQuery}
+          onChangeText={setMemberSheetQuery}
+          placeholder={t('搜索成员...')}
+          style={styles.sheetSearch}
+        />
+        <ScrollView
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          overScrollMode="always"
+          style={styles.sheetList}
         >
-          <View style={styles.sheetShade}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={() => setMemberSheetOpen(false)} />
-            <View
-              style={[
-                styles.sheetPanel,
-                {
-                  backgroundColor: palette.surface,
-                  borderColor: palette.hairline,
-                  paddingBottom: kbHeight > 0 ? kbHeight + 10 : Math.max(20, insets.bottom + 10),
-                },
-              ]}
-            >
-              <View
-                style={{
-                  width: 38,
-                  height: 4,
-                  borderRadius: 2,
-                  borderCurve: 'continuous',
-                  backgroundColor: palette.fill3,
-                  alignSelf: 'center',
-                  marginBottom: 10,
+          {sheetMemberRows.map((name) => {
+            const isAll = name === '全部成员';
+            const active = isAll ? !memberFilter : memberFilter === name;
+            const count = isAll ? typeScopedFlips.length : flipMemberCounts.get(name) || 0;
+            const memberCost = isAll
+              ? flipStatsView.memberRank.reduce((acc, m) => acc + m.cost, 0)
+              : flipStatsView.memberCostByName.get(name) || 0;
+            const avatarUri = isAll ? '' : resolveFlipMemberAvatar(name);
+            return (
+              <ScalePressable
+                key={name}
+                pressedScale={0.98}
+                activeOpacity={0.8}
+                onPress={() => {
+                  hapticSelection();
+                  setMemberFilter(isAll ? '' : name);
+                  setMemberSheetOpen(false);
                 }}
-              />
-              <View style={styles.sheetHead}>
-                <Text style={[styles.groupLabel, { color: palette.label }]}>{t('筛选成员')}</Text>
-                <ScalePressable
-                  pressedScale={0.94}
-                  onPress={() => setMemberSheetOpen(false)}
-                  style={[styles.sheetCloseBtn, { backgroundColor: palette.fill2 }]}
-                >
-                  <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
-                </ScalePressable>
-              </View>
-              <SearchBar
-                value={memberSheetQuery}
-                onChangeText={setMemberSheetQuery}
-                placeholder={t('搜索成员...')}
-                style={styles.sheetSearch}
-              />
-              <ScrollView
-                nestedScrollEnabled
-                keyboardShouldPersistTaps="handled"
-                overScrollMode="always"
-                style={styles.sheetList}
+                style={[
+                  styles.sheetRow,
+                  {
+                    backgroundColor: active ? palette.tintSoft : 'transparent',
+                    borderBottomColor: palette.hairline,
+                  },
+                ]}
               >
-                {sheetMemberRows.map((name) => {
-                  const isAll = name === '全部成员';
-                  const active = isAll ? !memberFilter : memberFilter === name;
-                  const count = isAll ? typeScopedFlips.length : flipMemberCounts.get(name) || 0;
-                  const memberCost = isAll
-                    ? flipStatsView.memberRank.reduce((acc, m) => acc + m.cost, 0)
-                    : flipStatsView.memberCostByName.get(name) || 0;
-                  const avatarUri = isAll ? '' : resolveFlipMemberAvatar(name);
-                  return (
-                    <ScalePressable
-                      key={name}
-                      pressedScale={0.98}
-                      activeOpacity={0.8}
-                      onPress={() => {
-                        setMemberFilter(isAll ? '' : name);
-                        setMemberSheetOpen(false);
-                      }}
-                      style={[
-                        styles.sheetRow,
-                        {
-                          backgroundColor: active ? palette.tintSoft : 'transparent',
-                          borderBottomColor: palette.hairline,
-                        },
-                      ]}
-                    >
-                      {avatarUri ? (
-                        <NetworkImage
-                          source={{ uri: avatarUri }}
-                          style={[styles.sheetAvatar, { backgroundColor: palette.fill2 }]}
-                          fallbackIcon="account"
-                          thumbnail={96}
-                        />
-                      ) : (
-                        <View style={[styles.sheetAvatar, { backgroundColor: palette.fill2 }]}>
-                          <MaterialCommunityIcons
-                            name={isAll ? 'account-group-outline' : 'account'}
-                            size={16}
-                            color={active ? palette.tint : palette.labelTertiary}
-                          />
-                        </View>
-                      )}
-                      <Text
-                        style={[
-                          styles.sheetRowName,
-                          { color: active ? palette.tint : palette.label },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {isAll ? t(name) : name}
-                      </Text>
-                      <Text style={[styles.sheetRowCount, { color: palette.labelTertiary }]}>
-                        {t('{cost} 鸡腿 · {count} 次', { cost: memberCost, count })}
-                      </Text>
-                      {active ? (
-                        <MaterialCommunityIcons name="check" size={18} color={palette.tint} />
-                      ) : null}
-                    </ScalePressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
-      ) : null}
+                {avatarUri ? (
+                  <NetworkImage
+                    source={{ uri: avatarUri }}
+                    style={[styles.sheetAvatar, { backgroundColor: palette.fill2 }]}
+                    fallbackIcon="account"
+                    thumbnail={96}
+                  />
+                ) : (
+                  <View style={[styles.sheetAvatar, { backgroundColor: palette.fill2 }]}>
+                    <MaterialCommunityIcons
+                      name={isAll ? 'account-group-outline' : 'account'}
+                      size={16}
+                      color={active ? palette.tint : palette.labelTertiary}
+                    />
+                  </View>
+                )}
+                <Text
+                  style={[styles.sheetRowName, { color: active ? palette.tint : palette.label }]}
+                  numberOfLines={1}
+                >
+                  {isAll ? t(name) : name}
+                </Text>
+                <Text style={[styles.sheetRowCount, { color: palette.labelTertiary }]}>
+                  {t('{cost} 鸡腿 · {count} 次', { cost: memberCost, count })}
+                </Text>
+                {active ? (
+                  <MaterialCommunityIcons name="check" size={18} color={palette.tint} />
+                ) : null}
+              </ScalePressable>
+            );
+          })}
+        </ScrollView>
+      </AppleBottomSheet>
 
       <FlipFunReportModal
         visible={funReportOpen}
@@ -3565,11 +3583,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sheetShade: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.42)',
-    justifyContent: 'flex-end',
-  },
   sheetPanel: {
     maxHeight: '72%',
     borderTopLeftRadius: radii.sheet,
@@ -3577,7 +3590,7 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
-    paddingTop: 14,
+    paddingTop: 0,
   },
   sheetHead: {
     flexDirection: 'row',
@@ -3828,6 +3841,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.55)',
     alignItems: 'center',
     justifyContent: 'center',

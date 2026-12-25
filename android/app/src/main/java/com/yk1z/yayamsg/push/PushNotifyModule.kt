@@ -34,26 +34,63 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
     @Volatile var activeReactContext: ReactApplicationContext? = null
     @Volatile var foregroundRoute: String = ""
     @Volatile var foregroundMemberId: String = ""
+    @Volatile var foregroundOwnerId: String = ""
     @Volatile var foregroundServerId: String = ""
+    @Volatile var foregroundChannelId: String = ""
+    @Volatile var foregroundLiveId: String = ""
+    @Volatile var foregroundLiveMemberId: String = ""
     @Volatile var appInForeground: Boolean = false
     @Volatile private var pendingNavigation: PendingNav? = null
 
-    fun isViewingRoom(memberId: String, serverId: String): Boolean {
+    private fun isRoomRouteName(routeName: String): Boolean {
+      val route = routeName.trim().lowercase()
+      return route.contains("room") || route.contains("chat")
+    }
+
+    fun isViewingRoom(
+      memberId: String,
+      serverId: String,
+      ownerId: String = "",
+      channelId: String = "",
+    ): Boolean {
       if (!appInForeground) return false
-      val route = foregroundRoute.lowercase()
-      val inRoomScreen = route.contains("room") || route.contains("chat")
-      if (!inRoomScreen) return false
-      if (memberId.isNotBlank() && foregroundMemberId.isNotBlank() && memberId == foregroundMemberId) {
+      if (!isRoomRouteName(foregroundRoute)) return false
+      val fgMember = foregroundMemberId
+      val fgOwner = foregroundOwnerId
+      val fgServer = foregroundServerId
+      val fgChannel = foregroundChannelId
+      if (memberId.isNotBlank() && ((fgMember.isNotBlank() && memberId == fgMember) || (fgOwner.isNotBlank() && memberId == fgOwner))) {
         return true
       }
-      if (serverId.isNotBlank() && foregroundServerId.isNotBlank() && serverId == foregroundServerId) {
+      if (ownerId.isNotBlank() && ((fgOwner.isNotBlank() && ownerId == fgOwner) || (fgMember.isNotBlank() && ownerId == fgMember))) {
+        return true
+      }
+      if (serverId.isNotBlank() && fgServer.isNotBlank() && serverId == fgServer) {
+        return true
+      }
+      if (channelId.isNotBlank() && fgChannel.isNotBlank() && channelId == fgChannel) {
         return true
       }
       return false
     }
 
     fun isViewingPrivateMessages(): Boolean {
-      return appInForeground && foregroundRoute == "PrivateMessagesScreen"
+      return appInForeground && foregroundRoute.trim().lowercase().contains("privatemessage")
+    }
+
+    fun isViewingLive(liveId: String, memberId: String = ""): Boolean {
+      if (!appInForeground) return false
+      val cleanLive = liveId.trim()
+      val cleanMember = memberId.trim()
+      val fgLive = foregroundLiveId
+      val fgMember = foregroundLiveMemberId
+      if (cleanLive.isNotEmpty() && fgLive.isNotEmpty() && cleanLive == fgLive) {
+        return true
+      }
+      if (cleanMember.isNotEmpty() && fgMember.isNotEmpty() && cleanMember == fgMember) {
+        return true
+      }
+      return false
     }
 
     fun notifyPushNavigation(
@@ -235,17 +272,46 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  /**
+   * Updates app foreground state and active route name only.
+   * Room identity fields are exclusively managed by [setForegroundRoom];
+   * leaving any room/chat route clears those fields to prevent stale suppression.
+   */
   @ReactMethod
   fun setForegroundContext(
     inForeground: Boolean,
     routeName: String,
-    memberId: String,
-    serverId: String,
+    @Suppress("UNUSED_PARAMETER") memberId: String,
+    @Suppress("UNUSED_PARAMETER") serverId: String,
   ) {
+    val cleanRoute = routeName.trim()
     appInForeground = inForeground
-    foregroundRoute = routeName.trim()
+    foregroundRoute = cleanRoute
+    if (!isRoomRouteName(cleanRoute)) {
+      foregroundMemberId = ""
+      foregroundOwnerId = ""
+      foregroundServerId = ""
+      foregroundChannelId = ""
+    }
+  }
+
+  @ReactMethod
+  fun setForegroundRoom(
+    memberId: String,
+    ownerId: String,
+    serverId: String,
+    channelId: String,
+  ) {
     foregroundMemberId = memberId.trim()
+    foregroundOwnerId = ownerId.trim()
     foregroundServerId = serverId.trim()
+    foregroundChannelId = channelId.trim()
+  }
+
+  @ReactMethod
+  fun setForegroundLive(liveId: String, memberId: String) {
+    foregroundLiveId = liveId.trim()
+    foregroundLiveMemberId = memberId.trim()
   }
 
   @ReactMethod

@@ -394,6 +394,36 @@ interface VodFavoritesState {
   clearFavorites: () => void;
 }
 
+function resolveTargetAccountKey(
+  state: Pick<VodFavoritesState, 'accountKey' | 'hydrated'>,
+): string {
+  return state.hydrated
+    ? state.accountKey
+    : normalizeVodFavoriteAccountKey(activeHydrateKey || state.accountKey);
+}
+
+function hydrateIfLatestMutation(
+  get: () => VodFavoritesState,
+  set: (partial: Partial<VodFavoritesState>) => void,
+  targetKey: string,
+  mutVer: number,
+  merged: VodFavoriteRecord[],
+): void {
+  const latest = get();
+  if (
+    (activeHydrateKey || latest.accountKey) === targetKey &&
+    !latest.hydrated &&
+    (accountMutationVersions.get(targetKey) ?? 0) === mutVer
+  ) {
+    set({
+      accountKey: targetKey,
+      hydrated: true,
+      items: merged,
+      favoriteIds: buildVodFavoriteIdsSet(merged),
+    });
+  }
+}
+
 export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
   accountKey: DEFAULT_VOD_FAVORITES_ACCOUNT,
   hydrated: false,
@@ -427,9 +457,7 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
     const record = toVodFavoriteRecord(item, Date.now());
     if (!record) return false;
     const { accountKey, hydrated, items, favoriteIds } = get();
-    const targetKey = hydrated
-      ? accountKey
-      : normalizeVodFavoriteAccountKey(activeHydrateKey || accountKey);
+    const targetKey = resolveTargetAccountKey({ accountKey, hydrated });
     const exists = favoriteIds.has(record.liveId);
     let nextItems: VodFavoriteRecord[];
     let favorited: boolean;
@@ -440,7 +468,7 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
       nextItems = upsertVodFavorite(items, record, MAX_VOD_FAVORITES);
       favorited = true;
     }
-    bumpAccountMutationVersion(targetKey);
+    const mutVer = bumpAccountMutationVersion(targetKey);
     set({
       items: nextItems,
       favoriteIds: buildVodFavoriteIdsSet(nextItems),
@@ -472,15 +500,7 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
             accounts: map,
           };
           await AsyncStorage.setItem(VOD_FAVORITES_STORAGE_KEY, JSON.stringify(payload));
-          const latest = get();
-          if ((activeHydrateKey || latest.accountKey) === targetKey && !latest.hydrated) {
-            set({
-              accountKey: targetKey,
-              hydrated: true,
-              items: merged,
-              favoriteIds: buildVodFavoriteIdsSet(merged),
-            });
-          }
+          hydrateIfLatestMutation(get, set, targetKey, mutVer, merged);
         })
         .catch(() => {});
     }
@@ -490,15 +510,42 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
   removeFavorite: (rawLiveId) => {
     const liveId = normalizeVodFavoriteId(rawLiveId);
     if (!liveId) return;
-    const { accountKey, items, favoriteIds } = get();
-    if (!favoriteIds.has(liveId)) return;
+    const { accountKey, hydrated, items, favoriteIds } = get();
+    const targetKey = resolveTargetAccountKey({ accountKey, hydrated });
+    if (hydrated && !favoriteIds.has(liveId)) return;
     const nextItems = items.filter((it) => it.liveId !== liveId);
-    bumpAccountMutationVersion(accountKey);
+    const mutVer = bumpAccountMutationVersion(targetKey);
     set({
       items: nextItems,
       favoriteIds: buildVodFavoriteIdsSet(nextItems),
     });
-    schedulePersist(accountKey, nextItems);
+    if (hydrated) {
+      schedulePersist(targetKey, nextItems);
+    } else {
+      if (accountsCache) {
+        const cachedBase = sanitizeVodFavoriteList(
+          accountsCache[targetKey] ?? [],
+          MAX_VOD_FAVORITES,
+        );
+        accountsCache[targetKey] = cachedBase.filter((it) => it.liveId !== liveId);
+      }
+      persistChain = persistChain
+        .then(async () => {
+          const map = await ensureStorageLoaded();
+          const base = sanitizeVodFavoriteList(map[targetKey] ?? [], MAX_VOD_FAVORITES);
+          const merged = base.filter((it) => it.liveId !== liveId);
+          map[targetKey] = merged;
+          if (merged.length !== base.length) {
+            const payload: PersistedFavoritesEnvelope = {
+              version: 1,
+              accounts: map,
+            };
+            await AsyncStorage.setItem(VOD_FAVORITES_STORAGE_KEY, JSON.stringify(payload));
+          }
+          hydrateIfLatestMutation(get, set, targetKey, mutVer, merged);
+        })
+        .catch(() => {});
+    }
   },
 
   isFavorited: (rawLiveId) => {
@@ -508,14 +555,36 @@ export const useVodFavoritesStore = create<VodFavoritesState>((set, get) => ({
   },
 
   clearFavorites: () => {
-    const { accountKey, items } = get();
-    if (!items.length) return;
-    bumpAccountMutationVersion(accountKey);
+    const { accountKey, hydrated, items } = get();
+    if (hydrated && !items.length) return;
+    const targetKey = resolveTargetAccountKey({ accountKey, hydrated });
+    const mutVer = bumpAccountMutationVersion(targetKey);
     set({
       items: [],
       favoriteIds: new Set<string>(),
     });
-    schedulePersist(accountKey, []);
+    if (hydrated) {
+      schedulePersist(targetKey, []);
+    } else {
+      if (accountsCache) {
+        accountsCache[targetKey] = [];
+      }
+      persistChain = persistChain
+        .then(async () => {
+          const map = await ensureStorageLoaded();
+          const base = sanitizeVodFavoriteList(map[targetKey] ?? [], MAX_VOD_FAVORITES);
+          map[targetKey] = [];
+          if (base.length > 0) {
+            const payload: PersistedFavoritesEnvelope = {
+              version: 1,
+              accounts: map,
+            };
+            await AsyncStorage.setItem(VOD_FAVORITES_STORAGE_KEY, JSON.stringify(payload));
+          }
+          hydrateIfLatestMutation(get, set, targetKey, mutVer, []);
+        })
+        .catch(() => {});
+    }
   },
 }));
 

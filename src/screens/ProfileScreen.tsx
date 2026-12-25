@@ -3,7 +3,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import { toMs } from '../utils/format';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
-import { ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable } from '../components/Motion';
 import { NetworkImage } from '../components/NetworkImage';
 import ScreenHeader from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
@@ -24,26 +24,29 @@ import { hydrateFollowedIdsShared, mutateFollowedIdShared } from '../services/po
 import { errorMessage } from '../utils/data';
 import { resolveTeamBadgeColors } from '../utils/members';
 import { useDockInset } from '../hooks/useDockInset';
+import { hapticSelection } from '../utils/haptics';
 
 function ProfileSkeleton() {
   return (
-    <GlassSurface radius={22} role="card" frostedOnly style={styles.card}>
-      <View style={styles.profileHead}>
-        <Skeleton width={68} height={68} radius={34} />
-        <View style={{ flex: 1, marginLeft: 14, gap: 8 }}>
-          <Skeleton width="52%" height={20} radius={10} />
-          <Skeleton width="38%" height={13} radius={7} />
-        </View>
-      </View>
-      <View style={styles.infoGrid}>
-        {[0, 1, 2, 3].map((i) => (
-          <View key={i} style={styles.infoItem}>
-            <Skeleton width="42%" height={11} radius={6} />
-            <Skeleton width="76%" height={14} radius={7} style={{ marginTop: 6 }} />
+    <FadeInView duration={160} distance={4}>
+      <GlassSurface radius={22} role="card" frostedOnly style={styles.card}>
+        <View style={styles.profileHead}>
+          <Skeleton width={68} height={68} radius={34} />
+          <View style={{ flex: 1, marginLeft: 14, gap: 8 }}>
+            <Skeleton width="52%" height={20} radius={10} />
+            <Skeleton width="38%" height={13} radius={7} />
           </View>
-        ))}
-      </View>
-    </GlassSurface>
+        </View>
+        <View style={styles.infoGrid}>
+          {[0, 1, 2, 3].map((i) => (
+            <View key={i} style={styles.infoItem}>
+              <Skeleton width="42%" height={11} radius={6} />
+              <Skeleton width="76%" height={14} radius={7} style={{ marginTop: 6 }} />
+            </View>
+          ))}
+        </View>
+      </GlassSurface>
+    </FadeInView>
   );
 }
 
@@ -270,7 +273,10 @@ export default function ProfileScreen() {
               icon="refresh"
               label={t('刷新')}
               loading={loading}
-              onPress={() => void loadProfile(selectedMember)}
+              onPress={() => {
+                hapticSelection();
+                void loadProfile(selectedMember);
+              }}
             />
           ) : undefined
         }
@@ -287,227 +293,202 @@ export default function ProfileScreen() {
         </View>
 
         {selectedMember ? (
-          <GlassSurface
-            radius={22}
-            role="card"
-            style={[styles.card, { backgroundColor: 'transparent', borderColor: palette.hairline }]}
+          <FadeInView
+            key={String(selectedMember.id || selectedMember.userId || name)}
+            duration={180}
+            distance={5}
           >
-            <View style={styles.profileHead}>
-              {avatar !== '-' ? (
-                <NetworkImage
-                  source={{ uri: avatar }}
-                  style={[styles.avatar, { backgroundColor: palette.fill2 }]}
-                  thumbnail={96}
-                />
-              ) : (
-                <View style={[styles.avatarFallback, { backgroundColor: palette.tintSoft }]} />
-              )}
-              <View style={styles.profileTitleWrap}>
-                <Text style={[styles.name, { color: palette.label }]} numberOfLines={1}>
-                  {name}
-                </Text>
-                <View style={styles.subLineRow}>
-                  {(() => {
-                    const groupLabel = firstText(profile.groupName, selectedMember.groupName);
-                    if (!groupLabel || groupLabel === '-') return null;
-                    return (
-                      <Text
-                        style={[styles.subLine, { color: palette.labelSecondary }]}
-                        numberOfLines={1}
-                      >
-                        {groupLabel}
-                      </Text>
-                    );
-                  })()}
-                  {(() => {
-                    const teamLabel = firstText(
-                      profile.teamName,
-                      profile.team,
-                      selectedMember.team,
-                    );
-                    if (!teamLabel || teamLabel === '-') return null;
-                    const tc = resolveTeamBadgeColors(
-                      selectedMember.teamColor || selectedMember.groupColor,
-                      palette.name === 'dark',
-                    );
-                    return (
-                      <View
-                        style={[
-                          styles.teamBadge,
-                          tc
-                            ? { backgroundColor: tc.bg, borderColor: tc.border }
-                            : { backgroundColor: palette.tintSoft, borderColor: palette.hairline },
-                        ]}
-                      >
+            <GlassSurface
+              radius={22}
+              role="card"
+              style={[
+                styles.card,
+                { backgroundColor: 'transparent', borderColor: palette.hairline },
+              ]}
+            >
+              <View style={styles.profileHead}>
+                {avatar !== '-' ? (
+                  <NetworkImage
+                    source={{ uri: avatar }}
+                    style={[styles.avatar, { backgroundColor: palette.fill2 }]}
+                    thumbnail={96}
+                  />
+                ) : (
+                  <View style={[styles.avatarFallback, { backgroundColor: palette.tintSoft }]} />
+                )}
+                <View style={styles.profileTitleWrap}>
+                  <Text style={[styles.name, { color: palette.label }]} numberOfLines={1}>
+                    {name}
+                  </Text>
+                  <View style={styles.subLineRow}>
+                    {(() => {
+                      const groupLabel = firstText(profile.groupName, selectedMember.groupName);
+                      if (!groupLabel || groupLabel === '-') return null;
+                      return (
                         <Text
+                          style={[styles.subLine, { color: palette.labelSecondary }]}
                           numberOfLines={1}
-                          style={[styles.teamBadgeText, { color: tc ? tc.text : palette.tint }]}
                         >
-                          {teamLabel}
+                          {groupLabel}
                         </Text>
-                      </View>
-                    );
-                  })()}
-                </View>
-              </View>
-              {/^\d+$/.test(followState.uid) ? (
-                <ScalePressable
-                  onPress={async () => {
-                    if (followState.busy) return;
-                    const uid = followState.uid;
-                    const next = !followState.following;
-                    setFollowState((prev) => ({ ...prev, busy: true }));
-                    try {
-                      if (next) await pocketApi.followMember(uid);
-                      else await pocketApi.unfollowMember(uid);
-                      setFollowState((prev) => ({ ...prev, following: next, busy: false }));
-                      mutateFollowedIdShared(token, uid, next);
-                      showToast(
-                        next ? t('已关注 {name}', { name }) : t('已取消关注 {name}', { name }),
                       );
-                    } catch (err) {
-                      setFollowState((prev) => ({ ...prev, busy: false }));
-                      showToast(t('操作失败：{msg}', { msg: errorMessage(err) }));
-                    }
+                    })()}
+                    {(() => {
+                      const teamLabel = firstText(
+                        profile.teamName,
+                        profile.team,
+                        selectedMember.team,
+                      );
+                      if (!teamLabel || teamLabel === '-') return null;
+                      const tc = resolveTeamBadgeColors(
+                        selectedMember.teamColor || selectedMember.groupColor,
+                        palette.name === 'dark',
+                      );
+                      return (
+                        <View
+                          style={[
+                            styles.teamBadge,
+                            tc
+                              ? { backgroundColor: tc.bg, borderColor: tc.border }
+                              : {
+                                  backgroundColor: palette.tintSoft,
+                                  borderColor: palette.hairline,
+                                },
+                          ]}
+                        >
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.teamBadgeText, { color: tc ? tc.text : palette.tint }]}
+                          >
+                            {teamLabel}
+                          </Text>
+                        </View>
+                      );
+                    })()}
+                  </View>
+                </View>
+                {/^\d+$/.test(followState.uid) ? (
+                  <ScalePressable
+                    onPress={async () => {
+                      if (followState.busy) return;
+                      hapticSelection();
+                      const uid = followState.uid;
+                      const next = !followState.following;
+                      setFollowState((prev) => ({ ...prev, busy: true }));
+                      try {
+                        if (next) await pocketApi.followMember(uid);
+                        else await pocketApi.unfollowMember(uid);
+                        setFollowState((prev) => ({ ...prev, following: next, busy: false }));
+                        mutateFollowedIdShared(token, uid, next);
+                        showToast(
+                          next ? t('已关注 {name}', { name }) : t('已取消关注 {name}', { name }),
+                        );
+                      } catch (err) {
+                        setFollowState((prev) => ({ ...prev, busy: false }));
+                        showToast(t('操作失败：{msg}', { msg: errorMessage(err) }));
+                      }
+                    }}
+                    disabled={followState.busy}
+                    pressedScale={0.94}
+                    activeOpacity={0.85}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={followState.following ? t('已关注') : t('关注')}
+                    style={[
+                      styles.followBtn,
+                      {
+                        backgroundColor: followState.following ? palette.fill2 : palette.tint,
+                        opacity: followState.busy ? 0.6 : 1,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={followState.following ? 'account-check' : 'account-plus'}
+                      size={14}
+                      color={followState.following ? palette.labelSecondary : palette.onTint}
+                    />
+                    <Text
+                      style={[
+                        styles.followBtnText,
+                        { color: followState.following ? palette.labelSecondary : palette.onTint },
+                      ]}
+                    >
+                      {followState.following ? t('已关注') : t('关注')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+              </View>
+
+              <View style={styles.quickActionRow}>
+                <ScalePressable
+                  pressedScale={0.96}
+                  onPress={() => {
+                    hapticSelection();
+                    navigation.navigate('Main', {
+                      screen: 'Rooms',
+                      params: {
+                        openMemberId: selectedMember.id || undefined,
+                        openServerId: selectedMember.serverId || undefined,
+                        openChannelId: selectedMember.channelId || undefined,
+                        openNonce: Date.now(),
+                      },
+                    });
                   }}
-                  disabled={followState.busy}
-                  pressedScale={0.94}
-                  activeOpacity={0.85}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   accessibilityRole="button"
-                  accessibilityLabel={followState.following ? t('已关注') : t('关注')}
+                  accessibilityLabel={t('进房间')}
                   style={[
-                    styles.followBtn,
-                    {
-                      backgroundColor: followState.following ? palette.fill2 : palette.tint,
-                      opacity: followState.busy ? 0.6 : 1,
-                    },
+                    styles.quickActionChip,
+                    { backgroundColor: palette.tintSoft, borderColor: palette.tintBorder },
                   ]}
                 >
                   <MaterialCommunityIcons
-                    name={followState.following ? 'account-check' : 'account-plus'}
+                    name="message-star-outline"
                     size={14}
-                    color={followState.following ? palette.labelSecondary : palette.onTint}
+                    color={palette.tint}
                   />
-                  <Text
-                    style={[
-                      styles.followBtnText,
-                      { color: followState.following ? palette.labelSecondary : palette.onTint },
-                    ]}
-                  >
-                    {followState.following ? t('已关注') : t('关注')}
+                  <Text style={[styles.quickActionText, { color: palette.tint }]} numberOfLines={1}>
+                    {t('进房间')}
                   </Text>
                 </ScalePressable>
-              ) : null}
-            </View>
-
-            <View style={styles.quickActionRow}>
-              <ScalePressable
-                pressedScale={0.96}
-                onPress={() =>
-                  navigation.navigate('Main', {
-                    screen: 'Rooms',
-                    params: {
-                      openMemberId: selectedMember.id || undefined,
-                      openServerId: selectedMember.serverId || undefined,
-                      openChannelId: selectedMember.channelId || undefined,
-                      openNonce: Date.now(),
-                    },
-                  })
-                }
-                accessibilityRole="button"
-                accessibilityLabel={t('进房间')}
-                style={[
-                  styles.quickActionChip,
-                  { backgroundColor: palette.tintSoft, borderColor: palette.tintBorder },
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="message-star-outline"
-                  size={14}
-                  color={palette.tint}
-                />
-                <Text style={[styles.quickActionText, { color: palette.tint }]} numberOfLines={1}>
-                  {t('进房间')}
-                </Text>
-              </ScalePressable>
-              <ScalePressable
-                pressedScale={0.96}
-                onPress={() => navigation.navigate('FlipScreen', { mode: 'send' })}
-                accessibilityRole="button"
-                accessibilityLabel={t('发翻牌')}
-                style={[
-                  styles.quickActionChip,
-                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                ]}
-              >
-                <MaterialCommunityIcons name="card-text-outline" size={14} color={palette.tint} />
-                <Text style={[styles.quickActionText, { color: palette.label }]} numberOfLines={1}>
-                  {t('发翻牌')}
-                </Text>
-              </ScalePressable>
-              <ScalePressable
-                pressedScale={0.96}
-                onPress={() =>
-                  navigation.navigate('RoomAlbumScreen', {
-                    member: selectedMember,
-                    lockedMember: false,
-                  })
-                }
-                accessibilityRole="button"
-                accessibilityLabel={t('房间相册')}
-                style={[
-                  styles.quickActionChip,
-                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="image-multiple-outline"
-                  size={14}
-                  color={palette.tint}
-                />
-                <Text style={[styles.quickActionText, { color: palette.label }]} numberOfLines={1}>
-                  {t('房间相册')}
-                </Text>
-              </ScalePressable>
-              <ScalePressable
-                pressedScale={0.96}
-                onPress={() =>
-                  navigation.navigate('RoomRadioScreen', {
-                    member: selectedMember,
-                  })
-                }
-                accessibilityRole="button"
-                accessibilityLabel={t('口袋电台')}
-                style={[
-                  styles.quickActionChip,
-                  { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                ]}
-              >
-                <MaterialCommunityIcons name="radio" size={14} color={palette.tint} />
-                <Text style={[styles.quickActionText, { color: palette.label }]} numberOfLines={1}>
-                  {t('口袋电台')}
-                </Text>
-              </ScalePressable>
-              {/^\d+$/.test(followState.uid) ? (
                 <ScalePressable
                   pressedScale={0.96}
-                  onPress={() =>
-                    navigation.navigate('PrivateMessagesScreen', {
-                      targetUserId: followState.uid,
-                      targetName: name,
-                      nonce: Date.now(),
-                    })
-                  }
+                  onPress={() => {
+                    hapticSelection();
+                    navigation.navigate('FlipScreen', { mode: 'send' });
+                  }}
                   accessibilityRole="button"
-                  accessibilityLabel={t('私信')}
+                  accessibilityLabel={t('发翻牌')}
+                  style={[
+                    styles.quickActionChip,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="card-text-outline" size={14} color={palette.tint} />
+                  <Text
+                    style={[styles.quickActionText, { color: palette.label }]}
+                    numberOfLines={1}
+                  >
+                    {t('发翻牌')}
+                  </Text>
+                </ScalePressable>
+                <ScalePressable
+                  pressedScale={0.96}
+                  onPress={() => {
+                    hapticSelection();
+                    navigation.navigate('RoomAlbumScreen', {
+                      member: selectedMember,
+                      lockedMember: false,
+                    });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('房间相册')}
                   style={[
                     styles.quickActionChip,
                     { backgroundColor: palette.fill2, borderColor: palette.hairline },
                   ]}
                 >
                   <MaterialCommunityIcons
-                    name="message-text-outline"
+                    name="image-multiple-outline"
                     size={14}
                     color={palette.tint}
                   />
@@ -515,190 +496,250 @@ export default function ProfileScreen() {
                     style={[styles.quickActionText, { color: palette.label }]}
                     numberOfLines={1}
                   >
-                    {t('私信')}
+                    {t('房间相册')}
                   </Text>
                 </ScalePressable>
-              ) : null}
-            </View>
-
-            {archive.error ? (
-              <View
-                style={[
-                  styles.notice,
-                  { backgroundColor: palette.fill2, borderLeftColor: palette.warning },
-                ]}
-              >
-                <Text style={[styles.noticeTitle, { color: palette.warning }]}>
-                  {t('在线档案暂不可用')}
-                </Text>
-                <Text style={[styles.noticeText, { color: palette.labelSecondary }]}>
-                  {t('已显示本地成员库资料；需要口袋签名的排行和经历可能无法加载。')}
-                </Text>
-                <View style={styles.retryWrap}>
-                  <Button
-                    title={t('重试')}
-                    variant="filled"
-                    size="sm"
-                    onPress={() => selectedMember && loadProfile(selectedMember)}
-                    disabled={loading}
-                    loading={loading}
-                  />
-                </View>
-              </View>
-            ) : null}
-
-            <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('基本信息')}</Text>
-            <View style={styles.infoGrid}>
-              <InfoItem label={t('成员 ID')} value={firstText(selectedMember.id)} />
-              <InfoItem label={t('拼音')} value={firstText(selectedMember.pinyin)} />
-
-              {selectedMember.state && selectedMember.state !== 'unknown' ? (
-                <InfoItem
-                  label={t('状态')}
-                  value={t(
-                    {
-                      active: '在团',
-                      left: '退团',
-                      graduated: '毕业',
-                      paused: '暂休',
-                    }[selectedMember.state] || '未知',
-                  )}
-                />
-              ) : null}
-              {profile.birthday ? (
-                <InfoItem label={t('生日')} value={firstText(profile.birthday)} />
-              ) : null}
-              {profile.birthplace ? (
-                <InfoItem label={t('出生地')} value={firstText(profile.birthplace)} />
-              ) : null}
-              {profile.constellation ? (
-                <InfoItem label={t('星座')} value={firstText(profile.constellation)} />
-              ) : null}
-              {profile.height ? (
-                <InfoItem label={t('身高')} value={`${profile.height} cm`} />
-              ) : null}
-              {profile.bloodType ? (
-                <InfoItem label={t('血型')} value={t('{type}型', { type: profile.bloodType })} />
-              ) : null}
-              {profile.hobbies ? (
-                <InfoItem label={t('爱好')} value={firstText(profile.hobbies)} />
-              ) : null}
-              {profile.specialty ? (
-                <InfoItem label={t('特长')} value={firstText(profile.specialty)} />
-              ) : null}
-            </View>
-
-            <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('生涯历程')}</Text>
-            <View style={styles.infoGrid}>
-              {profile.periodName ? (
-                <InfoItem label={t('期数')} value={firstText(profile.periodName)} />
-              ) : null}
-              {profile.rank ? (
-                <InfoItem label={t('最高排名')} value={firstText(profile.rank)} />
-              ) : null}
-              {profile.joinTime || profile.jtime ? (
-                <InfoItem
-                  label={t('加入时间')}
-                  value={formatDateValue(profile.joinTime || profile.jtime)}
-                />
-              ) : null}
-              {profile.promotionTime || profile.ptime ? (
-                <InfoItem
-                  label={t('升格时间')}
-                  value={formatDateValue(profile.promotionTime || profile.ptime)}
-                />
-              ) : null}
-              {profile.graduateTime || profile.gtime ? (
-                <InfoItem
-                  label={t('毕业时间')}
-                  value={formatDateValue(profile.graduateTime || profile.gtime)}
-                />
-              ) : null}
-              {profile.quitTime || profile.qtime ? (
-                <InfoItem
-                  label={t('退团时间')}
-                  value={formatDateValue(profile.quitTime || profile.qtime)}
-                />
-              ) : null}
-            </View>
-
-            <ScalePressable
-              pressedScale={0.98}
-              onPress={() => setTechExpanded((v) => !v)}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-              accessibilityRole="button"
-              accessibilityLabel={t('技术参数')}
-              style={styles.collapseHeader}
-            >
-              <Text
-                style={[
-                  styles.sectionTitle,
-                  { color: palette.labelSecondary, marginBottom: 0, marginTop: 0 },
-                ]}
-              >
-                {t('技术参数')}
-              </Text>
-              <MaterialCommunityIcons
-                name={techExpanded ? 'chevron-up' : 'chevron-down'}
-                size={18}
-                color={palette.labelSecondary}
-              />
-            </ScalePressable>
-            {techExpanded ? (
-              <View style={styles.infoGrid}>
-                <InfoItem label={t('大房间')} value={firstText(selectedMember.channelId)} />
-                <InfoItem label={t('服务器')} value={firstText(selectedMember.serverId)} />
-                {selectedMember.yklzId ? (
-                  <InfoItem label={t('小房间')} value={firstText(selectedMember.yklzId)} />
-                ) : null}
-                {selectedMember.roomId ? (
-                  <InfoItem label={t('房间ID')} value={firstText(selectedMember.roomId)} />
-                ) : null}
-                {selectedMember.liveRoomId ? (
-                  <InfoItem label={t('直播间')} value={firstText(selectedMember.liveRoomId)} />
-                ) : null}
-                {profile.wbName ? (
-                  <InfoItem label={t('微博')} value={firstText(profile.wbName)} />
-                ) : null}
-                {profile.wbUid ? (
-                  <InfoItem label={t('微博UID')} value={firstText(profile.wbUid)} />
-                ) : null}
-              </View>
-            ) : null}
-
-            {profile.note ? (
-              <View style={[styles.noteBox, { backgroundColor: palette.tintSoft }]}>
-                <Text style={[styles.noteLabel, { color: palette.tint }]}>{t('备注')}</Text>
-                <Text style={[styles.noteText, { color: palette.labelSecondary }]}>
-                  {profile.note}
-                </Text>
-              </View>
-            ) : null}
-
-            {fullPhotos.length > 0 ? (
-              <View>
-                <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('公式照')}</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  {fullPhotos.map((uri, idx) => (
-                    <ScalePressable
-                      key={`${uri}-${idx}`}
-                      pressedScale={0.97}
-                      onPress={() => setPhotoPreviewIdx(idx)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${t('公式照')} ${idx + 1}`}
+                <ScalePressable
+                  pressedScale={0.96}
+                  onPress={() => {
+                    hapticSelection();
+                    navigation.navigate('RoomRadioScreen', {
+                      member: selectedMember,
+                    });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('口袋电台')}
+                  style={[
+                    styles.quickActionChip,
+                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="radio" size={14} color={palette.tint} />
+                  <Text
+                    style={[styles.quickActionText, { color: palette.label }]}
+                    numberOfLines={1}
+                  >
+                    {t('口袋电台')}
+                  </Text>
+                </ScalePressable>
+                {/^\d+$/.test(followState.uid) ? (
+                  <ScalePressable
+                    pressedScale={0.96}
+                    onPress={() => {
+                      hapticSelection();
+                      navigation.navigate('PrivateMessagesScreen', {
+                        targetUserId: followState.uid,
+                        targetName: name,
+                        nonce: Date.now(),
+                      });
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('私信')}
+                    style={[
+                      styles.quickActionChip,
+                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="message-text-outline"
+                      size={14}
+                      color={palette.tint}
+                    />
+                    <Text
+                      style={[styles.quickActionText, { color: palette.label }]}
+                      numberOfLines={1}
                     >
-                      <NetworkImage
-                        source={{ uri }}
-                        style={[styles.photoItem, { backgroundColor: palette.fill2 }]}
-                        resizeMode="cover"
-                        thumbnail={360}
-                      />
-                    </ScalePressable>
-                  ))}
-                </ScrollView>
+                      {t('私信')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
               </View>
-            ) : null}
-          </GlassSurface>
+
+              {archive.error ? (
+                <View
+                  style={[
+                    styles.notice,
+                    { backgroundColor: palette.fill2, borderLeftColor: palette.warning },
+                  ]}
+                >
+                  <Text style={[styles.noticeTitle, { color: palette.warning }]}>
+                    {t('在线档案暂不可用')}
+                  </Text>
+                  <Text style={[styles.noticeText, { color: palette.labelSecondary }]}>
+                    {t('已显示本地成员库资料；需要口袋签名的排行和经历可能无法加载。')}
+                  </Text>
+                  <View style={styles.retryWrap}>
+                    <Button
+                      title={t('重试')}
+                      variant="filled"
+                      size="sm"
+                      onPress={() => selectedMember && loadProfile(selectedMember)}
+                      disabled={loading}
+                      loading={loading}
+                    />
+                  </View>
+                </View>
+              ) : null}
+
+              <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('基本信息')}</Text>
+              <View style={styles.infoGrid}>
+                <InfoItem label={t('成员 ID')} value={firstText(selectedMember.id)} />
+                <InfoItem label={t('拼音')} value={firstText(selectedMember.pinyin)} />
+
+                {selectedMember.state && selectedMember.state !== 'unknown' ? (
+                  <InfoItem
+                    label={t('状态')}
+                    value={t(
+                      {
+                        active: '在团',
+                        left: '退团',
+                        graduated: '毕业',
+                        paused: '暂休',
+                      }[selectedMember.state] || '未知',
+                    )}
+                  />
+                ) : null}
+                {profile.birthday ? (
+                  <InfoItem label={t('生日')} value={firstText(profile.birthday)} />
+                ) : null}
+                {profile.birthplace ? (
+                  <InfoItem label={t('出生地')} value={firstText(profile.birthplace)} />
+                ) : null}
+                {profile.constellation ? (
+                  <InfoItem label={t('星座')} value={firstText(profile.constellation)} />
+                ) : null}
+                {profile.height ? (
+                  <InfoItem label={t('身高')} value={`${profile.height} cm`} />
+                ) : null}
+                {profile.bloodType ? (
+                  <InfoItem label={t('血型')} value={t('{type}型', { type: profile.bloodType })} />
+                ) : null}
+                {profile.hobbies ? (
+                  <InfoItem label={t('爱好')} value={firstText(profile.hobbies)} />
+                ) : null}
+                {profile.specialty ? (
+                  <InfoItem label={t('特长')} value={firstText(profile.specialty)} />
+                ) : null}
+              </View>
+
+              <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('生涯历程')}</Text>
+              <View style={styles.infoGrid}>
+                {profile.periodName ? (
+                  <InfoItem label={t('期数')} value={firstText(profile.periodName)} />
+                ) : null}
+                {profile.rank ? (
+                  <InfoItem label={t('最高排名')} value={firstText(profile.rank)} />
+                ) : null}
+                {profile.joinTime || profile.jtime ? (
+                  <InfoItem
+                    label={t('加入时间')}
+                    value={formatDateValue(profile.joinTime || profile.jtime)}
+                  />
+                ) : null}
+                {profile.promotionTime || profile.ptime ? (
+                  <InfoItem
+                    label={t('升格时间')}
+                    value={formatDateValue(profile.promotionTime || profile.ptime)}
+                  />
+                ) : null}
+                {profile.graduateTime || profile.gtime ? (
+                  <InfoItem
+                    label={t('毕业时间')}
+                    value={formatDateValue(profile.graduateTime || profile.gtime)}
+                  />
+                ) : null}
+                {profile.quitTime || profile.qtime ? (
+                  <InfoItem
+                    label={t('退团时间')}
+                    value={formatDateValue(profile.quitTime || profile.qtime)}
+                  />
+                ) : null}
+              </View>
+
+              <ScalePressable
+                pressedScale={0.98}
+                onPress={() => {
+                  hapticSelection();
+                  setTechExpanded((v) => !v);
+                }}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={t('技术参数')}
+                style={styles.collapseHeader}
+              >
+                <Text
+                  style={[
+                    styles.sectionTitle,
+                    { color: palette.labelSecondary, marginBottom: 0, marginTop: 0 },
+                  ]}
+                >
+                  {t('技术参数')}
+                </Text>
+                <MaterialCommunityIcons
+                  name={techExpanded ? 'chevron-up' : 'chevron-down'}
+                  size={18}
+                  color={palette.labelSecondary}
+                />
+              </ScalePressable>
+              {techExpanded ? (
+                <FadeInView duration={160} distance={4} style={styles.infoGrid}>
+                  <InfoItem label={t('大房间')} value={firstText(selectedMember.channelId)} />
+                  <InfoItem label={t('服务器')} value={firstText(selectedMember.serverId)} />
+                  {selectedMember.yklzId ? (
+                    <InfoItem label={t('小房间')} value={firstText(selectedMember.yklzId)} />
+                  ) : null}
+                  {selectedMember.roomId ? (
+                    <InfoItem label={t('房间ID')} value={firstText(selectedMember.roomId)} />
+                  ) : null}
+                  {selectedMember.liveRoomId ? (
+                    <InfoItem label={t('直播间')} value={firstText(selectedMember.liveRoomId)} />
+                  ) : null}
+                  {profile.wbName ? (
+                    <InfoItem label={t('微博')} value={firstText(profile.wbName)} />
+                  ) : null}
+                  {profile.wbUid ? (
+                    <InfoItem label={t('微博UID')} value={firstText(profile.wbUid)} />
+                  ) : null}
+                </FadeInView>
+              ) : null}
+
+              {profile.note ? (
+                <View style={[styles.noteBox, { backgroundColor: palette.tintSoft }]}>
+                  <Text style={[styles.noteLabel, { color: palette.tint }]}>{t('备注')}</Text>
+                  <Text style={[styles.noteText, { color: palette.labelSecondary }]}>
+                    {profile.note}
+                  </Text>
+                </View>
+              ) : null}
+
+              {fullPhotos.length > 0 ? (
+                <View>
+                  <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('公式照')}</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {fullPhotos.map((uri, idx) => (
+                      <ScalePressable
+                        key={`${uri}-${idx}`}
+                        pressedScale={0.97}
+                        onPress={() => {
+                          hapticSelection();
+                          setPhotoPreviewIdx(idx);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t('公式照')} ${idx + 1}`}
+                      >
+                        <NetworkImage
+                          source={{ uri }}
+                          style={[styles.photoItem, { backgroundColor: palette.fill2 }]}
+                          resizeMode="cover"
+                          thumbnail={360}
+                        />
+                      </ScalePressable>
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : null}
+            </GlassSurface>
+          </FadeInView>
         ) : loading ? (
           <ProfileSkeleton />
         ) : (
@@ -712,53 +753,63 @@ export default function ProfileScreen() {
         )}
 
         {fanRanks.length > 0 ? (
-          <GlassSurface
-            radius={22}
-            role="card"
-            style={[styles.card, { backgroundColor: 'transparent', borderColor: palette.hairline }]}
-          >
-            <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('粉丝排行')}</Text>
-            {fanRanks.slice(0, 10).map((fan: any, index: number) => (
-              <View
-                key={`${fan.userId || fan.nickName || index}`}
-                style={[styles.rankRow, { borderBottomColor: palette.innerStroke }]}
-              >
-                <Text style={[styles.rankNo, { color: palette.tint }]}>{index + 1}</Text>
-                <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
-                  {firstText(fan.nickName, fan.nickname, fan.userName)}
-                </Text>
-                <Text
-                  style={[styles.rankMeta, { color: palette.labelSecondary }]}
-                  numberOfLines={1}
+          <FadeInView duration={180} distance={5}>
+            <GlassSurface
+              radius={22}
+              role="card"
+              style={[
+                styles.card,
+                { backgroundColor: 'transparent', borderColor: palette.hairline },
+              ]}
+            >
+              <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('粉丝排行')}</Text>
+              {fanRanks.slice(0, 10).map((fan: any, index: number) => (
+                <View
+                  key={`${fan.userId || fan.nickName || index}`}
+                  style={[styles.rankRow, { borderBottomColor: palette.innerStroke }]}
                 >
-                  {firstText(fan.userId, fan.level, fan.score)}
-                </Text>
-              </View>
-            ))}
-          </GlassSurface>
+                  <Text style={[styles.rankNo, { color: palette.tint }]}>{index + 1}</Text>
+                  <Text style={[styles.rankName, { color: palette.label }]} numberOfLines={1}>
+                    {firstText(fan.nickName, fan.nickname, fan.userName)}
+                  </Text>
+                  <Text
+                    style={[styles.rankMeta, { color: palette.labelSecondary }]}
+                    numberOfLines={1}
+                  >
+                    {firstText(fan.userId, fan.level, fan.score)}
+                  </Text>
+                </View>
+              ))}
+            </GlassSurface>
+          </FadeInView>
         ) : null}
 
         {archive.history.length > 0 ? (
-          <GlassSurface
-            radius={22}
-            role="card"
-            style={[styles.card, { backgroundColor: 'transparent', borderColor: palette.hairline }]}
-          >
-            <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('重要经历')}</Text>
-            {archive.history.slice(0, 20).map((item: any, index: number) => (
-              <View
-                key={`${item.ctime || item.time || index}`}
-                style={[styles.timelineRow, { borderBottomColor: palette.innerStroke }]}
-              >
-                <Text style={[styles.timelineTime, { color: palette.tint }]}>
-                  {formatDate(item.ctime || item.time)}
-                </Text>
-                <Text style={[styles.timelineText, { color: palette.label }]}>
-                  {firstText(item.content, item.title, item.eventName, item.desc)}
-                </Text>
-              </View>
-            ))}
-          </GlassSurface>
+          <FadeInView duration={180} distance={5}>
+            <GlassSurface
+              radius={22}
+              role="card"
+              style={[
+                styles.card,
+                { backgroundColor: 'transparent', borderColor: palette.hairline },
+              ]}
+            >
+              <Text style={[styles.sectionTitle, { color: palette.tint }]}>{t('重要经历')}</Text>
+              {archive.history.slice(0, 20).map((item: any, index: number) => (
+                <View
+                  key={`${item.ctime || item.time || index}`}
+                  style={[styles.timelineRow, { borderBottomColor: palette.innerStroke }]}
+                >
+                  <Text style={[styles.timelineTime, { color: palette.tint }]}>
+                    {formatDate(item.ctime || item.time)}
+                  </Text>
+                  <Text style={[styles.timelineText, { color: palette.label }]}>
+                    {firstText(item.content, item.title, item.eventName, item.desc)}
+                  </Text>
+                </View>
+              ))}
+            </GlassSurface>
+          </FadeInView>
         ) : null}
       </>
       <ZoomImageModal
@@ -775,7 +826,7 @@ function InfoItem({ label, value }: { label: string; value: string }) {
   const palette = usePalette();
   return (
     <View style={[styles.infoItem, { backgroundColor: palette.fill2 }]}>
-      <Text style={[styles.infoLabel, { color: palette.labelTertiary }]}>{label}</Text>
+      <Text style={[styles.infoLabel, { color: palette.labelSecondary }]}>{label}</Text>
       <Text style={[styles.infoValue, { color: palette.label }]} numberOfLines={2}>
         {value}
       </Text>
