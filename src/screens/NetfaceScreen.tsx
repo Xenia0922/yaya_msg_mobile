@@ -281,6 +281,20 @@ export default function NetfaceScreen() {
   const [audioRoute, setAudioRoute] = useState<NetfaceAudioRoute>('speaker');
   const [fitMode, setFitMode] = useState<NetfaceViewMode>('fit');
   const [localLargeCorner, setLocalLargeCorner] = useState(false);
+  const [adminAudioEnabled, setAdminAudioEnabled] = useState(true);
+  const adminAudioEnabledRef = useRef(true);
+  adminAudioEnabledRef.current = adminAudioEnabled;
+
+  useEffect(() => {
+    AsyncStorage.getItem('yaya_netface_admin_audio_v1')
+      .then((val) => {
+        if (val === '0') {
+          adminAudioEnabledRef.current = false;
+          setAdminAudioEnabled(false);
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [endingBusy, setEndingBusy] = useState(false);
   const [midnightSecs, setMidnightSecs] = useState<number | null>(null);
 
@@ -430,7 +444,12 @@ export default function NetfaceScreen() {
     muteNetfaceMicrophone(cur.muted || !audible || appBackgroundedRef.current);
     muteNetfaceRemoteAudio(cur.starStreamId, !audible);
     if (cur.adminStreamId) {
-      muteNetfaceRemoteAudio(cur.adminStreamId, !audible);
+      const adminAudible =
+        !cur.ending &&
+        !cur.finishedReason &&
+        signalHealthyRef.current &&
+        adminAudioEnabledRef.current;
+      muteNetfaceRemoteAudio(cur.adminStreamId, !adminAudible);
     }
   }, []);
 
@@ -2413,7 +2432,15 @@ export default function NetfaceScreen() {
         audioRoute={audioRoute}
         fitMode={fitMode}
         localLargeCorner={localLargeCorner}
+        adminAudioEnabled={adminAudioEnabled}
         endingBusy={endingBusy}
+        onToggleAdminAudio={() => {
+          const next = !adminAudioEnabledRef.current;
+          adminAudioEnabledRef.current = next;
+          setAdminAudioEnabled(next);
+          AsyncStorage.setItem('yaya_netface_admin_audio_v1', next ? '1' : '0').catch(() => {});
+          syncAudioNow();
+        }}
         onToggleMic={() => {
           const cur = sessionRef.current;
           if (!cur || cur.ending) return;
@@ -2643,6 +2670,13 @@ export default function NetfaceScreen() {
         visible={deviceModalVisible}
         onClose={() => setDeviceModalVisibleState(false)}
         onBusyChange={handleDeviceBusyChange}
+        adminAudioEnabled={adminAudioEnabled}
+        onToggleAdminAudio={(next) => {
+          adminAudioEnabledRef.current = next;
+          setAdminAudioEnabled(next);
+          AsyncStorage.setItem('yaya_netface_admin_audio_v1', next ? '1' : '0').catch(() => {});
+          syncAudioNow();
+        }}
       />
 
       <NetfaceExperimentalModal

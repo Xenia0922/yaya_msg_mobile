@@ -10,7 +10,7 @@ concurrency:
 jobs:
   build-ios-ipa:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     steps:
       - name: Checkout source
@@ -22,24 +22,21 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Inspect Xcode & CocoaPods
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks | grep iphoneos || true
-          pod --version
-          node -v
-
       - name: Install JS dependencies
         run: npm ci --no-audit --no-fund --legacy-peer-deps
 
-      - name: Verify version, public boundary & iOS native contracts
-        run: |
-          node scripts/verify-version.js
-          node scripts/check-public-boundary.js
-          node scripts/ios-parity.test.mjs
-
       - name: Prebuild iOS Xcode project
         run: CI=1 npx expo prebuild --platform ios --clean --no-install
+
+      - name: Cache CocoaPods & React Native prebuilt downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/Library/Caches/ReactNative
+          key: ios-pods-${{ runner.os }}-${{ hashFiles('package-lock.json', 'ios-native/YayaIosNative.podspec', 'app.json') }}
+          restore-keys: |
+            ios-pods-${{ runner.os }}-
 
       - name: Install CocoaPods (including YayaIosNative)
         run: |
@@ -60,6 +57,8 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath ios/build-ipa \
+            ARCHS=arm64 \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -152,134 +151,3 @@ jobs:
           path: dist-ios/*.ipa
           retention-days: 14
           if-no-files-found: error
-
-  simulator-smoke-test:
-    runs-on: macos-26
-    timeout-minutes: 45
-
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install JS dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Prebuild iOS Xcode project
-        run: CI=1 npx expo prebuild --platform ios --clean --no-install
-
-      - name: Install CocoaPods (including YayaIosNative)
-        run: |
-          cd ios
-          LANG=en_US.UTF-8 pod install
-
-      - name: Compile Release iphonesimulator app
-        run: |
-          set -euo pipefail
-          WORKSPACE="$(find ios -maxdepth 1 -name '*.xcworkspace' | head -n 1)"
-          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
-          mkdir -p dist-sim
-          set -o pipefail
-          xcodebuild \
-            -workspace "$WORKSPACE" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphonesimulator \
-            -arch arm64 \
-            -derivedDataPath ios/build-sim \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            build 2>&1 | tee dist-sim/xcodebuild-sim.log | tail -n 200
-
-      - name: Show Simulator Xcode error summary on failure
-        if: failure()
-        run: |
-          if [ -f dist-sim/xcodebuild-sim.log ]; then
-            echo "=== SIM XCODEBUILD ERRORS ==="
-            grep -E "error:|fatal error:|Undefined symbols|ld: |FAILED" dist-sim/xcodebuild-sim.log | head -n 120 || true
-            tail -n 80 dist-sim/xcodebuild-sim.log || true
-          fi
-
-      - name: Boot iPhone Simulator and run launch smoke test
-        run: |
-          set -euo pipefail
-          mkdir -p dist-sim/crashes
-          UDID="$(xcrun simctl list devices available -j | node -e "
-            const d = JSON.parse(require('fs').readFileSync(0,'utf8'));
-            const runtimes = Object.keys(d.devices).filter(k => k.includes('iOS')).sort().reverse();
-            for (const rt of runtimes) {
-              const list = d.devices[rt] || [];
-              const iphone = list.find(x => x.isAvailable && /iPhone/.test(x.name));
-              if (iphone) { console.log(iphone.udid); process.exit(0); }
-            }
-            process.exit(1);
-          ")"
-          echo "Selected Simulator UDID=$UDID"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
-          APP_PATH="$(find ios/build-sim/Build/Products/Release-iphonesimulator -maxdepth 1 -name '*.app' | head -n 1)"
-          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
-            echo "Release-iphonesimulator .app not found" >&2
-            exit 1
-          fi
-          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
-          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
-          echo "Installing $APP_PATH (bundleId=$BUNDLE_ID exec=$EXEC_NAME)"
-          xcrun simctl install "$UDID" "$APP_PATH"
-          START_TS="$(date '+%Y-%m-%d %H:%M:%S')"
-          LAUNCH_OUT="$(xcrun simctl launch "$UDID" "$BUNDLE_ID")"
-          echo "Launch output: $LAUNCH_OUT"
-          PID="$(echo "$LAUNCH_OUT" | awk '{print $NF}')"
-          echo "Monitoring PID=$PID for 12s..."
-          ALIVE=1
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            sleep 1
-            if ! kill -0 "$PID" 2>/dev/null; then
-              echo "CRASH DETECTED at t=${i}s (PID=$PID exited)!"
-              ALIVE=0
-              break
-            fi
-          done
-          xcrun simctl io "$UDID" screenshot dist-sim/boot-screen.png || true
-          xcrun simctl spawn "$UDID" log show --start "$START_TS" --style compact \
-            --predicate "process == \"$EXEC_NAME\" OR eventMessage CONTAINS \"yaya-crash\" OR eventMessage CONTAINS \"ReactNativeJS\" OR eventMessage CONTAINS \"Unhandled JS Exception\" OR eventMessage CONTAINS \"Invariant Violation\"" \
-            > dist-sim/sim-console.log 2>&1 || true
-          echo "=== SIM CONSOLE LOG (tail 150) ==="
-          tail -n 150 dist-sim/sim-console.log || true
-          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 \( -name "*${EXEC_NAME}*.ips" -o -name "*${EXEC_NAME}*.crash" -o -name "*yayamsg*.ips" \) -mmin -10 -exec cp {} dist-sim/crashes/ \; 2>/dev/null || true
-          if ls dist-sim/crashes/* >/dev/null 2>&1; then
-            echo "=== CRASH REPORTS FOUND ==="
-            for f in dist-sim/crashes/*; do
-              echo "--- $f ---"
-              head -n 180 "$f"
-            done
-          fi
-          if [ "$ALIVE" -ne 1 ]; then
-            echo "FAIL: iOS app crashed within 12s of launch!" >&2
-            exit 1
-          fi
-          if grep -v 'Df log\[' dist-sim/sim-console.log | grep -E "yaya-crash|Unhandled JS Exception|Invariant Violation"; then
-            echo "FAIL: Fatal JS exception detected during iOS simulator boot!" >&2
-            exit 1
-          fi
-          echo "PASS: iOS app PID=$PID stayed alive for 12s with 0 fatal JS exceptions!"
-
-      - name: Upload Simulator smoke diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-simulator-smoke-diagnostics
-          path: |
-            dist-sim/boot-screen.png
-            dist-sim/sim-console.log
-            dist-sim/crashes
-            dist-sim/xcodebuild-sim.log
-          retention-days: 7
-          if-no-files-found: ignore

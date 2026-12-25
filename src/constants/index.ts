@@ -17,7 +17,7 @@ export const MEMBERS_URL_SELF_LIST = [
 
 export const MEMBERS_URL = 'https://data.gnz.hk/members.json';
 
-export const APP_VERSION = '2.14.2';
+export const APP_VERSION = '2.14.3';
 
 export const MEMBER_DATA_SOURCE_URL = 'https://github.com/yk1z/yaya_msg';
 

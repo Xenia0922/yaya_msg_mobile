@@ -25,7 +25,9 @@ interface Props {
   audioRoute: NetfaceAudioRoute;
   fitMode: NetfaceViewMode;
   localLargeCorner: boolean;
+  adminAudioEnabled: boolean;
   endingBusy: boolean;
+  onToggleAdminAudio: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
   onFlipCamera: () => void;
@@ -45,7 +47,9 @@ export default function NetfaceCallView({
   audioRoute,
   fitMode,
   localLargeCorner,
+  adminAudioEnabled,
   endingBusy,
+  onToggleAdminAudio,
   onToggleMic,
   onToggleCamera,
   onFlipCamera,
@@ -140,19 +144,40 @@ export default function NetfaceCallView({
 
       {/* 顶部 HUD */}
       <View style={[styles.topHud, { paddingTop: insets.top + 10 }]}>
-        <View style={styles.hudPill}>
-          <View
-            style={[
-              styles.signalDot,
-              { backgroundColor: signalHealthy ? palette.success : palette.warning },
-            ]}
-          />
-          <Text style={styles.hudName} numberOfLines={1}>
-            {session.starName}
-          </Text>
-          <Text style={styles.hudStatus} numberOfLines={1}>
-            {statusText}
-          </Text>
+        <View style={styles.hudRow}>
+          <View style={styles.hudPill}>
+            <View
+              style={[
+                styles.signalDot,
+                { backgroundColor: signalHealthy ? palette.success : palette.warning },
+              ]}
+            />
+            <Text style={styles.hudName} numberOfLines={1}>
+              {session.starName}
+            </Text>
+            <Text style={styles.hudStatus} numberOfLines={1}>
+              {statusText}
+            </Text>
+          </View>
+          {session.adminStreamId ? (
+            <ScalePressable
+              style={[styles.adminAudioPill, !adminAudioEnabled && styles.adminAudioPillMuted]}
+              onPress={onToggleAdminAudio}
+              disabled={endingBusy}
+              accessibilityRole="switch"
+              accessibilityLabel={t('工作人员声音')}
+              accessibilityState={{ checked: adminAudioEnabled }}
+            >
+              <MaterialCommunityIcons
+                name={adminAudioEnabled ? 'volume-high' : 'volume-off'}
+                size={15}
+                color={adminAudioEnabled ? '#FFFFFF' : 'rgba(255,255,255,0.68)'}
+              />
+              <Text style={styles.adminAudioText} numberOfLines={1}>
+                {adminAudioEnabled ? t('工作人员声') : t('工作已静音')}
+              </Text>
+            </ScalePressable>
+          ) : null}
         </View>
 
         {session.staffMessage ? (
@@ -354,7 +379,10 @@ const styles = StyleSheet.create({
   waitingSpinnerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   waitingHint: { color: 'rgba(255,255,255,0.82)', fontSize: 13 },
   topHud: { position: 'absolute', left: 14, right: 14, zIndex: 10, gap: 8 },
+  hudRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   hudPill: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -364,6 +392,20 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     backgroundColor: 'rgba(14, 15, 22, 0.72)',
   },
+  adminAudioPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(14, 15, 22, 0.72)',
+  },
+  adminAudioPillMuted: {
+    backgroundColor: 'rgba(255, 59, 48, 0.72)',
+  },
+  adminAudioText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   signalDot: { width: 8, height: 8, borderRadius: 4, borderCurve: 'continuous' },
   hudName: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', flexShrink: 1 },
   hudStatus: {

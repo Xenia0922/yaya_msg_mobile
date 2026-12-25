@@ -2755,4 +2755,9 @@ export const en: Record<string, string> = {
   '未授予蓝牙连接权限：通话正常，蓝牙耳机切换将受限':
     'Bluetooth permission not granted: calls work, headset switching limited',
   AirPlay: 'AirPlay',
+  工作人员声音: 'Staff Audio',
+  工作人员声: 'Staff Audio',
+  工作已静音: 'Staff Muted',
+  '准备阶段即可听到工作人员语音指引（与官方一致）':
+    'Hear staff voice instructions during prep (matches official app)',
 };

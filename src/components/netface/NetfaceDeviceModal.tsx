@@ -37,6 +37,7 @@ import { hapticSelection } from '../../utils/haptics';
 import { fontFamily, usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
 import { AppleModalCard } from '../AppleSheet';
+import { GlassToggle } from '../GlassToggle';
 import { ScalePressable } from '../Motion';
 
 interface Props {
@@ -44,11 +45,19 @@ interface Props {
   onClose: () => void;
   /** 设备检查占用 RTC 引擎/音频焦点时通知父组件，避免与 join 同时抢引擎。 */
   onBusyChange?: (busy: boolean) => void;
+  adminAudioEnabled?: boolean;
+  onToggleAdminAudio?: (next: boolean) => void;
 }
 
 const SOUND_BARS = 18;
 
-export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: Props) {
+export default function NetfaceDeviceModal({
+  visible,
+  onClose,
+  onBusyChange,
+  adminAudioEnabled = true,
+  onToggleAdminAudio,
+}: Props) {
   const palette = usePalette();
   const { t } = useI18n();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
@@ -452,6 +461,26 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
             </ScalePressable>
           </View>
         </View>
+
+        {onToggleAdminAudio ? (
+          <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
+            <View style={styles.sectionTopRow}>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={[styles.sectionTitle, { color: palette.label }]}>
+                  {t('工作人员声音')}
+                </Text>
+                <Text style={[styles.sectionHint, { color: palette.labelTertiary, marginTop: 2 }]}>
+                  {t('准备阶段即可听到工作人员语音指引（与官方一致）')}
+                </Text>
+              </View>
+              <GlassToggle
+                value={adminAudioEnabled}
+                onValueChange={onToggleAdminAudio}
+                accessibilityLabel={t('工作人员声音')}
+              />
+            </View>
+          </View>
+        ) : null}
 
         {btHint ? (
           <Text style={[styles.btWarning, { color: palette.warning }]}>{btHint}</Text>
