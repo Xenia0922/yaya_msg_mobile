@@ -159,15 +159,22 @@ final class PocketNimChatroomModule: RCTEventEmitter, NimChatroomClientListener 
       slot.switchReject = nil
       slot.switchTimer = nil
       slot.pendingRoomId = ""
-      slot.lastStatus = state
-      slot.lastStatusDetail = resolved
+      let oldStillRunning = slot.client != nil && slot.lastStatus == "connected"
+      var shouldEmitFailure = false
+      if !oldStillRunning {
+        slot.lastStatus = state
+        slot.lastStatusDetail = resolved
+        shouldEmitFailure = true
+      }
       let key = slot.key
       let rid = slot.roomId
       lock.unlock()
 
       timer?.cancel()
       stopAsync(pendingOwner)
-      emitSlotStatus(key, roomId: rid, state: state, detail: resolved)
+      if shouldEmitFailure {
+        emitSlotStatus(key, roomId: rid, state: state, detail: resolved)
+      }
       rej?("E_SWITCH", resolved, nil)
     } else {
       lock.unlock()
@@ -455,13 +462,20 @@ final class PocketNimChatroomModule: RCTEventEmitter, NimChatroomClientListener 
       slot.switchReject = nil
       slot.switchTimer = nil
       slot.pendingRoomId = ""
-      slot.lastStatus = "error"
-      slot.lastStatusDetail = "连接成员聊天室超时"
+      let oldStillRunning = slot.client != nil && slot.lastStatus == "connected"
+      var shouldEmitFailure = false
+      if !oldStillRunning {
+        slot.lastStatus = "error"
+        slot.lastStatusDetail = "连接成员聊天室超时"
+        shouldEmitFailure = true
+      }
       let rid = slot.roomId
       self.lock.unlock()
 
       self.stopAsync(nextClient)
-      self.emitSlotStatus(key, roomId: rid, state: "error", detail: "连接成员聊天室超时")
+      if shouldEmitFailure {
+        self.emitSlotStatus(key, roomId: rid, state: "error", detail: "连接成员聊天室超时")
+      }
       rej?("E_TIMEOUT", "连接成员聊天室超时", nil)
     }
 

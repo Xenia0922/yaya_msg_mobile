@@ -100,6 +100,8 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
           return t('蓝牙耳机');
         case 'headphone':
           return t('有线耳机');
+        case 'airplay':
+          return t('AirPlay');
         case 'usb':
           return t('USB 音频');
         default:
@@ -109,27 +111,32 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
     [t],
   );
 
-  const cleanup = useCallback(async () => {
-    previewSuspendedRef.current = false;
-    try {
-      stopNetfaceSoundLevel();
-    } catch {}
-    try {
-      muteNetfaceMicrophone(true);
-    } catch {}
-    try {
-      enableNetfaceCamera(false);
-    } catch {}
-    try {
-      await stopNetfacePreview();
-    } catch {}
-    try {
-      await destroyNetfaceEngine();
-    } catch {}
-    setNetfacePipSuppressed(false);
-    releaseAudioFocus('netface');
-    notifyBusy(false);
-  }, [notifyBusy]);
+  const cleanup = useCallback(
+    async (expectedGen?: number) => {
+      previewSuspendedRef.current = false;
+      try {
+        stopNetfaceSoundLevel();
+      } catch {}
+      try {
+        muteNetfaceMicrophone(true);
+      } catch {}
+      try {
+        enableNetfaceCamera(false);
+      } catch {}
+      try {
+        await stopNetfacePreview();
+      } catch {}
+      try {
+        await destroyNetfaceEngine();
+      } catch {}
+      setNetfacePipSuppressed(false);
+      releaseAudioFocus('netface');
+      if (expectedGen === undefined || expectedGen === sessionGenRef.current) {
+        notifyBusy(false);
+      }
+    },
+    [notifyBusy],
+  );
 
   const setup = useCallback(async () => {
     const gen = ++sessionGenRef.current;
@@ -154,7 +161,7 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
         throw new Error(perm.message || t('需要相机与麦克风权限'));
       }
       if (!perm.bluetoothGranted) {
-        setBtHint(t('未授予定位/蓝牙连接权限：通话正常，蓝牙耳机切换将受限'));
+        setBtHint(t('未授予蓝牙连接权限：通话正常，蓝牙耳机切换将受限'));
       }
 
       const cfgRes: any = await pocketApi.getNetfaceRtcConfig();
@@ -166,10 +173,11 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
         throw new Error(t('口袋未返回完整的音视频配置'));
       }
 
-      await createNetfaceEngine(appId, appSign, 4);
+      await createNetfaceEngine(appId, appSign, 3);
       if (gen !== sessionGenRef.current) {
-        await destroyNetfaceEngine();
-        notifyBusy(false);
+        if (!visibleRef.current) {
+          await destroyNetfaceEngine().catch(() => {});
+        }
         return;
       }
 
@@ -177,18 +185,19 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
       setFrontCamera(true);
       enableNetfaceCamera(true);
       await startNetfacePreview(true);
+      if (gen !== sessionGenRef.current) return;
       setSpeakerOn(true);
       setNetfaceSpeakerRoute(true);
+      if (gen !== sessionGenRef.current) return;
       const route = await getNetfaceAudioRoute();
-      if (gen === sessionGenRef.current) {
-        setAudioRoute(route);
-        setInitState('ready');
-      }
+      if (gen !== sessionGenRef.current) return;
+      setAudioRoute(route);
+      setInitState('ready');
     } catch (err: any) {
       if (gen !== sessionGenRef.current) return;
       setInitState('error');
       setErrorText(String(err?.message || err || t('设备检查失败')));
-      await cleanup();
+      await cleanup(gen);
     }
   }, [cleanup, notifyBusy, t]);
 
@@ -196,8 +205,8 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
     if (!visible) {
       if (wasVisibleRef.current) {
         wasVisibleRef.current = false;
-        sessionGenRef.current += 1;
-        void cleanup();
+        const closeGen = ++sessionGenRef.current;
+        void cleanup(closeGen);
         setInitState('idle');
       }
       return;
@@ -213,9 +222,11 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
       setAudioRoute(route);
     });
     const offDevErr = onNetfaceDeviceException(() => {
+      setInitState('error');
       setErrorText(t('设备采集异常，请检查系统相机/麦克风占用或权限'));
     });
 
+    const sessionGen = sessionGenRef;
     void setup();
 
     return () => {
@@ -223,10 +234,11 @@ export default function NetfaceDeviceModal({ visible, onClose, onBusyChange }: P
       offSound();
       offRoute();
       offDevErr();
-      sessionGenRef.current += 1;
+      const closeGen = sessionGen.current + 1;
+      sessionGen.current = closeGen;
       if (wasVisibleRef.current) {
         wasVisibleRef.current = false;
-        void cleanup();
+        void cleanup(closeGen);
       }
     };
   }, [cleanup, setup, t, visible]);

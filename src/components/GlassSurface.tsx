@@ -63,7 +63,7 @@ const GlassBackdropLayers = React.memo(function GlassBackdropLayers({
   effectiveFrostedOnly,
   blurTarget,
   radius,
-  role,
+  glassStyle,
   interactive,
   isDark,
   tintColor,
@@ -80,7 +80,7 @@ const GlassBackdropLayers = React.memo(function GlassBackdropLayers({
   effectiveFrostedOnly: boolean;
   blurTarget: React.RefObject<View | null> | null;
   radius: number;
-  role: GlassRole;
+  glassStyle: 'regular' | 'clear';
   interactive: boolean;
   isDark: boolean;
   tintColor?: string;
@@ -104,7 +104,7 @@ const GlassBackdropLayers = React.memo(function GlassBackdropLayers({
         <NativeIosLiquidGlassView
           pointerEvents="none"
           cornerRadius={radius}
-          glassStyle={role === 'dock' || role === 'bar' || role === 'header' ? 'regular' : 'clear'}
+          glassStyle={glassStyle}
           interactive={interactive}
           isDark={isDark}
           tintColorHex={tintColor || ''}
@@ -279,6 +279,8 @@ export interface GlassSurfaceProps extends Omit<ViewProps, 'role'> {
 
   frostedOnly?: boolean;
 
+  glassStyle?: 'regular' | 'clear';
+
   interactive?: boolean;
 
   intensity?: number;
@@ -302,6 +304,7 @@ export function GlassSurface({
   radius = 22,
   asBackground = false,
   frostedOnly = false,
+  glassStyle,
   interactive: _interactive,
   intensity,
   tintColor,
@@ -375,22 +378,47 @@ export function GlassSurface({
           ) as StyleProp<ViewStyle>;
         })()
       : style;
+  const useOfficialIosGlass =
+    Platform.OS === 'ios' && !effectiveFrostedOnly && NativeIosLiquidGlassView !== null;
+  const officialTransparent = useOfficialIosGlass && isOfficialIosLiquidGlassSupported;
+  const clipOuter =
+    !officialTransparent ||
+    (role !== 'dock' && role !== 'header' && role !== 'bar' && role !== 'toast');
   const outerBoxStyle: StyleProp<ViewStyle> = asBackground
     ? [
         StyleSheet.absoluteFill,
-        { borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' },
+        {
+          borderRadius: r,
+          borderCurve: 'continuous',
+          ...(clipOuter ? { overflow: 'hidden' } : null),
+        },
         outerStyle,
       ]
-    : [{ borderRadius: r, borderCurve: 'continuous', overflow: 'hidden' }, outerStyle];
+    : [
+        {
+          borderRadius: r,
+          borderCurve: 'continuous',
+          ...(clipOuter ? { overflow: 'hidden' } : null),
+        },
+        outerStyle,
+      ];
 
-  const useOfficialIosGlass =
-    Platform.OS === 'ios' && !effectiveFrostedOnly && NativeIosLiquidGlassView !== null;
+  const resolvedGlassStyle: 'regular' | 'clear' =
+    glassStyle ??
+    (role === 'dock' ||
+    role === 'bar' ||
+    role === 'header' ||
+    role === 'toast' ||
+    role === 'modal' ||
+    role === 'selector'
+      ? 'regular'
+      : 'clear');
   const fillColor =
     tintColor ??
     (reduceTransparency ? m.opaqueOverlay : effectiveFrostedOnly ? m.frostedOverlay : m.overlay);
   const showSpecularHighlight =
     !reduceTransparency &&
-    !(useOfficialIosGlass && isOfficialIosLiquidGlassSupported) &&
+    !officialTransparent &&
     (isLiveGlassRole || !(Platform.OS === 'android' && effectiveFrostedOnly));
   const backdropLayers = (
     <GlassBackdropLayers
@@ -398,8 +426,10 @@ export function GlassSurface({
       effectiveFrostedOnly={effectiveFrostedOnly}
       blurTarget={blurTarget}
       radius={r}
-      role={role}
-      interactive={Boolean(onPress || onLongPress || role === 'dock' || role === 'header')}
+      glassStyle={resolvedGlassStyle}
+      interactive={
+        _interactive ?? Boolean(onPress || onLongPress || role === 'dock' || role === 'header')
+      }
       isDark={isDark}
       tintColor={tintColor}
       intensity={intensity ?? m.intensity}

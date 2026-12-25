@@ -26,6 +26,7 @@ import {
   type SegmentRect,
 } from '../utils/segmentedScrollLayout';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { fontFamily, usePalette } from '../theme';
 import { APPLE_SPRING_STANDARD } from '../theme/motion';
 import { hapticSelection } from '../utils/haptics';
@@ -41,10 +42,12 @@ function SelectorCapsule({
   radius,
   dark,
   transparentTrack = false,
+  officialGlass = false,
 }: {
   radius: number;
   dark: boolean;
   transparentTrack?: boolean;
+  officialGlass?: boolean;
 }) {
   return (
     <View
@@ -54,21 +57,31 @@ function SelectorCapsule({
         {
           borderRadius: radius,
           borderCurve: 'continuous',
-          backgroundColor: dark
-            ? transparentTrack
-              ? 'rgba(255,255,255,0.16)'
-              : 'rgba(255,255,255,0.14)'
-            : transparentTrack
-              ? 'rgba(255,255,255,0.78)'
-              : 'rgba(255,255,255,0.96)',
+          backgroundColor:
+            officialGlass && transparentTrack
+              ? dark
+                ? 'rgba(255,255,255,0.22)'
+                : 'rgba(255,255,255,0.56)'
+              : dark
+                ? transparentTrack
+                  ? 'rgba(255,255,255,0.16)'
+                  : 'rgba(255,255,255,0.14)'
+                : transparentTrack
+                  ? 'rgba(255,255,255,0.78)'
+                  : 'rgba(255,255,255,0.96)',
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: dark
-            ? transparentTrack
-              ? 'rgba(255,255,255,0.18)'
-              : 'rgba(255,255,255,0.16)'
-            : transparentTrack
-              ? 'rgba(255,255,255,0.88)'
-              : 'rgba(18,22,36,0.06)',
+          borderColor:
+            officialGlass && transparentTrack
+              ? dark
+                ? 'rgba(255,255,255,0.28)'
+                : 'rgba(255,255,255,0.85)'
+              : dark
+                ? transparentTrack
+                  ? 'rgba(255,255,255,0.18)'
+                  : 'rgba(255,255,255,0.16)'
+                : transparentTrack
+                  ? 'rgba(255,255,255,0.88)'
+                  : 'rgba(18,22,36,0.06)',
         },
       ]}
     />
@@ -108,7 +121,8 @@ export function GlassSegmented<T extends string>({
   bare = false,
 }: Props<T>) {
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const officialGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency && !frostedOnly;
   const explicitTrackW = useMemo(() => {
     const flat = style ? (StyleSheet.flatten(style) as ViewStyle | undefined) : undefined;
     return typeof flat?.width === 'number' && flat.width > 0 ? flat.width : 0;
@@ -382,6 +396,7 @@ export function GlassSegmented<T extends string>({
             radius={(height - pad * 2) / 2}
             dark={palette.name === 'dark'}
             transparentTrack={role === 'bar'}
+            officialGlass={officialGlass}
           />
         </Reanimated.View>
         {options.map((o, i) => {
@@ -503,7 +518,8 @@ export function GlassSegmentedScroll<T extends string>({
   role = 'chip',
 }: Props<T>) {
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const officialGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency && !frostedOnly;
   const scrollRef = useRef<ScrollView>(null);
   const widthsRef = useRef<Record<string, number>>({});
   const layoutRafRef = useRef<number | null>(null);
@@ -675,6 +691,7 @@ export function GlassSegmentedScroll<T extends string>({
                 radius={(height - SCROLL_PAD * 2) / 2}
                 dark={palette.name === 'dark'}
                 transparentTrack={role === 'bar'}
+                officialGlass={officialGlass}
               />
             </Reanimated.View>
             {options.map((o) => {

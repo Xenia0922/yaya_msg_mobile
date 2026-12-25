@@ -30,7 +30,9 @@ import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
 import { AppleBottomSheet } from '../../components/AppleSheet';
+import { GlassSurface } from '../../components/GlassSurface';
 import { DynamicPill, ScalePressable, SlidingNumber } from '../../components/Motion';
+import { isOfficialIosLiquidGlassSupported } from '../../native/IosLiquidGlassView';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
 import { usePlayerStore } from '../store/playerStore';
 import { isRtmpUrl } from '../resolve/streamResolver';
@@ -120,6 +122,27 @@ function clampPlaybackRate(rate: unknown): number {
 
 const TINT = Palettes.dark.tint;
 const ON_TINT = Palettes.dark.onTint;
+
+const ClearGlassBackdrop = React.memo(function ClearGlassBackdrop({
+  enabled,
+  radius,
+  interactive = true,
+}: {
+  enabled: boolean;
+  radius: number;
+  interactive?: boolean;
+}) {
+  if (!enabled) return null;
+  return (
+    <GlassSurface
+      asBackground
+      role="bar"
+      glassStyle="clear"
+      radius={radius}
+      interactive={interactive}
+    />
+  );
+});
 
 function RankAvatar({ uri, overlap }: { uri: string; overlap: boolean }) {
   const [failed, setFailed] = useState(false);
@@ -582,7 +605,8 @@ export function PlayerChrome({
   const [snapshotPreview, setSnapshotPreview] = useState<SnapshotResult | null>(null);
   const snapshotBusyRef = useRef(false);
   const snapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const useClearGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const reduceMotionSV = useSharedValue(reduceMotion);
   useEffect(() => {
     reduceMotionSV.value = reduceMotion;
@@ -1118,12 +1142,21 @@ export function PlayerChrome({
   const dlDone = dlRecord?.status === 'done';
   const dlPercent = dlActive ? Math.round((dlRecord?.progress || 0) * 100) : 0;
 
+  const _uHint = String((source && source.url) || '').toLowerCase();
+  const isLiveSource = Boolean(
+    source &&
+    (source.kind === 'live' ||
+      (source.kind !== 'vod' && (isRtmpUrl(_uHint) || _uHint.includes('.flv')))),
+  );
+
   const moreActions = useMemo(() => {
     const actions = pocket
       ? extraActions.filter(
           (action) => action.key !== 'gift' && !(action.key === 'rank' && pocket.onRankPress),
         )
-      : extraActions;
+      : isLiveSource
+        ? extraActions.filter((action) => action.key !== 'gift')
+        : extraActions;
     if (!downloadAvailable) return actions;
     return [
       {
@@ -1135,7 +1168,17 @@ export function PlayerChrome({
       } as any,
       ...actions,
     ];
-  }, [dlActive, dlDone, dlPercent, downloadAvailable, extraActions, runDownload, t, pocket]);
+  }, [
+    dlActive,
+    dlDone,
+    dlPercent,
+    downloadAvailable,
+    extraActions,
+    isLiveSource,
+    runDownload,
+    t,
+    pocket,
+  ]);
 
   const replayItems = pocket?.replayComments;
   const replaySourceKey = source?.liveId || source?.url || '';
@@ -1338,8 +1381,9 @@ export function PlayerChrome({
             onPress={pocket.onHostPress}
             accessibilityRole={pocket.onHostPress ? 'button' : undefined}
             accessibilityLabel={pocket.onHostPress ? pocket.name || meta.title : undefined}
-            style={styles.pocketIdentity}
+            style={[styles.pocketIdentity, useClearGlass && styles.clearGlassSurface]}
           >
+            <ClearGlassBackdrop enabled={useClearGlass} radius={22} />
             {pocket.avatar ? (
               <NetworkImage
                 source={{ uri: pocket.avatar }}
@@ -1372,7 +1416,8 @@ export function PlayerChrome({
           </ScalePressable>
           <View style={{ flex: 1 }} />
           {pocket.audience ? (
-            <DynamicPill style={styles.pocketAudience}>
+            <DynamicPill style={[styles.pocketAudience, useClearGlass && styles.clearGlassSurface]}>
+              <ClearGlassBackdrop enabled={useClearGlass} radius={16} interactive={false} />
               <MaterialCommunityIcons name="account-group-outline" size={16} color="#fff" />
               <SlidingNumber
                 value={pocket.audience}
@@ -1419,7 +1464,11 @@ export function PlayerChrome({
           ) : null}
           <ScalePressable
             accessibilityLabel={t('关闭')}
-            style={[styles.pocketCircle, styles.pocketClose]}
+            style={[
+              styles.pocketCircle,
+              styles.pocketClose,
+              useClearGlass && styles.clearGlassSurface,
+            ]}
             onPress={() => {
               if (inline && fullscreen) usePlayerStore.getState().setFullscreen(false);
               else {
@@ -1429,6 +1478,7 @@ export function PlayerChrome({
               }
             }}
           >
+            <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
             <MaterialCommunityIcons name="close" size={20} color="#fff" />
           </ScalePressable>
         </Reanimated.View>
@@ -1450,7 +1500,7 @@ export function PlayerChrome({
             style={StyleSheet.absoluteFill}
           />
           <ScalePressable
-            style={styles.topBtn}
+            style={[styles.topBtn, useClearGlass && styles.clearGlassSurface]}
             onPress={() => {
               if (inline && fullscreen) usePlayerStore.getState().setFullscreen(false);
               else {
@@ -1460,6 +1510,7 @@ export function PlayerChrome({
               }
             }}
           >
+            <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
             <MaterialCommunityIcons
               name={inline ? 'chevron-down' : 'chevron-down'}
               size={24}
@@ -1481,7 +1532,11 @@ export function PlayerChrome({
               />
             </View>
           ) : null}
-          <ScalePressable style={styles.topBtn} onPress={() => setMoreVisible(true)}>
+          <ScalePressable
+            style={[styles.topBtn, useClearGlass && styles.clearGlassSurface]}
+            onPress={() => setMoreVisible(true)}
+          >
+            <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
             <MaterialCommunityIcons name="dots-horizontal" size={22} color="#fff" />
           </ScalePressable>
         </Reanimated.View>
@@ -1592,7 +1647,8 @@ export function PlayerChrome({
           style={styles.speedBoostWrap}
           pointerEvents="none"
         >
-          <View style={styles.speedBoostPill}>
+          <View style={[styles.speedBoostPill, useClearGlass && styles.clearGlassSurface]}>
+            <ClearGlassBackdrop enabled={useClearGlass} radius={18} interactive={false} />
             <MaterialCommunityIcons name="fast-forward" size={16} color={TINT} />
             <Text style={styles.speedBoostText}>
               {t('{rate}x 快进中', { rate: speedBoostRate.toFixed(1) })}
@@ -1612,7 +1668,8 @@ export function PlayerChrome({
           ]}
           pointerEvents="none"
         >
-          <View style={styles.seekFlashPill}>
+          <View style={[styles.seekFlashPill, useClearGlass && styles.clearGlassSurface]}>
+            <ClearGlassBackdrop enabled={useClearGlass} radius={18} interactive={false} />
             <MaterialCommunityIcons
               name={seekFlash.side === 'r' ? 'fast-forward' : 'rewind'}
               size={22}
@@ -1703,11 +1760,12 @@ export function PlayerChrome({
           pointerEvents={controlsVisible ? 'box-none' : 'none'}
         >
           <ScalePressable
-            style={styles.dockedFsBtn}
+            style={[styles.dockedFsBtn, useClearGlass && styles.clearGlassSurface]}
             onPress={toggleFullscreen}
             activeOpacity={0.8}
             accessibilityLabel={t('全屏')}
           >
+            <ClearGlassBackdrop enabled={useClearGlass} radius={16} />
             <MaterialCommunityIcons name="fullscreen" size={16} color="#fff" />
             <Text allowFontScaling={false} style={styles.dockedFsText}>
               {t('全屏')}
@@ -1919,10 +1977,11 @@ export function PlayerChrome({
                 ) : (
                   <>
                     <ScalePressable
-                      style={styles.pocketCircle}
+                      style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                       onPress={togglePlay}
                       accessibilityLabel={playing ? t('暂停') : t('播放')}
                     >
+                      <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                       <MaterialCommunityIcons
                         name={playing ? 'pause' : 'play'}
                         size={23}
@@ -1934,10 +1993,11 @@ export function PlayerChrome({
                 )}
                 {!isLive && downloadAvailable ? (
                   <ScalePressable
-                    style={styles.pocketCircle}
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                     onPress={() => void runDownload()}
                     accessibilityLabel={t('下载录播')}
                   >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                     <MaterialCommunityIcons
                       name={dlDone ? 'check-circle-outline' : 'download'}
                       size={22}
@@ -1952,28 +2012,31 @@ export function PlayerChrome({
                 ) : null}
                 {canCleanSnapshot ? (
                   <ScalePressable
-                    style={styles.pocketCircle}
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                     onPress={runCleanSnapshot}
                     accessibilityLabel={t('纯净截图')}
                   >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                     <MaterialCommunityIcons name="camera-outline" size={22} color="#fff" />
                   </ScalePressable>
                 ) : null}
                 {!isLive && replayItems && replayItems.length > 0 ? (
                   <ScalePressable
-                    style={styles.pocketCircle}
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                     onPress={() => setDanmakuSearchVisible(true)}
                     accessibilityLabel={t('搜弹幕空降')}
                   >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                     <MaterialCommunityIcons name="magnify" size={22} color="#fff" />
                   </ScalePressable>
                 ) : null}
                 {!isLive && (!inline || fullscreen) && (detectedLandscape || fullscreen) ? (
                   <ScalePressable
-                    style={styles.pocketCircle}
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                     onPress={toggleFullscreen}
                     accessibilityLabel={t(fullscreen ? '退出全屏' : '横屏')}
                   >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                     <MaterialCommunityIcons
                       name={fullscreen ? 'fullscreen-exit' : 'fullscreen'}
                       size={22}
@@ -1982,29 +2045,32 @@ export function PlayerChrome({
                   </ScalePressable>
                 ) : null}
                 <ScalePressable
-                  style={styles.pocketCircle}
+                  style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                   onPress={() => setMoreVisible(true)}
                   accessibilityLabel={t('更多')}
                 >
+                  <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                   <MaterialCommunityIcons name="dots-vertical" size={24} color="#fff" />
                 </ScalePressable>
                 {isLive && extraActions.find((action) => action.key === 'gift') ? (
                   <ScalePressable
-                    style={styles.pocketCircle}
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                     onPress={() => extraActions.find((action) => action.key === 'gift')?.onPress()}
                     accessibilityLabel={t('礼物')}
                   >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                     <MaterialCommunityIcons name="gift-outline" size={24} color="#fff" />
                   </ScalePressable>
                 ) : !isLive ? (
                   <ScalePressable
-                    style={styles.pocketCircle}
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
                     onPress={() => {
                       clearGiftEffectQueue();
                       usePlayerStore.getState().setCleanScreen(true);
                     }}
                     accessibilityLabel={t('清屏播放')}
                   >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
                     <MaterialCommunityIcons name="eye-off-outline" size={23} color="#fff" />
                   </ScalePressable>
                 ) : null}
@@ -2046,6 +2112,25 @@ export function PlayerChrome({
                   </ScalePressable>
                 ) : null}
 
+                {(() => {
+                  const giftAction = isLive
+                    ? extraActions.find((a) => a.key === 'gift')
+                    : undefined;
+                  if (!giftAction) return null;
+                  return (
+                    <ScalePressable
+                      style={[styles.ctrlBtn, compactCtrlBtn]}
+                      onPress={() => {
+                        giftAction.onPress();
+                        showControls();
+                      }}
+                      activeOpacity={0.75}
+                      accessibilityLabel={giftAction.label}
+                    >
+                      <MaterialCommunityIcons name="gift-outline" size={20} color={TINT} />
+                    </ScalePressable>
+                  );
+                })()}
                 {(() => {
                   const pipAction = extraActions.find((a) => a.key === 'pip');
                   if (!pipAction) return null;
@@ -2752,6 +2837,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+  },
+  clearGlassSurface: {
+    backgroundColor: 'transparent',
+    borderWidth: 0,
   },
   pocketIdentity: {
     maxWidth: '50%',

@@ -56,8 +56,22 @@ final class YayaLiquidGlassContainerView: UIView {
     let maxR = min(bounds.width, bounds.height) * 0.5
     let clamped = (maxR > 0) ? min(cornerRadius, maxR) : cornerRadius
     let r = max(0, clamped)
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      layer.cornerRadius = 0
+      effectView.layer.cornerRadius = 0
+      clipsToBounds = false
+      effectView.clipsToBounds = false
+      effectView.cornerConfiguration = (maxR > 0 && cornerRadius >= maxR - 0.5)
+        ? .capsule()
+        : .corners(radius: .fixed(r))
+      return
+    }
+    #endif
     layer.cornerRadius = r
     layer.cornerCurve = .continuous
+    clipsToBounds = true
+    effectView.clipsToBounds = true
     effectView.layer.cornerRadius = r
     effectView.layer.cornerCurve = .continuous
   }

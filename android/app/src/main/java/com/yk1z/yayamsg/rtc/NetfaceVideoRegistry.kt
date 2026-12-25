@@ -6,6 +6,7 @@ import android.view.TextureView
 import im.zego.zegoexpress.ZegoExpressEngine
 import im.zego.zegoexpress.constants.ZegoViewMode
 import im.zego.zegoexpress.entity.ZegoCanvas
+import im.zego.zegoexpress.entity.ZegoPlayerConfig
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
@@ -14,6 +15,7 @@ object NetfaceVideoRegistry {
 
   @Volatile private var engine: ZegoExpressEngine? = null
   @Volatile private var previewWanted: Boolean = false
+  @Volatile private var activeRoomId: String = ""
 
   private var localViewRef: WeakReference<TextureView>? = null
   private var localViewMode: ZegoViewMode = ZegoViewMode.ASPECT_FILL
@@ -30,8 +32,16 @@ object NetfaceVideoRegistry {
   private val remoteBoundModes = ConcurrentHashMap<String, ZegoViewMode>()
   private val remotePlaying = ConcurrentHashMap.newKeySet<String>()
 
+  private fun runOnMain(task: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      task()
+    } else {
+      mainHandler.post(task)
+    }
+  }
+
   fun setEngine(next: ZegoExpressEngine?) {
-    mainHandler.post {
+    runOnMain {
       val changed = engine !== next
       engine = next
       if (changed) {
@@ -44,6 +54,7 @@ object NetfaceVideoRegistry {
       }
       if (next == null) {
         previewWanted = false
+        activeRoomId = ""
         playingStreams.clear()
         localViewRef = null
         remoteViewRefs.clear()
@@ -57,8 +68,15 @@ object NetfaceVideoRegistry {
     }
   }
 
+  fun setActiveRoomId(roomId: String) {
+    val cleanId = roomId.trim()
+    runOnMain {
+      activeRoomId = cleanId
+    }
+  }
+
   fun setPreviewWanted(wanted: Boolean) {
-    mainHandler.post {
+    runOnMain {
       previewWanted = wanted
       val activeEngine = engine
       if (wanted) {
@@ -78,7 +96,7 @@ object NetfaceVideoRegistry {
   fun setPlayingStream(streamId: String, wanted: Boolean) {
     val cleanId = streamId.trim()
     if (cleanId.isEmpty()) return
-    mainHandler.post {
+    runOnMain {
       if (wanted) {
         playingStreams.add(cleanId)
         bindRemoteLocked(cleanId)
@@ -96,7 +114,7 @@ object NetfaceVideoRegistry {
   }
 
   fun registerLocalView(view: TextureView, viewMode: ZegoViewMode) {
-    mainHandler.post {
+    runOnMain {
       localViewRef = WeakReference(view)
       localViewMode = viewMode
       if (previewWanted) {
@@ -106,7 +124,7 @@ object NetfaceVideoRegistry {
   }
 
   fun unregisterLocalView(view: TextureView) {
-    mainHandler.post {
+    runOnMain {
       if (localViewRef?.get() === view) {
         localViewRef = null
         if (localPreviewing && localBoundViewRef?.get() === view) {
@@ -125,7 +143,7 @@ object NetfaceVideoRegistry {
   fun registerRemoteView(streamId: String, view: TextureView, viewMode: ZegoViewMode) {
     val cleanId = streamId.trim()
     if (cleanId.isEmpty()) return
-    mainHandler.post {
+    runOnMain {
       remoteViewRefs[cleanId] = WeakReference(view)
       remoteViewModes[cleanId] = viewMode
       if (playingStreams.contains(cleanId)) {
@@ -137,19 +155,24 @@ object NetfaceVideoRegistry {
   fun unregisterRemoteView(streamId: String, view: TextureView) {
     val cleanId = streamId.trim()
     if (cleanId.isEmpty()) return
-    mainHandler.post {
+    runOnMain {
       val current = remoteViewRefs[cleanId]?.get()
       if (current === view || current == null) {
         remoteViewRefs.remove(cleanId)
         remoteViewModes.remove(cleanId)
-        val bound = remoteBoundViewRefs[cleanId]?.get()
-        if (bound === view || bound == null) {
-          remoteBoundViewRefs.remove(cleanId)
-          remoteBoundModes.remove(cleanId)
-          if (remotePlaying.remove(cleanId)) {
-            try {
-              engine?.stopPlayingStream(cleanId)
-            } catch (_: Throwable) {
+        if (playingStreams.contains(cleanId)) {
+          // Keep audio playing without canvas when the view detaches or recycles.
+          bindRemoteLocked(cleanId)
+        } else {
+          val bound = remoteBoundViewRefs[cleanId]?.get()
+          if (bound === view || bound == null) {
+            remoteBoundViewRefs.remove(cleanId)
+            remoteBoundModes.remove(cleanId)
+            if (remotePlaying.remove(cleanId)) {
+              try {
+                engine?.stopPlayingStream(cleanId)
+              } catch (_: Throwable) {
+              }
             }
           }
         }
@@ -192,28 +215,35 @@ object NetfaceVideoRegistry {
   private fun bindRemoteLocked(streamId: String) {
     val activeEngine = engine ?: return
     if (!playingStreams.contains(streamId)) return
-    val view = remoteViewRefs[streamId]?.get() ?: return
-    if (!view.isAvailable) return
+    val rawView = remoteViewRefs[streamId]?.get()
+    val view = if (rawView != null && rawView.isAvailable) rawView else null
     val mode = remoteViewModes[streamId] ?: ZegoViewMode.ASPECT_FIT
     val boundView = remoteBoundViewRefs[streamId]?.get()
     if (remotePlaying.contains(streamId) && boundView === view && remoteBoundModes[streamId] == mode) return
 
-    // view / viewMode 真的变了才停掉旧拉流再重绑，避免重复 startPlayingStream。
-    if (remotePlaying.remove(streamId)) {
-      try {
-        activeEngine.stopPlayingStream(streamId)
-      } catch (_: Throwable) {
-      }
-    }
-    remoteBoundViewRefs.remove(streamId)
-    remoteBoundModes.remove(streamId)
     try {
-      val canvas = ZegoCanvas(view).apply {
-        viewMode = mode
-        backgroundColor = 0x000000
+      // Passing null canvas keeps audio playback alive until a TextureView surface is available.
+      val canvas = view?.let {
+        ZegoCanvas(it).apply {
+          viewMode = mode
+          backgroundColor = 0x000000
+        }
       }
-      activeEngine.startPlayingStream(streamId, canvas)
-      remoteBoundViewRefs[streamId] = WeakReference(view)
+      val playerCfg = if (activeRoomId.isNotEmpty()) {
+        ZegoPlayerConfig().apply { roomID = activeRoomId }
+      } else {
+        null
+      }
+      if (playerCfg != null) {
+        activeEngine.startPlayingStream(streamId, canvas, playerCfg)
+      } else {
+        activeEngine.startPlayingStream(streamId, canvas)
+      }
+      if (view != null) {
+        remoteBoundViewRefs[streamId] = WeakReference(view)
+      } else {
+        remoteBoundViewRefs.remove(streamId)
+      }
       remoteBoundModes[streamId] = mode
       remotePlaying.add(streamId)
     } catch (_: Throwable) {

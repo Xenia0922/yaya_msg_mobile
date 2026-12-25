@@ -12,6 +12,7 @@ import { useIsFocused } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { fontFamily, usePalette } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 import { removeTopDockEntry, setTopDockEntry } from './DockPortal';
@@ -124,7 +125,8 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
   avatarUri,
 }: FloatingHeaderActionProps) {
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const [avatarFailed, setAvatarFailed] = useState(false);
   useEffect(() => {
     setAvatarFailed(false);
@@ -173,11 +175,13 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
         {
           backgroundColor: active
             ? palette.tint
-            : palette.name === 'light'
-              ? 'rgba(255,255,255,0.88)'
-              : 'rgba(255,255,255,0.12)',
+            : useNativeGlass
+              ? 'transparent'
+              : palette.name === 'light'
+                ? 'rgba(255,255,255,0.88)'
+                : 'rgba(255,255,255,0.12)',
           borderColor: active ? palette.tintBorder : palette.hairline,
-          borderWidth: StyleSheet.hairlineWidth,
+          borderWidth: active || !useNativeGlass ? StyleSheet.hairlineWidth : 0,
         },
       ]}
     >

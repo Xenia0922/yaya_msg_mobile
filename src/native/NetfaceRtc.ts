@@ -73,7 +73,7 @@ export const NetfaceVideoView =
 export async function createNetfaceEngine(
   appId: number,
   appSign: string,
-  scenario = 4,
+  scenario = 3,
 ): Promise<void> {
   if (!native) throw new Error('当前构建未包含云握手音视频引擎');
   await native.createEngine(appId, appSign, scenario);
@@ -337,6 +337,38 @@ export function onNetfaceDeviceException(
       exceptionType: Number(raw?.exceptionType ?? -1),
       deviceType: Number(raw?.deviceType ?? -1),
       deviceId: String(raw?.deviceId || ''),
+    });
+  });
+  return () => sub.remove();
+}
+
+export function onNetfaceDebugError(
+  listener: (e: { errorCode: number; funcName: string; info: string }) => void,
+): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:debugError', (raw: any) => {
+    listener({
+      errorCode: Number(raw?.errorCode ?? 0),
+      funcName: String(raw?.funcName || ''),
+      info: String(raw?.info || ''),
+    });
+  });
+  return () => sub.remove();
+}
+
+export function onNetfaceVideoSizeChanged(
+  listener: (e: {
+    role: NetfaceStreamRole;
+    streamId: string;
+    width: number;
+    height: number;
+  }) => void,
+): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:videoSizeChanged', (raw: any) => {
+    listener({
+      role: raw?.role === 'local' ? 'local' : 'remote',
+      streamId: String(raw?.streamId || ''),
+      width: Number(raw?.width ?? 0),
+      height: Number(raw?.height ?? 0),
     });
   });
   return () => sub.remove();

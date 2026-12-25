@@ -74,17 +74,19 @@ type SettingsNavProp = CompositeNavigationProp<
 function Section({
   title,
   icon,
+  first = false,
   children,
 }: {
   title: string;
   icon?: string;
+  first?: boolean;
   children: React.ReactNode;
 }) {
   const palette = usePalette();
   return (
     <View>
       {title ? (
-        <View style={styles.sectionTitleRow}>
+        <View style={[styles.sectionTitleRow, first && styles.sectionTitleRowFirst]}>
           {icon ? (
             <View style={[styles.sectionIcon, { backgroundColor: palette.tintSoft }]}>
               <MaterialCommunityIcons name={icon} size={11} color={palette.tint} />
@@ -551,6 +553,8 @@ export default function SettingsScreen() {
           ref={scrollRef}
           style={{ flex: 1 }}
           contentContainerStyle={[styles.content, { paddingTop: headerOffset }]}
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
           showsVerticalScrollIndicator={false}
         >
           {showUpdateBadge ? (
@@ -627,7 +631,7 @@ export default function SettingsScreen() {
             </GlassSurface>
           ) : null}
 
-          <Section title={t('账号与成长')} icon="account-circle-outline">
+          <Section title={t('账号与成长')} icon="account-circle-outline" first={!showUpdateBadge}>
             <ScalePressable
               style={styles.accountCard}
               pressedScale={0.985}
@@ -1091,6 +1095,9 @@ const styles = StyleSheet.create({
     marginTop: 20,
     marginBottom: 8,
     paddingHorizontal: 4,
+  },
+  sectionTitleRowFirst: {
+    marginTop: 6,
   },
   sectionIcon: {
     width: 20,

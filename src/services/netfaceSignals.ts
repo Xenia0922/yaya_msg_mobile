@@ -14,7 +14,11 @@ import {
   qchatStatus,
 } from '../native/PocketNimQChat';
 import { loadNimCredentials } from './pocketNim/credentials';
-import { acquireQChatKeepAlive, ensureQChatNimConnected } from './pocketNim/qchat';
+import {
+  acquireQChatKeepAlive,
+  ensureQChatNimConnected,
+  getLastQChatConnectError,
+} from './pocketNim/qchat';
 import { NIM_APP_KEY } from './pocketNim/runtime';
 import type { NimCredentials } from './pocketNim/types';
 import { netfaceSignal, type NetfaceSignalPayload } from '../utils/netfaceRules';
@@ -97,7 +101,11 @@ export class NetfaceSignalController {
         } else if (st.state === 'reconnecting' || st.state === 'connecting') {
           if (this.switching) return;
           this.chatroomReady = false;
-          this.emitStatus('connecting');
+          if (this.lastEmitted === 'connected' || this.lastEmitted === 'reconnecting') {
+            this.recomputeStatus(st.detail);
+          } else {
+            this.emitStatus('connecting');
+          }
         } else if (st.state === 'disconnected' || st.state === 'error') {
           if (this.switching) return;
           this.chatroomReady = false;
@@ -153,8 +161,8 @@ export class NetfaceSignalController {
 
       logInfo(`[netface.signal] connecting dual-channel roomId=${cleanRoom}`, 'netface');
 
-      const [nimOk] = await Promise.all([
-        ensureQChatNimConnected(),
+      const [nimResult, crResult] = await Promise.allSettled([
+        ensureQChatNimConnected({ requireNim: true }),
         chatroomConnectChannel(
           NETFACE_CHATROOM_CHANNEL,
           NIM_APP_KEY,
@@ -168,17 +176,50 @@ export class NetfaceSignalController {
         return false;
       }
 
-      const [nimSt, crSt] = await Promise.all([
-        qchatStatus(),
-        chatroomChannelStatus(NETFACE_CHATROOM_CHANNEL),
+      let [nimSt, crSt] = await Promise.all([
+        qchatStatus().catch(() => null),
+        chatroomChannelStatus(NETFACE_CHATROOM_CHANNEL).catch(() => null),
       ]);
       if (gen !== this.generation) return false;
 
-      this.nimReady = !!nimOk || !!nimSt.nimConnected;
-      this.chatroomReady = !!crSt.connected;
+      let retryNimError = '';
+      if (!nimSt?.nimConnected) {
+        logWarn('[netface.signal] NIM 自定义通知连接首次未就绪，800ms 后重试一次', 'netface');
+        await new Promise<void>((resolve) => setTimeout(resolve, 800));
+        if (gen !== this.generation) return false;
+        try {
+          await ensureQChatNimConnected({ requireNim: true });
+        } catch (retryErr: any) {
+          retryNimError = String(retryErr?.message || retryErr || '').trim();
+        }
+        if (gen !== this.generation) return false;
+        [nimSt, crSt] = await Promise.all([
+          qchatStatus().catch(() => null),
+          chatroomChannelStatus(NETFACE_CHATROOM_CHANNEL).catch(() => null),
+        ]);
+        if (gen !== this.generation) return false;
+      }
+
+      this.nimReady = !!nimSt?.nimConnected;
+      this.chatroomReady = !!crSt?.connected;
       if (!this.nimReady || !this.chatroomReady) {
-        const missing = !this.nimReady ? '云信自定义通知连接未就绪' : '云握手聊天室连接未就绪';
-        throw new Error(missing);
+        if (!this.nimReady) {
+          const nimErr =
+            retryNimError ||
+            getLastQChatConnectError() ||
+            (nimResult.status === 'rejected'
+              ? String(nimResult.reason?.message || nimResult.reason || '').trim()
+              : '') ||
+            (nimSt?.nimState ? `nimState=${nimSt.nimState}` : '');
+          throw new Error(
+            nimErr ? `云信自定义通知连接未就绪（${nimErr}）` : '云信自定义通知连接未就绪',
+          );
+        }
+        const crErr =
+          crResult.status === 'rejected'
+            ? String(crResult.reason?.message || crResult.reason || '').trim()
+            : '';
+        throw new Error(crErr ? `云握手聊天室连接未就绪（${crErr}）` : '云握手聊天室连接未就绪');
       }
       this.emitStatus('connected');
       return true;
@@ -209,9 +250,17 @@ export class NetfaceSignalController {
     if (!creds) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
 
     if (!this.nimReady) {
-      const ok = await ensureQChatNimConnected();
+      const ok = await ensureQChatNimConnected({ requireNim: true });
       if (gen !== this.generation) throw new Error('云握手通知连接已重置');
-      if (!ok) throw new Error('云信自定义通知连接已中断，请重试入场');
+      const nimSt = await qchatStatus().catch(() => null);
+      if (!ok || !nimSt?.nimConnected) {
+        const detail = getLastQChatConnectError();
+        throw new Error(
+          detail
+            ? `云信自定义通知连接已中断（${detail}），请重试入场`
+            : '云信自定义通知连接已中断，请重试入场',
+        );
+      }
       this.nimReady = true;
     }
 

@@ -229,6 +229,7 @@ export function PlayerScreen({
   const stageW = stageLayout.width > 0 ? stageLayout.width : win.width;
   const stageH = stageLayout.height > 0 ? stageLayout.height : win.height;
   const rotatedBox = computeRotatedMediaBox(stageW, stageH, rotateDeg);
+  const hasBelowVideoFeed = Boolean(pocket || barrageInput);
   const portraitLandscapeBox =
     !inline &&
     !fullscreen &&
@@ -249,7 +250,13 @@ export function PlayerScreen({
               : 9 / 16;
           const availH = Math.max(120, stageH - topOffset);
           const height = Math.max(120, Math.min(availH, Math.round(stageW * aspect)));
-          return { left: 0, top: topOffset, width: stageW, height };
+          if (hasBelowVideoFeed) {
+            return { left: 0, top: topOffset, width: stageW, height };
+          }
+          const bottomReserve = Math.max(insets.bottom + 92, 108);
+          const usableH = Math.max(height, stageH - topOffset - bottomReserve);
+          const centeredTop = topOffset + Math.max(0, Math.round((usableH - height) / 2));
+          return { left: 0, top: centeredTop, width: stageW, height };
         })()
       : null;
   const mediaTransform: any = [];

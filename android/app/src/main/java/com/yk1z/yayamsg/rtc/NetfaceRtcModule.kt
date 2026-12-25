@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.WindowManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -18,18 +19,24 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.yk1z.yayamsg.PipModule
 import im.zego.zegoexpress.ZegoExpressEngine
 import im.zego.zegoexpress.callback.IZegoEventHandler
+import im.zego.zegoexpress.constants.ZegoAudioCodecID
+import im.zego.zegoexpress.constants.ZegoAudioConfigPreset
 import im.zego.zegoexpress.constants.ZegoAudioRoute
 import im.zego.zegoexpress.constants.ZegoDeviceExceptionType
 import im.zego.zegoexpress.constants.ZegoDeviceType
 import im.zego.zegoexpress.constants.ZegoPlayerState
 import im.zego.zegoexpress.constants.ZegoPublishChannel
 import im.zego.zegoexpress.constants.ZegoPublisherState
+import im.zego.zegoexpress.constants.ZegoRoomMode
 import im.zego.zegoexpress.constants.ZegoRoomState
 import im.zego.zegoexpress.constants.ZegoScenario
 import im.zego.zegoexpress.constants.ZegoUpdateType
 import im.zego.zegoexpress.constants.ZegoVideoConfigPreset
 import im.zego.zegoexpress.constants.ZegoVideoMirrorMode
+import im.zego.zegoexpress.entity.ZegoAudioConfig
+import im.zego.zegoexpress.entity.ZegoEngineConfig
 import im.zego.zegoexpress.entity.ZegoEngineProfile
+import im.zego.zegoexpress.entity.ZegoPublisherConfig
 import im.zego.zegoexpress.entity.ZegoRoomConfig
 import im.zego.zegoexpress.entity.ZegoStream
 import im.zego.zegoexpress.entity.ZegoUser
@@ -49,7 +56,35 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   private var audioFocusRequest: AudioFocusRequest? = null
   private var audioFocusHeld = false
 
-  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { _ -> }
+  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    when (focusChange) {
+      AudioManager.AUDIOFOCUS_LOSS -> {
+        audioFocusHeld = false
+        Log.w(TAG, "Audio focus lost")
+      }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+        audioFocusHeld = false
+        Log.i(TAG, "Audio focus lost transiently")
+      }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+        Log.d(TAG, "Audio focus duck requested")
+      }
+      AudioManager.AUDIOFOCUS_GAIN -> {
+        audioFocusHeld = true
+        Log.i(TAG, "Audio focus regained")
+        mainHandler.post {
+          val active = engine ?: return@post
+          applyCommunicationAudioMode(true)
+          try {
+            emit("NetfaceRtc:audioRouteChange", Arguments.createMap().apply {
+              putString("route", mapAudioRoute(active.audioRouteType))
+            })
+          } catch (_: Throwable) {
+          }
+        }
+      }
+    }
+  }
 
   override fun getName(): String = "NetfaceRtc"
 
@@ -220,6 +255,17 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   private fun createEngineNow(appId: Long, appSign: String, scenario: Int, promise: Promise) {
     try {
       applyCommunicationAudioMode(true)
+      // Must be configured before createEngine so multi-room and advanced flags take effect.
+      ZegoExpressEngine.setRoomMode(ZegoRoomMode.MULTI_ROOM)
+      val engineConfig = ZegoEngineConfig().apply {
+        advancedConfig["video_encoder_profile"] = "high"
+        advancedConfig["prefer_play_ultra_source"] = "1"
+        advancedConfig["ultra_low_latency"] = "true"
+        advancedConfig["audio_loopback_after_prep"] = "true"
+        advancedConfig["enforce_audio_loopback_in_sync"] = "true"
+      }
+      ZegoExpressEngine.setEngineConfig(engineConfig)
+
       val profile = ZegoEngineProfile().apply {
         this.appID = appId
         this.appSign = appSign
@@ -236,16 +282,25 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       activeRoomId = ""
       activePlayingStreams.clear()
       NetfaceVideoRegistry.setEngine(instance)
+      NetfaceVideoRegistry.setActiveRoomId("")
+
+      try { instance.enableHardwareDecoder(true) } catch (_: Throwable) {}
+      try { instance.enableDebugAssistant(false) } catch (_: Throwable) {}
+      try { instance.enableHeadphoneMonitor(false) } catch (_: Throwable) {}
 
       val videoConfig = ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_720P).apply {
         captureWidth = 720
         captureHeight = 1280
         encodeWidth = 720
         encodeHeight = 1280
-        fps = 20
-        bitrate = 1200
+        fps = 25
+        bitrate = 1500
       }
       instance.setVideoConfig(videoConfig)
+      val audioConfig = ZegoAudioConfig(ZegoAudioConfigPreset.HIGH_QUALITY).apply {
+        codecID = ZegoAudioCodecID.NORMAL2
+      }
+      instance.setAudioConfig(audioConfig)
       instance.useFrontCamera(true)
       instance.setVideoMirrorMode(ZegoVideoMirrorMode.ONLY_PREVIEW_MIRROR)
       instance.muteMicrophone(true)
@@ -337,11 +392,11 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun startPreview(mirror: Boolean, promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       val active = engine
       if (active == null) {
         promise.reject("E_STATE", "音视频引擎未初始化")
-        return@post
+        return@Runnable
       }
       try {
         active.setVideoMirrorMode(
@@ -352,116 +407,129 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       } catch (t: Throwable) {
         promise.reject("E_ZEGO", t)
       }
-    }
+    })
   }
 
   @ReactMethod
   fun stopPreview(promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       NetfaceVideoRegistry.setPreviewWanted(false)
       promise.resolve(true)
-    }
+    })
   }
 
   @ReactMethod
   fun loginRoom(roomId: String, userId: String, userName: String, promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       val active = engine
       if (active == null) {
         promise.reject("E_STATE", "音视频引擎未初始化")
-        return@post
+        return@Runnable
       }
-      if (roomId.isBlank() || userId.isBlank()) {
+      val cleanRoomId = roomId.trim()
+      val cleanUserId = userId.trim()
+      if (cleanRoomId.isEmpty() || cleanUserId.isEmpty()) {
         promise.reject("E_PARAM", "缺少有效的房间或用户标识")
-        return@post
+        return@Runnable
       }
+      val prevRoomId = activeRoomId
       try {
-        activeRoomId = roomId
-        val user = ZegoUser(userId, userName.ifBlank { userId })
+        activeRoomId = cleanRoomId
+        NetfaceVideoRegistry.setActiveRoomId(cleanRoomId)
+        val user = ZegoUser(cleanUserId, userName.ifBlank { cleanUserId })
         val config = ZegoRoomConfig().apply {
           isUserStatusNotify = true
         }
-        active.loginRoom(roomId, user, config)
+        active.loginRoom(cleanRoomId, user, config)
         requestAudioFocus()
         promise.resolve(true)
       } catch (t: Throwable) {
+        activeRoomId = prevRoomId
+        NetfaceVideoRegistry.setActiveRoomId(prevRoomId)
         promise.reject("E_ZEGO_LOGIN", t)
       }
-    }
+    })
   }
 
   @ReactMethod
   fun logoutRoom(roomId: String, promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       val active = engine
       val streams = activePlayingStreams.toList()
+      val prevRoomId = activeRoomId
       activePlayingStreams.clear()
       activeRoomId = ""
+      for (streamId in streams) {
+        NetfaceVideoRegistry.setPlayingStream(streamId, false)
+      }
+      NetfaceVideoRegistry.setPreviewWanted(false)
+      NetfaceVideoRegistry.setActiveRoomId("")
       if (active != null) {
-        // 逐个 stopPlayingStream：Zego 不会因为 logoutRoom 自动释放已拉流的播放实例。
-        for (streamId in streams) {
-          try { active.stopPlayingStream(streamId) } catch (_: Throwable) {}
-          NetfaceVideoRegistry.setPlayingStream(streamId, false)
-        }
         try { active.stopPublishingStream() } catch (_: Throwable) {}
-        try { active.stopPreview() } catch (_: Throwable) {}
-        NetfaceVideoRegistry.setPreviewWanted(false)
+        val targetRoomId = roomId.trim().ifEmpty { prevRoomId }
         try {
-          if (roomId.isNotBlank()) active.logoutRoom(roomId) else active.logoutRoom()
+          if (targetRoomId.isNotEmpty()) active.logoutRoom(targetRoomId) else active.logoutRoom()
         } catch (_: Throwable) {
-        }
-      } else {
-        for (streamId in streams) {
-          NetfaceVideoRegistry.setPlayingStream(streamId, false)
         }
       }
       promise.resolve(true)
-    }
+    })
   }
 
   @ReactMethod
   fun startPublishingStream(streamId: String, promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       val active = engine
       if (active == null) {
         promise.reject("E_STATE", "音视频引擎未初始化")
-        return@post
+        return@Runnable
       }
-      if (streamId.isBlank()) {
+      val cleanId = streamId.trim()
+      if (cleanId.isEmpty()) {
         promise.reject("E_PARAM", "无效的推流 ID")
-        return@post
+        return@Runnable
       }
       try {
-        active.startPublishingStream(streamId)
+        // Pocket48 staff and member clients identify fan streams via curRole=3 (ZegoRole.FANS).
+        try { active.setStreamExtraInfo(FAN_STREAM_EXTRA_INFO, null) } catch (_: Throwable) {}
+        if (activeRoomId.isNotEmpty()) {
+          active.startPublishingStream(
+            cleanId,
+            ZegoPublisherConfig().apply { roomID = activeRoomId },
+            ZegoPublishChannel.MAIN,
+          )
+        } else {
+          active.startPublishingStream(cleanId)
+        }
         promise.resolve(true)
       } catch (t: Throwable) {
         promise.reject("E_ZEGO_PUB", t)
       }
-    }
+    })
   }
 
   @ReactMethod
   fun stopPublishingStream(promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       try {
         engine?.stopPublishingStream()
       } catch (_: Throwable) {
       }
       promise.resolve(true)
-    }
+    })
   }
 
   @ReactMethod
   fun startPlayingStream(streamId: String, promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       if (engine == null) {
         promise.reject("E_STATE", "音视频引擎未初始化")
-        return@post
+        return@Runnable
       }
       val cleanId = streamId.trim()
       if (cleanId.isEmpty()) {
         promise.reject("E_PARAM", "无效的拉流 ID")
-        return@post
+        return@Runnable
       }
       try {
         activePlayingStreams.add(cleanId)
@@ -470,19 +538,19 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       } catch (t: Throwable) {
         promise.reject("E_ZEGO_PLAY", t)
       }
-    }
+    })
   }
 
   @ReactMethod
   fun stopPlayingStream(streamId: String, promise: Promise) {
-    mainHandler.post {
+    runWhenEngineIdle(Runnable {
       val cleanId = streamId.trim()
       if (cleanId.isNotEmpty()) {
         activePlayingStreams.remove(cleanId)
         NetfaceVideoRegistry.setPlayingStream(cleanId, false)
       }
       promise.resolve(true)
-    }
+    })
   }
 
   @ReactMethod
@@ -660,12 +728,18 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   }
 
   companion object {
+    private const val TAG = "NetfaceRtc"
     private const val DESTROY_TIMEOUT_MS = 4_000L
+    private const val FAN_STREAM_EXTRA_INFO = "{\"curRole\":3}"
 
     private fun mapScenario(code: Int): ZegoScenario = when (code) {
-      3 -> ZegoScenario.DEFAULT
+      0, 3 -> ZegoScenario.DEFAULT
+      4 -> ZegoScenario.STANDARD_VIDEO_CALL
       5 -> ZegoScenario.HIGH_QUALITY_VIDEO_CALL
-      else -> ZegoScenario.STANDARD_VIDEO_CALL
+      6 -> ZegoScenario.HIGH_QUALITY_CHATROOM
+      7 -> ZegoScenario.BROADCAST
+      8 -> ZegoScenario.KARAOKE
+      else -> ZegoScenario.DEFAULT
     }
 
     private fun mapAudioRoute(route: ZegoAudioRoute?): String = when (route) {

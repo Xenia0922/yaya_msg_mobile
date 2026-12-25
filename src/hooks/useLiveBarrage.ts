@@ -48,6 +48,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 export interface UseLiveBarrageOptions {
   liveId?: string;
 
+  roomId?: string;
+
   enabled?: boolean;
 
   module?: 'live' | 'public';
@@ -81,7 +83,7 @@ export interface UseLiveBarrageResult {
 }
 
 export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageResult {
-  const { liveId, enabled = true, module = 'live' } = options;
+  const { liveId, roomId: explicitRoomId, enabled = true, module = 'live' } = options;
   const [items, setItems] = useState<BarrageItem[]>([]);
   const [status, setStatus] = useState<ChatroomStatus | 'idle' | 'resolving'>('idle');
   const [error, setError] = useState('');
@@ -127,7 +129,8 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
 
   useEffect(() => {
     const id = String(liveId || '');
-    const roomKey = enabled && id ? `${module}:${id}` : '';
+    const fixedRoomId = String(explicitRoomId || '').trim();
+    const roomKey = enabled && id ? `${module}:${id}:${fixedRoomId}` : '';
     if (roomKeyRef.current !== roomKey) {
       roomKeyRef.current = roomKey;
       autoRetryCountRef.current = 0;
@@ -156,9 +159,33 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     setStatus('resolving');
 
     (async () => {
+      const resolveChatroom = async () => {
+        if (fixedRoomId) {
+          return { roomId: fixedRoomId, sourceId: id, title: '' } as Awaited<
+            ReturnType<typeof pocketApi.getLiveChatroom>
+          >;
+        }
+        if (module === 'public') {
+          try {
+            const raw = await pocketApi.getOpenLiveOne(id);
+            const content = (raw?.content || raw?.data || raw || {}) as Record<string, any>;
+            const openRoomId = String(
+              content.roomId || content.chatroomId || content.chatRoomId || '',
+            ).trim();
+            if (openRoomId) {
+              return {
+                roomId: openRoomId,
+                sourceId: id,
+                title: String(content.title || ''),
+              } as Awaited<ReturnType<typeof pocketApi.getLiveChatroom>>;
+            }
+          } catch {}
+        }
+        return pocketApi.getLiveChatroom(id);
+      };
       const [credentials, chatroom] = await Promise.all([
         withTimeout(loadNimCredentials(), RESOLVE_TIMEOUT_MS, null),
-        withTimeout(pocketApi.getLiveChatroom(id), RESOLVE_TIMEOUT_MS, null),
+        withTimeout(resolveChatroom(), RESOLVE_TIMEOUT_MS, null),
       ]);
       if (cancelled || seqRef.current !== seq) return;
       if (chatroom) {
@@ -297,7 +324,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       chatroomRef.current = null;
       instance?.dispose();
     };
-  }, [liveId, enabled, module, retryToken, sessionEpoch]);
+  }, [liveId, explicitRoomId, enabled, module, retryToken, sessionEpoch]);
 
   // 自动超时看门狗与指数退避重连：防止长期卡死在「弹幕连接中」或断线后不再恢复
   useEffect(() => {

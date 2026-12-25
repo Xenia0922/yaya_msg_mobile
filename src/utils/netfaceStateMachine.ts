@@ -118,8 +118,13 @@ export function receiveEntryCall(params: {
   }
   const previous = calls.get(eventId);
   const signalTime = Number(signal.signTime) || 0;
-  if (previous && (!signalTime || signalTime <= previous.signalTime || !previous.expired)) {
-    return { accepted: false, events };
+  if (previous) {
+    if (!previous.expired) {
+      return { accepted: false, events };
+    }
+    if (previous.signalTime && (!signalTime || signalTime <= previous.signalTime)) {
+      return { accepted: false, events };
+    }
   }
   const nextCall: NetfaceEntryCall = {
     eventId,
@@ -248,7 +253,13 @@ export function applyNetfaceControlSignal(
   ) {
     return { session, applied: false };
   }
-  if (!signal.reservationId && String(signal.targetId || '') !== session.userId) {
+  const isBroadcastAdminMsg =
+    signal.messageType === 'NETFACE_ADMIN_MSG' && String(signal.targetId || '') === '0';
+  if (
+    !signal.reservationId &&
+    !isBroadcastAdminMsg &&
+    String(signal.targetId || '') !== session.userId
+  ) {
     return { session, applied: false };
   }
   if (

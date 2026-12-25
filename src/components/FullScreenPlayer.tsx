@@ -50,6 +50,8 @@ import { normalizeImageHost } from '../utils/imageThumb';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { setBlurFreeze } from '../utils/blurFreeze';
 import { IosAirPlayButton, isIosAirPlayAvailable } from '../native/IosAirPlayButton';
+import { GlassSurface } from './GlassSurface';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 
 const { trackIdentityKey, useMusicPlayerStore } = MusicPlayerStoreMod;
 type LyricLine = MusicPlayerStoreMod.LyricLine;
@@ -319,6 +321,7 @@ const FullScreenLyricPreview = React.memo(function FullScreenLyricPreview({
 });
 
 interface FullScreenLyricsListProps {
+  active?: boolean;
   lyrics: LyricLine[];
   lrcIdx: number;
   lyricSize: number;
@@ -328,6 +331,7 @@ interface FullScreenLyricsListProps {
 }
 
 const FullScreenLyricsList = React.memo(function FullScreenLyricsList({
+  active = true,
   lyrics,
   lrcIdx,
   lyricSize,
@@ -341,6 +345,7 @@ const FullScreenLyricsList = React.memo(function FullScreenLyricsList({
   const lineYOffsets = useRef<number[]>([]);
   const lineHeights = useRef<number[]>([]);
   const scrollYRef = useRef(0);
+  const prevActiveRef = useRef(false);
   const manualResumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualLineIdxRef = useRef<number | null>(null);
   const isUserDraggingRef = useRef(false);
@@ -401,7 +406,9 @@ const FullScreenLyricsList = React.memo(function FullScreenLyricsList({
   }, [updateManualLineIdx]);
 
   useEffect(() => {
-    if (manualLineIdx !== null || lrcIdx < 0 || !lyricScrollRef.current) return;
+    const justActivated = active && !prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (!active || manualLineIdx !== null || lrcIdx < 0 || !lyricScrollRef.current) return;
     const lineH = lineHeights.current[lrcIdx] || lyricSize * 1.6 + 16;
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -410,18 +417,18 @@ const FullScreenLyricsList = React.memo(function FullScreenLyricsList({
       if (y > 0 || tries >= 12) {
         if (y > 0) {
           const target = Math.max(0, y - lrcScrollH.current / 2 + lineH / 2);
-          lyricScrollRef.current?.scrollTo?.({ y: target, animated: true });
+          lyricScrollRef.current?.scrollTo?.({ y: target, animated: !justActivated });
         }
         return;
       }
       tries += 1;
       timer = setTimeout(center, 60);
     };
-    timer = setTimeout(center, 30);
+    timer = setTimeout(center, justActivated ? 0 : 30);
     return () => {
       if (timer) clearTimeout(timer);
     };
-  }, [lrcIdx, lyricSize, lyrics, manualLineIdx]);
+  }, [active, lrcIdx, lyricSize, lyrics, manualLineIdx]);
 
   const manualLine = manualLineIdx !== null ? lyrics[manualLineIdx] : null;
 
@@ -573,6 +580,8 @@ function formatLyricOffsetLabel(offset: number): string {
 }
 
 function FullScreenLyricsPanel({
+  active = true,
+  useClearGlass = false,
   lyrics,
   lyricSize,
   lyricOffset,
@@ -581,6 +590,8 @@ function FullScreenLyricsPanel({
   onAdjustOffset,
   onResetOffset,
 }: {
+  active?: boolean;
+  useClearGlass?: boolean;
   lyrics: LyricLine[];
   lyricSize: number;
   lyricOffset: number;
@@ -592,7 +603,7 @@ function FullScreenLyricsPanel({
   const { t } = useI18n();
   const palette = usePalette();
   const lrcIdx = useMusicPlayerStore((s) =>
-    lyricIndexAt(lyrics, Math.max(0, s.position + lyricOffset)),
+    active ? lyricIndexAt(lyrics, Math.max(0, s.position + lyricOffset)) : -1,
   );
   const hasOffset = Math.abs(lyricOffset) >= 0.05;
   const canDecSize = lyricSize > 14;
@@ -601,7 +612,10 @@ function FullScreenLyricsPanel({
   return (
     <View style={styles.lyricsPanel}>
       <View style={styles.lyricToolRow}>
-        <View style={styles.lyricToolPill}>
+        <View style={[styles.lyricToolPill, useClearGlass && styles.clearGlassSurface]}>
+          {useClearGlass ? (
+            <GlassSurface asBackground role="bar" glassStyle="clear" interactive radius={17} />
+          ) : null}
           <ScalePressable
             onPress={() => {
               hapticSelection();
@@ -689,6 +703,7 @@ function FullScreenLyricsPanel({
         </View>
       </View>
       <FullScreenLyricsList
+        active={active}
         lyrics={lyrics}
         lrcIdx={lrcIdx}
         lyricSize={lyricSize}
@@ -766,7 +781,8 @@ function FullScreenPlayerInner({
 }: FullScreenPlayerInnerProps) {
   const { t } = useI18n();
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const useClearGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const reduceMotionRef = useRef(reduceMotion);
   reduceMotionRef.current = reduceMotion;
   const insets = useSafeAreaInsets();
@@ -830,13 +846,12 @@ function FullScreenPlayerInner({
   const slideY = useSharedValue(reduceMotion ? 0 : Math.min(screenHeight, 440));
   const coverDragX = useSharedValue(0);
   const coverScale = useSharedValue(isPlaying ? 1 : 0.94);
-  const viewFade = useSharedValue(1);
+  const lyricsMix = useSharedValue(showLyrics ? 1 : 0);
   const screenHeightSV = useSharedValue(screenHeight);
   const reduceMotionSV = useSharedValue(reduceMotion);
   const isPullDismissingSV = useSharedValue(false);
   const pullActiveSV = useSharedValue(false);
   const coverSwipeActiveSV = useSharedValue(false);
-  const prevShowLyricsRef = useRef(showLyrics);
 
   useEffect(() => {
     screenHeightSV.value = screenHeight;
@@ -955,9 +970,14 @@ function FullScreenPlayerInner({
     };
   });
 
-  const bodyStageAnimStyle = useAnimatedStyle(() => ({
-    opacity: viewFade.value,
-    transform: [{ translateY: interpolate(viewFade.value, [0, 1], [6, 0], Extrapolation.CLAMP) }],
+  const songLayerAnimStyle = useAnimatedStyle(() => ({
+    opacity: 1 - lyricsMix.value,
+    transform: [{ scale: interpolate(lyricsMix.value, [0, 1], [1, 0.96], Extrapolation.CLAMP) }],
+  }));
+
+  const lyricsLayerAnimStyle = useAnimatedStyle(() => ({
+    opacity: lyricsMix.value,
+    transform: [{ scale: interpolate(lyricsMix.value, [0, 1], [0.97, 1], Extrapolation.CLAMP) }],
   }));
 
   useEffect(() => {
@@ -971,18 +991,17 @@ function FullScreenPlayerInner({
   }, [slideY]);
 
   useEffect(() => {
-    if (prevShowLyricsRef.current === showLyrics) return;
-    prevShowLyricsRef.current = showLyrics;
+    const target = showLyrics ? 1 : 0;
+    cancelAnimation(lyricsMix);
     if (reduceMotionRef.current) {
-      viewFade.value = 1;
+      lyricsMix.value = target;
       return;
     }
-    viewFade.value = 0;
-    viewFade.value = withTiming(1, {
-      duration: 180,
-      easing: REasing.bezier(0.22, 1, 0.36, 1),
+    lyricsMix.value = withTiming(target, {
+      duration: 240,
+      easing: REasing.bezier(0.32, 0.72, 0, 1),
     });
-  }, [showLyrics, viewFade]);
+  }, [showLyrics, lyricsMix]);
 
   useEffect(() => {
     if (initialSheet === 'queue') setShowQueue(true);
@@ -1154,6 +1173,27 @@ function FullScreenPlayerInner({
     [coverDragX, coverSwipeActiveSV, reduceMotionSV, triggerSwipeNext, triggerSwipePrev],
   );
 
+  const handleOpenLyricsFromCover = useCallback(() => {
+    hapticSelection();
+    setShowLyrics(true);
+  }, []);
+
+  const coverTapGesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .maxDistance(10)
+        .onEnd((_e, success) => {
+          'worklet';
+          if (success) scheduleOnRN(handleOpenLyricsFromCover);
+        }),
+    [handleOpenLyricsFromCover],
+  );
+
+  const coverGesture = useMemo(
+    () => Gesture.Exclusive(coverSwipeGesture, coverTapGesture),
+    [coverSwipeGesture, coverTapGesture],
+  );
+
   const scrollQueueToCurrent = useCallback(
     (animated = true) => {
       if (!queue.length || currentIndex < 0 || currentIndex >= queue.length) return;
@@ -1235,12 +1275,30 @@ function FullScreenPlayerInner({
                 pressedScale={0.88}
                 accessibilityRole="button"
                 accessibilityLabel={t('关闭')}
-                style={styles.topBtn}
+                style={[styles.topBtn, useClearGlass && styles.clearGlassSurface]}
               >
+                {useClearGlass ? (
+                  <GlassSurface
+                    asBackground
+                    role="bar"
+                    glassStyle="clear"
+                    interactive
+                    radius={20}
+                  />
+                ) : null}
                 <Icon name="chevron-down" size={28} color="#FFFFFF" />
               </ScalePressable>
 
-              <View style={styles.modeSegPill}>
+              <View style={[styles.modeSegPill, useClearGlass && styles.clearGlassSurface]}>
+                {useClearGlass ? (
+                  <GlassSurface
+                    asBackground
+                    role="bar"
+                    glassStyle="clear"
+                    interactive
+                    radius={17}
+                  />
+                ) : null}
                 <Pressable
                   onPress={() => {
                     hapticSelection();
@@ -1278,8 +1336,23 @@ function FullScreenPlayerInner({
                   pressedScale={0.82}
                   accessibilityRole="button"
                   accessibilityLabel={isFav ? t('已收藏') : t('收藏')}
-                  style={[styles.topBtn, isFav && { backgroundColor: 'rgba(255,77,109,0.20)' }]}
+                  style={[
+                    styles.topBtn,
+                    useClearGlass
+                      ? styles.clearGlassSurface
+                      : isFav && { backgroundColor: 'rgba(255,77,109,0.20)' },
+                  ]}
                 >
+                  {useClearGlass ? (
+                    <GlassSurface
+                      asBackground
+                      role="bar"
+                      glassStyle="clear"
+                      interactive
+                      radius={20}
+                      tintColor={isFav ? 'rgba(255,77,109,0.20)' : undefined}
+                    />
+                  ) : null}
                   <SpringIconPop active={isFav}>
                     <Icon
                       name={isFav ? 'heart' : 'heart-outline'}
@@ -1295,21 +1368,19 @@ function FullScreenPlayerInner({
           </GestureDetector>
 
           <GestureDetector gesture={bodyPullGesture}>
-            <Reanimated.View style={[styles.bodyStage, bodyStageAnimStyle]}>
-              {showLyrics ? (
-                <FullScreenLyricsPanel
-                  lyrics={lyrics}
-                  lyricSize={lyricSize}
-                  lyricOffset={lyricOffset}
-                  onDecreaseSize={decLyricSize}
-                  onIncreaseSize={incLyricSize}
-                  onAdjustOffset={handleAdjustLyricOffset}
-                  onResetOffset={handleResetLyricOffset}
-                />
-              ) : (
+            <View style={styles.bodyStage}>
+              <Reanimated.View
+                pointerEvents={showLyrics ? 'none' : 'auto'}
+                style={[styles.stageLayer, songLayerAnimStyle]}
+              >
                 <View style={[styles.songBody, isCompactH && styles.songBodyCompact]}>
-                  <GestureDetector gesture={coverSwipeGesture}>
-                    <View style={styles.coverStage}>
+                  <GestureDetector gesture={coverGesture}>
+                    <View
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={t('歌词')}
+                      style={styles.coverStage}
+                    >
                       <Reanimated.View
                         style={[
                           styles.coverCard,
@@ -1375,8 +1446,24 @@ function FullScreenPlayerInner({
                     onPress={() => setShowLyrics(true)}
                   />
                 </View>
-              )}
-            </Reanimated.View>
+              </Reanimated.View>
+              <Reanimated.View
+                pointerEvents={showLyrics ? 'auto' : 'none'}
+                style={[styles.stageLayer, lyricsLayerAnimStyle]}
+              >
+                <FullScreenLyricsPanel
+                  active={showLyrics}
+                  useClearGlass={useClearGlass}
+                  lyrics={lyrics}
+                  lyricSize={lyricSize}
+                  lyricOffset={lyricOffset}
+                  onDecreaseSize={decLyricSize}
+                  onIncreaseSize={incLyricSize}
+                  onAdjustOffset={handleAdjustLyricOffset}
+                  onResetOffset={handleResetLyricOffset}
+                />
+              </Reanimated.View>
+            </View>
           </GestureDetector>
 
           <View style={[styles.ctrlWrap, { paddingBottom: ctrlPadBottom }]}>
@@ -1481,8 +1568,22 @@ function FullScreenPlayerInner({
                   useMusicPlayerStore.getState().setSpeed(nextSp);
                 }}
                 pressedScale={0.94}
-                style={[styles.utilPill, Math.abs(speed - 1.0) > 0.05 && styles.utilPillActive]}
+                style={[
+                  styles.utilPill,
+                  Math.abs(speed - 1.0) > 0.05 && styles.utilPillActive,
+                  useClearGlass && styles.clearGlassSurface,
+                ]}
               >
+                {useClearGlass ? (
+                  <GlassSurface
+                    asBackground
+                    role="bar"
+                    glassStyle="clear"
+                    interactive
+                    radius={17}
+                    tintColor={Math.abs(speed - 1.0) > 0.05 ? 'rgba(255,255,255,0.18)' : undefined}
+                  />
+                ) : null}
                 <Icon
                   name="speedometer"
                   size={15}
@@ -1500,8 +1601,22 @@ function FullScreenPlayerInner({
               <ScalePressable
                 onPress={() => setShowSleepSheet(true)}
                 pressedScale={0.94}
-                style={[styles.utilPill, hasSleep && styles.utilPillActive]}
+                style={[
+                  styles.utilPill,
+                  hasSleep && styles.utilPillActive,
+                  useClearGlass && styles.clearGlassSurface,
+                ]}
               >
+                {useClearGlass ? (
+                  <GlassSurface
+                    asBackground
+                    role="bar"
+                    glassStyle="clear"
+                    interactive
+                    radius={17}
+                    tintColor={hasSleep ? 'rgba(255,255,255,0.18)' : undefined}
+                  />
+                ) : null}
                 <Icon
                   name="timer-outline"
                   size={15}
@@ -1560,7 +1675,16 @@ function FullScreenPlayerInner({
               ) : null}
 
               {Platform.OS === 'ios' && isIosAirPlayAvailable ? (
-                <View style={styles.airPlayPill}>
+                <View style={[styles.airPlayPill, useClearGlass && styles.clearGlassSurface]}>
+                  {useClearGlass ? (
+                    <GlassSurface
+                      asBackground
+                      role="bar"
+                      glassStyle="clear"
+                      interactive
+                      radius={17}
+                    />
+                  ) : null}
                   <IosAirPlayButton
                     tintColorHex="#FFFFFF"
                     activeTintColorHex={palette.tint}
@@ -1878,7 +2002,12 @@ const styles = StyleSheet.create({
   },
   playerCard: { flex: 1, overflow: 'hidden', borderCurve: 'continuous' },
   page: { flex: 1 },
-  bodyStage: { flex: 1 },
+  bodyStage: { flex: 1, position: 'relative' },
+  stageLayer: { ...StyleSheet.absoluteFillObject },
+  clearGlassSurface: {
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+  },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',

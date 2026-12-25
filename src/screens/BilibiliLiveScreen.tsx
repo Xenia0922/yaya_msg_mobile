@@ -30,6 +30,8 @@ import {
   type OpenLiveStreamOption,
 } from '../services/openLiveBridge';
 import OpenLiveGiftModal from '../components/OpenLiveGiftModal';
+import { LiveBarrageBoard } from '../components/LiveBarrageBoard';
+import { useLiveBarrage } from '../hooks/useLiveBarrage';
 import { BilibiliDanmaku } from '../services/bilibiliDanmaku';
 import { DanmakuOverlay } from '../components/DanmakuOverlay';
 import DanmakuSettingsSheet from '../components/DanmakuSettingsSheet';
@@ -135,6 +137,7 @@ export default function BilibiliLiveScreen() {
 
   const [streamSource, setStreamSource] = useState<LiveSourceMode>('bilibili');
   const [openLiveId, setOpenLiveId] = useState('');
+  const [openLiveRoomId, setOpenLiveRoomId] = useState('');
   const [openLiveTitle, setOpenLiveTitle] = useState('');
   const [openLiveCover, setOpenLiveCover] = useState('');
   const [openLiveCrm, setOpenLiveCrm] = useState('');
@@ -273,6 +276,7 @@ export default function BilibiliLiveScreen() {
     setPocketStreamIdx(0);
     setPocketStreamUrlOverride('');
     setOpenLiveId('');
+    setOpenLiveRoomId('');
     setOpenLiveTitle('');
     setOpenLiveCover('');
     setOpenLiveCrm('');
@@ -528,9 +532,17 @@ export default function BilibiliLiveScreen() {
 
   const resolvePocketStreamUrl = useCallback(
     async (liveId: string, option: OpenLiveStreamOption): Promise<string> => {
-      if (!option.vipShow && option.url) return option.url;
+      const needsProtocolUpgrade = Platform.OS === 'ios' && !option.isHls;
+      if (!option.vipShow && option.url && !needsProtocolUpgrade) return option.url;
       const protocol: 'HLS' | 'FLV' = Platform.OS === 'ios' ? 'HLS' : 'FLV';
       const streamRes = await pocketApi.getOpenLiveStream(liveId, option.streamType, protocol);
+      const rawStringUrl =
+        typeof streamRes?.content === 'string'
+          ? normalizeUrl(streamRes.content)
+          : typeof streamRes?.data === 'string'
+            ? normalizeUrl(streamRes.data)
+            : '';
+      if (rawStringUrl) return rawStringUrl;
       const parsed = extractOpenLiveStreams(streamRes);
       const direct = normalizeUrl(
         pickText(streamRes?.content || streamRes?.data || streamRes, [
@@ -675,6 +687,7 @@ export default function BilibiliLiveScreen() {
       setPocketStreamUrlOverride('');
       setStreamSource(targetSource);
       setOpenLiveId(targetOpenId);
+      setOpenLiveRoomId('');
       setOpenLiveTitle(opts?.title || '');
       setOpenLiveCover(opts?.cover || '');
       setOpenLiveCrm('');
@@ -708,6 +721,7 @@ export default function BilibiliLiveScreen() {
           setOpenLiveTitle(loaded.detail.title || opts?.title || room.name || t('口袋公演'));
           setOpenLiveCover(loaded.detail.cover || opts?.cover || '');
           setOpenLiveCrm(loaded.detail.crm || '');
+          setOpenLiveRoomId(loaded.detail.roomId || '');
           setPocketStreams(loaded.streams);
           setPocketStreamIdx(loaded.selectedIdx);
           setPocketStreamUrlOverride(loaded.firstUrl);
@@ -736,6 +750,7 @@ export default function BilibiliLiveScreen() {
                 return;
               }
               setOpenLiveId(olId);
+              if (detail.roomId) setOpenLiveRoomId(detail.roomId);
               if (detail.title) setOpenLiveTitle(detail.title);
               if (detail.cover) setOpenLiveCover(detail.cover);
               if (detail.crm) setOpenLiveCrm(detail.crm);
@@ -817,6 +832,7 @@ export default function BilibiliLiveScreen() {
           setQualities([]);
           setQualityQn(null);
           setOpenLiveId(olId);
+          setOpenLiveRoomId(loaded.detail.roomId || '');
           setOpenLiveTitle(loaded.detail.title || openLiveTitle || streamTitle);
           setOpenLiveCover(loaded.detail.cover || openLiveCover);
           setOpenLiveCrm(loaded.detail.crm || '');
@@ -894,6 +910,54 @@ export default function BilibiliLiveScreen() {
       setCandidateIndex(0);
     },
     [qualityQn],
+  );
+
+  const handleRetryPlayer = useCallback(() => {
+    if (streamSource === 'pocket' && openLiveId) {
+      const watchSeq = watchSeqRef.current;
+      void (async () => {
+        try {
+          const loaded = await loadPocketOpenLive(openLiveId);
+          if (watchSeq !== watchSeqRef.current) return;
+          if (loaded.detail.roomId) setOpenLiveRoomId(loaded.detail.roomId);
+          setPocketStreams(loaded.streams);
+          setPocketStreamIdx(loaded.selectedIdx);
+          setPocketStreamUrlOverride(loaded.firstUrl);
+          usePlayerStore.getState().clearError();
+          usePlayerStore.getState().requestKernelRebuild();
+        } catch (err) {
+          if (watchSeq !== watchSeqRef.current) return;
+          showToast(errorMessage(err));
+          usePlayerStore.getState().requestKernelRebuild();
+        }
+      })();
+      return;
+    }
+    usePlayerStore.getState().requestKernelRebuild();
+  }, [loadPocketOpenLive, openLiveId, showToast, streamSource]);
+
+  const openLiveBarrage = useLiveBarrage({
+    liveId: openLiveId,
+    roomId: openLiveRoomId,
+    enabled: Boolean(streamUrl && streamSource === 'pocket' && openLiveId),
+    module: 'public',
+  });
+
+  const pocketComments = useMemo(
+    () =>
+      openLiveBarrage.items
+        .slice()
+        .reverse()
+        .map((item) => ({
+          id: item.id,
+          text: item.text,
+          nick: item.nick,
+          level: item.level,
+          kind: item.kind,
+          userId: item.userId,
+          avatar: item.avatar,
+        })),
+    [openLiveBarrage.items],
   );
 
   const activeTitle =
@@ -1128,17 +1192,42 @@ export default function BilibiliLiveScreen() {
             volumeBoost: 1.8,
           }}
           meta={{ title: activeTitle }}
-          features={{ kernelSwitch: true, danmaku: streamSource === 'bilibili' }}
+          pocket={
+            streamSource === 'pocket'
+              ? {
+                  name: openLiveTitle || activeTitle,
+                  avatar: openLiveCover || undefined,
+                  liveId: openLiveId || undefined,
+                  audience: openLiveBarrage.liveInfo.audience,
+                  comments: pocketComments,
+                }
+              : undefined
+          }
+          barrageInput={
+            streamSource === 'pocket' && openLiveId ? (
+              <LiveBarrageBoard
+                source={openLiveBarrage}
+                liveId={openLiveId}
+                module="public"
+                variant="pocket"
+                inputOnly
+              />
+            ) : undefined
+          }
+          features={{ kernelSwitch: true, danmaku: true }}
           extraActions={playerExtraActions}
+          onRetry={handleRetryPlayer}
           onClose={closePlayer}
           persistent
         >
-          <DanmakuOverlay
-            danmaku={dmItems}
-            currentTime={dmTick}
-            visible={streamSource === 'bilibili' && playerDanmakuOn && showDanmaku && !!streamUrl}
-            live
-          />
+          {streamSource === 'bilibili' ? (
+            <DanmakuOverlay
+              danmaku={dmItems}
+              currentTime={dmTick}
+              visible={playerDanmakuOn && showDanmaku && !!streamUrl}
+              live
+            />
+          ) : null}
         </PlayerScreen>
 
         {qualityHint ? (

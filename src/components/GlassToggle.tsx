@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
 import Reanimated, {
   interpolateColor,
   useAnimatedStyle,
@@ -7,6 +7,7 @@ import Reanimated, {
   withSpring,
 } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isIos26OrNewer } from '../native/IosLiquidGlassView';
 import { usePalette } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 
@@ -71,6 +72,21 @@ export function GlassToggle({
       transform: [{ translateX: p * TRAVEL - clampedP * extraW }],
     };
   });
+
+  if (isIos26OrNewer) {
+    return (
+      <Switch
+        value={value}
+        onValueChange={(next) => {
+          hapticSelection();
+          onValueChange(next);
+        }}
+        disabled={disabled}
+        trackColor={{ false: palette.fill2, true: palette.tint }}
+        accessibilityLabel={accessibilityLabel}
+      />
+    );
+  }
 
   return (
     <AnimatedPressable

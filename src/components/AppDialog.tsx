@@ -9,10 +9,12 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { fontFamily, usePalette } from '../theme';
 import { APPLE_SPRING_SNAPPY, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { useI18n } from '../i18n';
 import { hapticError, hapticLight, hapticSelection } from '../utils/haptics';
+import { GlassSurface } from './GlassSurface';
 import { SquircleView } from './SquircleView';
 
 const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
@@ -107,7 +109,8 @@ function DialogActionButton({
 
 export function AppDialogHost() {
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const { t } = useI18n();
   const [state, setState] = React.useState<DialogState | null>(current);
   const [displayState, setDisplayState] = React.useState<DialogState | null>(current);
@@ -302,13 +305,21 @@ export function AppDialogHost() {
               smoothCurve
               style={[
                 styles.panel,
-                {
-                  backgroundColor: palette.surfaceElevated,
-                  borderColor: palette.hairline,
-                  elevation: 12,
-                },
+                useNativeGlass
+                  ? {
+                      backgroundColor: 'transparent',
+                      borderWidth: 0,
+                    }
+                  : {
+                      backgroundColor: palette.surfaceElevated,
+                      borderColor: palette.hairline,
+                      elevation: 12,
+                    },
               ]}
             >
+              {useNativeGlass ? (
+                <GlassSurface asBackground role="modal" glassStyle="regular" radius={24} />
+              ) : null}
               <View style={styles.body}>
                 <Text style={[styles.title, { color: palette.label }]} numberOfLines={2}>
                   {displayState.title}

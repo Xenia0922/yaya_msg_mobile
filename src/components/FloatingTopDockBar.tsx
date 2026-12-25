@@ -10,6 +10,7 @@ import Reanimated, {
 import { GlassSurface } from './GlassSurface';
 import { ScalePressable } from './Motion';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { usePalette } from '../theme';
 
 export const FLOATING_BAR_HEIGHT = 44;
@@ -43,6 +44,7 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
   const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
   const hidden = Boolean(entry.hidden);
   const useFrosted = Boolean(entry.frostedOnly);
+  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency && !useFrosted;
   const visible = !hidden;
   const dockOpacity = useSharedValue(visible ? 1 : 0);
   const dockShiftX = useSharedValue(visible ? 0 : -24);
@@ -105,7 +107,12 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
   );
 
   const leftNode = entry.leftIsland ? (
-    <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
+    <View
+      style={[
+        styles.islandShadow,
+        useNativeGlass ? { borderWidth: 0, shadowOpacity: 0 } : { borderColor: outerContourColor },
+      ]}
+    >
       {entry.leftIsland}
     </View>
   ) : entry.left ? (
@@ -116,12 +123,17 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
       hitSlop={entry.onLeftPress ? { top: 6, bottom: 6, left: 6, right: 6 } : undefined}
       accessibilityRole={entry.onLeftPress ? 'button' : undefined}
       accessibilityLabel={entry.leftAccessibilityLabel}
-      style={[styles.leftPressWrap, styles.islandShadow, { borderColor: outerContourColor }]}
+      style={[
+        styles.leftPressWrap,
+        styles.islandShadow,
+        useNativeGlass ? { borderWidth: 0, shadowOpacity: 0 } : { borderColor: outerContourColor },
+      ]}
     >
       <GlassSurface
         role="dock"
         radius={FLOATING_BAR_HEIGHT / 2}
         frostedOnly={useFrosted}
+        interactive={Boolean(entry.onLeftPress)}
         style={leftGlassStyle}
       >
         {entry.left}
@@ -144,7 +156,9 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
           pointerEvents={entry.right ? 'auto' : 'none'}
           style={[
             styles.islandShadow,
-            { borderColor: outerContourColor },
+            useNativeGlass
+              ? { borderWidth: 0, shadowOpacity: 0 }
+              : { borderColor: outerContourColor },
             !entry.right && styles.hiddenRightIsland,
           ]}
         >
@@ -152,6 +166,7 @@ export const FloatingTopDockBar = React.memo(function FloatingTopDockBar({
             role="dock"
             radius={FLOATING_BAR_HEIGHT / 2}
             frostedOnly={useFrosted}
+            interactive
             style={rightGlassStyle}
           >
             {entry.right}

@@ -15,7 +15,7 @@ Pod::Spec.new do |s|
 
   s.dependency "React-Core"
   s.dependency "libpag"
-  s.dependency "ZegoExpressEngine"
+  s.dependency "ZegoExpressEngine", "~> 3.25.0"
 
   s.frameworks   = [
     "Foundation",

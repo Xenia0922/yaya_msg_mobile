@@ -122,7 +122,7 @@ object NimQChatHub {
           currentAppKey == appKey &&
           currentAccount == account &&
           currentToken == token
-      if (sameCredentials && isReusableState(lastQChatState)) {
+      if (sameCredentials && (isReusableState(lastQChatState) || lastNimState == "connected")) {
         existing!!.setHeartbeatIntervalMs(HEARTBEAT_FOREGROUND_MS)
         oldClient = null
         newClient = null
@@ -156,9 +156,11 @@ object NimQChatHub {
     }
 
     if (reusedClient != null && reusedState != null && reusedNimState != null) {
-      if (reusedState.first != "connected") {
+      val nimAliveNow = reusedClient.isNimConnected()
+      if (reusedState.first != "connected" || !nimAliveNow) {
         reusedClient.nudgeReconnect(resetBackoff = true)
-      } else {
+      }
+      if (reusedState.first == "connected") {
         val pendingDesired = synchronized(lock) { desiredServerIds.toList() }
         if (pendingDesired.isNotEmpty()) {
           Thread({
@@ -171,9 +173,17 @@ object NimQChatHub {
           }, "nim-hub-fg-resub").also { it.isDaemon = true; it.start() }
         }
       }
+      val replayNimState =
+        if (reusedNimState.first == "connected" && !nimAliveNow) {
+          "reconnecting" to reusedNimState.second
+        } else if (reusedNimState.first != "connected" && nimAliveNow) {
+          "connected" to null
+        } else {
+          reusedNimState
+        }
       main.post {
         if (listeners.contains(listener)) {
-          runCatching { listener.onNimStatus(reusedNimState.first, reusedNimState.second) }
+          runCatching { listener.onNimStatus(replayNimState.first, replayNimState.second) }
           runCatching { listener.onStatus(reusedState.first, reusedState.second) }
         }
       }

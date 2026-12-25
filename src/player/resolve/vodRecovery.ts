@@ -108,7 +108,54 @@ function resolveAbsoluteSegmentUrl(ref: string, baseUrl: string): string {
   }
 }
 
+function parseIosNativeErrorJson(rawDetail: string): {
+  code?: number;
+  domain?: string;
+  description?: string;
+} | null {
+  const text = String(rawDetail || '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const obj = JSON.parse(text.slice(start, end + 1));
+    if (!obj || typeof obj !== 'object') return null;
+    const code = Number(obj.code);
+    const domain = typeof obj.domain === 'string' ? obj.domain : undefined;
+    const description =
+      typeof obj.localizedDescription === 'string' && obj.localizedDescription.trim()
+        ? obj.localizedDescription.trim()
+        : typeof obj.localizedFailureReason === 'string' && obj.localizedFailureReason.trim()
+          ? obj.localizedFailureReason.trim()
+          : undefined;
+    if (!domain && !Number.isFinite(code) && !description) return null;
+    return {
+      ...(Number.isFinite(code) ? { code } : {}),
+      ...(domain ? { domain } : {}),
+      ...(description ? { description } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isLikelyLiveStreamUrl(url: string): boolean {
+  const lower = String(url || '').toLowerCase();
+  return (
+    lower.startsWith('rtmp://') ||
+    lower.startsWith('rtmps://') ||
+    lower.includes('.flv') ||
+    lower.includes('cyflv.48.cn') ||
+    lower.includes('/playlist.m3u8')
+  );
+}
+
 function cleanVerbosePlayerError(rawDetail: string): string {
+  const iosErr = parseIosNativeErrorJson(rawDetail);
+  if (iosErr?.description) {
+    const codeSuffix = iosErr.code !== undefined ? `（${iosErr.code}）` : '';
+    return `${iosErr.description}${codeSuffix}`.slice(0, 140);
+  }
   const clean = String(rawDetail || '')
     .replace(/^原生播放器失败：/, '')
     .replace(/^\[(\d+)\]\s*/, '[$1] ')
@@ -119,7 +166,11 @@ function cleanVerbosePlayerError(rawDetail: string): string {
 }
 
 export function classifyVodError(rawDetail: string, url: string): VodDiagnosis {
-  const statusCode = extractHttpStatusFromError(rawDetail);
+  const iosErr = parseIosNativeErrorJson(rawDetail);
+  const statusCode =
+    extractHttpStatusFromError(rawDetail) ??
+    (iosErr?.domain === 'NSURLErrorDomain' && iosErr.code === -1100 ? 404 : null);
+  const likelyLive = isLikelyLiveStreamUrl(url);
   if (isDeadLegacyCdnUrl(url)) {
     return {
       code: 'LEGACY_CDN_DEAD',
@@ -142,12 +193,35 @@ export function classifyVodError(rawDetail: string, url: string): VodDiagnosis {
     };
   }
   if (statusCode === 404) {
+    if (likelyLive) {
+      return {
+        code: 'SEGMENTS_404',
+        terminal: false,
+        title: '直播流暂未就绪或已结束',
+        detail: '官方服务器暂未找到当前直播画面（404），可能尚未开推或短暂断流，请稍后点击重试。',
+        statusCode: 404,
+        allowWebFallback: true,
+      };
+    }
     return {
       code: 'SEGMENTS_404',
       terminal: true,
       title: '该录播资源不存在（HTTP 404）',
       detail: '官方服务器未找到该录播视频或分片，可能已被下架或清理。',
       statusCode: 404,
+      allowWebFallback: true,
+    };
+  }
+  if (
+    iosErr?.domain === 'NSURLErrorDomain' &&
+    iosErr.code !== undefined &&
+    [-1001, -1003, -1004, -1005, -1009].includes(iosErr.code)
+  ) {
+    return {
+      code: 'NETWORK_ERROR',
+      terminal: false,
+      title: '网络连接异常',
+      detail: cleanVerbosePlayerError(rawDetail),
       allowWebFallback: true,
     };
   }

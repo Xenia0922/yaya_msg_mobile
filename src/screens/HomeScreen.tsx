@@ -1276,6 +1276,8 @@ export default function HomeScreen() {
           paddingTop: headerOffset,
           paddingBottom: Platform.OS === 'web' ? 116 : bottomInset,
         }}
+        automaticallyAdjustContentInsets={false}
+        contentInsetAdjustmentBehavior="never"
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}

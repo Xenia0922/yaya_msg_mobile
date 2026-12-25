@@ -587,4 +587,58 @@ assert.equal(pipEnteredCount, 1);
 unregPip();
 assert.equal(pipIos.enterPipMode(), false);
 
+// 10. iOS 26 液态玻璃圆角配置、原生开关、顶部间距修复与全屏播放器双层交叉淡入回归
+assert.ok(
+  swGlass.includes('cornerConfiguration'),
+  'YayaLiquidGlassViewManager.swift 必须在 iOS 26+ 配置 cornerConfiguration',
+);
+const glassToggleSrc = readRel('../src/components/GlassToggle.tsx');
+assert.ok(
+  glassToggleSrc.includes('isIos26OrNewer') && glassToggleSrc.includes('Switch'),
+  'GlassToggle.tsx 必须在 iOS 26+ 使用原生 Switch',
+);
+const settingsScreenSrc = readRel('../src/screens/SettingsScreen.tsx');
+assert.ok(
+  settingsScreenSrc.includes('automaticallyAdjustContentInsets={false}') &&
+    settingsScreenSrc.includes('contentInsetAdjustmentBehavior="never"'),
+  'SettingsScreen.tsx 主 ScrollView 必须禁用 automaticallyAdjustContentInsets 与 contentInsetAdjustmentBehavior',
+);
+const homeScreenSrc = readRel('../src/screens/HomeScreen.tsx');
+assert.ok(
+  homeScreenSrc.includes('automaticallyAdjustContentInsets={false}') &&
+    homeScreenSrc.includes('contentInsetAdjustmentBehavior="never"'),
+  'HomeScreen.tsx 主 ScrollView 必须禁用 automaticallyAdjustContentInsets 与 contentInsetAdjustmentBehavior',
+);
+const fullScreenPlayerSrc = readRel('../src/components/FullScreenPlayer.tsx');
+assert.ok(
+  fullScreenPlayerSrc.includes('Gesture.Tap') && fullScreenPlayerSrc.includes('lyricsMix'),
+  'FullScreenPlayer.tsx 必须支持封面点击切换歌词 (Gesture.Tap) 与双层交叉淡入 (lyricsMix)',
+);
+
+// 11. 云握手 iOS/JS 对齐与防回退校验
+assert.match(
+  podspecSrc,
+  /s\.dependency\s+["']ZegoExpressEngine["']\s*,\s*["'](?:~>\s*)?3\.25(?:\.\d+)?["']/,
+  'YayaIosNative.podspec 必须固定 ZegoExpressEngine 3.25 版本',
+);
+for (const marker of [
+  'ZegoRoomModeMultiRoom',
+  'curRole',
+  'AVAudioSession',
+  '_destroyInFlight',
+  'invalidate',
+]) {
+  assert.ok(objCNetface.includes(marker), `NetfaceRtcModule.m 必须包含 ${marker}`);
+}
+const swCommonlink = readRel('../ios-native/YayaNative/NimCommonlinkSession.swift');
+assert.ok(
+  swCommonlink.includes('PendingKey') && !swCommonlink.includes('pending[serial]'),
+  'NimCommonlinkSession.swift 必须使用 PendingKey 而非裸 serial 作为 pending 键',
+);
+const netfaceScreenSrc = readRel('../src/screens/NetfaceScreen.tsx');
+assert.ok(
+  netfaceScreenSrc.includes('gestureEnabled: !(session || entering)'),
+  'NetfaceScreen.tsx 必须在通话或入场中禁用 iOS 侧滑返回 (gestureEnabled)',
+);
+
 console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');

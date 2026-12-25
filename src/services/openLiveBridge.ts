@@ -25,6 +25,7 @@ export interface ActiveOpenLiveItem {
 
 export interface ResolvedOpenLiveDetail {
   liveId: string;
+  roomId: string;
   title: string;
   cover: string;
   crm: string;
@@ -305,6 +306,7 @@ export async function resolveOpenLiveDetail(liveId: string): Promise<ResolvedOpe
   const content = (raw?.content || raw?.data || raw || {}) as Record<string, any>;
   return {
     liveId: String(content.liveId || id),
+    roomId: String(content.roomId || content.chatroomId || content.chatRoomId || '').trim(),
     title: pickText(content, ['title', 'liveTitle', 'subTitle', 'liveRoomTitle'], ''),
     cover: normalizeUrl(
       pickText(content, ['coverPath', 'liveCover', 'cover', 'coverUrl', 'picPath'], ''),

@@ -3171,11 +3171,21 @@ export const pocketApi = {
     if (!Array.isArray(eventIds) || !eventIds.length || eventIds.length > 100) {
       throw new Error('请选择有效的预约');
     }
-    return pocketPost(
+    const res = await pocketPost(
       `${BASE}/netface/api/v1/user/batch/balancetime`,
       { eventIds: eventIds.map((v) => validateNetfaceId(v, '场次 ID')) },
       { fallback: '获取云握手排队信息失败' },
     );
+    const content = res?.content ?? res?.data;
+    if (content && typeof content === 'object' && !Array.isArray(content)) {
+      const record = content as Record<string, any>;
+      if (!Array.isArray(record.waitTimeResps) && Array.isArray(record.infos)) {
+        record.waitTimeResps = record.infos;
+      } else if (!Array.isArray(record.infos) && Array.isArray(record.waitTimeResps)) {
+        record.infos = record.waitTimeResps;
+      }
+    }
+    return res;
   },
 
   async reserveNetface(eventId: string | number, tpNum: number) {
@@ -3206,11 +3216,12 @@ export const pocketApi = {
     );
   },
 
-  async quitNetface(eventId: string | number) {
+  async quitNetface(eventId: string | number, tokenOverride?: string) {
+    const cleanToken = tokenOverride ? normalizePocketToken(tokenOverride) : '';
     return pocketPost(
       `${BASE}/netface/api/v1/user/quit`,
       { eventId: validateNetfaceId(eventId, '场次 ID') },
-      { fallback: '退出云握手失败' },
+      { fallback: '退出云握手失败', ...(cleanToken ? { token: cleanToken } : {}) },
     );
   },
 

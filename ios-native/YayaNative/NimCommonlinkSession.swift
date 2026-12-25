@@ -160,6 +160,27 @@ final class NimTcpSocket {
 }
 
 final class NimCommonlinkSession {
+  private static let maxFrameSize = 4 * 1024 * 1024
+  private static let maxBufferSize = 8 * 1024 * 1024
+  private static let defaultHeartbeatIntervalMs: Int64 = 15_000
+
+  private struct PendingKey: Hashable {
+    let serviceId: UInt8
+    let commandId: UInt8
+    let serial: UInt16
+
+    init?(serviceId: Int, commandId: Int, serial: Int) {
+      guard let sid = UInt8(exactly: serviceId),
+            let cid = UInt8(exactly: commandId),
+            let ser = UInt16(exactly: serial) else {
+        return nil
+      }
+      self.serviceId = sid
+      self.commandId = cid
+      self.serial = ser
+    }
+  }
+
   private final class Pending {
     let deadlineMs: Int64
     let resolve: (NimProtocol.Packet) -> Void
@@ -181,6 +202,7 @@ final class NimCommonlinkSession {
   private let onConnected: () -> Void
   private let onPacket: (NimProtocol.Packet) -> Void
   private let onStatus: (String, String?) -> Void
+  private let onLoginError: ((Int) -> Bool)?
   private let onSyncPacket: ((NimProtocol.Packet) -> Void)?
   private let embedLoginInHandshake: Bool
   private let endpoints: [(String, Int)]
@@ -191,14 +213,19 @@ final class NimCommonlinkSession {
   private var loggedIn = false
   private var attemptHadSession = false
   private var sessionConnectedAtMs: Int64 = 0
+  private var lastRxAtMs: Int64 = 0
+  private var heartbeatIntervalMs: Int64 = defaultHeartbeatIntervalMs
   private var serial = 1
   private var socket: NimTcpSocket?
   private var encryptor: NimProtocol.Rc4Stream?
   private var decryptor: NimProtocol.Rc4Stream?
-  private var pending: [Int: Pending] = [:]
+  private var pending: [PendingKey: Pending] = [:]
   private var reconnectAttempt = 0
   private var fastRetryRequested = false
   private var kickBackoffMs: Int64 = 0
+  private var sleepingInBackoff = false
+  private var wakeRequested = false
+  private var resetBackoffOnWake = false
   private var workerQueue: DispatchQueue
 
   init(
@@ -214,6 +241,7 @@ final class NimCommonlinkSession {
     embedLoginInHandshake: Bool = true,
     endpoints: [(String, Int)]? = nil,
     loginPacketProvider: (() -> Data)? = nil,
+    onLoginError: ((Int) -> Bool)? = nil,
     onSyncPacket: ((NimProtocol.Packet) -> Void)? = nil
   ) {
     self.host = host
@@ -226,10 +254,35 @@ final class NimCommonlinkSession {
     self.onConnected = onConnected
     self.onPacket = onPacket
     self.onStatus = onStatus
+    self.onLoginError = onLoginError
     self.onSyncPacket = onSyncPacket
     self.embedLoginInHandshake = embedLoginInHandshake
     self.endpoints = (endpoints?.isEmpty == false) ? endpoints! : [(host, port)]
     self.workerQueue = DispatchQueue(label: "com.yk1z.yayamsg.nim.\(tag).\(UUID().uuidString)", qos: .utility)
+  }
+
+  func setHeartbeatIntervalMs(_ ms: Int64) {
+    lock.lock()
+    heartbeatIntervalMs = max(10_000, ms)
+    lock.unlock()
+  }
+
+  private func currentHeartbeatIntervalMs() -> Int64 {
+    lock.lock()
+    defer { lock.unlock() }
+    return max(10_000, heartbeatIntervalMs)
+  }
+
+  func nudgeReconnect(resetBackoff: Bool = false) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !stopped && !loggedIn else { return }
+    if resetBackoff {
+      resetBackoffOnWake = true
+    }
+    if sleepingInBackoff {
+      wakeRequested = true
+    }
   }
 
   func applyKickBackoff(_ delayMs: Int64) {
@@ -300,6 +353,7 @@ final class NimCommonlinkSession {
     var resultPacket: NimProtocol.Packet?
     var failureError: Error?
     let packetSerial: Int
+    let key: PendingKey
 
     writeLock.lock()
     do {
@@ -310,9 +364,14 @@ final class NimCommonlinkSession {
         throw NSError(domain: "NimCommonlink", code: -2, userInfo: [NSLocalizedDescriptionKey: "云信连接尚未就绪"])
       }
       packetSerial = nextSerialLocked()
+      guard let pendingKey = PendingKey(serviceId: serviceId, commandId: commandId, serial: packetSerial) else {
+        lock.unlock()
+        throw NSError(domain: "NimCommonlink", code: -2, userInfo: [NSLocalizedDescriptionKey: "\(tag) 请求参数超出协议范围（\(serviceId)/\(commandId)）"])
+      }
+      key = pendingKey
       let packet = NimProtocol.makePacket(serviceId: serviceId, commandId: commandId, serial: packetSerial, body: body)
       let encrypted = enc.apply(packet)
-      pending[packetSerial] = Pending(
+      pending[key] = Pending(
         deadlineMs: NimProtocol.nowMs() + timeoutMs,
         resolve: { p in resultPacket = p; sem.signal() },
         reject: { e in failureError = e; sem.signal() }
@@ -323,7 +382,7 @@ final class NimCommonlinkSession {
         try sock.writeAll(encrypted)
       } catch {
         lock.lock()
-        pending.removeValue(forKey: packetSerial)
+        pending.removeValue(forKey: key)
         lock.unlock()
         throw error
       }
@@ -332,7 +391,7 @@ final class NimCommonlinkSession {
     let waitResult = sem.wait(timeout: .now() + .milliseconds(Int(timeoutMs + 500)))
     if waitResult == .timedOut {
       lock.lock()
-      pending.removeValue(forKey: packetSerial)
+      pending.removeValue(forKey: key)
       lock.unlock()
       throw NSError(domain: "NimCommonlink", code: -3, userInfo: [NSLocalizedDescriptionKey: "\(tag) 请求超时（\(serviceId)/\(commandId)）"])
     }
@@ -444,10 +503,28 @@ final class NimCommonlinkSession {
       let delayMs: Int64 = pendingKickDelay > 0 ? max(baseDelay, pendingKickDelay) : baseDelay
       if !fastRetry { reconnectAttempt += 1 }
       var slept: Int64 = 0
+      lock.lock()
+      wakeRequested = false
+      sleepingInBackoff = true
+      lock.unlock()
       while slept < delayMs && !isStopped() {
+        lock.lock()
+        let woken = wakeRequested
+        if woken {
+          wakeRequested = false
+          if resetBackoffOnWake {
+            resetBackoffOnWake = false
+            reconnectAttempt = 0
+          }
+        }
+        lock.unlock()
+        if woken { break }
         Thread.sleep(forTimeInterval: 0.2)
         slept += 200
       }
+      lock.lock()
+      sleepingInBackoff = false
+      lock.unlock()
     }
     post { [weak self] in self?.onStatus("disconnected", nil) }
   }
@@ -488,6 +565,7 @@ final class NimCommonlinkSession {
     socket = sock
     encryptor = localEnc
     decryptor = localDec
+    lastRxAtMs = NimProtocol.nowMs()
     lock.unlock()
 
     writeLock.lock()
@@ -502,7 +580,17 @@ final class NimCommonlinkSession {
 
     while !isStopped() {
       let now = NimProtocol.nowMs()
-      if now - lastHeartbeat >= 15_000 {
+      let hbInterval = currentHeartbeatIntervalMs()
+      let hbTimeoutMs = Int64(Double(hbInterval) * 2.5)
+      lock.lock()
+      let isLoggedIn = loggedIn
+      let rxAt = lastRxAtMs
+      lock.unlock()
+      if isLoggedIn && rxAt > 0 && now - rxAt > hbTimeoutMs {
+        sock.close()
+        throw NSError(domain: "NimCommonlink", code: -10, userInfo: [NSLocalizedDescriptionKey: "\(tag) 心跳超时，强制重连"])
+      }
+      if now - lastHeartbeat >= hbInterval {
         writeLock.lock()
         do {
           defer { writeLock.unlock() }
@@ -536,11 +624,23 @@ final class NimCommonlinkSession {
       if chunk.isEmpty {
         throw NSError(domain: "NimCommonlink", code: -7, userInfo: [NSLocalizedDescriptionKey: "\(tag) 连接已断开"])
       }
+      lock.lock()
+      lastRxAtMs = NimProtocol.nowMs()
+      lock.unlock()
+      if chunk.count > Self.maxBufferSize || buffer.count > Self.maxBufferSize - chunk.count {
+        throw NSError(domain: "NimCommonlink", code: -8, userInfo: [NSLocalizedDescriptionKey: "\(tag) 接收缓冲区溢出（\(buffer.count + chunk.count)B）"])
+      }
       buffer.append(localDec.apply(chunk))
 
       while true {
         guard let length = NimProtocol.readVarint(buffer, offset: 0, length: buffer.count) else { break }
+        if length.value < 5 || length.value > Self.maxFrameSize {
+          throw NSError(domain: "NimCommonlink", code: -9, userInfo: [NSLocalizedDescriptionKey: "\(tag) 非法帧长度：\(length.value)"])
+        }
         let frameSize = length.size + length.value
+        if frameSize <= 0 || frameSize > Self.maxBufferSize {
+          throw NSError(domain: "NimCommonlink", code: -9, userInfo: [NSLocalizedDescriptionKey: "\(tag) 非法帧总大小：\(frameSize)"])
+        }
         if buffer.count < frameSize { break }
         let raw = buffer.subdata(in: 0 ..< frameSize)
         buffer.removeSubrange(0 ..< frameSize)
@@ -569,6 +669,10 @@ final class NimCommonlinkSession {
           }
         } else if packet.serviceId == loginServiceId && packet.commandId == loginCommandId {
           if packet.resultCode != 200 {
+            let switched = onLoginError?(packet.resultCode) ?? false
+            if switched {
+              requestFastRetry()
+            }
             throw NSError(domain: "NimCommonlink", code: packet.resultCode, userInfo: [NSLocalizedDescriptionKey: "\(tag) 登录失败：\(packet.resultCode)"])
           }
           lock.lock()
@@ -585,12 +689,14 @@ final class NimCommonlinkSession {
             post { [weak self] in self?.onConnected() }
           }
         } else {
-          lock.lock()
-          let waiting = pending.removeValue(forKey: packet.serial)
-          lock.unlock()
-          if let waiting {
-            waiting.resolve(packet)
-            continue
+          if let key = PendingKey(serviceId: packet.serviceId, commandId: packet.commandId, serial: packet.serial) {
+            lock.lock()
+            let waiting = pending.removeValue(forKey: key)
+            lock.unlock()
+            if let waiting {
+              waiting.resolve(packet)
+              continue
+            }
           }
           onSyncPacket?(packet)
           let captured = packet

@@ -9,6 +9,7 @@ import { ScalePressable } from './Motion';
 import { GlassSurface } from './GlassSurface';
 import { FLOATING_BAR_HEIGHT } from './FloatingTabHeader';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 
 interface Props {
   title: string;
@@ -47,6 +48,7 @@ export default function ScreenHeader({
     else navigation.goBack();
   }, [onBack, navigation]);
   const topPad = insets.top + 8;
+  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency && !frostedOnly;
   const outerContourColor = reduceTransparency
     ? palette.separator
     : isDark
@@ -63,6 +65,7 @@ export default function ScreenHeader({
       role="dock"
       radius={FLOATING_BAR_HEIGHT / 2}
       frostedOnly={frostedOnly}
+      interactive={!hideBack}
       style={[
         styles.leftGlass,
         hideBack ? styles.leftGlassNoBack : null,
@@ -107,18 +110,28 @@ export default function ScreenHeader({
         style={[
           styles.leftWrap,
           styles.islandShadow,
-          { borderColor: outerContourColor, maxWidth: right ? '68%' : '96%' },
+          useNativeGlass
+            ? { borderWidth: 0, shadowOpacity: 0, maxWidth: right ? '68%' : '96%' }
+            : { borderColor: outerContourColor, maxWidth: right ? '68%' : '96%' },
         ]}
       >
         {leftContent}
       </ScalePressable>
 
       {right ? (
-        <View style={[styles.islandShadow, { borderColor: outerContourColor }]}>
+        <View
+          style={[
+            styles.islandShadow,
+            useNativeGlass
+              ? { borderWidth: 0, shadowOpacity: 0 }
+              : { borderColor: outerContourColor },
+          ]}
+        >
           <GlassSurface
             role="dock"
             radius={FLOATING_BAR_HEIGHT / 2}
             frostedOnly={frostedOnly}
+            interactive
             style={[styles.rightGlass, { borderColor: innerRimColor }]}
           >
             {right}

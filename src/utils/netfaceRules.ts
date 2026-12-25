@@ -28,6 +28,22 @@ export function isNetfaceJoinableStatus(status: unknown): boolean {
   return n === 3 || n === 4;
 }
 
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function quoteLargeJsonIntegers(input: string): string {
+  return input.replace(
+    /"(?:\\.|[^"\\])*"|(:\s*)(-?\d{15,})(?=\s*[,}\]])/g,
+    (match, prefix?: string, digits?: string) =>
+      prefix !== undefined && digits !== undefined ? `${prefix}"${digits}"` : match,
+  );
+}
+
 export function parseNetfaceTicketInput(input: unknown): string {
   const value = String(input ?? '').trim();
   if (!value) return '0';
@@ -54,8 +70,8 @@ export function parseNetfaceTicketInput(input: unknown): string {
   for (const part of queryText.split('&')) {
     if (!part) continue;
     const eq = part.indexOf('=');
-    const k = decodeURIComponent(eq >= 0 ? part.slice(0, eq) : part);
-    const v = decodeURIComponent(eq >= 0 ? part.slice(eq + 1) : '');
+    const k = safeDecodeURIComponent(eq >= 0 ? part.slice(0, eq) : part);
+    const v = safeDecodeURIComponent(eq >= 0 ? part.slice(eq + 1) : '');
     if (!params.has(k)) params.set(k, v);
   }
   const result = params.get('ticketId') || (path.includes('/netface/') ? params.get('id') : null);
@@ -271,7 +287,7 @@ export function netfaceSignal(
     const trimmed = extension.trim();
     if (!trimmed) return null;
     try {
-      extension = JSON.parse(trimmed.replace(/(:\s*)(\d{15,})(?=\s*[,}\]])/g, '$1"$2"'));
+      extension = JSON.parse(quoteLargeJsonIntegers(trimmed));
     } catch {
       return null;
     }
@@ -299,6 +315,7 @@ export interface NetfaceRoomTarget {
   roomId: string;
   streamId: string;
   starStreamId: string;
+  adminStreamId?: string;
   userId: string;
   userName: string;
 }
@@ -312,13 +329,18 @@ export function netfaceRoomInfo(
   if (!/^\d+$/.test(starId) || !/^\d+$/.test(userId) || !info?.reservationId) {
     throw new Error('口袋没有返回完整的入场信息');
   }
-  return {
+  const adminUserId = String(info?.adminUserId ?? info?.adminInfo?.userId ?? '').trim();
+  const target: NetfaceRoomTarget = {
     roomId: `netface-${starId}`,
     streamId: `netface-${userId}-${starId}`,
     starStreamId: `netface-${starId}`,
     userId,
     userName: String(account?.nickname || account?.nickName || userId),
   };
+  if (adminUserId && adminUserId !== '0' && /^\d+$/.test(adminUserId)) {
+    target.adminStreamId = `netface-${adminUserId}`;
+  }
+  return target;
 }
 
 /**
@@ -353,11 +375,13 @@ export function applyNetfaceWaitTimes(
   events: NetfaceEventItem[],
   waitContent: any,
 ): NetfaceEventItem[] {
-  const rows = Array.isArray(waitContent?.waitTimeResps)
-    ? waitContent.waitTimeResps
-    : Array.isArray(waitContent)
-      ? waitContent
-      : [];
+  const rawRows =
+    waitContent?.infos ??
+    waitContent?.waitTimeResps ??
+    waitContent?.content?.infos ??
+    waitContent?.content?.waitTimeResps ??
+    waitContent;
+  const rows = Array.isArray(rawRows) ? rawRows : [];
   if (!rows.length) return events;
   const map = new Map<string, any>();
   for (const row of rows) {

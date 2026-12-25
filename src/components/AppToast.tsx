@@ -12,11 +12,13 @@ import { scheduleOnRN } from 'react-native-worklets';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { shouldRenderToast, toastDurationMs, useUiStore } from '../store';
 import { usePalette } from '../theme';
 import { APPLE_DURATION, APPLE_SPRING_SNAPPY, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { typography } from '../theme/typography';
 import { hapticSelection } from '../utils/haptics';
+import { GlassSurface } from './GlassSurface';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const EXIT_DURATION_MS = APPLE_DURATION.toastExit;
@@ -44,7 +46,8 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
   const toastId = useUiStore((state) => state.toastId);
   const hideToast = useUiStore((state) => state.hideToast);
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
+  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
+  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const insets = useSafeAreaInsets();
   const tx = useSharedValue(0);
   const ty = useSharedValue(-22);
@@ -378,13 +381,22 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
       style={[
         styles.banner,
         showAction ? styles.bannerWithAction : null,
-        {
-          backgroundColor: palette.surfaceElevated,
-          borderColor: palette.hairline,
-          shadowColor: palette.name === 'dark' ? '#000000' : '#404556',
-        },
+        useNativeGlass
+          ? {
+              backgroundColor: 'transparent',
+              borderWidth: 0,
+              shadowOpacity: 0,
+            }
+          : {
+              backgroundColor: palette.surfaceElevated,
+              borderColor: palette.hairline,
+              shadowColor: palette.name === 'dark' ? '#000000' : '#404556',
+            },
       ]}
     >
+      {useNativeGlass ? (
+        <GlassSurface asBackground role="toast" glassStyle="regular" radius={22} />
+      ) : null}
       <Animated.View style={[styles.iconWrap, { backgroundColor: toneSoft }, iconAnimStyle]}>
         <MaterialCommunityIcons name={iconName} size={17} color={toneColor} />
       </Animated.View>

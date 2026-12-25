@@ -8,6 +8,7 @@
 @interface YayaNetfaceVideoRegistry : NSObject
 + (instancetype)shared;
 - (void)setEngine:(nullable ZegoExpressEngine *)engine;
+- (void)setActiveRoomId:(NSString *)roomId;
 - (void)setPreviewWanted:(BOOL)wanted;
 - (void)setPlayingStream:(NSString *)streamId wanted:(BOOL)wanted;
 - (void)registerLocalView:(UIView *)view mode:(ZegoViewMode)mode;
@@ -19,11 +20,18 @@
 @implementation YayaNetfaceVideoRegistry {
   __weak ZegoExpressEngine *_engine;
   __weak UIView *_localView;
+  __weak UIView *_boundLocalView;
   ZegoViewMode _localMode;
+  ZegoViewMode _boundLocalMode;
+  BOOL _localPreviewing;
   BOOL _previewWanted;
-  NSMutableDictionary<NSString *, UIView *> *_remoteViews;
+  NSString *_activeRoomId;
+  NSMapTable<NSString *, UIView *> *_remoteViews;
   NSMutableDictionary<NSString *, NSNumber *> *_remoteModes;
+  NSMapTable<NSString *, UIView *> *_boundRemoteViews;
+  NSMutableDictionary<NSString *, NSNumber *> *_boundRemoteModes;
   NSMutableSet<NSString *> *_playingStreams;
+  NSMutableSet<NSString *> *_remotePlaying;
 }
 
 + (instancetype)shared {
@@ -38,24 +46,49 @@
 - (instancetype)init {
   if (self = [super init]) {
     _localMode = ZegoViewModeAspectFit;
-    _remoteViews = [NSMutableDictionary dictionary];
+    _boundLocalMode = ZegoViewModeAspectFit;
+    _activeRoomId = @"";
+    _remoteViews = [NSMapTable strongToWeakObjectsMapTable];
     _remoteModes = [NSMutableDictionary dictionary];
+    _boundRemoteViews = [NSMapTable strongToWeakObjectsMapTable];
+    _boundRemoteModes = [NSMutableDictionary dictionary];
     _playingStreams = [NSMutableSet set];
+    _remotePlaying = [NSMutableSet set];
   }
   return self;
 }
 
+- (NSString *)trimStreamId:(NSString *)streamId {
+  return [(streamId ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 - (void)setEngine:(nullable ZegoExpressEngine *)engine {
+  BOOL changed = (_engine != engine);
   _engine = engine;
+  if (changed) {
+    _localPreviewing = NO;
+    _boundLocalView = nil;
+    [_remotePlaying removeAllObjects];
+    [_boundRemoteViews removeAllObjects];
+    [_boundRemoteModes removeAllObjects];
+  }
   if (!engine) {
     _previewWanted = NO;
+    _activeRoomId = @"";
+    _localView = nil;
+    [_remoteViews removeAllObjects];
+    [_remoteModes removeAllObjects];
     [_playingStreams removeAllObjects];
     return;
   }
   [self syncLocal];
-  for (NSString *sid in _playingStreams) {
+  for (NSString *sid in [_playingStreams copy]) {
     [self syncRemote:sid];
   }
+}
+
+- (void)setActiveRoomId:(NSString *)roomId {
+  _activeRoomId = [[self trimStreamId:roomId] copy];
 }
 
 - (void)setPreviewWanted:(BOOL)wanted {
@@ -64,68 +97,132 @@
 }
 
 - (void)setPlayingStream:(NSString *)streamId wanted:(BOOL)wanted {
-  if (streamId.length == 0) return;
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
   if (wanted) {
-    [_playingStreams addObject:streamId];
-    [self syncRemote:streamId];
+    [_playingStreams addObject:cleanId];
+    [self syncRemote:cleanId];
   } else {
-    [_playingStreams removeObject:streamId];
-    [_engine stopPlayingStream:streamId];
+    [_playingStreams removeObject:cleanId];
+    [_remotePlaying removeObject:cleanId];
+    [_boundRemoteViews removeObjectForKey:cleanId];
+    [_boundRemoteModes removeObjectForKey:cleanId];
+    [_engine stopPlayingStream:cleanId];
   }
 }
 
 - (void)registerLocalView:(UIView *)view mode:(ZegoViewMode)mode {
   _localView = view;
   _localMode = mode;
-  [self syncLocal];
+  if (_previewWanted) {
+    [self syncLocal];
+  }
 }
 
 - (void)unregisterLocalView:(UIView *)view {
   if (_localView == view) {
     _localView = nil;
-    [_engine stopPreview];
+    if (_localPreviewing && _boundLocalView == view) {
+      _localPreviewing = NO;
+      _boundLocalView = nil;
+      [_engine stopPreview];
+    }
   }
 }
 
 - (void)registerRemoteView:(UIView *)view streamId:(NSString *)streamId mode:(ZegoViewMode)mode {
-  if (streamId.length == 0) return;
-  _remoteViews[streamId] = view;
-  _remoteModes[streamId] = @(mode);
-  [self syncRemote:streamId];
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
+  [_remoteViews setObject:view forKey:cleanId];
+  _remoteModes[cleanId] = @(mode);
+  if ([_playingStreams containsObject:cleanId]) {
+    [self syncRemote:cleanId];
+  }
 }
 
 - (void)unregisterRemoteView:(UIView *)view streamId:(NSString *)streamId {
-  if (streamId.length == 0) return;
-  if (_remoteViews[streamId] == view) {
-    [_remoteViews removeObjectForKey:streamId];
-    [_remoteModes removeObjectForKey:streamId];
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
+  UIView *current = [_remoteViews objectForKey:cleanId];
+  if (current == view || current == nil) {
+    [_remoteViews removeObjectForKey:cleanId];
+    [_remoteModes removeObjectForKey:cleanId];
+    if ([_playingStreams containsObject:cleanId]) {
+      [self syncRemote:cleanId];
+    } else {
+      UIView *bound = [_boundRemoteViews objectForKey:cleanId];
+      if (bound == view || bound == nil) {
+        [_boundRemoteViews removeObjectForKey:cleanId];
+        [_boundRemoteModes removeObjectForKey:cleanId];
+        if ([_remotePlaying containsObject:cleanId]) {
+          [_remotePlaying removeObject:cleanId];
+          [_engine stopPlayingStream:cleanId];
+        }
+      }
+    }
   }
 }
 
 - (void)syncLocal {
   ZegoExpressEngine *eng = _engine;
   if (!eng) return;
-  if (_previewWanted && _localView) {
-    ZegoCanvas *canvas = [ZegoCanvas canvasWithView:_localView];
+  UIView *view = _localView;
+  if (_previewWanted && view) {
+    if (_localPreviewing && _boundLocalView == view && _boundLocalMode == _localMode) {
+      return;
+    }
+    if (_localPreviewing) {
+      [eng stopPreview];
+      _localPreviewing = NO;
+    }
+    ZegoCanvas *canvas = [ZegoCanvas canvasWithView:view];
     canvas.viewMode = _localMode;
+    canvas.backgroundColor = 0x000000;
     [eng startPreview:canvas];
+    _boundLocalView = view;
+    _boundLocalMode = _localMode;
+    _localPreviewing = YES;
   } else if (!_previewWanted) {
-    [eng stopPreview];
+    if (_localPreviewing) {
+      [eng stopPreview];
+    }
+    _localPreviewing = NO;
+    _boundLocalView = nil;
   }
 }
 
 - (void)syncRemote:(NSString *)streamId {
   ZegoExpressEngine *eng = _engine;
   if (!eng || ![_playingStreams containsObject:streamId]) return;
-  UIView *view = _remoteViews[streamId];
-  if (view) {
-    ZegoCanvas *canvas = [ZegoCanvas canvasWithView:view];
-    NSNumber *modeNum = _remoteModes[streamId];
-    canvas.viewMode = modeNum ? (ZegoViewMode)modeNum.integerValue : ZegoViewModeAspectFit;
-    [eng startPlayingStream:streamId canvas:canvas];
-  } else {
-    [eng startPlayingStream:streamId canvas:nil];
+  UIView *view = [_remoteViews objectForKey:streamId];
+  NSNumber *modeNum = _remoteModes[streamId];
+  ZegoViewMode mode = modeNum ? (ZegoViewMode)modeNum.integerValue : ZegoViewModeAspectFit;
+  BOOL isPlaying = [_remotePlaying containsObject:streamId];
+  UIView *boundView = [_boundRemoteViews objectForKey:streamId];
+  NSNumber *boundModeNum = _boundRemoteModes[streamId];
+  if (isPlaying && boundView == view && boundModeNum && (ZegoViewMode)boundModeNum.integerValue == mode) {
+    return;
   }
+  ZegoCanvas *canvas = nil;
+  if (view) {
+    canvas = [ZegoCanvas canvasWithView:view];
+    canvas.viewMode = mode;
+    canvas.backgroundColor = 0x000000;
+  }
+  if (_activeRoomId.length > 0) {
+    ZegoPlayerConfig *cfg = [[ZegoPlayerConfig alloc] init];
+    cfg.roomID = _activeRoomId;
+    [eng startPlayingStream:streamId canvas:canvas config:cfg];
+  } else {
+    [eng startPlayingStream:streamId canvas:canvas];
+  }
+  if (view) {
+    [_boundRemoteViews setObject:view forKey:streamId];
+  } else {
+    [_boundRemoteViews removeObjectForKey:streamId];
+  }
+  _boundRemoteModes[streamId] = @(mode);
+  [_remotePlaying addObject:streamId];
 }
 @end
 
@@ -160,7 +257,7 @@
 }
 
 - (void)setStreamId:(NSString *)streamId {
-  NSString *next = streamId ?: @"";
+  NSString *next = [(streamId ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
   if ([_streamId isEqualToString:next]) return;
   _streamId = [next copy];
   [self syncRegistration];
@@ -241,14 +338,21 @@ RCT_EXPORT_VIEW_PROPERTY(viewMode, NSString)
 RCT_EXPORT_VIEW_PROPERTY(active, BOOL)
 @end
 
+static const NSTimeInterval kNetfaceDestroyTimeoutSec = 4.0;
+static NSString *const kNetfaceFanStreamExtraInfo = @"{\"curRole\":3}";
+
 @interface NetfaceRtc : RCTEventEmitter <RCTBridgeModule, ZegoEventHandler>
 @end
 
 @implementation NetfaceRtc {
   BOOL _hasListeners;
   ZegoExpressEngine *_engine;
+  BOOL _destroyInFlight;
+  NSMutableArray<dispatch_block_t> *_pendingAfterDestroy;
   NSString *_activeRoomId;
   NSMutableSet<NSString *> *_activePlayingStreams;
+  BOOL _audioSessionObserversRegistered;
+  BOOL _audioSessionActive;
 }
 
 RCT_EXPORT_MODULE(NetfaceRtc)
@@ -261,8 +365,111 @@ RCT_EXPORT_MODULE(NetfaceRtc)
   if (self = [super init]) {
     _activeRoomId = @"";
     _activePlayingStreams = [NSMutableSet set];
+    _pendingAfterDestroy = [NSMutableArray array];
+    [self registerAudioSessionObservers];
   }
   return self;
+}
+
+- (void)dealloc {
+  [self unregisterAudioSessionObservers];
+}
+
+- (void)registerAudioSessionObservers {
+  if (_audioSessionObserversRegistered) return;
+  NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+  [nc addObserver:self
+         selector:@selector(handleAudioSessionInterruption:)
+             name:AVAudioSessionInterruptionNotification
+           object:nil];
+  [nc addObserver:self
+         selector:@selector(handleMediaServicesWereReset:)
+             name:AVAudioSessionMediaServicesWereResetNotification
+           object:nil];
+  _audioSessionObserversRegistered = YES;
+}
+
+- (void)unregisterAudioSessionObservers {
+  if (!_audioSessionObserversRegistered) return;
+  NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+  [nc removeObserver:self name:AVAudioSessionInterruptionNotification object:nil];
+  [nc removeObserver:self name:AVAudioSessionMediaServicesWereResetNotification object:nil];
+  _audioSessionObserversRegistered = NO;
+}
+
+- (void)configureAudioSessionActive:(BOOL)active {
+  AVAudioSession *session = [AVAudioSession sharedInstance];
+  NSError *err = nil;
+  if (active) {
+    AVAudioSessionCategoryOptions opts =
+        AVAudioSessionCategoryOptionDefaultToSpeaker |
+        AVAudioSessionCategoryOptionAllowBluetooth |
+        AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+    if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
+                         mode:AVAudioSessionModeVideoChat
+                      options:opts
+                        error:&err]) {
+      NSLog(@"[NetfaceRtc] AVAudioSession setCategory failed: %@", err.localizedDescription);
+    }
+    err = nil;
+    if ([session setActive:YES error:&err]) {
+      _audioSessionActive = YES;
+    } else {
+      NSLog(@"[NetfaceRtc] AVAudioSession setActive:YES failed: %@", err.localizedDescription);
+    }
+  } else {
+    if (!_audioSessionActive) return;
+    _audioSessionActive = NO;
+    if (![session setActive:NO
+                withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                      error:&err]) {
+      NSLog(@"[NetfaceRtc] AVAudioSession setActive:NO failed: %@", err.localizedDescription);
+    }
+  }
+}
+
+- (void)handleAudioSessionInterruption:(NSNotification *)note {
+  NSNumber *typeNum = note.userInfo[AVAudioSessionInterruptionTypeKey];
+  if (!typeNum) return;
+  AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)typeNum.unsignedIntegerValue;
+  if (type == AVAudioSessionInterruptionTypeBegan) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self->_audioSessionActive = NO;
+    });
+  } else if (type == AVAudioSessionInterruptionTypeEnded) {
+    NSNumber *optNum = note.userInfo[AVAudioSessionInterruptionOptionKey];
+    AVAudioSessionInterruptionOptions opts = (AVAudioSessionInterruptionOptions)optNum.unsignedIntegerValue;
+    if (opts & AVAudioSessionInterruptionOptionShouldResume) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_engine) {
+          [self configureAudioSessionActive:YES];
+        }
+      });
+    }
+  }
+}
+
+- (void)handleMediaServicesWereReset:(NSNotification *)note {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    self->_audioSessionActive = NO;
+    if (self->_engine) {
+      [self configureAudioSessionActive:YES];
+    }
+  });
+}
+
+- (NSString *)trimStreamId:(NSString *)streamId {
+  return [(streamId ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+- (void)runWhenEngineIdle:(dispatch_block_t)task {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (self->_destroyInFlight) {
+      [self->_pendingAfterDestroy addObject:[task copy]];
+    } else {
+      task();
+    }
+  });
 }
 
 - (NSArray<NSString *> *)supportedEvents {
@@ -323,9 +530,10 @@ RCT_EXPORT_MODULE(NetfaceRtc)
 
 - (ZegoScenario)mapScenario:(NSInteger)scenario {
   switch (scenario) {
-    case 3: return ZegoScenarioStandardVideoCall;
-    case 4: return ZegoScenarioHighQualityVideoCall;
-    case 5: return ZegoScenarioStandardChatroom;
+    case 0:
+    case 3: return ZegoScenarioDefault;
+    case 4: return ZegoScenarioStandardVideoCall;
+    case 5: return ZegoScenarioHighQualityVideoCall;
     case 6: return ZegoScenarioHighQualityChatroom;
     case 7: return ZegoScenarioBroadcast;
     case 8: return ZegoScenarioKaraoke;
@@ -436,9 +644,24 @@ RCT_EXPORT_MODULE(NetfaceRtc)
 
 #pragma mark - React Methods
 
+- (void)ensurePermissionForMediaType:(AVMediaType)mediaType completion:(void (^)(BOOL granted))completion {
+  AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:mediaType];
+  if (status == AVAuthorizationStatusAuthorized) {
+    completion(YES);
+    return;
+  }
+  if (status == AVAuthorizationStatusDenied || status == AVAuthorizationStatusRestricted) {
+    completion(NO);
+    return;
+  }
+  [AVCaptureDevice requestAccessForMediaType:mediaType completionHandler:^(BOOL granted) {
+    completion(granted);
+  }];
+}
+
 RCT_EXPORT_METHOD(requestPermissions:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL camOk) {
-    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL micOk) {
+  [self ensurePermissionForMediaType:AVMediaTypeVideo completion:^(BOOL camOk) {
+    [self ensurePermissionForMediaType:AVMediaTypeAudio completion:^(BOOL micOk) {
       BOOL granted = camOk && micOk;
       NSString *msg = @"";
       if (!granted) {
@@ -457,84 +680,158 @@ RCT_EXPORT_METHOD(requestPermissions:(RCTPromiseResolveBlock)resolve rejecter:(R
   }];
 }
 
+- (void)createEngineNow:(double)appId appSign:(NSString *)appSign scenario:(NSInteger)scenario resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject {
+  [self configureAudioSessionActive:YES];
+  // Must be set before createEngineWithProfile so multi-room and advanced flags take effect.
+  [ZegoExpressEngine setRoomMode:ZegoRoomModeMultiRoom];
+  ZegoEngineConfig *engineConfig = [[ZegoEngineConfig alloc] init];
+  engineConfig.advancedConfig = @{
+    @"video_encoder_profile": @"high",
+    @"prefer_play_ultra_source": @"1",
+    @"ultra_low_latency": @"true",
+    @"audio_loopback_after_prep": @"true",
+    @"enforce_audio_loopback_in_sync": @"true",
+  };
+  [ZegoExpressEngine setEngineConfig:engineConfig];
+
+  ZegoEngineProfile *profile = [[ZegoEngineProfile alloc] init];
+  profile.appID = (unsigned int)appId;
+  profile.appSign = appSign;
+  profile.scenario = [self mapScenario:scenario];
+  ZegoExpressEngine *inst = [ZegoExpressEngine createEngineWithProfile:profile eventHandler:self];
+  if (!inst) {
+    [self configureAudioSessionActive:NO];
+    reject(@"E_ZEGO_INIT", @"初始化音视频引擎失败", nil);
+    return;
+  }
+  self->_engine = inst;
+  self->_activeRoomId = @"";
+  [self->_activePlayingStreams removeAllObjects];
+  [[YayaNetfaceVideoRegistry shared] setEngine:inst];
+  [[YayaNetfaceVideoRegistry shared] setActiveRoomId:@""];
+
+  if ([inst respondsToSelector:@selector(enableHardwareDecoder:)]) {
+    [inst enableHardwareDecoder:YES];
+  }
+  if ([inst respondsToSelector:@selector(enableDebugAssistant:)]) {
+    [inst enableDebugAssistant:NO];
+  }
+  if ([inst respondsToSelector:@selector(enableHeadphoneMonitor:)]) {
+    [inst enableHeadphoneMonitor:NO];
+  }
+
+  ZegoVideoConfig *cfg = [ZegoVideoConfig configWithPreset:ZegoVideoConfigPreset720P];
+  cfg.captureResolution = CGSizeMake(720, 1280);
+  cfg.encodeResolution = CGSizeMake(720, 1280);
+  cfg.fps = 25;
+  cfg.bitrate = 1500;
+  [inst setVideoConfig:cfg];
+
+  ZegoAudioConfig *audioCfg = [ZegoAudioConfig configWithPreset:ZegoAudioConfigPresetHighQuality];
+  audioCfg.codecID = ZegoAudioCodecIDNormal2;
+  [inst setAudioConfig:audioCfg];
+
+  [inst useFrontCamera:YES];
+  [inst setVideoMirrorMode:ZegoVideoMirrorModeOnlyPreviewMirror];
+  [inst muteMicrophone:YES];
+  [inst enableCamera:NO];
+  [inst setAudioRouteToSpeaker:YES];
+  resolve(@(YES));
+}
+
+- (void)destroyEngineInternal:(dispatch_block_t)onComplete {
+  ZegoExpressEngine *eng = self->_engine;
+  if (!eng) {
+    [[YayaNetfaceVideoRegistry shared] setEngine:nil];
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
+    [self configureAudioSessionActive:NO];
+    if (onComplete) onComplete();
+    return;
+  }
+  if (self->_destroyInFlight) {
+    if (onComplete) [self->_pendingAfterDestroy addObject:[onComplete copy]];
+    return;
+  }
+  self->_destroyInFlight = YES;
+  NSString *roomId = self->_activeRoomId;
+  self->_activeRoomId = @"";
+  NSArray<NSString *> *streams = self->_activePlayingStreams.allObjects;
+  [self->_activePlayingStreams removeAllObjects];
+  self->_engine = nil;
+  [[YayaNetfaceVideoRegistry shared] setEngine:nil];
+  [UIApplication sharedApplication].idleTimerDisabled = NO;
+
+  [eng stopSoundLevelMonitor];
+  [eng muteMicrophone:YES];
+  [eng enableCamera:NO];
+  [eng stopPublishingStream];
+  [eng stopPreview];
+  for (NSString *sid in streams) { [eng stopPlayingStream:sid]; }
+  if (roomId.length > 0) { [eng logoutRoom:roomId]; }
+  [eng setEventHandler:nil];
+
+  __block BOOL settled = NO;
+  __block dispatch_block_t timeoutBlock = nil;
+  dispatch_block_t finish = ^{
+    if (settled) return;
+    settled = YES;
+    if (timeoutBlock) {
+      dispatch_block_cancel(timeoutBlock);
+      timeoutBlock = nil;
+    }
+    self->_destroyInFlight = NO;
+    [self configureAudioSessionActive:NO];
+    if (onComplete) onComplete();
+    NSArray<dispatch_block_t> *queued = [self->_pendingAfterDestroy copy];
+    [self->_pendingAfterDestroy removeAllObjects];
+    for (NSUInteger i = 0; i < queued.count; i++) {
+      if (self->_destroyInFlight) {
+        NSArray<dispatch_block_t> *remaining = [queued subarrayWithRange:NSMakeRange(i, queued.count - i)];
+        [self->_pendingAfterDestroy addObjectsFromArray:remaining];
+        break;
+      }
+      queued[i]();
+    }
+  };
+
+  timeoutBlock = dispatch_block_create(0, ^{
+    finish();
+  });
+  dispatch_after(
+      dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kNetfaceDestroyTimeoutSec * NSEC_PER_SEC)),
+      dispatch_get_main_queue(),
+      timeoutBlock);
+  [ZegoExpressEngine destroyEngine:^{
+    dispatch_async(dispatch_get_main_queue(), finish);
+  }];
+}
+
 RCT_EXPORT_METHOD(createEngine:(double)appId appSign:(NSString *)appSign scenario:(NSInteger)scenario resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     if (appId <= 0 || appSign.length == 0) {
       reject(@"E_PARAM", @"无效的 ZEGO appId 或 appSign", nil);
       return;
     }
-    void (^createNow)(void) = ^{
-      ZegoEngineProfile *profile = [[ZegoEngineProfile alloc] init];
-      profile.appID = (unsigned int)appId;
-      profile.appSign = appSign;
-      profile.scenario = [self mapScenario:scenario];
-      ZegoExpressEngine *inst = [ZegoExpressEngine createEngineWithProfile:profile eventHandler:self];
-      if (!inst) {
-        reject(@"E_ZEGO_INIT", @"初始化音视频引擎失败", nil);
-        return;
-      }
-      self->_engine = inst;
-      self->_activeRoomId = @"";
-      [self->_activePlayingStreams removeAllObjects];
-      [[YayaNetfaceVideoRegistry shared] setEngine:inst];
-
-      ZegoVideoConfig *cfg = [ZegoVideoConfig configWithPreset:ZegoVideoConfigPreset720P];
-      cfg.captureResolution = CGSizeMake(720, 1280);
-      cfg.encodeResolution = CGSizeMake(720, 1280);
-      cfg.fps = 20;
-      cfg.bitrate = 1200;
-      [inst setVideoConfig:cfg];
-      [inst useFrontCamera:YES];
-      [inst setVideoMirrorMode:ZegoVideoMirrorModeOnlyPreviewMirror];
-      [inst muteMicrophone:YES];
-      [inst enableCamera:NO];
-      [inst setAudioRouteToSpeaker:YES];
-      resolve(@(YES));
-    };
-
     if (self->_engine) {
-      self->_engine = nil;
-      [[YayaNetfaceVideoRegistry shared] setEngine:nil];
-      [ZegoExpressEngine destroyEngine:^{
-        dispatch_async(dispatch_get_main_queue(), createNow);
+      [self destroyEngineInternal:^{
+        [self createEngineNow:appId appSign:appSign scenario:scenario resolver:resolve rejecter:reject];
       }];
-    } else {
-      createNow();
+      return;
     }
-  });
+    [self createEngineNow:appId appSign:appSign scenario:scenario resolver:resolve rejecter:reject];
+  }];
 }
 
 RCT_EXPORT_METHOD(destroyEngine:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    ZegoExpressEngine *eng = self->_engine;
-    self->_engine = nil;
-    NSString *roomId = self->_activeRoomId;
-    self->_activeRoomId = @"";
-    NSArray<NSString *> *streams = self->_activePlayingStreams.allObjects;
-    [self->_activePlayingStreams removeAllObjects];
-    [[YayaNetfaceVideoRegistry shared] setEngine:nil];
-    [UIApplication sharedApplication].idleTimerDisabled = NO;
-
-    if (!eng) {
-      resolve(@(YES));
-      return;
-    }
-    [eng stopSoundLevelMonitor];
-    [eng muteMicrophone:YES];
-    [eng enableCamera:NO];
-    [eng stopPublishingStream];
-    [eng stopPreview];
-    for (NSString *sid in streams) { [eng stopPlayingStream:sid]; }
-    if (roomId.length > 0) { [eng logoutRoom:roomId]; }
-    [eng setEventHandler:nil];
-    [ZegoExpressEngine destroyEngine:^{
+    [self destroyEngineInternal:^{
       resolve(@(YES));
     }];
   });
 }
 
 RCT_EXPORT_METHOD(startPreview:(BOOL)mirror resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     if (!self->_engine) {
       reject(@"E_STATE", @"音视频引擎未初始化", nil);
       return;
@@ -542,74 +839,96 @@ RCT_EXPORT_METHOD(startPreview:(BOOL)mirror resolver:(RCTPromiseResolveBlock)res
     [self->_engine setVideoMirrorMode:mirror ? ZegoVideoMirrorModeOnlyPreviewMirror : ZegoVideoMirrorModeNoMirror];
     [[YayaNetfaceVideoRegistry shared] setPreviewWanted:YES];
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(stopPreview:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     [[YayaNetfaceVideoRegistry shared] setPreviewWanted:NO];
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(loginRoom:(NSString *)roomId userId:(NSString *)userId userName:(NSString *)userName resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     if (!self->_engine) {
       reject(@"E_STATE", @"音视频引擎未初始化", nil);
       return;
     }
-    if (roomId.length == 0 || userId.length == 0) {
+    NSString *cleanRoomId = [self trimStreamId:roomId];
+    NSString *cleanUserId = [self trimStreamId:userId];
+    if (cleanRoomId.length == 0 || cleanUserId.length == 0) {
       reject(@"E_PARAM", @"缺少有效的房间或用户标识", nil);
       return;
     }
-    self->_activeRoomId = [roomId copy];
-    ZegoUser *user = [ZegoUser userWithUserID:userId userName:(userName.length > 0 ? userName : userId)];
+    self->_activeRoomId = [cleanRoomId copy];
+    [[YayaNetfaceVideoRegistry shared] setActiveRoomId:cleanRoomId];
+    [self configureAudioSessionActive:YES];
+    ZegoUser *user = [ZegoUser userWithUserID:cleanUserId userName:(userName.length > 0 ? userName : cleanUserId)];
     ZegoRoomConfig *cfg = [ZegoRoomConfig defaultConfig];
     cfg.isUserStatusNotify = YES;
-    [self->_engine loginRoom:roomId user:user config:cfg];
+    [self->_engine loginRoom:cleanRoomId user:user config:cfg];
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(logoutRoom:(NSString *)roomId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     NSArray<NSString *> *streams = self->_activePlayingStreams.allObjects;
+    NSString *prevRoomId = self->_activeRoomId;
     [self->_activePlayingStreams removeAllObjects];
     self->_activeRoomId = @"";
     for (NSString *sid in streams) {
       [[YayaNetfaceVideoRegistry shared] setPlayingStream:sid wanted:NO];
     }
     [[YayaNetfaceVideoRegistry shared] setPreviewWanted:NO];
+    [[YayaNetfaceVideoRegistry shared] setActiveRoomId:@""];
     if (self->_engine) {
       [self->_engine stopPublishingStream];
-      if (roomId.length > 0) [self->_engine logoutRoom:roomId];
+      NSString *cleanRoomId = [self trimStreamId:roomId];
+      NSString *targetRoomId = cleanRoomId.length > 0 ? cleanRoomId : prevRoomId;
+      if (targetRoomId.length > 0) [self->_engine logoutRoom:targetRoomId];
       else [self->_engine logoutRoom];
     }
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(startPublishingStream:(NSString *)streamId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     if (!self->_engine) {
       reject(@"E_STATE", @"音视频引擎未初始化", nil);
       return;
     }
-    [self->_engine startPublishingStream:streamId];
+    NSString *cleanId = [self trimStreamId:streamId];
+    if (cleanId.length == 0) {
+      reject(@"E_PARAM", @"无效的推流 ID", nil);
+      return;
+    }
+    // Pocket48 staff and member clients identify fan streams via curRole=3 (ZegoRole.FANS).
+    [self->_engine setStreamExtraInfo:kNetfaceFanStreamExtraInfo callback:nil];
+    if (self->_activeRoomId.length > 0) {
+      ZegoPublisherConfig *pubCfg = [[ZegoPublisherConfig alloc] init];
+      pubCfg.roomID = self->_activeRoomId;
+      [self->_engine startPublishingStream:cleanId config:pubCfg channel:ZegoPublishChannelMain];
+    } else {
+      [self->_engine startPublishingStream:cleanId];
+    }
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(stopPublishingStream:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  [self runWhenEngineIdle:^{
     [self->_engine stopPublishingStream];
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(startPlayingStream:(NSString *)streamId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (streamId.length == 0) {
+  [self runWhenEngineIdle:^{
+    NSString *cleanId = [self trimStreamId:streamId];
+    if (cleanId.length == 0) {
       reject(@"E_PARAM", @"缺少有效的 streamId", nil);
       return;
     }
@@ -617,22 +936,23 @@ RCT_EXPORT_METHOD(startPlayingStream:(NSString *)streamId resolver:(RCTPromiseRe
       reject(@"E_STATE", @"音视频引擎未初始化", nil);
       return;
     }
-    [self->_activePlayingStreams addObject:streamId];
-    [[YayaNetfaceVideoRegistry shared] setPlayingStream:streamId wanted:YES];
+    [self->_activePlayingStreams addObject:cleanId];
+    [[YayaNetfaceVideoRegistry shared] setPlayingStream:cleanId wanted:YES];
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(stopPlayingStream:(NSString *)streamId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (streamId.length == 0) {
+  [self runWhenEngineIdle:^{
+    NSString *cleanId = [self trimStreamId:streamId];
+    if (cleanId.length == 0) {
       resolve(@(YES));
       return;
     }
-    [self->_activePlayingStreams removeObject:streamId];
-    [[YayaNetfaceVideoRegistry shared] setPlayingStream:streamId wanted:NO];
+    [self->_activePlayingStreams removeObject:cleanId];
+    [[YayaNetfaceVideoRegistry shared] setPlayingStream:cleanId wanted:NO];
     resolve(@(YES));
-  });
+  }];
 }
 
 RCT_EXPORT_METHOD(muteMicrophone:(BOOL)mute) {
@@ -640,7 +960,9 @@ RCT_EXPORT_METHOD(muteMicrophone:(BOOL)mute) {
 }
 
 RCT_EXPORT_METHOD(mutePlayStreamAudio:(NSString *)streamId mute:(BOOL)mute) {
-  dispatch_async(dispatch_get_main_queue(), ^{ [self->_engine mutePlayStreamAudio:mute streamID:streamId]; });
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
+  dispatch_async(dispatch_get_main_queue(), ^{ [self->_engine mutePlayStreamAudio:mute streamID:cleanId]; });
 }
 
 RCT_EXPORT_METHOD(enableCamera:(BOOL)enable) {
@@ -648,7 +970,11 @@ RCT_EXPORT_METHOD(enableCamera:(BOOL)enable) {
 }
 
 RCT_EXPORT_METHOD(useFrontCamera:(BOOL)front) {
-  dispatch_async(dispatch_get_main_queue(), ^{ [self->_engine useFrontCamera:front]; });
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!self->_engine) return;
+    [self->_engine useFrontCamera:front];
+    [self->_engine setVideoMirrorMode:front ? ZegoVideoMirrorModeOnlyPreviewMirror : ZegoVideoMirrorModeNoMirror];
+  });
 }
 
 RCT_EXPORT_METHOD(setAudioRouteToSpeaker:(BOOL)speaker) {
@@ -676,6 +1002,14 @@ RCT_EXPORT_METHOD(stopSoundLevelMonitor) {
 RCT_EXPORT_METHOD(setKeepScreenOn:(BOOL)enable) {
   dispatch_async(dispatch_get_main_queue(), ^{
     [UIApplication sharedApplication].idleTimerDisabled = enable;
+  });
+}
+
+- (void)invalidate {
+  [self unregisterAudioSessionObservers];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
+    [self destroyEngineInternal:nil];
   });
 }
 @end

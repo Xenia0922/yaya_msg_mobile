@@ -17,9 +17,10 @@
 | `VideoSnapshot` | `UIGraphicsImageRenderer` + `PHPhotoLibrary` 视图与翻牌海报截图保存 | 是 |
 | `CalendarExport` | `EventKit`（兼容 iOS 15~18）一键导出公演/行程到系统日历 | 是 |
 | `LocalReminder` | `UNUserNotificationCenter` 本地定时提醒 | 是 |
+| `NetfaceRtc` | `ZegoExpressEngine`（`~> 3.25.0`，多房间模式 + `AVAudioSession` 音频焦点与中断管理）原生云握手音视频引擎 | 需真机测音视频 |
 | 视觉与播放 | `borderCurve: 'continuous'` 真超椭圆 + 原生 `BlurView` 液态玻璃 + `react-native-video` (`AVPlayer`) | 是 |
 
-> 暂留 Android 专属的高级项：`ApkUpdater`（iOS 不支持静默装 APK，自动降级为外链下载提示）、`BiliLoginModule`、`OnMicRecorder`、`NetfaceRtc`（云握手需额外接入 NERtc iOS SDK）、`LocalAsr`。
+> 暂留 Android 专属的高级项：`ApkUpdater`（iOS 不支持静默装 APK，自动降级为外链下载提示）、`BiliLoginModule`、`OnMicRecorder`、`LocalAsr`。
 
 ---
 

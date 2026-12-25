@@ -2749,4 +2749,10 @@ export const en: Record<string, string> = {
   应用内小窗: 'In-app Mini Window',
   '当前系统或容器不支持跨应用小窗，可使用分屏或应用内小窗':
     'System or container does not support floating PiP; try split-screen or in-app mini window',
+  当前已连接外部音频设备: 'External audio device connected',
+  '未授予蓝牙连接权限，将使用听筒/扬声器进行通话':
+    'Bluetooth permission not granted; using earpiece/speaker',
+  '未授予蓝牙连接权限：通话正常，蓝牙耳机切换将受限':
+    'Bluetooth permission not granted: calls work, headset switching limited',
+  AirPlay: 'AirPlay',
 };

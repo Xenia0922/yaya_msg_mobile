@@ -10,6 +10,8 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { GlassSurface } from './GlassSurface';
 import { ScalePressable } from './Motion';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
+import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { fontFamily, usePalette } from '../theme';
 import { useI18n } from '../i18n';
 
@@ -37,15 +39,27 @@ export function SearchBar({
   onClear?: () => void;
 }) {
   const palette = usePalette();
+  const { reduceTransparency } = useAccessibilityPrefs();
+  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const { t } = useI18n();
   const inputRef = useRef<TextInput>(null);
   const [focused, setFocused] = useState(false);
   return (
     <GlassSurface
       radius={22}
-      role="chip"
-      frostedOnly
-      style={[styles.bar, { borderColor: focused ? palette.tintBorder : palette.hairline }, style]}
+      role={useNativeGlass ? 'bar' : 'chip'}
+      glassStyle={useNativeGlass ? 'regular' : undefined}
+      frostedOnly={!useNativeGlass}
+      interactive={useNativeGlass}
+      style={[
+        styles.bar,
+        useNativeGlass
+          ? focused
+            ? { borderColor: palette.tintBorder, borderWidth: 1 }
+            : { borderWidth: 0 }
+          : { borderColor: focused ? palette.tintBorder : palette.hairline },
+        style,
+      ]}
     >
       <MaterialCommunityIcons
         name="magnify"

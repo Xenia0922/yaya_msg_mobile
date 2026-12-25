@@ -67,9 +67,26 @@ export default function NetfaceCallView({
       ? 'bluetooth-audio'
       : audioRoute === 'headphone'
         ? 'headphones'
-        : speakerOn
-          ? 'volume-high'
-          : 'ear-hearing';
+        : audioRoute === 'airplay'
+          ? 'cast-audio-variant'
+          : audioRoute === 'usb'
+            ? 'usb'
+            : speakerOn
+              ? 'volume-high'
+              : 'ear-hearing';
+
+  const audioLabel =
+    audioRoute === 'bluetooth'
+      ? t('蓝牙')
+      : audioRoute === 'headphone'
+        ? t('耳机')
+        : audioRoute === 'airplay'
+          ? t('AirPlay')
+          : audioRoute === 'usb'
+            ? t('USB 音频')
+            : speakerOn
+              ? t('外放')
+              : t('听筒');
 
   const statusText = session.started
     ? session.paused
@@ -268,15 +285,7 @@ export default function NetfaceCallView({
             onPress={onToggleSpeaker}
             disabled={endingBusy}
             accessibilityRole="button"
-            accessibilityLabel={
-              audioRoute === 'bluetooth'
-                ? t('蓝牙')
-                : audioRoute === 'headphone'
-                  ? t('耳机')
-                  : speakerOn
-                    ? t('外放')
-                    : t('听筒')
-            }
+            accessibilityLabel={audioLabel}
           >
             <MaterialCommunityIcons name={audioIcon} size={22} color="#FFFFFF" />
             <Text
@@ -285,13 +294,7 @@ export default function NetfaceCallView({
               ellipsizeMode="tail"
               maxFontSizeMultiplier={1.15}
             >
-              {audioRoute === 'bluetooth'
-                ? t('蓝牙')
-                : audioRoute === 'headphone'
-                  ? t('耳机')
-                  : speakerOn
-                    ? t('外放')
-                    : t('听筒')}
+              {audioLabel}
             </Text>
           </ScalePressable>
 
