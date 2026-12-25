@@ -98,12 +98,53 @@ jobs:
       - name: Restore release keystore
         env:
           RELEASE_STORE_BASE64: ${{ secrets.RELEASE_STORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: |
           if [ -z "$RELEASE_STORE_BASE64" ]; then
             echo "::error::RELEASE_STORE_BASE64 secret is required; refusing to build a debug-signed/unsigned release APK."
             exit 1
           fi
-          echo "$RELEASE_STORE_BASE64" | base64 --decode > android/app/release.keystore
+          node <<'EOF'
+          const fs = require('fs');
+          const raw = process.env.RELEASE_STORE_BASE64 || '';
+          const hadBom = raw.startsWith('\uFEFF');
+          const hadPem = /-----BEGIN [A-Z0-9 ]+-----/i.test(raw);
+          let b64 = raw
+            .replace(/^\uFEFF/, '')
+            .replace(/^[ \t]*-----(?:BEGIN|END) [A-Z0-9 ]+-----[ \t]*\r?$/gim, '')
+            .trim()
+            .replace(/^(['"])([\s\S]*)\1$/, '$2')
+            .replace(/\s+/g, '')
+            .replace(/-/g, '+')
+            .replace(/_/g, '/');
+          if (b64.length % 4 === 2) b64 += '==';
+          else if (b64.length % 4 === 3) b64 += '=';
+          if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+            const invalidCount = (b64.match(/[^A-Za-z0-9+/=]/g) || []).length;
+            console.error(
+              `::error::RELEASE_STORE_BASE64 is not valid Base64 (rawLen=${raw.length}, cleanedLen=${b64.length}, mod4=${b64.length % 4}, invalidChars=${invalidCount}, hadPem=${hadPem}, hadBom=${hadBom}).`
+            );
+            process.exit(1);
+          }
+          const buf = Buffer.from(b64, 'base64');
+          if (buf.length === 0) {
+            console.error('::error::Decoded release.keystore is empty.');
+            process.exit(1);
+          }
+          fs.writeFileSync('android/app/release.keystore', buf);
+          console.log(`Restored android/app/release.keystore (${buf.length} bytes)`);
+          EOF
+          if [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ]; then
+            echo "::error::RELEASE_STORE_PASSWORD and RELEASE_KEY_ALIAS secrets are required."
+            exit 1
+          fi
+          if ! out="$(keytool -list -keystore android/app/release.keystore -storepass:env RELEASE_STORE_PASSWORD -alias "$RELEASE_KEY_ALIAS" 2>&1)"; then
+            printf '%s\n' "$out"
+            echo "::error::Release keystore verification failed (check RELEASE_STORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS)."
+            exit 1
+          fi
+          echo "Release keystore verified."
           echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/android/app/release.keystore" >> "$GITHUB_ENV"
 
       - name: Assemble release APK
