@@ -10812,13 +10812,13 @@ export default function FollowedRoomsScreen() {
                                 roomPlayer.title ||
                                 ''
                               : roomBarrage.liveInfo.hostName ||
-                                roomPlayer.title ||
                                 selectedRoom?.ownerName ||
+                                roomPlayer.title ||
                                 '',
                             avatar: normalizeUrl(
                               isRoomShortVideoActive
                                 ? activeRoomVideoItem?.senderAvatar || selectedRoom?.avatar || ''
-                                : roomBarrage.liveInfo.hostAvatar || '',
+                                : roomBarrage.liveInfo.hostAvatar || selectedRoom?.avatar || '',
                             ),
                             liveId: roomPlayer.liveId,
                             hostUserId: String(
@@ -10852,8 +10852,8 @@ export default function FollowedRoomsScreen() {
                                   roomPlayer.title ||
                                   ''
                                 : roomBarrage.liveInfo.hostName ||
-                                  roomPlayer.title ||
                                   selectedRoom?.ownerName ||
+                                  roomPlayer.title ||
                                   '';
                               const hostAvatar = normalizeUrl(
                                 isRoomShortVideoActive

@@ -45,6 +45,18 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   });
 }
 
+export function buildLiveBarrageRoomKey(
+  module: 'live' | 'public',
+  liveId?: string,
+  explicitRoomId?: string,
+  enabled = true,
+): string {
+  const id = String(liveId || '').trim();
+  if (!enabled || !id) return '';
+  const fixedRoomId = String(explicitRoomId || '').trim();
+  return `${module}:${id}:${fixedRoomId}`;
+}
+
 export interface UseLiveBarrageOptions {
   liveId?: string;
 
@@ -128,9 +140,9 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
   const clear = useCallback(() => setItems([]), []);
 
   useEffect(() => {
-    const id = String(liveId || '');
+    const id = String(liveId || '').trim();
     const fixedRoomId = String(explicitRoomId || '').trim();
-    const roomKey = enabled && id ? `${module}:${id}:${fixedRoomId}` : '';
+    const roomKey = buildLiveBarrageRoomKey(module, id, fixedRoomId, enabled);
     if (roomKeyRef.current !== roomKey) {
       roomKeyRef.current = roomKey;
       autoRetryCountRef.current = 0;
@@ -404,7 +416,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     );
   }, []);
 
-  const currentRoomKey = enabled && liveId ? `${module}:${String(liveId)}` : '';
+  const currentRoomKey = buildLiveBarrageRoomKey(module, liveId, explicitRoomId, enabled);
   const sameRoom = roomKeyRef.current === currentRoomKey;
   return {
     items: sameRoom ? items : [],

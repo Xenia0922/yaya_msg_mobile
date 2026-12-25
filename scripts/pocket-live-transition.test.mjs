@@ -266,4 +266,44 @@ pkState = reduceLivePkState(pkState, {
 assert.equal(pkState.active, true);
 assert.equal(pkState.users.length, 2);
 
+// 8) useLiveBarrage roomKey 回归：effect 写入键与 render 返回比对键必须共用 buildLiveBarrageRoomKey，
+//    否则无 explicitRoomId 时 `${module}:${id}:` 永不等于 `${module}:${id}`，导致全站弹幕永远卡在「弹幕连接中」且 liveInfo 被清空。
+const barrageSource = readFileSync(
+  new URL('../src/hooks/useLiveBarrage.ts', import.meta.url),
+  'utf8',
+);
+const keyCalls = barrageSource.match(/buildLiveBarrageRoomKey\(/g) || [];
+assert.ok(
+  keyCalls.length >= 3,
+  `useLiveBarrage.ts 必须在声明、effect 与 return 中共用 buildLiveBarrageRoomKey（当前仅 ${keyCalls.length} 处）`,
+);
+const { buildLiveBarrageRoomKey } = load('../src/hooks/useLiveBarrage.ts', {
+  react: {
+    useCallback: (f) => f,
+    useEffect: () => {},
+    useRef: () => ({ current: null }),
+    useState: () => [null, () => {}],
+  },
+  '../api/pocket48': { default: {} },
+  '../services/pocketNim/chatroom': { LiveChatroom: class {} },
+  '../services/pocketNim/credentials': {
+    loadNimCredentials: async () => null,
+    loadSelfProfile: async () => null,
+  },
+  '../services/pocketNim/session': {
+    getNimSessionEpoch: () => 0,
+    subscribeNimSession: () => () => {},
+  },
+  '../services/pocketNim/types': {},
+  '../services/pocketNim/codec': {
+    isLiveEndMessage: () => false,
+    isLiveStreamTransition: () => false,
+    reduceLivePkState: (s) => s,
+  },
+});
+assert.equal(buildLiveBarrageRoomKey('live', '12345', undefined, true), 'live:12345:');
+assert.equal(buildLiveBarrageRoomKey('live', '12345', '', true), 'live:12345:');
+assert.equal(buildLiveBarrageRoomKey('public', '9999', '88888', true), 'public:9999:88888');
+assert.equal(buildLiveBarrageRoomKey('live', '12345', '', false), '');
+
 console.log('连麦切换消息识别与头像缓存测试通过');
