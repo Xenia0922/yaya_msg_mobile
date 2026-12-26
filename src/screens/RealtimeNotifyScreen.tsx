@@ -18,7 +18,8 @@ import { GlassSegmented } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassToggle } from '../components/GlassToggle';
 import { DynamicPill, PulseRingDot, ScalePressable, SpringDisclosure } from '../components/Motion';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useDockInset } from '../hooks/useDockInset';
 import { useI18n } from '../i18n';
 import {
@@ -213,6 +214,8 @@ export default function RealtimeNotifyScreen() {
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(28, false, 'RealtimeNotifyScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   const settings = useSettingsStore(
     useShallow((s) => ({
       p48Token: s.settings.p48Token,
@@ -865,10 +868,13 @@ export default function RealtimeNotifyScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('消息提醒与后台')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('消息提醒与后台')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={styles.flex1}
-        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset + 4, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >

@@ -6,7 +6,8 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { GlassToggle } from '../components/GlassToggle';
 import { GlassSurface } from '../components/GlassSurface';
 import { ScalePressable } from '../components/Motion';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { showDialog } from '../components/AppDialog';
 import { RootStackParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore } from '../store';
@@ -93,6 +94,8 @@ export default function AutoTasksScreen() {
   const [batchCheckinBusy, setBatchCheckinBusy] = useState(false);
   const mountedRef = useRef(true);
   const bottomInset = useDockInset(24, false, 'AutoTasksScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -128,10 +131,13 @@ export default function AutoTasksScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('自动签到与赞评')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('自动签到与赞评')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>

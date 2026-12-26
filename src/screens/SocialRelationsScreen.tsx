@@ -687,7 +687,6 @@ export default function SocialRelationsScreen() {
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
       <ScreenHeader
         title={t('关注与粉丝')}
-        frostedOnly
         right={
           p48Token ? (
             <HeaderAction

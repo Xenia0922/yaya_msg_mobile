@@ -166,6 +166,7 @@ import {
   FloatingHeaderAction,
   FloatingTabHeader,
   getFloatingHeaderOffset,
+  getTabScrollHeaderOffset,
 } from '../components/FloatingTabHeader';
 import { type Member, type RoomMessage, type RoomMessageWire, type WireRecord } from '../types';
 import { formatTimestamp } from '../utils/format';
@@ -10456,12 +10457,13 @@ export default function FollowedRoomsScreen() {
   );
 
   const roomsHeaderOffset = getFloatingHeaderOffset(insets.top);
+  const roomsScrollHeaderOffset = getTabScrollHeaderOffset(insets.top);
   const roomsListContentStyle = useMemo(
     () => [
       styles.listContent,
-      { paddingTop: searchOpen || memberBrowseOpen ? 2 : roomsHeaderOffset },
+      { paddingTop: searchOpen || memberBrowseOpen ? 2 : roomsScrollHeaderOffset },
     ],
-    [searchOpen, memberBrowseOpen, roomsHeaderOffset],
+    [searchOpen, memberBrowseOpen, roomsScrollHeaderOffset],
   );
 
   const renderCatalogMemberItem = useCallback(
@@ -12766,6 +12768,8 @@ export default function FollowedRoomsScreen() {
               extraData={roomsExtraData}
               keyExtractor={roomsKeyExtractor}
               contentContainerStyle={roomsListContentStyle}
+              automaticallyAdjustContentInsets={false}
+              contentInsetAdjustmentBehavior="never"
               refreshControl={
                 <AppRefreshControl
                   refreshing={listRefreshing}
@@ -12776,7 +12780,7 @@ export default function FollowedRoomsScreen() {
                   }}
                   colors={[palette.tint]}
                   tintColor={palette.tint}
-                  progressViewOffset={searchOpen ? 0 : roomsHeaderOffset}
+                  progressViewOffset={searchOpen ? 0 : roomsScrollHeaderOffset}
                 />
               }
               ListHeaderComponent={roomsGroupHeader}

@@ -1,9 +1,18 @@
 import React, { useCallback } from 'react';
-import { ActivityIndicator, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AppleBottomSheet } from '../../components/AppleSheet';
 import { ScalePressable } from '../../components/Motion';
 import { NetworkImage } from '../../components/NetworkImage';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import type { Palette } from '../../theme/colors';
 import type { Member, RoomMessageWire } from '../../types';
 import { messageText } from '../../utils/data';
@@ -212,6 +221,8 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
     onOpenRecharge();
   }, [onOpenRecharge]);
 
+  const kbHeight = useKeyboardHeight(visible);
+
   const handleChangeNumText = useCallback(
     (raw: string) => {
       const digits = String(raw).replace(/\D/g, '').slice(0, 3);
@@ -233,7 +244,8 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
           borderTopRightRadius: 24,
           borderCurve: 'continuous',
           paddingTop: 2,
-          paddingBottom: Math.max(18, bottomInset + 12),
+          paddingBottom:
+            Platform.OS === 'ios' && kbHeight > 0 ? kbHeight + 10 : Math.max(18, bottomInset + 12),
         },
       ]}
     >
@@ -263,7 +275,12 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
             {giftBalance ? `${t('余额：{balance} 鸡腿', { balance: giftBalance })} · ` : ''}
             {giftStatus}
           </Text>
-          <ScrollView style={styles.rgGrid} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={styles.rgGrid}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+          >
             <View style={styles.rgGridInner}>
               {giftList.map((g, index) => {
                 const gid = String(g.giftId || g.id || '');
@@ -273,20 +290,21 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
                 const active = !!giftSel && String(giftSel.giftId || giftSel.id || '') === gid;
                 const img = rgiftImage(g);
                 return (
-                  <ScalePressable
+                  <Pressable
                     key={`${gid}:${pocket ? 1 : 0}`}
-                    style={[
+                    pressRetentionOffset={16}
+                    style={({ pressed }) => [
                       styles.rgCell,
                       {
                         backgroundColor: active ? palette.tintSoft : palette.fill2,
                         borderColor: active ? palette.tint : palette.hairline,
+                        opacity: pressed ? 0.78 : 1,
                       },
                     ]}
                     onPress={() => {
                       hapticSelection();
                       onSelectGift(g);
                     }}
-                    activeOpacity={0.78}
                   >
                     {img ? (
                       <NetworkImage source={{ uri: img }} style={styles.rgCellImg} thumbnail={96} />
@@ -321,7 +339,7 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
                         {t('{count} 鸡腿', { count: cost })}
                       </Text>
                     )}
-                  </ScalePressable>
+                  </Pressable>
                 );
               })}
             </View>
@@ -337,6 +355,8 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
                 },
               ]}
               keyboardType="numeric"
+              keyboardAppearance={palette.name}
+              returnKeyType="done"
               value={giftNum ? String(giftNum) : ''}
               onChangeText={handleChangeNumText}
             />

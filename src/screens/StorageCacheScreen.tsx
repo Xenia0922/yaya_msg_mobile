@@ -10,7 +10,8 @@ import { exoClearCache, exoGetCacheStats, exoSetCacheLimitMb } from '../native/R
 import { clearRoomCache, getRoomCacheStats, pruneRoomCache } from '../services/roomMessageCache';
 import { clearFlipCache } from '../services/flipCache';
 import { clearVoiceAsrCache, getVoiceAsrCacheStats } from '../services/voiceAsr';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { ScalePressable } from '../components/Motion';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
@@ -109,6 +110,8 @@ export default function StorageCacheScreen() {
   const mountedRef = useRef(true);
   const statsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomInset = useDockInset(24, false, 'StorageCacheScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -173,10 +176,13 @@ export default function StorageCacheScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('存储与缓存管理')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('存储与缓存管理')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>

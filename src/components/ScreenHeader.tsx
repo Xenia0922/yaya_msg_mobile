@@ -1,5 +1,13 @@
 import React, { useCallback } from 'react';
-import { Keyboard, Platform, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import {
+  Keyboard,
+  Platform,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+  ViewStyle,
+} from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
@@ -11,6 +19,10 @@ import { FLOATING_BAR_HEIGHT } from './FloatingTabHeader';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 
+export function getScreenHeaderOffset(insetTop: number): number {
+  return insetTop + 62;
+}
+
 interface Props {
   title: string;
   onBack?: () => void;
@@ -20,6 +32,8 @@ interface Props {
   style?: ViewStyle;
 
   overlay?: boolean;
+
+  floating?: boolean;
 
   hideBack?: boolean;
 
@@ -33,6 +47,7 @@ export default function ScreenHeader({
   leading,
   style,
   overlay,
+  floating,
   hideBack,
   frostedOnly,
 }: Props) {
@@ -42,6 +57,8 @@ export default function ScreenHeader({
   const isDark = palette.name === 'dark';
   const { reduceTransparency } = useAccessibilityPrefs();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const isNarrowWindow = windowWidth > 0 && windowWidth < 260;
   const goBack = useCallback(() => {
     Keyboard.dismiss();
     if (onBack) onBack();
@@ -59,6 +76,7 @@ export default function ScreenHeader({
     : isDark
       ? 'rgba(255,255,255,0.22)'
       : 'rgba(255,255,255,0.92)';
+  const compactBackOnly = isNarrowWindow && !hideBack;
 
   const leftContent = (
     <GlassSurface
@@ -69,6 +87,7 @@ export default function ScreenHeader({
       style={[
         styles.leftGlass,
         hideBack ? styles.leftGlassNoBack : null,
+        compactBackOnly ? styles.leftGlassCompact : null,
         { borderColor: innerRimColor },
       ]}
     >
@@ -77,29 +96,39 @@ export default function ScreenHeader({
           <MaterialCommunityIcons name="arrow-left" color={palette.label} size={20} />
         </View>
       ) : null}
-      {leading ? <View style={styles.leading}>{leading}</View> : null}
-      <Text
-        numberOfLines={1}
-        accessibilityRole="header"
-        style={[
-          styles.title,
-          { color: palette.label },
-          overlay
-            ? {
-                textShadowColor: 'rgba(0,0,0,0.30)',
-                textShadowOffset: { width: 0, height: 1 },
-                textShadowRadius: 3,
-              }
-            : null,
-        ]}
-      >
-        {title}
-      </Text>
+      {!compactBackOnly && leading ? <View style={styles.leading}>{leading}</View> : null}
+      {!compactBackOnly ? (
+        <Text
+          numberOfLines={1}
+          accessibilityRole="header"
+          style={[
+            styles.title,
+            { color: palette.label },
+            overlay
+              ? {
+                  textShadowColor: 'rgba(0,0,0,0.30)',
+                  textShadowOffset: { width: 0, height: 1 },
+                  textShadowRadius: 3,
+                }
+              : null,
+          ]}
+        >
+          {title}
+        </Text>
+      ) : null}
     </GlassSurface>
   );
 
   return (
-    <View style={[styles.header, { paddingTop: topPad }, style]}>
+    <View
+      pointerEvents={floating ? 'box-none' : 'auto'}
+      style={[
+        styles.header,
+        floating ? styles.headerFloating : null,
+        { paddingTop: topPad },
+        style,
+      ]}
+    >
       <ScalePressable
         onPress={hideBack ? undefined : goBack}
         disabled={Boolean(hideBack)}
@@ -152,6 +181,13 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     gap: 10,
   },
+  headerFloating: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 20,
+  },
   islandShadow: {
     borderRadius: FLOATING_BAR_HEIGHT / 2,
     borderCurve: 'continuous',
@@ -172,12 +208,20 @@ const styles = StyleSheet.create({
   },
   leftGlass: {
     height: FLOATING_BAR_HEIGHT,
+    minWidth: FLOATING_BAR_HEIGHT,
     paddingLeft: 10,
     paddingRight: 16,
     flexDirection: 'row',
     alignItems: 'center',
     flexShrink: 1,
     gap: 6,
+  },
+  leftGlassCompact: {
+    width: FLOATING_BAR_HEIGHT,
+    paddingLeft: 0,
+    paddingRight: 0,
+    justifyContent: 'center',
+    gap: 0,
   },
   leftGlassNoBack: {
     paddingLeft: 16,

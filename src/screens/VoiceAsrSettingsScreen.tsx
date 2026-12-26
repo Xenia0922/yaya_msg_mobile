@@ -2,7 +2,8 @@ import React, { useCallback } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { VoiceAsrSettingsSection } from '../components/VoiceAsrSettingsSection';
 import { RootStackParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore } from '../store';
@@ -20,6 +21,8 @@ export default function VoiceAsrSettingsScreen() {
   const showToast = useUiStore((state) => state.showToast);
   const { t } = useI18n();
   const bottomInset = useDockInset(24, false, 'VoiceAsrSettingsScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
 
   const update = useCallback(
     async (
@@ -52,10 +55,13 @@ export default function VoiceAsrSettingsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('语音转文字')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('语音转文字')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>

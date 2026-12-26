@@ -52,6 +52,15 @@ final class YayaLiquidGlassContainerView: UIView {
     applyCorner()
   }
 
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      effectView.frame = bounds
+      applyCorner()
+      applyEffect()
+    }
+  }
+
   private func applyCorner() {
     let maxR = min(bounds.width, bounds.height) * 0.5
     let clamped = (maxR > 0) ? min(cornerRadius, maxR) : cornerRadius

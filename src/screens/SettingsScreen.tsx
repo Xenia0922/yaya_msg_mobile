@@ -27,7 +27,7 @@ import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 import { RootStackParamList, TabParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore, useMemberStore, useUpdateStore } from '../store';
 import { saveSettings } from '../services/settings';
-import { FloatingTabHeader, getFloatingHeaderOffset } from '../components/FloatingTabHeader';
+import { FloatingTabHeader, getTabScrollHeaderOffset } from '../components/FloatingTabHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
 import { ScalePressable } from '../components/Motion';
@@ -242,7 +242,7 @@ export default function SettingsScreen() {
   useScrollToTop(scrollRef);
   const palette = usePalette();
   const insets = useSafeAreaInsets();
-  const headerOffset = getFloatingHeaderOffset(insets.top);
+  const headerOffset = getTabScrollHeaderOffset(insets.top);
   const settings = useSettingsStore((state) => state.settings);
   const setSettings = useSettingsStore((state) => state.setSettings);
   const showToast = useUiStore((state) => state.showToast);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -370,19 +371,20 @@ export default function OpenLiveGiftModal({
               const img = g.picPath ? normalizeUrl(g.picPath) : '';
               const isBag = g.isPocketGift === 1;
               return (
-                <ScalePressable
+                <Pressable
                   key={key}
-                  activeOpacity={0.82}
+                  pressRetentionOffset={16}
                   onPress={() => {
                     hapticSelection();
                     setSelectedGiftKey(key);
                   }}
-                  style={[
+                  style={({ pressed }) => [
                     styles.giftCell,
                     landscapeMode && styles.giftCellLandscape,
                     {
                       backgroundColor: active ? palette.tintSoft : palette.fill2,
                       borderColor: active ? palette.tint : palette.hairline,
+                      opacity: pressed ? 0.78 : 1,
                     },
                   ]}
                 >
@@ -428,7 +430,7 @@ export default function OpenLiveGiftModal({
                   >
                     {isBag ? `×${g.stock}` : t('{count} 鸡腿', { count: g.money })}
                   </Text>
-                </ScalePressable>
+                </Pressable>
               );
             })}
           </View>

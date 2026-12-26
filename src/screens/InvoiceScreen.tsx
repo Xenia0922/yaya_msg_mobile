@@ -1252,7 +1252,6 @@ export default function InvoiceScreen() {
       <View style={styles.container}>
         <ScreenHeader
           title={t('电子发票')}
-          frostedOnly
           onBack={() => navigation.goBack()}
           right={
             <HeaderAction

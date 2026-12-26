@@ -31,7 +31,7 @@ import { AppRefreshControl } from '../components/AppRefreshControl';
 import {
   FloatingHeaderAction,
   FloatingTabHeader,
-  getFloatingHeaderOffset,
+  getTabScrollHeaderOffset,
 } from '../components/FloatingTabHeader';
 import { GlassCard } from '../components/GlassCard';
 import { FadeInView, ScalePressable } from '../components/Motion';
@@ -1201,7 +1201,7 @@ export default function HomeScreen() {
     [mergedGongyanInfo, navigation],
   );
 
-  const headerOffset = getFloatingHeaderOffset(insets.top);
+  const headerOffset = getTabScrollHeaderOffset(insets.top);
   const homeBrandTitle = resolveCustomAppName(settings.customAppName, t('牙牙消息'));
   const showPmUnreadBadge = settings.yaya_pm_unread_badge !== false && pmUnread > 0;
   const openMessagesScreen = useCallback(() => {

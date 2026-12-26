@@ -28,7 +28,8 @@ import {
 } from '@react-navigation/native';
 import Video from 'react-native-video';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { HeaderAction } from '../components/HeaderAction';
 import MemberPicker from '../components/MemberPicker';
 import { GlassSurface } from '../components/GlassSurface';
@@ -252,6 +253,8 @@ export default function RoomRadioScreen() {
   const { t } = useI18n();
   const { reduceMotion } = useAccessibilityPrefs();
   const bottomInset = useDockInset(24, false, 'RoomRadioScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   const members = useMemberStore((s) => s.members);
   const showToast = useUiStore((s) => s.showToast);
 
@@ -1268,6 +1271,7 @@ export default function RoomRadioScreen() {
   return (
     <View style={styles.container}>
       <ScreenHeader
+        floating
         title={headerTitle}
         right={
           <View style={styles.headerActions}>
@@ -1326,7 +1330,10 @@ export default function RoomRadioScreen() {
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingTop: headerOffset + 6, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >

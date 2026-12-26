@@ -1140,12 +1140,12 @@ export default function MusicLibraryScreen() {
   return (
     <View style={styles.container}>
       <ScreenHeader
+        floating
         title={albumFilter ? albumFilter.album : t('音乐')}
         onBack={() => {
           if (albumFilter) setAlbumFilter(null);
           else navigation.goBack();
         }}
-        style={styles.floatingHeader}
         right={
           albumFilter ? undefined : (
             <>
@@ -1525,13 +1525,6 @@ export default function MusicLibraryScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
-  floatingHeader: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 20,
-  },
   searchBar: {
     marginHorizontal: 16,
     marginBottom: 8,

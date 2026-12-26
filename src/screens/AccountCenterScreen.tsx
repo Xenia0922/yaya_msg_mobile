@@ -4,7 +4,8 @@ import { runWhenIdle } from '../utils/idle';
 import { useNavigation } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AppRefreshControl } from '../components/AppRefreshControl';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { HeaderAction } from '../components/HeaderAction';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented } from '../components/GlassSegmented';
@@ -79,6 +80,8 @@ function readAccountCache(token: string): AccountCenterSnapshot | null {
 export default function AccountCenterScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   const { t } = useI18n();
   const p48Token = useSettingsStore((s) => s.settings.p48Token);
   const autoArea48Enabled = useSettingsStore((s) =>
@@ -744,8 +747,8 @@ export default function AccountCenterScreen() {
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
       <ScreenHeader
+        floating
         title={t('成长与资产中心')}
-        frostedOnly
         right={
           p48Token ? (
             <HeaderAction
@@ -763,10 +766,11 @@ export default function AccountCenterScreen() {
 
       <ScrollView
         ref={scrollRef}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingTop: headerOffset + 8 }]}
         refreshControl={
           <AppRefreshControl
             refreshing={refreshing}
+            progressViewOffset={headerOffset}
             onRefresh={() => void loadTabData(tab, true)}
           />
         }

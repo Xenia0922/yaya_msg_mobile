@@ -15,7 +15,8 @@ import { useNavigation } from '@react-navigation/native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AppRefreshControl } from '../components/AppRefreshControl';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { HeaderAction } from '../components/HeaderAction';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassSegmented } from '../components/GlassSegmented';
@@ -228,6 +229,8 @@ function resolveMsgTypeBadge(
 export default function GlobalFeedScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   const isDark = palette.name === 'dark';
   const { t } = useI18n();
   const p48Token = useSettingsStore((s) => s.settings.p48Token);
@@ -1270,8 +1273,8 @@ export default function GlobalFeedScreen() {
   return (
     <View style={styles.container}>
       <ScreenHeader
+        floating
         title={t('全团动态')}
-        frostedOnly
         leading={
           <Pressable
             accessibilityRole="button"
@@ -1319,7 +1322,11 @@ export default function GlobalFeedScreen() {
         {unseenCount > 0 ? (
           <Pressable
             onPress={handleScrollToTop}
-            style={({ pressed }) => [styles.newBannerWrap, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.newBannerWrap,
+              { top: headerOffset + 8 },
+              pressed && styles.pressed,
+            ]}
           >
             <GlassSurface
               radius={radii.pill}
@@ -1360,13 +1367,17 @@ export default function GlobalFeedScreen() {
             />
           }
           ListFooterComponent={footerComponent}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, { paddingTop: headerOffset + 6 }]}
           onScroll={handleListScroll}
           scrollEventThrottle={100}
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.35}
           refreshControl={
-            <AppRefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />
+            <AppRefreshControl
+              refreshing={refreshing}
+              progressViewOffset={headerOffset}
+              onRefresh={() => void handleRefresh()}
+            />
           }
           initialNumToRender={12}
           maxToRenderPerBatch={12}

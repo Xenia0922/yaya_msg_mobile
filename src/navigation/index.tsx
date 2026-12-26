@@ -170,13 +170,54 @@ function stackCardInterpolator({ current, next }: StackCardInterpolationProps) {
   };
 }
 
+function iosStackCardInterpolator({ current, next, layouts }: StackCardInterpolationProps) {
+  // iOS: 1:1 full-width finger-tracking horizontal push without animating incoming opacity,
+  // so iOS 26/27 UIGlassEffect pills in ScreenHeader never drop out during Stack transitions.
+  const screenW = Math.max(layouts.screen.width || 0, 320);
+  const incomingTranslateX = current.progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [screenW, 0],
+    extrapolate: 'clamp',
+  });
+  const translateX = next
+    ? Animated.add(
+        incomingTranslateX,
+        next.progress.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0, -Math.round(screenW * 0.28)],
+          extrapolate: 'clamp',
+        }),
+      )
+    : incomingTranslateX;
+  const containerStyle = next
+    ? {
+        opacity: next.progress.interpolate({
+          inputRange: [0, 0.55, 1],
+          outputRange: [1, 0.12, 0],
+          extrapolate: 'clamp',
+        }),
+      }
+    : undefined;
+
+  return {
+    containerStyle,
+    cardStyle: {
+      backgroundColor: 'transparent',
+      transform: [{ translateX }],
+    },
+  };
+}
+
 const STACK_SCREEN_OPTIONS = {
   headerShown: false,
   cardOverlayEnabled: false,
   detachPreviousScreen: false,
   freezeOnBlur: true,
+  gestureEnabled: Platform.OS === 'ios',
+  gestureDirection: 'horizontal' as const,
+  gestureResponseDistance: 64,
   cardStyle: { backgroundColor: 'transparent' },
-  cardStyleInterpolator: stackCardInterpolator,
+  cardStyleInterpolator: Platform.OS === 'ios' ? iosStackCardInterpolator : stackCardInterpolator,
   transitionSpec: {
     open: STACK_OPEN_SPEC,
     close: STACK_CLOSE_SPEC,

@@ -4,7 +4,7 @@ import { openExternalUrl } from '../utils/externalBrowser';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
 import { AppleBottomSheet } from '../components/AppleSheet';
 import { GlassSurface } from '../components/GlassSurface';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
@@ -99,6 +99,7 @@ export default function AboutScreen() {
   const navigation = useNavigation<any>();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   const { t } = useI18n();
   const hasUpdate = useUpdateStore((s) => s.hasUpdate);
   const latestVersion = useUpdateStore((s) => s.latestVersion);
@@ -175,10 +176,10 @@ export default function AboutScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('关于软件')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('关于软件')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingTop: headerOffset }]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >

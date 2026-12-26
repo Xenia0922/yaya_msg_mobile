@@ -12,7 +12,10 @@ import { useIsFocused } from '@react-navigation/native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
-import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
+import {
+  isIosNativeLiquidGlassDockSupported,
+  isOfficialIosLiquidGlassSupported,
+} from '../native/IosLiquidGlassView';
 import { fontFamily, usePalette } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 import { removeTopDockEntry, setTopDockEntry } from './DockPortal';
@@ -25,6 +28,15 @@ export { FLOATING_BAR_HEIGHT };
 
 export function getFloatingHeaderOffset(insetTop: number): number {
   return insetTop + 62;
+}
+
+/**
+ * iOS 26+ 原生 UITabBarController (Tabs.Screen) 会给 Tab 内的主 ScrollView/FlatList
+ * 自动叠加一次安全区顶部高度 (insets.top)，因此主滚动容器只需补齐浮动胶囊自身高度 (62pt)，
+ * 避免出现顶部 ~59pt 重复空白；非滚动 View 或 Stack 二级页继续使用 getFloatingHeaderOffset。
+ */
+export function getTabScrollHeaderOffset(insetTop: number): number {
+  return isIosNativeLiquidGlassDockSupported ? 62 : insetTop + 62;
 }
 
 interface FloatingTabHeaderProps {

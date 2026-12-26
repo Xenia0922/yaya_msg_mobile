@@ -19,7 +19,7 @@ import PlayerScreen, { buildPocketHeaders, usePlayerStore } from '../player';
 import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import MemberPicker, { type MemberQuickSection } from '../components/MemberPicker';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
 import { HeaderAction } from '../components/HeaderAction';
 import { Pill } from '../components/Pill';
 import { Button } from '../components/Button';
@@ -480,6 +480,7 @@ export default function FlipScreen() {
   const draftsRef = useRef<Record<string, FlipDraftEntry>>({});
   const [draftRestoredMemberId, setDraftRestoredMemberId] = useState('');
   const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   const kbHeight = useKeyboardHeight(memberSheetOpen);
   const { width: winWidth } = useWindowDimensions();
   const listBottomInset = useDockInset(24, false, 'FlipScreen');
@@ -2825,11 +2826,11 @@ export default function FlipScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={pageStyle}
       >
-        <ScreenHeader title={t('发送翻牌')} />
+        <ScreenHeader floating title={t('发送翻牌')} />
         <ScrollView
           style={pageStyle}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: listBottomInset }}
+          contentContainerStyle={{ paddingTop: headerOffset, paddingBottom: listBottomInset }}
         >
           <FadeInView duration={220} distance={5}>
             <GlassSurface

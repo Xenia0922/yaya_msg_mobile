@@ -9,7 +9,8 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { useSettingsStore, useUiStore } from '../store';
 import { useShallow } from 'zustand/react/shallow';
 import { ScalePressable } from '../components/Motion';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useDockInset } from '../hooks/useDockInset';
 import { Button } from '../components/Button';
 import { NetworkImage } from '../components/NetworkImage';
@@ -281,6 +282,8 @@ export default function LoginScreen() {
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(24, false, 'LoginScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
 
   const pollingRef = useRef(true);
   const goBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1018,930 +1021,958 @@ export default function LoginScreen() {
   ];
 
   return (
-    <KeyboardAwareScrollView
-      style={[styles.container, { backgroundColor: getPageBackground() }]}
-      contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
-      keyboardShouldPersistTaps="handled"
-      bottomOffset={24}
-    >
-      <ScreenHeader title={t('账号设置')} style={styles.headerBleed} frostedOnly />
-
-      <GlassSurface radius={22} role="card" style={styles.card}>
-        <View style={styles.cardHead}>
-          <AccountSectionTitle icon="account-switch-outline" title={t('口袋账号')} compact />
-          <Button
-            title={t('刷新')}
-            variant="tinted"
-            size="sm"
-            onPress={handleCheckToken}
-            disabled={loading}
-          />
-        </View>
-        <Text style={[styles.accountSummary, { color: palette.labelSecondary }]}>
-          {t('当前：{info}', {
-            info: accountInfo.current
-              ? `${accountName(accountInfo.current)} ${accountId(accountInfo.current) ? `(${accountId(accountInfo.current)})` : ''}`
-              : t('先检查Token读取账号'),
-          })}
-        </Text>
-        {accountInfo.users.length ? (
-          accountInfo.users.map((user) => {
-            const id = accountId(user);
-            const isCurrent = !!id && id === accountId(accountInfo.current);
-            return (
-              <ScalePressable
-                key={id}
-                onPress={() => handleSwitchPocketAccount(user)}
-                disabled={loading || isCurrent}
-                activeOpacity={0.7}
-                pressedScale={0.985}
-              >
-                <SquircleView
-                  radius={16}
-                  style={[
-                    styles.accountRow,
-                    isCurrent
-                      ? { borderColor: palette.tint, backgroundColor: palette.tintSoft }
-                      : { backgroundColor: palette.fill3, borderColor: 'transparent' },
-                  ]}
-                >
-                  <AccountAvatar
-                    uri={
-                      accountAvatar(user) || (isCurrent ? accountAvatar(accountInfo.current) : '')
-                    }
-                    userId={id}
-                  />
-                  <View style={styles.accountTextWrap}>
-                    <Text style={[styles.accountName, { color: palette.label }]} numberOfLines={1}>
-                      {accountName(user)}
-                    </Text>
-                    <Text
-                      style={[styles.accountMeta, { color: palette.labelTertiary }]}
-                      numberOfLines={1}
-                    >
-                      {accountRole(user, t('账号'))}
-                    </Text>
-                  </View>
-                  {!isCurrent ? (
-                    <Button
-                      title={switchingUserId === id ? t('切换中') : t('切换')}
-                      variant="filled"
-                      size="sm"
-                      style={styles.switchActionBtn}
-                      onPress={() => handleSwitchPocketAccount(user)}
-                      disabled={loading || switchingUserId === id}
-                      loading={switchingUserId === id}
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.currentBadge,
-                        { backgroundColor: palette.tintSoft, borderColor: palette.tint },
-                      ]}
-                    >
-                      <Text style={[styles.currentBadgeText, { color: palette.tint }]}>
-                        {t('当前')}
-                      </Text>
-                    </View>
-                  )}
-                </SquircleView>
-              </ScalePressable>
-            );
-          })
-        ) : (
-          <Text style={[styles.accountEmpty, { color: palette.labelTertiary }]}>
-            {t('登录后可刷新并切换账号')}
+    <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
+      <ScreenHeader floating title={t('账号设置')} />
+      <KeyboardAwareScrollView
+        style={styles.container}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset, paddingBottom: bottomInset },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={24}
+      >
+        <GlassSurface radius={22} role="card" style={styles.card}>
+          <View style={styles.cardHead}>
+            <AccountSectionTitle icon="account-switch-outline" title={t('口袋账号')} compact />
+            <Button
+              title={t('刷新')}
+              variant="tinted"
+              size="sm"
+              onPress={handleCheckToken}
+              disabled={loading}
+            />
+          </View>
+          <Text style={[styles.accountSummary, { color: palette.labelSecondary }]}>
+            {t('当前：{info}', {
+              info: accountInfo.current
+                ? `${accountName(accountInfo.current)} ${accountId(accountInfo.current) ? `(${accountId(accountInfo.current)})` : ''}`
+                : t('先检查Token读取账号'),
+            })}
           </Text>
-        )}
-      </GlassSurface>
-
-      <GlassSurface radius={22} role="card" style={styles.card}>
-        <View style={styles.cardHead}>
-          <AccountSectionTitle icon="account-key-outline" title={t('快速切号')} compact />
-          <Button
-            title={t('保存当前账号')}
-            variant="tinted"
-            size="sm"
-            onPress={handleSaveCurrentAccount}
-          />
-        </View>
-        <Text style={[styles.accountSummary, { color: palette.labelTertiary }]}>
-          {t('保存多个完整账号，点一行即整号切换，不用再粘贴 Token')}
-        </Text>
-        {savedAccounts.length ? (
-          savedAccounts.map((entry) => {
-            const isCurrent = String(settings.p48Token || '').trim() === entry.token;
-            return (
-              <ScalePressable
-                key={entry.id}
-                onPress={() => handleSwitchSavedAccount(entry)}
-                disabled={isCurrent || switchingVaultId === entry.id}
-                activeOpacity={0.7}
-                pressedScale={0.985}
-              >
-                <SquircleView
-                  radius={16}
-                  style={[
-                    styles.accountRow,
-                    isCurrent
-                      ? { borderColor: palette.tint, backgroundColor: palette.tintSoft }
-                      : { backgroundColor: palette.fill3, borderColor: 'transparent' },
-                  ]}
+          {accountInfo.users.length ? (
+            accountInfo.users.map((user) => {
+              const id = accountId(user);
+              const isCurrent = !!id && id === accountId(accountInfo.current);
+              return (
+                <ScalePressable
+                  key={id}
+                  onPress={() => handleSwitchPocketAccount(user)}
+                  disabled={loading || isCurrent}
+                  activeOpacity={0.7}
+                  pressedScale={0.985}
                 >
-                  <View style={{ width: 32, alignItems: 'center' }}>
-                    <MaterialCommunityIcons name="account-outline" size={20} color={palette.tint} />
-                  </View>
-                  <View style={styles.accountTextWrap}>
-                    <Text style={[styles.accountName, { color: palette.label }]} numberOfLines={1}>
-                      {entry.label}
-                    </Text>
-                    <Text
-                      style={[styles.accountMeta, { color: palette.labelTertiary }]}
-                      numberOfLines={1}
-                    >
-                      {`${t('口袋48')} · ${entry.token.slice(0, 4)}…${entry.token.slice(-4)}`}
-                    </Text>
-                  </View>
-                  {isCurrent ? (
-                    <View
-                      style={[
-                        styles.currentBadge,
-                        { backgroundColor: palette.tintSoft, borderColor: palette.tint },
-                      ]}
-                    >
-                      <Text style={[styles.currentBadgeText, { color: palette.tint }]}>
-                        {t('当前')}
-                      </Text>
-                    </View>
-                  ) : (
-                    <Button
-                      title={switchingVaultId === entry.id ? t('切换中') : t('切换')}
-                      variant="filled"
-                      size="sm"
-                      style={styles.switchActionBtn}
-                      onPress={() => handleSwitchSavedAccount(entry)}
-                      disabled={switchingVaultId === entry.id}
-                      loading={switchingVaultId === entry.id}
-                    />
-                  )}
-                  <ScalePressable
-                    pressedScale={0.92}
-                    onPress={() => handleRemoveSavedAccount(entry.id)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  <SquircleView
+                    radius={16}
+                    style={[
+                      styles.accountRow,
+                      isCurrent
+                        ? { borderColor: palette.tint, backgroundColor: palette.tintSoft }
+                        : { backgroundColor: palette.fill3, borderColor: 'transparent' },
+                    ]}
                   >
-                    <MaterialCommunityIcons
-                      name="close-circle-outline"
-                      size={19}
-                      color={palette.labelTertiary}
+                    <AccountAvatar
+                      uri={
+                        accountAvatar(user) || (isCurrent ? accountAvatar(accountInfo.current) : '')
+                      }
+                      userId={id}
                     />
-                  </ScalePressable>
-                </SquircleView>
-              </ScalePressable>
-            );
-          })
-        ) : (
-          <Text style={[styles.accountEmpty, { color: palette.labelTertiary }]}>
-            {t('还没有保存的账号，先登录再点「保存当前账号」')}
+                    <View style={styles.accountTextWrap}>
+                      <Text
+                        style={[styles.accountName, { color: palette.label }]}
+                        numberOfLines={1}
+                      >
+                        {accountName(user)}
+                      </Text>
+                      <Text
+                        style={[styles.accountMeta, { color: palette.labelTertiary }]}
+                        numberOfLines={1}
+                      >
+                        {accountRole(user, t('账号'))}
+                      </Text>
+                    </View>
+                    {!isCurrent ? (
+                      <Button
+                        title={switchingUserId === id ? t('切换中') : t('切换')}
+                        variant="filled"
+                        size="sm"
+                        style={styles.switchActionBtn}
+                        onPress={() => handleSwitchPocketAccount(user)}
+                        disabled={loading || switchingUserId === id}
+                        loading={switchingUserId === id}
+                      />
+                    ) : (
+                      <View
+                        style={[
+                          styles.currentBadge,
+                          { backgroundColor: palette.tintSoft, borderColor: palette.tint },
+                        ]}
+                      >
+                        <Text style={[styles.currentBadgeText, { color: palette.tint }]}>
+                          {t('当前')}
+                        </Text>
+                      </View>
+                    )}
+                  </SquircleView>
+                </ScalePressable>
+              );
+            })
+          ) : (
+            <Text style={[styles.accountEmpty, { color: palette.labelTertiary }]}>
+              {t('登录后可刷新并切换账号')}
+            </Text>
+          )}
+        </GlassSurface>
+
+        <GlassSurface radius={22} role="card" style={styles.card}>
+          <View style={styles.cardHead}>
+            <AccountSectionTitle icon="account-key-outline" title={t('快速切号')} compact />
+            <Button
+              title={t('保存当前账号')}
+              variant="tinted"
+              size="sm"
+              onPress={handleSaveCurrentAccount}
+            />
+          </View>
+          <Text style={[styles.accountSummary, { color: palette.labelTertiary }]}>
+            {t('保存多个完整账号，点一行即整号切换，不用再粘贴 Token')}
           </Text>
-        )}
-        {savedAccounts.length > 0 ? (
-          <Button
-            title={batchChecking ? t('批量签到中…') : t('全部账号一键签到')}
-            variant="tinted"
-            size="sm"
-            style={{ marginTop: 12 }}
-            loading={batchChecking}
-            disabled={batchChecking}
-            onPress={async () => {
-              if (batchChecking) return;
-              setBatchChecking(true);
-              try {
-                const summary = await runBatchCheckinAllAccounts();
-                if (!summary.total) {
-                  showToast(t('暂无可签到的已登录或已存账号'));
-                  return;
+          {savedAccounts.length ? (
+            savedAccounts.map((entry) => {
+              const isCurrent = String(settings.p48Token || '').trim() === entry.token;
+              return (
+                <ScalePressable
+                  key={entry.id}
+                  onPress={() => handleSwitchSavedAccount(entry)}
+                  disabled={isCurrent || switchingVaultId === entry.id}
+                  activeOpacity={0.7}
+                  pressedScale={0.985}
+                >
+                  <SquircleView
+                    radius={16}
+                    style={[
+                      styles.accountRow,
+                      isCurrent
+                        ? { borderColor: palette.tint, backgroundColor: palette.tintSoft }
+                        : { backgroundColor: palette.fill3, borderColor: 'transparent' },
+                    ]}
+                  >
+                    <View style={{ width: 32, alignItems: 'center' }}>
+                      <MaterialCommunityIcons
+                        name="account-outline"
+                        size={20}
+                        color={palette.tint}
+                      />
+                    </View>
+                    <View style={styles.accountTextWrap}>
+                      <Text
+                        style={[styles.accountName, { color: palette.label }]}
+                        numberOfLines={1}
+                      >
+                        {entry.label}
+                      </Text>
+                      <Text
+                        style={[styles.accountMeta, { color: palette.labelTertiary }]}
+                        numberOfLines={1}
+                      >
+                        {`${t('口袋48')} · ${entry.token.slice(0, 4)}…${entry.token.slice(-4)}`}
+                      </Text>
+                    </View>
+                    {isCurrent ? (
+                      <View
+                        style={[
+                          styles.currentBadge,
+                          { backgroundColor: palette.tintSoft, borderColor: palette.tint },
+                        ]}
+                      >
+                        <Text style={[styles.currentBadgeText, { color: palette.tint }]}>
+                          {t('当前')}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Button
+                        title={switchingVaultId === entry.id ? t('切换中') : t('切换')}
+                        variant="filled"
+                        size="sm"
+                        style={styles.switchActionBtn}
+                        onPress={() => handleSwitchSavedAccount(entry)}
+                        disabled={switchingVaultId === entry.id}
+                        loading={switchingVaultId === entry.id}
+                      />
+                    )}
+                    <ScalePressable
+                      pressedScale={0.92}
+                      onPress={() => handleRemoveSavedAccount(entry.id)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <MaterialCommunityIcons
+                        name="close-circle-outline"
+                        size={19}
+                        color={palette.labelTertiary}
+                      />
+                    </ScalePressable>
+                  </SquircleView>
+                </ScalePressable>
+              );
+            })
+          ) : (
+            <Text style={[styles.accountEmpty, { color: palette.labelTertiary }]}>
+              {t('还没有保存的账号，先登录再点「保存当前账号」')}
+            </Text>
+          )}
+          {savedAccounts.length > 0 ? (
+            <Button
+              title={batchChecking ? t('批量签到中…') : t('全部账号一键签到')}
+              variant="tinted"
+              size="sm"
+              style={{ marginTop: 12 }}
+              loading={batchChecking}
+              disabled={batchChecking}
+              onPress={async () => {
+                if (batchChecking) return;
+                setBatchChecking(true);
+                try {
+                  const summary = await runBatchCheckinAllAccounts();
+                  if (!summary.total) {
+                    showToast(t('暂无可签到的已登录或已存账号'));
+                    return;
+                  }
+                  const lines = summary.items.map(
+                    (item) =>
+                      `• ${item.label}: ${
+                        item.status === 'success'
+                          ? t('签到成功')
+                          : item.status === 'already'
+                            ? t('今日已签')
+                            : item.message
+                      }`,
+                  );
+                  showDialog(
+                    t('全号签到结果'),
+                    `${t('成功 {s} · 已签 {a} · 失败 {f}', {
+                      s: summary.successCount,
+                      a: summary.alreadyCount,
+                      f: summary.failedCount,
+                    })}\n\n${lines.join('\n')}`,
+                  );
+                } finally {
+                  setBatchChecking(false);
                 }
-                const lines = summary.items.map(
-                  (item) =>
-                    `• ${item.label}: ${
-                      item.status === 'success'
-                        ? t('签到成功')
-                        : item.status === 'already'
-                          ? t('今日已签')
-                          : item.message
-                    }`,
-                );
-                showDialog(
-                  t('全号签到结果'),
-                  `${t('成功 {s} · 已签 {a} · 失败 {f}', {
-                    s: summary.successCount,
-                    a: summary.alreadyCount,
-                    f: summary.failedCount,
-                  })}\n\n${lines.join('\n')}`,
-                );
-              } finally {
-                setBatchChecking(false);
-              }
-            }}
-          />
-        ) : null}
-      </GlassSurface>
+              }}
+            />
+          ) : null}
+        </GlassSurface>
 
-      <Text style={[styles.groupLabel, { color: palette.labelSecondary }]}>{t('登录方式')}</Text>
+        <Text style={[styles.groupLabel, { color: palette.labelSecondary }]}>{t('登录方式')}</Text>
 
-      <GlassSegmented
-        options={SEGMENTS.map((seg) => ({ key: String(seg.key), label: seg.label }))}
-        value={String(mode)}
-        onChange={(k) => {
-          if (!loading) {
-            setMode(k as typeof mode);
-            setPassword('');
-            setStatus('');
-          }
-        }}
-        height={38}
-        style={{ marginBottom: 12 }}
-      />
+        <GlassSegmented
+          options={SEGMENTS.map((seg) => ({ key: String(seg.key), label: seg.label }))}
+          value={String(mode)}
+          onChange={(k) => {
+            if (!loading) {
+              setMode(k as typeof mode);
+              setPassword('');
+              setStatus('');
+            }
+          }}
+          height={38}
+          style={{ marginBottom: 12 }}
+        />
 
-      <>
-        {mode === 'sms' ? (
-          <GlassSurface radius={22} role="card" style={styles.card}>
-            <AccountSectionTitle icon="message-text-outline" title={t('口袋48验证码登录')} />
-            <View style={styles.phoneRow}>
-              <View style={[styles.field, styles.areaWrap, { backgroundColor: palette.fill2 }]}>
-                <Text style={[styles.areaPlus, { color: palette.label }]}>+</Text>
+        <>
+          {mode === 'sms' ? (
+            <GlassSurface radius={22} role="card" style={styles.card}>
+              <AccountSectionTitle icon="message-text-outline" title={t('口袋48验证码登录')} />
+              <View style={styles.phoneRow}>
+                <View style={[styles.field, styles.areaWrap, { backgroundColor: palette.fill2 }]}>
+                  <Text style={[styles.areaPlus, { color: palette.label }]}>+</Text>
+                  <TextInput
+                    underlineColorAndroid="transparent"
+                    style={[styles.areaInput, { color: palette.label }]}
+                    placeholder="86"
+                    placeholderTextColor={palette.labelTertiary}
+                    keyboardType="phone-pad"
+                    maxLength={5}
+                    value={area}
+                    onChangeText={(v) => {
+                      setVerify(null);
+                      setArea(v.replace(/[^0-9]/g, '').slice(0, 5));
+                    }}
+                    editable={!loading}
+                  />
+                </View>
                 <TextInput
                   underlineColorAndroid="transparent"
-                  style={[styles.areaInput, { color: palette.label }]}
-                  placeholder="86"
+                  style={[
+                    styles.field,
+                    styles.phoneInput,
+                    { backgroundColor: palette.fill2, color: palette.label },
+                  ]}
+                  placeholder={t('手机号')}
                   placeholderTextColor={palette.labelTertiary}
                   keyboardType="phone-pad"
-                  maxLength={5}
-                  value={area}
-                  onChangeText={(v) => {
+                  value={phone}
+                  onChangeText={(value) => {
                     setVerify(null);
-                    setArea(v.replace(/[^0-9]/g, '').slice(0, 5));
+                    setPhone(value);
                   }}
                   editable={!loading}
                 />
               </View>
               <TextInput
                 underlineColorAndroid="transparent"
-                style={[
-                  styles.field,
-                  styles.phoneInput,
-                  { backgroundColor: palette.fill2, color: palette.label },
-                ]}
+                style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
+                placeholder={t('短信验证码')}
+                placeholderTextColor={palette.labelTertiary}
+                keyboardType="number-pad"
+                value={code}
+                onChangeText={setCode}
+                maxLength={10}
+                editable={!loading}
+              />
+              {verify ? (
+                <View
+                  style={[
+                    styles.verifyBox,
+                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                  ]}
+                >
+                  <Text style={[styles.verifyQuestion, { color: palette.label }]}>
+                    {verify.question}
+                  </Text>
+                  <View style={styles.verifyOptions}>
+                    {verify.options.map((option) => (
+                      <ScalePressable
+                        key={option}
+                        onPress={() => handleVerifyAnswer(option)}
+                        disabled={loading}
+                        pressedScale={0.94}
+                        hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+                      >
+                        <GlassSurface
+                          radius={20}
+                          role="chip"
+                          style={[
+                            styles.verifyOption,
+                            {
+                              borderColor: palette.innerStroke,
+                              borderWidth: StyleSheet.hairlineWidth,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.verifyOptionText, { color: palette.label }]}>
+                            {option}
+                          </Text>
+                        </GlassSurface>
+                      </ScalePressable>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+              {registration ? (
+                <View
+                  style={[
+                    styles.verifyBox,
+                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                  ]}
+                >
+                  <Text style={[styles.verifyQuestion, { color: palette.label }]}>
+                    {t(registration.phase === 'new' ? '注册口袋48账号' : '尝试登录')}
+                  </Text>
+                  {registration.phase === 'new' ? (
+                    <>
+                      <TextInput
+                        underlineColorAndroid="transparent"
+                        style={[
+                          styles.field,
+                          { backgroundColor: palette.surface, color: palette.label },
+                        ]}
+                        placeholder={t('设置密码（至少 6 位）')}
+                        placeholderTextColor={palette.labelTertiary}
+                        value={password}
+                        onChangeText={setPassword}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        editable={!loading}
+                        maxLength={1024}
+                      />
+                      <TextInput
+                        underlineColorAndroid="transparent"
+                        style={[
+                          styles.field,
+                          { backgroundColor: palette.surface, color: palette.label },
+                        ]}
+                        placeholder={t('确认密码')}
+                        placeholderTextColor={palette.labelTertiary}
+                        value={confirmation}
+                        onChangeText={setConfirmation}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        editable={!loading}
+                        maxLength={1024}
+                      />
+                      <ScalePressable
+                        onPress={() => setAgreed(!agreed)}
+                        disabled={loading}
+                        style={styles.agreementRow}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: agreed }}
+                      >
+                        <MaterialCommunityIcons
+                          name={agreed ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                          size={20}
+                          color={palette.tint}
+                        />
+                        <Text style={[styles.agreementText, { color: palette.label }]}>
+                          {t('我已阅读并同意口袋48官方协议')}
+                        </Text>
+                      </ScalePressable>
+                      <View style={styles.agreementLinks}>
+                        {[
+                          [
+                            '用户协议',
+                            'https://h5.48.cn/pocket_agreement/privacy/home/service.html',
+                          ],
+                          [
+                            '隐私政策',
+                            'https://h5.48.cn/pocket_agreement/privacy/home/privacy.html',
+                          ],
+                          [
+                            '未成年人保护指引',
+                            'https://h5.48.cn/pocket_agreement/privacy/home/children.html',
+                          ],
+                        ].map(([label, url]) => (
+                          <Text
+                            key={url}
+                            onPress={() => {
+                              void Linking.openURL(url).catch(() =>
+                                setStatus(t('无法打开协议链接')),
+                              );
+                            }}
+                            style={{
+                              color: palette.tint,
+                              fontSize: 12,
+                              fontFamily: fontFamily.system,
+                            }}
+                          >
+                            {t(label)}
+                          </Text>
+                        ))}
+                      </View>
+                    </>
+                  ) : (
+                    <Text style={[styles.status, { color: palette.labelSecondary }]}>
+                      {t(
+                        registration.phase === 'uncertain'
+                          ? '注册结果未确认，请先尝试登录。'
+                          : '注册成功，请重试登录。',
+                      )}
+                    </Text>
+                  )}
+                  <View style={styles.btnCol}>
+                    <Button
+                      title={t(registration.phase === 'new' ? '注册并登录' : '重试登录')}
+                      variant="filled"
+                      size="md"
+                      onPress={handleRegister}
+                      disabled={loading}
+                      loading={loading}
+                      fullWidth
+                    />
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.btnCol}>
+                  <Button
+                    title={t('获取验证码')}
+                    variant="tinted"
+                    size="md"
+                    onPress={() => handleSendSms()}
+                    disabled={loading}
+                    fullWidth
+                  />
+                  <Button
+                    title={t('登录')}
+                    variant="filled"
+                    size="md"
+                    onPress={handleLogin}
+                    disabled={loading}
+                    fullWidth
+                  />
+                </View>
+              )}
+              {status && mode === 'sms' ? (
+                <Text style={[styles.status, { color: palette.labelSecondary }]}>{status}</Text>
+              ) : null}
+            </GlassSurface>
+          ) : null}
+
+          {mode === 'password' ? (
+            <GlassSurface radius={22} role="card" style={styles.card}>
+              <AccountSectionTitle icon="lock-outline" title={t('口袋48密码登录')} />
+              <TextInput
+                underlineColorAndroid="transparent"
+                style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
                 placeholder={t('手机号')}
                 placeholderTextColor={palette.labelTertiary}
                 keyboardType="phone-pad"
                 value={phone}
-                onChangeText={(value) => {
-                  setVerify(null);
-                  setPhone(value);
-                }}
+                onChangeText={setPhone}
                 editable={!loading}
               />
-            </View>
-            <TextInput
-              underlineColorAndroid="transparent"
-              style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
-              placeholder={t('短信验证码')}
-              placeholderTextColor={palette.labelTertiary}
-              keyboardType="number-pad"
-              value={code}
-              onChangeText={setCode}
-              maxLength={10}
-              editable={!loading}
-            />
-            {verify ? (
-              <View
+              <TextInput
+                underlineColorAndroid="transparent"
+                style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
+                placeholder={t('密码')}
+                placeholderTextColor={palette.labelTertiary}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                autoCapitalize="none"
+                editable={!loading}
+                maxLength={1024}
+              />
+              <Button
+                title={t('登录')}
+                variant="filled"
+                size="md"
+                onPress={handlePasswordLogin}
+                disabled={loading}
+                loading={loading}
+                fullWidth
+              />
+              {status ? (
+                <Text style={[styles.status, { color: palette.labelSecondary }]}>{status}</Text>
+              ) : null}
+            </GlassSurface>
+          ) : null}
+
+          {mode === 'token' ? (
+            <GlassSurface radius={22} role="card" style={styles.card}>
+              <View style={styles.cardHead}>
+                <AccountSectionTitle icon="key-variant" title={t('口袋48Token登录')} compact />
+                <Button
+                  title={t('清空')}
+                  variant="tinted"
+                  size="sm"
+                  icon={
+                    <MaterialCommunityIcons
+                      name="close-circle-outline"
+                      size={15}
+                      color={palette.tint}
+                    />
+                  }
+                  disabled={loading || !manualToken.trim()}
+                  onPress={() => {
+                    setManualToken('');
+                    setStatus('');
+                    showToast(t('已清空'));
+                  }}
+                />
+              </View>
+              <SquircleView
+                radius={16}
                 style={[
-                  styles.verifyBox,
+                  styles.tokenBox,
                   { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
                 ]}
               >
-                <Text style={[styles.verifyQuestion, { color: palette.label }]}>
-                  {verify.question}
-                </Text>
-                <View style={styles.verifyOptions}>
-                  {verify.options.map((option) => (
-                    <ScalePressable
-                      key={option}
-                      onPress={() => handleVerifyAnswer(option)}
-                      disabled={loading}
-                      pressedScale={0.94}
-                      hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
-                    >
-                      <GlassSurface
-                        radius={20}
-                        role="chip"
-                        style={[
-                          styles.verifyOption,
-                          {
-                            borderColor: palette.innerStroke,
-                            borderWidth: StyleSheet.hairlineWidth,
-                          },
-                        ]}
-                      >
-                        <Text style={[styles.verifyOptionText, { color: palette.label }]}>
-                          {option}
-                        </Text>
-                      </GlassSurface>
-                    </ScalePressable>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-            {registration ? (
-              <View
-                style={[
-                  styles.verifyBox,
-                  { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
-                ]}
-              >
-                <Text style={[styles.verifyQuestion, { color: palette.label }]}>
-                  {t(registration.phase === 'new' ? '注册口袋48账号' : '尝试登录')}
-                </Text>
-                {registration.phase === 'new' ? (
-                  <>
-                    <TextInput
-                      underlineColorAndroid="transparent"
-                      style={[
-                        styles.field,
-                        { backgroundColor: palette.surface, color: palette.label },
-                      ]}
-                      placeholder={t('设置密码（至少 6 位）')}
-                      placeholderTextColor={palette.labelTertiary}
-                      value={password}
-                      onChangeText={setPassword}
-                      secureTextEntry
-                      autoCapitalize="none"
-                      editable={!loading}
-                      maxLength={1024}
-                    />
-                    <TextInput
-                      underlineColorAndroid="transparent"
-                      style={[
-                        styles.field,
-                        { backgroundColor: palette.surface, color: palette.label },
-                      ]}
-                      placeholder={t('确认密码')}
-                      placeholderTextColor={palette.labelTertiary}
-                      value={confirmation}
-                      onChangeText={setConfirmation}
-                      secureTextEntry
-                      autoCapitalize="none"
-                      editable={!loading}
-                      maxLength={1024}
-                    />
-                    <ScalePressable
-                      onPress={() => setAgreed(!agreed)}
-                      disabled={loading}
-                      style={styles.agreementRow}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: agreed }}
-                    >
-                      <MaterialCommunityIcons
-                        name={agreed ? 'checkbox-marked' : 'checkbox-blank-outline'}
-                        size={20}
-                        color={palette.tint}
-                      />
-                      <Text style={[styles.agreementText, { color: palette.label }]}>
-                        {t('我已阅读并同意口袋48官方协议')}
-                      </Text>
-                    </ScalePressable>
-                    <View style={styles.agreementLinks}>
-                      {[
-                        ['用户协议', 'https://h5.48.cn/pocket_agreement/privacy/home/service.html'],
-                        ['隐私政策', 'https://h5.48.cn/pocket_agreement/privacy/home/privacy.html'],
-                        [
-                          '未成年人保护指引',
-                          'https://h5.48.cn/pocket_agreement/privacy/home/children.html',
-                        ],
-                      ].map(([label, url]) => (
-                        <Text
-                          key={url}
-                          onPress={() => {
-                            void Linking.openURL(url).catch(() => setStatus(t('无法打开协议链接')));
-                          }}
-                          style={{
-                            color: palette.tint,
-                            fontSize: 12,
-                            fontFamily: fontFamily.system,
-                          }}
-                        >
-                          {t(label)}
-                        </Text>
-                      ))}
-                    </View>
-                  </>
-                ) : (
-                  <Text style={[styles.status, { color: palette.labelSecondary }]}>
-                    {t(
-                      registration.phase === 'uncertain'
-                        ? '注册结果未确认，请先尝试登录。'
-                        : '注册成功，请重试登录。',
-                    )}
-                  </Text>
-                )}
-                <View style={styles.btnCol}>
-                  <Button
-                    title={t(registration.phase === 'new' ? '注册并登录' : '重试登录')}
-                    variant="filled"
-                    size="md"
-                    onPress={handleRegister}
-                    disabled={loading}
-                    loading={loading}
-                    fullWidth
-                  />
-                </View>
-              </View>
-            ) : (
+                <TextInput
+                  underlineColorAndroid="transparent"
+                  style={[styles.tokenInputInner, { color: palette.label }]}
+                  placeholder={t('粘贴口袋token')}
+                  placeholderTextColor={palette.labelTertiary}
+                  value={manualToken}
+                  onChangeText={(value) => setManualToken(value.replace(/[\r\n]/g, ''))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  multiline
+                  blurOnSubmit
+                />
+              </SquircleView>
               <View style={styles.btnCol}>
                 <Button
-                  title={t('获取验证码')}
+                  title={t('检查Token')}
                   variant="tinted"
                   size="md"
-                  onPress={() => handleSendSms()}
+                  onPress={handleCheckToken}
                   disabled={loading}
                   fullWidth
                 />
                 <Button
-                  title={t('登录')}
+                  title={t('保存Token')}
                   variant="filled"
                   size="md"
-                  onPress={handleLogin}
+                  onPress={handleSaveManualToken}
+                  disabled={loading}
+                  loading={loading}
+                  fullWidth
+                />
+              </View>
+
+              {settings.p48Token ? (
+                <View style={styles.copyTokenBlock}>
+                  <Text style={[styles.copyTokenLabel, { color: palette.labelSecondary }]}>
+                    {t('已保存当前账号 Token')}
+                  </Text>
+                  <View style={styles.copyTokenActions}>
+                    <View style={styles.buttonCell}>
+                      <Button
+                        title={t('复制 Token')}
+                        variant="tinted"
+                        size="sm"
+                        fullWidth
+                        onPress={() => {
+                          Clipboard.setString(
+                            normalizePocketToken(settings.p48Token) || settings.p48Token,
+                          );
+                          showToast(t('Token 已复制'));
+                        }}
+                      />
+                    </View>
+                    <View style={styles.buttonCell}>
+                      <Button
+                        title={t('复制跨设备凭证')}
+                        variant="tinted"
+                        size="sm"
+                        fullWidth
+                        onPress={async () => {
+                          const deviceId = await resolveBoundPocketDeviceId();
+                          Clipboard.setString(formatPocketTokenBundle(settings.p48Token, deviceId));
+                          showToast(t('跨设备凭证已复制'));
+                        }}
+                      />
+                    </View>
+                  </View>
+                </View>
+              ) : null}
+              {status && mode === 'token' ? (
+                <Text
+                  style={[
+                    styles.status,
+                    status.startsWith(t('Token有效'))
+                      ? { color: palette.tint, fontWeight: '700' }
+                      : { color: palette.danger, fontWeight: '700' },
+                  ]}
+                  numberOfLines={2}
+                >
+                  {status}
+                </Text>
+              ) : null}
+            </GlassSurface>
+          ) : null}
+
+          {mode === 'bilibili' ? (
+            <GlassSurface radius={22} role="card" style={styles.card}>
+              <AccountSectionTitle icon="qrcode" title={t('B站登录')} />
+              {qrHtml ? (
+                <View style={styles.qrCard}>
+                  <WebView
+                    source={{ html: qrHtml }}
+                    style={styles.qr}
+                    originWhitelist={['*']}
+                    scrollEnabled={false}
+                  />
+                </View>
+              ) : (
+                <View style={styles.qrPlaceholder}>
+                  <MaterialCommunityIcons name="qrcode" color={palette.labelTertiary} size={56} />
+                </View>
+              )}
+              {biliStatus ? (
+                <Text style={[styles.biliStatus, { color: palette.labelSecondary }]}>
+                  {biliStatus}
+                </Text>
+              ) : null}
+              <View style={styles.btnCol}>
+                <Button
+                  title={qrHtml ? t('刷新B站二维码') : t('获取B站登录二维码')}
+                  variant="filled"
+                  size="md"
+                  onPress={handleBiliQr}
+                  disabled={loading}
+                  loading={loading}
+                  fullWidth
+                />
+              </View>
+              {biliExpired ? (
+                <ScalePressable
+                  onPress={handleBiliQr}
+                  pressedScale={0.96}
+                  style={styles.qrRetry}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <MaterialCommunityIcons name="refresh" color={palette.tint} size={16} />
+                  <Text style={[styles.qrRetryText, { color: palette.tint }]}>
+                    {t('二维码已过期，点击刷新')}
+                  </Text>
+                </ScalePressable>
+              ) : null}
+              {settings.bilibiliCookie ? (
+                <Text style={[styles.tokenInfo, { color: palette.success }]}>{t('B站已登录')}</Text>
+              ) : null}
+              {status && mode === 'bilibili' ? (
+                <Text style={[styles.status, { color: palette.labelSecondary }]}>{status}</Text>
+              ) : null}
+            </GlassSurface>
+          ) : null}
+
+          <GlassSurface radius={22} role="card" style={styles.card}>
+            <AccountSectionTitle icon="account-edit-outline" title={t('口袋资料')} />
+            {renameCountText ? (
+              <Text style={[styles.metaLine, { color: palette.labelSecondary }]}>
+                {renameCountText}
+              </Text>
+            ) : null}
+            <TextInput
+              underlineColorAndroid="transparent"
+              style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
+              placeholder={t('昵称')}
+              placeholderTextColor={palette.labelTertiary}
+              value={profileName}
+              onChangeText={setProfileName}
+            />
+            <View style={styles.buttonRow}>
+              <View style={styles.buttonCell}>
+                <Button
+                  title={t('读取资料')}
+                  variant="tinted"
+                  size="md"
+                  onPress={handleLoadProfile}
                   disabled={loading}
                   fullWidth
                 />
               </View>
-            )}
-            {status && mode === 'sms' ? (
-              <Text style={[styles.status, { color: palette.labelSecondary }]}>{status}</Text>
-            ) : null}
-          </GlassSurface>
-        ) : null}
-
-        {mode === 'password' ? (
-          <GlassSurface radius={22} role="card" style={styles.card}>
-            <AccountSectionTitle icon="lock-outline" title={t('口袋48密码登录')} />
-            <TextInput
-              underlineColorAndroid="transparent"
-              style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
-              placeholder={t('手机号')}
-              placeholderTextColor={palette.labelTertiary}
-              keyboardType="phone-pad"
-              value={phone}
-              onChangeText={setPhone}
-              editable={!loading}
-            />
-            <TextInput
-              underlineColorAndroid="transparent"
-              style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
-              placeholder={t('密码')}
-              placeholderTextColor={palette.labelTertiary}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              autoCapitalize="none"
-              editable={!loading}
-              maxLength={1024}
-            />
-            <Button
-              title={t('登录')}
-              variant="filled"
-              size="md"
-              onPress={handlePasswordLogin}
-              disabled={loading}
-              loading={loading}
-              fullWidth
-            />
-            {status ? (
-              <Text style={[styles.status, { color: palette.labelSecondary }]}>{status}</Text>
-            ) : null}
-          </GlassSurface>
-        ) : null}
-
-        {mode === 'token' ? (
-          <GlassSurface radius={22} role="card" style={styles.card}>
-            <View style={styles.cardHead}>
-              <AccountSectionTitle icon="key-variant" title={t('口袋48Token登录')} compact />
+              <View style={styles.buttonCell}>
+                <Button
+                  title={t('修改昵称')}
+                  variant="filled"
+                  size="md"
+                  onPress={handleEditProfile}
+                  disabled={loading}
+                  fullWidth
+                />
+              </View>
+            </View>
+            <View style={[styles.profileAvatarRow, { backgroundColor: palette.fill2 }]}>
+              <AccountAvatar
+                uri={profileAvatar || accountAvatar(accountInfo.current)}
+                userId={accountId(accountInfo.current)}
+              />
+              <View style={styles.accountTextWrap}>
+                <Text style={[styles.profileAvatarTitle, { color: palette.label }]}>
+                  {t('账号头像')}
+                </Text>
+                <Text style={[styles.accountMeta, { color: palette.labelTertiary }]}>
+                  {t('选择图片后上传')}
+                </Text>
+              </View>
               <Button
-                title={t('清空')}
+                title={t('更换')}
                 variant="tinted"
                 size="sm"
-                icon={
-                  <MaterialCommunityIcons
-                    name="close-circle-outline"
-                    size={15}
-                    color={palette.tint}
-                  />
-                }
-                disabled={loading || !manualToken.trim()}
-                onPress={() => {
-                  setManualToken('');
-                  setStatus('');
-                  showToast(t('已清空'));
-                }}
+                onPress={handlePickAvatar}
+                disabled={loading}
               />
             </View>
-            <SquircleView
-              radius={16}
-              style={[
-                styles.tokenBox,
-                { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
-              ]}
-            >
-              <TextInput
-                underlineColorAndroid="transparent"
-                style={[styles.tokenInputInner, { color: palette.label }]}
-                placeholder={t('粘贴口袋token')}
-                placeholderTextColor={palette.labelTertiary}
-                value={manualToken}
-                onChangeText={(value) => setManualToken(value.replace(/[\r\n]/g, ''))}
-                autoCapitalize="none"
-                autoCorrect={false}
-                multiline
-                blurOnSubmit
-              />
-            </SquircleView>
-            <View style={styles.btnCol}>
-              <Button
-                title={t('检查Token')}
-                variant="tinted"
-                size="md"
-                onPress={handleCheckToken}
-                disabled={loading}
-                fullWidth
-              />
-              <Button
-                title={t('保存Token')}
-                variant="filled"
-                size="md"
-                onPress={handleSaveManualToken}
-                disabled={loading}
-                loading={loading}
-                fullWidth
-              />
-            </View>
+          </GlassSurface>
 
-            {settings.p48Token ? (
-              <View style={styles.copyTokenBlock}>
-                <Text style={[styles.copyTokenLabel, { color: palette.labelSecondary }]}>
-                  {t('已保存当前账号 Token')}
+          <GlassSurface radius={22} role="card" style={styles.card}>
+            <AccountSectionTitle
+              icon="auto-fix"
+              title={t(ALLOW_CUSTOM_SENDER_PROFILE ? '发言身份' : '个性装扮')}
+            />
+            {ALLOW_CUSTOM_SENDER_PROFILE ? (
+              <>
+                <Text style={[styles.sendIdHint, { color: palette.labelTertiary }]}>
+                  {t('弹幕/房间消息显示的昵称与头像，留空则使用登录账号的真实资料')}
                 </Text>
-                <View style={styles.copyTokenActions}>
-                  <View style={styles.buttonCell}>
-                    <Button
-                      title={t('复制 Token')}
-                      variant="tinted"
-                      size="sm"
-                      fullWidth
+                <Text style={[styles.sendIdLabel, { color: palette.labelSecondary }]}>
+                  {t('昵称')}
+                </Text>
+                <TextInput
+                  underlineColorAndroid="transparent"
+                  style={[
+                    styles.sendIdInput,
+                    { borderColor: palette.hairline, color: palette.label },
+                  ]}
+                  value={sendNick}
+                  onChangeText={setSendNick}
+                  onEndEditing={() => saveSendIdentity({ yaya_send_nickname: sendNick.trim() })}
+                  placeholder={t('留空使用登录账号昵称')}
+                  placeholderTextColor={palette.labelTertiary}
+                  maxLength={30}
+                />
+                <Text
+                  style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 10 }]}
+                >
+                  {t('发言头像')}
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 }}>
+                  <Button
+                    title={t('选择本地图片上传')}
+                    variant="tinted"
+                    size="md"
+                    onPress={handlePickSendAvatar}
+                    disabled={loading}
+                  />
+                  {sendAvatar ? (
+                    <NetworkImage
+                      source={{ uri: normalizeUrl(sendAvatar) }}
+                      style={styles.sendAvatarPreview}
+                      resizeMode="cover"
+                    />
+                  ) : null}
+                  {sendAvatar ? (
+                    <ScalePressable
                       onPress={() => {
-                        Clipboard.setString(
-                          normalizePocketToken(settings.p48Token) || settings.p48Token,
-                        );
-                        showToast(t('Token 已复制'));
+                        setSendAvatar('');
+                        saveSendIdentity({ yaya_send_avatar: '' });
                       }}
-                    />
-                  </View>
-                  <View style={styles.buttonCell}>
-                    <Button
-                      title={t('复制跨设备凭证')}
-                      variant="tinted"
-                      size="sm"
-                      fullWidth
-                      onPress={async () => {
-                        const deviceId = await resolveBoundPocketDeviceId();
-                        Clipboard.setString(formatPocketTokenBundle(settings.p48Token, deviceId));
-                        showToast(t('跨设备凭证已复制'));
-                      }}
-                    />
-                  </View>
+                    >
+                      <Text style={{ color: palette.tint }}>{t('跟随账号')}</Text>
+                    </ScalePressable>
+                  ) : null}
+                </View>
+                <Text
+                  style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 10 }]}
+                >
+                  {t('等级（留空 = 跟随账号）')}
+                </Text>
+                <TextInput
+                  underlineColorAndroid="transparent"
+                  style={[
+                    styles.sendIdInput,
+                    { flex: 1, borderColor: palette.hairline, color: palette.label },
+                  ]}
+                  value={sendLevel}
+                  onChangeText={setSendLevel}
+                  onEndEditing={() => saveSendIdentity({ yaya_send_level: sendLevel.trim() })}
+                  placeholder={t('等级')}
+                  placeholderTextColor={palette.labelTertiary}
+                  keyboardType="number-pad"
+                />
+              </>
+            ) : null}
+            {ALLOW_CUSTOM_IDENTITY_ROLES ? (
+              <View>
+                <Text
+                  style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 12 }]}
+                >
+                  {t('发言身份权限')}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    underlineColorAndroid="transparent"
+                    style={[
+                      styles.sendIdInput,
+                      { flex: 1, borderColor: palette.hairline, color: palette.label },
+                    ]}
+                    value={sendRoleId}
+                    onChangeText={setSendRoleId}
+                    onEndEditing={() => saveSendIdentity({ yaya_send_roleid: sendRoleId.trim() })}
+                    placeholder={t('roleId')}
+                    placeholderTextColor={palette.labelTertiary}
+                    keyboardType="number-pad"
+                  />
+                  <TextInput
+                    underlineColorAndroid="transparent"
+                    style={[
+                      styles.sendIdInput,
+                      { flex: 1, borderColor: palette.hairline, color: palette.label },
+                    ]}
+                    value={sendSessionRole}
+                    onChangeText={setSendSessionRole}
+                    onEndEditing={() =>
+                      saveSendIdentity({ yaya_send_session_role: sendSessionRole.trim() })
+                    }
+                    placeholder={t('sessionRole')}
+                    placeholderTextColor={palette.labelTertiary}
+                    keyboardType="number-pad"
+                  />
+                </View>
+                <Text style={[styles.sendIdHint, { color: palette.labelTertiary, marginTop: 8 }]}>
+                  {t(
+                    'roleId：1=普通用户 2/3/4/5=成员 999=超管；sessionRole：0=普通观众 1=房管 2=房主 3=成员本人 99=超管',
+                  )}
+                </Text>
+                <Text
+                  style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 10 }]}
+                >
+                  {t('VIP 标识')}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                  {(
+                    [
+                      ['', t('跟随账号')],
+                      ['on', t('开')],
+                      ['off', t('关')],
+                    ] as const
+                  ).map(([value, label]) => {
+                    const active = sendVip === value;
+                    return (
+                      <ScalePressable
+                        key={value || 'follow'}
+                        onPress={() => {
+                          setSendVip(value);
+                          saveSendIdentity({ yaya_send_vip: value });
+                        }}
+                        style={[
+                          styles.sendIdChip,
+                          { backgroundColor: active ? palette.tint : palette.fill2 },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? palette.onTint : palette.labelSecondary,
+                            fontSize: 12,
+                            fontFamily: fontFamily.system,
+                            fontWeight: '600',
+                          }}
+                        >
+                          {label}
+                        </Text>
+                      </ScalePressable>
+                    );
+                  })}
                 </View>
               </View>
             ) : null}
-            {status && mode === 'token' ? (
-              <Text
-                style={[
-                  styles.status,
-                  status.startsWith(t('Token有效'))
-                    ? { color: palette.tint, fontWeight: '700' }
-                    : { color: palette.danger, fontWeight: '700' },
-                ]}
-                numberOfLines={2}
-              >
-                {status}
-              </Text>
-            ) : null}
+            <IdentityDecorations
+              part="all"
+              accountKey={settings.p48Token || ''}
+              frame={settings.yaya_send_pfurl || ''}
+              teamLogo={settings.yaya_send_teamlogo || ''}
+              badges={settings.yaya_send_badge || ''}
+              bubbleId={settings.yaya_send_bubble_id || '0'}
+              isStar={settings.yaya_send_is_star || ''}
+              liveEffectId={settings.yaya_live_effect_id || ''}
+              liveEffectName={settings.yaya_live_effect_name || ''}
+              liveBubbleId={settings.yaya_live_bubble_id || ''}
+              liveBubbleName={settings.yaya_live_bubble_name || ''}
+              onChange={saveSendIdentity}
+            />
           </GlassSurface>
-        ) : null}
 
-        {mode === 'bilibili' ? (
           <GlassSurface radius={22} role="card" style={styles.card}>
-            <AccountSectionTitle icon="qrcode" title={t('B站登录')} />
-            {qrHtml ? (
-              <View style={styles.qrCard}>
-                <WebView
-                  source={{ html: qrHtml }}
-                  style={styles.qr}
-                  originWhitelist={['*']}
-                  scrollEnabled={false}
-                />
-              </View>
-            ) : (
-              <View style={styles.qrPlaceholder}>
-                <MaterialCommunityIcons name="qrcode" color={palette.labelTertiary} size={56} />
-              </View>
-            )}
-            {biliStatus ? (
-              <Text style={[styles.biliStatus, { color: palette.labelSecondary }]}>
-                {biliStatus}
-              </Text>
-            ) : null}
-            <View style={styles.btnCol}>
-              <Button
-                title={qrHtml ? t('刷新B站二维码') : t('获取B站登录二维码')}
-                variant="filled"
-                size="md"
-                onPress={handleBiliQr}
-                disabled={loading}
-                loading={loading}
-                fullWidth
-              />
-            </View>
-            {biliExpired ? (
-              <ScalePressable
-                onPress={handleBiliQr}
-                pressedScale={0.96}
-                style={styles.qrRetry}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <MaterialCommunityIcons name="refresh" color={palette.tint} size={16} />
-                <Text style={[styles.qrRetryText, { color: palette.tint }]}>
-                  {t('二维码已过期，点击刷新')}
-                </Text>
-              </ScalePressable>
-            ) : null}
-            {settings.bilibiliCookie ? (
-              <Text style={[styles.tokenInfo, { color: palette.success }]}>{t('B站已登录')}</Text>
-            ) : null}
-            {status && mode === 'bilibili' ? (
-              <Text style={[styles.status, { color: palette.labelSecondary }]}>{status}</Text>
-            ) : null}
-          </GlassSurface>
-        ) : null}
-
-        <GlassSurface radius={22} role="card" style={styles.card}>
-          <AccountSectionTitle icon="account-edit-outline" title={t('口袋资料')} />
-          {renameCountText ? (
-            <Text style={[styles.metaLine, { color: palette.labelSecondary }]}>
-              {renameCountText}
-            </Text>
-          ) : null}
-          <TextInput
-            underlineColorAndroid="transparent"
-            style={[styles.field, { backgroundColor: palette.fill2, color: palette.label }]}
-            placeholder={t('昵称')}
-            placeholderTextColor={palette.labelTertiary}
-            value={profileName}
-            onChangeText={setProfileName}
-          />
-          <View style={styles.buttonRow}>
-            <View style={styles.buttonCell}>
-              <Button
-                title={t('读取资料')}
-                variant="tinted"
-                size="md"
-                onPress={handleLoadProfile}
-                disabled={loading}
-                fullWidth
-              />
-            </View>
-            <View style={styles.buttonCell}>
-              <Button
-                title={t('修改昵称')}
-                variant="filled"
-                size="md"
-                onPress={handleEditProfile}
-                disabled={loading}
-                fullWidth
-              />
-            </View>
-          </View>
-          <View style={[styles.profileAvatarRow, { backgroundColor: palette.fill2 }]}>
-            <AccountAvatar
-              uri={profileAvatar || accountAvatar(accountInfo.current)}
-              userId={accountId(accountInfo.current)}
-            />
-            <View style={styles.accountTextWrap}>
-              <Text style={[styles.profileAvatarTitle, { color: palette.label }]}>
-                {t('账号头像')}
-              </Text>
-              <Text style={[styles.accountMeta, { color: palette.labelTertiary }]}>
-                {t('选择图片后上传')}
-              </Text>
-            </View>
+            <AccountSectionTitle icon="wallet-outline" title={t('鸡腿充值')} />
             <Button
-              title={t('更换')}
-              variant="tinted"
-              size="sm"
-              onPress={handlePickAvatar}
-              disabled={loading}
+              title={t('打开官方充值页')}
+              variant="filled"
+              size="md"
+              onPress={() => (navigation as any).navigate('RechargeScreen')}
+              fullWidth
             />
-          </View>
-        </GlassSurface>
-
-        <GlassSurface radius={22} role="card" style={styles.card}>
-          <AccountSectionTitle
-            icon="auto-fix"
-            title={t(ALLOW_CUSTOM_SENDER_PROFILE ? '发言身份' : '个性装扮')}
-          />
-          {ALLOW_CUSTOM_SENDER_PROFILE ? (
-            <>
-              <Text style={[styles.sendIdHint, { color: palette.labelTertiary }]}>
-                {t('弹幕/房间消息显示的昵称与头像，留空则使用登录账号的真实资料')}
-              </Text>
-              <Text style={[styles.sendIdLabel, { color: palette.labelSecondary }]}>
-                {t('昵称')}
-              </Text>
-              <TextInput
-                underlineColorAndroid="transparent"
-                style={[
-                  styles.sendIdInput,
-                  { borderColor: palette.hairline, color: palette.label },
-                ]}
-                value={sendNick}
-                onChangeText={setSendNick}
-                onEndEditing={() => saveSendIdentity({ yaya_send_nickname: sendNick.trim() })}
-                placeholder={t('留空使用登录账号昵称')}
-                placeholderTextColor={palette.labelTertiary}
-                maxLength={30}
-              />
-              <Text style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 10 }]}>
-                {t('发言头像')}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 }}>
-                <Button
-                  title={t('选择本地图片上传')}
-                  variant="tinted"
-                  size="md"
-                  onPress={handlePickSendAvatar}
-                  disabled={loading}
-                />
-                {sendAvatar ? (
-                  <NetworkImage
-                    source={{ uri: normalizeUrl(sendAvatar) }}
-                    style={styles.sendAvatarPreview}
-                    resizeMode="cover"
-                  />
-                ) : null}
-                {sendAvatar ? (
-                  <ScalePressable
-                    onPress={() => {
-                      setSendAvatar('');
-                      saveSendIdentity({ yaya_send_avatar: '' });
-                    }}
-                  >
-                    <Text style={{ color: palette.tint }}>{t('跟随账号')}</Text>
-                  </ScalePressable>
-                ) : null}
-              </View>
-              <Text style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 10 }]}>
-                {t('等级（留空 = 跟随账号）')}
-              </Text>
-              <TextInput
-                underlineColorAndroid="transparent"
-                style={[
-                  styles.sendIdInput,
-                  { flex: 1, borderColor: palette.hairline, color: palette.label },
-                ]}
-                value={sendLevel}
-                onChangeText={setSendLevel}
-                onEndEditing={() => saveSendIdentity({ yaya_send_level: sendLevel.trim() })}
-                placeholder={t('等级')}
-                placeholderTextColor={palette.labelTertiary}
-                keyboardType="number-pad"
-              />
-            </>
-          ) : null}
-          {ALLOW_CUSTOM_IDENTITY_ROLES ? (
-            <View>
-              <Text style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 12 }]}>
-                {t('发言身份权限')}
-              </Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <TextInput
-                  underlineColorAndroid="transparent"
-                  style={[
-                    styles.sendIdInput,
-                    { flex: 1, borderColor: palette.hairline, color: palette.label },
-                  ]}
-                  value={sendRoleId}
-                  onChangeText={setSendRoleId}
-                  onEndEditing={() => saveSendIdentity({ yaya_send_roleid: sendRoleId.trim() })}
-                  placeholder={t('roleId')}
-                  placeholderTextColor={palette.labelTertiary}
-                  keyboardType="number-pad"
-                />
-                <TextInput
-                  underlineColorAndroid="transparent"
-                  style={[
-                    styles.sendIdInput,
-                    { flex: 1, borderColor: palette.hairline, color: palette.label },
-                  ]}
-                  value={sendSessionRole}
-                  onChangeText={setSendSessionRole}
-                  onEndEditing={() =>
-                    saveSendIdentity({ yaya_send_session_role: sendSessionRole.trim() })
-                  }
-                  placeholder={t('sessionRole')}
-                  placeholderTextColor={palette.labelTertiary}
-                  keyboardType="number-pad"
-                />
-              </View>
-              <Text style={[styles.sendIdHint, { color: palette.labelTertiary, marginTop: 8 }]}>
-                {t(
-                  'roleId：1=普通用户 2/3/4/5=成员 999=超管；sessionRole：0=普通观众 1=房管 2=房主 3=成员本人 99=超管',
-                )}
-              </Text>
-              <Text style={[styles.sendIdLabel, { color: palette.labelSecondary, marginTop: 10 }]}>
-                {t('VIP 标识')}
-              </Text>
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
-                {(
-                  [
-                    ['', t('跟随账号')],
-                    ['on', t('开')],
-                    ['off', t('关')],
-                  ] as const
-                ).map(([value, label]) => {
-                  const active = sendVip === value;
-                  return (
-                    <ScalePressable
-                      key={value || 'follow'}
-                      onPress={() => {
-                        setSendVip(value);
-                        saveSendIdentity({ yaya_send_vip: value });
-                      }}
-                      style={[
-                        styles.sendIdChip,
-                        { backgroundColor: active ? palette.tint : palette.fill2 },
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          color: active ? palette.onTint : palette.labelSecondary,
-                          fontSize: 12,
-                          fontFamily: fontFamily.system,
-                          fontWeight: '600',
-                        }}
-                      >
-                        {label}
-                      </Text>
-                    </ScalePressable>
-                  );
-                })}
-              </View>
-            </View>
-          ) : null}
-          <IdentityDecorations
-            part="all"
-            accountKey={settings.p48Token || ''}
-            frame={settings.yaya_send_pfurl || ''}
-            teamLogo={settings.yaya_send_teamlogo || ''}
-            badges={settings.yaya_send_badge || ''}
-            bubbleId={settings.yaya_send_bubble_id || '0'}
-            isStar={settings.yaya_send_is_star || ''}
-            liveEffectId={settings.yaya_live_effect_id || ''}
-            liveEffectName={settings.yaya_live_effect_name || ''}
-            liveBubbleId={settings.yaya_live_bubble_id || ''}
-            liveBubbleName={settings.yaya_live_bubble_name || ''}
-            onChange={saveSendIdentity}
-          />
-        </GlassSurface>
-
-        <GlassSurface radius={22} role="card" style={styles.card}>
-          <AccountSectionTitle icon="wallet-outline" title={t('鸡腿充值')} />
-          <Button
-            title={t('打开官方充值页')}
-            variant="filled"
-            size="md"
-            onPress={() => (navigation as any).navigate('RechargeScreen')}
-            fullWidth
-          />
-        </GlassSurface>
-      </>
-    </KeyboardAwareScrollView>
+          </GlassSurface>
+        </>
+      </KeyboardAwareScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { paddingHorizontal: 16 },
-
-  headerBleed: { marginHorizontal: -16 },
   groupLabel: {
     fontSize: 13,
     fontFamily: fontFamily.system,

@@ -8,7 +8,8 @@ import { useSettingsStore, useUiStore } from '../store';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
 import { saveSettings } from '../services/settings';
 import { setPipEnabled } from '../utils/pip';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { ScalePressable } from '../components/Motion';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { fontFamily, usePalette, getPageBackground } from '../theme';
@@ -83,6 +84,8 @@ export default function UsagePreferencesScreen() {
   const showToast = useUiStore((state) => state.showToast);
   const { t } = useI18n();
   const bottomInset = useDockInset(24, false, 'UsagePreferences');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
 
   const update = useCallback(
     async (
@@ -129,10 +132,13 @@ export default function UsagePreferencesScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('界面与播放偏好')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('界面与播放偏好')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>

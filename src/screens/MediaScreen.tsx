@@ -11,6 +11,7 @@ import {
   AppState,
   DeviceEventEmitter,
   FlatList,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -22,6 +23,7 @@ import {
 import { AppleBottomSheet } from '../components/AppleSheet';
 import { FadeInView, ScalePressable, SpringDisclosure, SpringIconPop } from '../components/Motion';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import {
@@ -361,6 +363,7 @@ export default function MediaScreen() {
 
   const [webResumeTime, setWebResumeTime] = useState(0);
   const [giftVisible, setGiftVisible] = useState(false);
+  const giftKbHeight = useKeyboardHeight(giftVisible);
   const handleCloseGiftSheet = useCallback(() => {
     setGiftVisible(false);
   }, []);
@@ -3128,9 +3131,12 @@ export default function MediaScreen() {
                 paddingTop: isGiftLandscape ? 10 : 0,
                 paddingLeft: Math.max(16, insets.left + 12),
                 paddingRight: Math.max(16, insets.right + 12),
-                paddingBottom: isGiftLandscape
-                  ? Math.max(10, insets.bottom + 8)
-                  : Math.max(18, insets.bottom + 12),
+                paddingBottom:
+                  Platform.OS === 'ios' && giftKbHeight > 0
+                    ? giftKbHeight + 10
+                    : isGiftLandscape
+                      ? Math.max(10, insets.bottom + 8)
+                      : Math.max(18, insets.bottom + 12),
               },
             ]}
           >
@@ -3176,70 +3182,15 @@ export default function MediaScreen() {
                   {balance ? `${t('余额：{balance} 鸡腿', { balance })} · ` : ''}
                   {giftStatus}
                 </Text>
-                <ScrollView
-                  style={[styles.giftGrid, { maxHeight: giftGridMaxH, flexShrink: 1 }]}
-                  keyboardShouldPersistTaps="handled"
-                >
-                  <View style={styles.giftGridInner}>
-                    {gifts.map((gift) => {
-                      const active =
-                        String(selectedGift?.giftId || selectedGift?.id) ===
-                        String(gift.giftId || gift.id);
-                      return (
-                        <ScalePressable
-                          key={String(gift.giftId || gift.id)}
-                          style={[
-                            styles.giftItem,
-                            isGiftLandscape && { width: '18.5%', padding: 6 },
-                            active && styles.giftItemActive,
-                            {
-                              backgroundColor: active
-                                ? liveSheetPalette.tintSoft
-                                : liveSheetPalette.fill2,
-                              borderColor: active
-                                ? liveSheetPalette.tint
-                                : liveSheetPalette.hairline,
-                            },
-                          ]}
-                          pressedScale={0.94}
-                          onPress={() => {
-                            hapticSelection();
-                            setSelectedGift(gift);
-                          }}
-                          activeOpacity={0.85}
-                        >
-                          {giftImage(gift) ? (
-                            <NetworkImage
-                              source={{ uri: giftImage(gift) }}
-                              style={[
-                                styles.giftImage,
-                                isGiftLandscape && { width: 34, height: 34, marginBottom: 4 },
-                              ]}
-                              thumbnail={96}
-                            />
-                          ) : (
-                            <View
-                              style={[
-                                styles.giftImage,
-                                isGiftLandscape && { width: 34, height: 34, marginBottom: 4 },
-                                { backgroundColor: liveSheetPalette.fill3 },
-                              ]}
-                            />
-                          )}
-                          <Text
-                            style={[styles.giftName, { color: liveSheetPalette.label }]}
-                            numberOfLines={1}
-                          >
-                            {giftName(gift)}
-                          </Text>
-                          <Text style={[styles.giftCost, { color: liveSheetPalette.tint }]}>
-                            {t('{count} 鸡腿', { count: giftCost(gift) })}
-                          </Text>
-                        </ScalePressable>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
+                <LiveGiftGrid
+                  gifts={gifts}
+                  selectedGiftId={String(selectedGift?.giftId || selectedGift?.id || '')}
+                  isLandscape={isGiftLandscape}
+                  maxHeight={giftGridMaxH}
+                  palette={liveSheetPalette}
+                  t={t}
+                  onSelect={setSelectedGift}
+                />
                 <View style={styles.giftFooter}>
                   <TextInput
                     style={[
@@ -3251,6 +3202,8 @@ export default function MediaScreen() {
                       },
                     ]}
                     keyboardType="numeric"
+                    keyboardAppearance="dark"
+                    returnKeyType="done"
                     value={giftNum}
                     maxLength={3}
                     onChangeText={(s) => setGiftNum(String(s).replace(/\D/g, '').slice(0, 3))}
@@ -3818,6 +3771,86 @@ export default function MediaScreen() {
     </View>
   );
 }
+
+const LiveGiftGrid = React.memo(function LiveGiftGrid({
+  gifts,
+  selectedGiftId,
+  isLandscape,
+  maxHeight,
+  palette,
+  t,
+  onSelect,
+}: {
+  gifts: any[];
+  selectedGiftId: string;
+  isLandscape: boolean;
+  maxHeight: number;
+  palette: Palette;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+  onSelect: (gift: any) => void;
+}) {
+  return (
+    <ScrollView
+      style={[styles.giftGrid, { maxHeight, flexShrink: 1 }]}
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={styles.giftGridInner}>
+        {gifts.map((gift) => {
+          const gid = String(gift.giftId || gift.id || '');
+          const active = !!selectedGiftId && selectedGiftId === gid;
+          const img = giftImage(gift);
+          return (
+            <Pressable
+              key={gid}
+              pressRetentionOffset={16}
+              onPress={() => {
+                hapticSelection();
+                onSelect(gift);
+              }}
+              style={({ pressed }) => [
+                styles.giftItem,
+                isLandscape && { width: '18.5%', padding: 6 },
+                active && styles.giftItemActive,
+                {
+                  backgroundColor: active ? palette.tintSoft : palette.fill2,
+                  borderColor: active ? palette.tint : palette.hairline,
+                  opacity: pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              {img ? (
+                <NetworkImage
+                  source={{ uri: img }}
+                  style={[
+                    styles.giftImage,
+                    isLandscape && { width: 34, height: 34, marginBottom: 4 },
+                  ]}
+                  thumbnail={96}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.giftImage,
+                    isLandscape && { width: 34, height: 34, marginBottom: 4 },
+                    { backgroundColor: palette.fill3 },
+                  ]}
+                />
+              )}
+              <Text style={[styles.giftName, { color: palette.label }]} numberOfLines={1}>
+                {giftName(gift)}
+              </Text>
+              <Text style={[styles.giftCost, { color: palette.tint }]}>
+                {t('{count} 鸡腿', { count: giftCost(gift) })}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </ScrollView>
+  );
+});
 
 const VOD_SHADE_COLORS = ['rgba(0,0,0,0)', 'rgba(0,0,0,0.45)', 'rgba(0,0,0,0.82)'] as const;
 const VOD_SHADE_LOCATIONS = [0, 0.45, 1] as const;

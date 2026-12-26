@@ -1,7 +1,8 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import ScreenHeader from '../components/ScreenHeader';
+import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { GlassSurface } from '../components/GlassSurface';
 import { useDockInset } from '../hooks/useDockInset';
 import { useI18n } from '../i18n';
@@ -21,11 +22,16 @@ export default function DisclaimerScreen() {
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(24, false, 'DisclaimerScreen');
+  const insets = useSafeAreaInsets();
+  const headerOffset = getScreenHeaderOffset(insets.top);
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
-      <ScreenHeader title={t('免责声明')} onBack={() => navigation.goBack()} />
+      <ScreenHeader floating title={t('免责声明')} onBack={() => navigation.goBack()} />
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: bottomInset }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: headerOffset + 10, paddingBottom: bottomInset },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <GlassSurface role="card" radius={radii.lg} frostedOnly style={styles.card}>
