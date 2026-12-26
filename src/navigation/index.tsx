@@ -68,6 +68,7 @@ import SettingsScreen from '../screens/SettingsScreen';
 import { ALLOW_PRESENCE_PROBE } from '../constants/identityFeatures';
 import AppToast from '../components/AppToast';
 import ErrorBoundary from '../components/ErrorBoundary';
+import { IosKeyboardDoneAccessory } from '../components/IosKeyboardDoneAccessory';
 import { NetworkImage } from '../components/NetworkImage';
 import { ui } from '../theme/ui';
 import { useResolvedTheme } from '../hooks/useAppTheme';
@@ -1052,6 +1053,7 @@ export default function AppNavigator() {
             <MiniPlayer />
             <PipToggleBridge />
             <KeyboardBackBridge />
+            <IosKeyboardDoneAccessory />
           </>
         </NavigationContainer>
         <AppDialogHost />

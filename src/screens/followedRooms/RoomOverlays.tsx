@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AppleBottomSheet } from '../../components/AppleSheet';
+import { IOS_MODAL_KB_DONE_ID } from '../../components/IosKeyboardDoneAccessory';
 import { ScalePressable } from '../../components/Motion';
 import { NetworkImage } from '../../components/NetworkImage';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
@@ -356,6 +357,7 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
               ]}
               keyboardType="numeric"
               keyboardAppearance={palette.name}
+              inputAccessoryViewID={Platform.OS === 'ios' ? IOS_MODAL_KB_DONE_ID : undefined}
               returnKeyType="done"
               value={giftNum ? String(giftNum) : ''}
               onChangeText={handleChangeNumText}

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlatList,
   Keyboard,
+  Platform,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -217,47 +219,68 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
   const inputRow = (
     <View style={[styles.inputRow, pocket && styles.pocketInputRow]}>
       <View style={styles.inputBoxWrap}>
-        <TextInput
-          style={[
-            styles.input,
-            { color: tone.primary, backgroundColor: tone.fieldBg, borderColor: tone.fieldBorder },
-            pocket && styles.pocketInput,
-            draft || sending ? styles.inputWithAccessory : null,
-          ]}
-          value={draft}
-          onChangeText={setDraft}
-          placeholder={
-            ready ? t(pocket ? '对成员说...' : '发条弹幕...') : t('弹幕连接中，点此重连')
-          }
-          placeholderTextColor={tone.tertiary}
-          editable={!sending}
-          multiline={false}
-          numberOfLines={1}
-          onFocus={() => {
-            if (status === 'error' || status === 'closed' || status === 'idle') {
-              try {
-                retry();
-              } catch {}
-            }
-          }}
-          maxLength={60}
-          returnKeyType="send"
-          enablesReturnKeyAutomatically
-          onSubmitEditing={() => {
-            if (ready && draft.trim() && !sending) {
-              void handleSend();
-            } else if (status === 'error' || status === 'closed' || status === 'idle') {
-              try {
-                retry();
-              } catch {}
-            }
-          }}
-        />
-        {sending ? (
-          <Text style={[styles.inlineBadge, { color: tone.secondary }]}>··</Text>
-        ) : draft ? (
-          <Text style={[styles.inlineBadge, { color: tone.tertiary }]}>{draft.length}/60</Text>
-        ) : null}
+        {!ready ? (
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              retry();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('弹幕连接中，点此重连')}
+            style={[
+              styles.inputPlaceholderBox,
+              { backgroundColor: tone.fieldBg, borderColor: tone.fieldBorder },
+              pocket && styles.pocketInputPlaceholderBox,
+            ]}
+          >
+            <Text
+              style={[
+                styles.inputPlaceholderText,
+                pocket && styles.pocketInputPlaceholderText,
+                { color: tone.tertiary },
+              ]}
+              numberOfLines={1}
+            >
+              {t('弹幕连接中，点此重连')}
+            </Text>
+          </Pressable>
+        ) : (
+          <>
+            <TextInput
+              style={[
+                styles.input,
+                {
+                  color: tone.primary,
+                  backgroundColor: tone.fieldBg,
+                  borderColor: tone.fieldBorder,
+                },
+                pocket && styles.pocketInput,
+                draft || sending ? styles.inputWithAccessory : null,
+              ]}
+              value={draft}
+              onChangeText={setDraft}
+              placeholder={t(pocket ? '对成员说...' : '发条弹幕...')}
+              placeholderTextColor={tone.tertiary}
+              keyboardAppearance={plain || pocket ? 'dark' : palette.name}
+              editable={!sending}
+              multiline={false}
+              numberOfLines={1}
+              maxLength={60}
+              returnKeyType="send"
+              enablesReturnKeyAutomatically
+              onSubmitEditing={() => {
+                if (draft.trim() && !sending) {
+                  void handleSend();
+                }
+              }}
+            />
+            {sending ? (
+              <Text style={[styles.inlineBadge, { color: tone.secondary }]}>··</Text>
+            ) : draft ? (
+              <Text style={[styles.inlineBadge, { color: tone.tertiary }]}>{draft.length}/60</Text>
+            ) : null}
+          </>
+        )}
       </View>
     </View>
   );
@@ -371,6 +394,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
           style={[styles.list, { height }]}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           initialNumToRender={16}
           maxToRenderPerBatch={16}
           windowSize={5}
@@ -523,6 +547,31 @@ const styles = StyleSheet.create({
   },
   inputWithAccessory: {
     paddingRight: 46,
+  },
+  inputPlaceholderBox: {
+    minHeight: 34,
+    borderRadius: 17,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    justifyContent: 'center',
+  },
+  pocketInputPlaceholderBox: {
+    minHeight: 44,
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    borderWidth: 0,
+    backgroundColor: 'rgba(20,20,24,0.48)',
+    paddingHorizontal: 16,
+  },
+  inputPlaceholderText: {
+    fontSize: 13.5,
+    fontFamily: fontFamily.system,
+    includeFontPadding: false,
+  },
+  pocketInputPlaceholderText: {
+    fontSize: 16,
   },
   inlineBadge: {
     position: 'absolute',

@@ -23,6 +23,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
+import { IosEdgeSwipeBack } from '../components/IosEdgeSwipeBack';
 import Reanimated, {
   Easing,
   cancelAnimation,
@@ -1882,6 +1884,8 @@ export default function PrivateMessagesScreen() {
     );
   }, [convEnter, finalizeCloseConv]);
 
+  useIosSwipeBackGuard(Boolean(sel));
+
   useFocusedBackHandler(() => {
     if (selRef.current) {
       if (!convClosingRef.current) {
@@ -3306,565 +3310,567 @@ export default function PrivateMessagesScreen() {
             convEnterStyle,
           ]}
         >
-          <View
-            style={[
-              styles.screen,
-              {
-                paddingBottom: keyboardHeight > 0 ? keyboardHeight + 6 : inputBarSafeBottom,
-              },
-            ]}
-          >
-            <ScreenHeader
-              title={dmPeerName}
-              onBack={closeConv}
-              leading={
-                <ScalePressable onPress={openPeerProfile} accessibilityLabel={t('查看资料')}>
-                  {dmPeerAvatar ? (
-                    <NetworkImage
-                      source={{ uri: dmPeerAvatar }}
-                      style={styles.headerAvatar}
-                      resizeMode="cover"
-                      thumbnail={120}
-                      fallbackIcon="account"
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.headerAvatar,
-                        styles.headerAvatarFallback,
-                        { backgroundColor: palette.fill2 },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="account"
-                        size={18}
-                        color={palette.labelTertiary}
+          <IosEdgeSwipeBack enabled={Boolean(sel)} onBack={closeConv} style={{ flex: 1 }}>
+            <View
+              style={[
+                styles.screen,
+                {
+                  paddingBottom: keyboardHeight > 0 ? keyboardHeight + 6 : inputBarSafeBottom,
+                },
+              ]}
+            >
+              <ScreenHeader
+                title={dmPeerName}
+                onBack={closeConv}
+                leading={
+                  <ScalePressable onPress={openPeerProfile} accessibilityLabel={t('查看资料')}>
+                    {dmPeerAvatar ? (
+                      <NetworkImage
+                        source={{ uri: dmPeerAvatar }}
+                        style={styles.headerAvatar}
+                        resizeMode="cover"
+                        thumbnail={120}
+                        fallbackIcon="account"
                       />
-                    </View>
-                  )}
-                </ScalePressable>
-              }
-              right={
-                <View style={styles.chatHeaderRight}>
-                  <ScalePressable
-                    pressedScale={0.92}
-                    onPress={() => {
-                      hapticSelection();
-                      setChatSearchOpen((prev) => {
-                        if (prev) setChatSearchQuery('');
-                        return !prev;
-                      });
-                    }}
-                    style={[
-                      styles.headerIconBtn,
-                      chatSearchOpen ? { backgroundColor: palette.tintSoft } : null,
-                    ]}
-                    accessibilityLabel={t('搜索聊天记录')}
-                  >
-                    <MaterialCommunityIcons
-                      name="magnify"
-                      size={19}
-                      color={chatSearchOpen ? palette.tint : palette.label}
-                    />
+                    ) : (
+                      <View
+                        style={[
+                          styles.headerAvatar,
+                          styles.headerAvatarFallback,
+                          { backgroundColor: palette.fill2 },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name="account"
+                          size={18}
+                          color={palette.labelTertiary}
+                        />
+                      </View>
+                    )}
                   </ScalePressable>
-                  <ScalePressable
-                    pressedScale={0.92}
-                    onPress={() => {
-                      hapticSelection();
-                      handleExportPmChat();
-                    }}
-                    style={styles.headerIconBtn}
-                    accessibilityLabel={t('导出私信记录')}
-                  >
-                    <MaterialCommunityIcons
-                      name="file-export-outline"
-                      size={19}
-                      color={palette.label}
-                    />
-                  </ScalePressable>
-                  {!member ? (
+                }
+                right={
+                  <View style={styles.chatHeaderRight}>
                     <ScalePressable
                       pressedScale={0.92}
-                      onPress={openPeerProfile}
-                      style={styles.headerIconBtn}
-                      accessibilityLabel={t('查看资料')}
+                      onPress={() => {
+                        hapticSelection();
+                        setChatSearchOpen((prev) => {
+                          if (prev) setChatSearchQuery('');
+                          return !prev;
+                        });
+                      }}
+                      style={[
+                        styles.headerIconBtn,
+                        chatSearchOpen ? { backgroundColor: palette.tintSoft } : null,
+                      ]}
+                      accessibilityLabel={t('搜索聊天记录')}
                     >
                       <MaterialCommunityIcons
-                        name="account-circle-outline"
-                        size={20}
+                        name="magnify"
+                        size={19}
+                        color={chatSearchOpen ? palette.tint : palette.label}
+                      />
+                    </ScalePressable>
+                    <ScalePressable
+                      pressedScale={0.92}
+                      onPress={() => {
+                        hapticSelection();
+                        handleExportPmChat();
+                      }}
+                      style={styles.headerIconBtn}
+                      accessibilityLabel={t('导出私信记录')}
+                    >
+                      <MaterialCommunityIcons
+                        name="file-export-outline"
+                        size={19}
                         color={palette.label}
                       />
                     </ScalePressable>
+                    {!member ? (
+                      <ScalePressable
+                        pressedScale={0.92}
+                        onPress={openPeerProfile}
+                        style={styles.headerIconBtn}
+                        accessibilityLabel={t('查看资料')}
+                      >
+                        <MaterialCommunityIcons
+                          name="account-circle-outline"
+                          size={20}
+                          color={palette.label}
+                        />
+                      </ScalePressable>
+                    ) : null}
+                  </View>
+                }
+              />
+
+              {chatSearchOpen ? (
+                <View
+                  style={[
+                    styles.chatSearchBar,
+                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="magnify" size={16} color={palette.labelTertiary} />
+                  <TextInput
+                    value={chatSearchQuery}
+                    onChangeText={setChatSearchQuery}
+                    placeholder={t('搜私信内容或已转写语音…')}
+                    placeholderTextColor={palette.labelTertiary}
+                    autoFocus
+                    style={[styles.convSearchInput, { color: palette.label }]}
+                  />
+                  {chatSearchQuery.trim() ? (
+                    <Text style={[styles.chatSearchCount, { color: palette.tint }]}>
+                      {t('{count} 条', { count: filteredDmIms.length })}
+                    </Text>
+                  ) : null}
+                  {chatSearchQuery ? (
+                    <ScalePressable
+                      pressedScale={0.92}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        hapticSelection();
+                        setChatSearchQuery('');
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={15}
+                        color={palette.labelTertiary}
+                      />
+                    </ScalePressable>
                   ) : null}
                 </View>
-              }
-            />
+              ) : null}
 
-            {chatSearchOpen ? (
-              <View
-                style={[
-                  styles.chatSearchBar,
-                  { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
-                ]}
-              >
-                <MaterialCommunityIcons name="magnify" size={16} color={palette.labelTertiary} />
-                <TextInput
-                  value={chatSearchQuery}
-                  onChangeText={setChatSearchQuery}
-                  placeholder={t('搜私信内容或已转写语音…')}
-                  placeholderTextColor={palette.labelTertiary}
-                  autoFocus
-                  style={[styles.convSearchInput, { color: palette.label }]}
-                />
-                {chatSearchQuery.trim() ? (
-                  <Text style={[styles.chatSearchCount, { color: palette.tint }]}>
-                    {t('{count} 条', { count: filteredDmIms.length })}
-                  </Text>
-                ) : null}
-                {chatSearchQuery ? (
-                  <ScalePressable
-                    pressedScale={0.92}
-                    activeOpacity={0.75}
-                    onPress={() => {
+              <View style={styles.screen}>
+                {chatSearchOpen && chatSearchQuery.trim() && filteredDmIms.length === 0 ? (
+                  <EmptyState
+                    icon="magnify"
+                    title={t('未找到匹配私信')}
+                    actionLabel={t('清除搜索')}
+                    onAction={() => {
                       hapticSelection();
                       setChatSearchQuery('');
                     }}
-                  >
-                    <MaterialCommunityIcons
-                      name="close-circle"
-                      size={15}
-                      color={palette.labelTertiary}
+                  />
+                ) : (
+                  <>
+                    <Chat
+                      messages={filteredDmIms}
+                      theme={DM_CHAT_THEME as any}
+                      darkTheme={DM_CHAT_THEME as any}
+                      locale="zh"
+                      messagesContainerRef={flatRef as any}
+                      renderMessage={renderPrivateMessageRow as any}
+                      isScrollToBottomEnabled
+                      scrollToBottomOffset={80}
+                      renderDay={DM_NO_DAY}
+                      isDayAnimationEnabled={false}
+                      user={DM_CHAT_USER as any}
+                      onSend={handleChatSend}
+                      renderInputToolbar={DM_NO_INPUT_TOOLBAR}
+                      loadEarlierMessagesProps={dmLoadEarlierProps}
+                      listProps={DM_LIST_PROPS}
                     />
-                  </ScalePressable>
-                ) : null}
+                    {loading && filteredDmIms.length === 0 && !loadingEarlierMsgs ? (
+                      <FadeInView
+                        duration={180}
+                        distance={4}
+                        pointerEvents="none"
+                        style={styles.dmStateOverlay}
+                      >
+                        <CenterSpinner />
+                      </FadeInView>
+                    ) : null}
+                  </>
+                )}
               </View>
-            ) : null}
 
-            <View style={styles.screen}>
-              {chatSearchOpen && chatSearchQuery.trim() && filteredDmIms.length === 0 ? (
-                <EmptyState
-                  icon="magnify"
-                  title={t('未找到匹配私信')}
-                  actionLabel={t('清除搜索')}
-                  onAction={() => {
-                    hapticSelection();
-                    setChatSearchQuery('');
-                  }}
-                />
-              ) : (
-                <>
-                  <Chat
-                    messages={filteredDmIms}
-                    theme={DM_CHAT_THEME as any}
-                    darkTheme={DM_CHAT_THEME as any}
-                    locale="zh"
-                    messagesContainerRef={flatRef as any}
-                    renderMessage={renderPrivateMessageRow as any}
-                    isScrollToBottomEnabled
-                    scrollToBottomOffset={80}
-                    renderDay={DM_NO_DAY}
-                    isDayAnimationEnabled={false}
-                    user={DM_CHAT_USER as any}
-                    onSend={handleChatSend}
-                    renderInputToolbar={DM_NO_INPUT_TOOLBAR}
-                    loadEarlierMessagesProps={dmLoadEarlierProps}
-                    listProps={DM_LIST_PROPS}
-                  />
-                  {loading && filteredDmIms.length === 0 && !loadingEarlierMsgs ? (
-                    <FadeInView
-                      duration={180}
-                      distance={4}
-                      pointerEvents="none"
-                      style={styles.dmStateOverlay}
-                    >
-                      <CenterSpinner />
-                    </FadeInView>
-                  ) : null}
-                </>
-              )}
-            </View>
-
-            <PrivateComposerBar
-              resetKey={dmTargetId}
-              isMember={Boolean(member)}
-              loading={loading}
-              prices={prices}
-              flipType={flipType}
-              onSelectFlipType={setFlipType}
-              money={money}
-              activeFlipCost={activeFlipCost}
-              composerTint={composerTint}
-              composerBorder={composerBorder}
-              onRecharge={handleRecharge}
-              onPickImage={handlePickImage}
-              onSendText={handleSendText}
-            />
-          </View>
-          <ZoomImageModal
-            url={zoomPreview?.url || ''}
-            images={zoomPreview?.images}
-            initialIndex={zoomPreview?.index ?? 0}
-            onClose={() => setZoomPreview(null)}
-            onDownload={(activeUrl) => {
-              const target = activeUrl || zoomPreview?.url;
-              if (!target) return;
-              return enqueueDownload({
-                url: target,
-                type: 'image',
-                name: `dm-${dmPeerName || 'image'}-${Date.now()}.jpg`,
-              })
-                .then(() => showToast(t('下载完成')))
-                .catch((e) => {
-                  showToast(t('下载失败：{msg}', { msg: errorMessage(e) }));
-                  throw e;
-                });
-            }}
-            onShare={(activeUrl) => {
-              const target = activeUrl || zoomPreview?.url;
-              if (!target) return;
-              void shareRemoteImage(target).catch(() => showToast(t('分享失败')));
-            }}
-          />
-
-          <AppleModalCard
-            visible={Boolean(pendingImageSend)}
-            onClose={() => {
-              if (!sendingPendingImage) setPendingImageSend(null);
-            }}
-            backdropColor="rgba(0,0,0,0.56)"
-            cardStyle={[
-              styles.imageConfirmCard,
-              {
-                backgroundColor: palette.surfaceElevated,
-                borderColor: palette.innerStroke,
-              },
-            ]}
-          >
-            {shownPendingImageSend ? (
-              <>
-                <View style={styles.imageConfirmHead}>
-                  <Text style={[styles.imageConfirmTitle, { color: palette.label }]}>
-                    {t('发送图片')}
-                  </Text>
-                  {shownPendingImageSend.asset.fileSize ? (
-                    <Text
-                      style={[styles.imageConfirmMeta, { color: palette.labelSecondary }]}
-                      numberOfLines={1}
-                    >
-                      {shownPendingImageSend.asset.width && shownPendingImageSend.asset.height
-                        ? `${shownPendingImageSend.asset.width}×${shownPendingImageSend.asset.height} · `
-                        : ''}
-                      {shownPendingImageSend.asset.fileSize >= 1024 * 1024
-                        ? `${(shownPendingImageSend.asset.fileSize / (1024 * 1024)).toFixed(1)} MB`
-                        : `${Math.max(1, Math.round(shownPendingImageSend.asset.fileSize / 1024))} KB`}
-                    </Text>
-                  ) : null}
-                </View>
-
-                <View
-                  style={[
-                    styles.imageConfirmPreviewBox,
-                    { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                  ]}
-                >
-                  <Image
-                    source={{ uri: shownPendingImageSend.asset.uri }}
-                    style={styles.imageConfirmPreview}
-                    resizeMode="contain"
-                  />
-                </View>
-
-                <View style={styles.imageConfirmActions}>
-                  <ScalePressable
-                    pressedScale={0.95}
-                    disabled={!pendingImageSend || sendingPendingImage}
-                    onPress={() => {
-                      if (!pendingImageSend || sendingPendingImage) return;
-                      hapticSelection();
-                      setPendingImageSend(null);
-                    }}
-                    style={[
-                      styles.imageConfirmBtn,
-                      { backgroundColor: palette.fill2 },
-                      sendingPendingImage ? { opacity: 0.5 } : null,
-                    ]}
-                  >
-                    <Text style={[styles.imageConfirmBtnText, { color: palette.labelSecondary }]}>
-                      {t('取消')}
-                    </Text>
-                  </ScalePressable>
-                  <ScalePressable
-                    pressedScale={0.95}
-                    disabled={!pendingImageSend || sendingPendingImage}
-                    onPress={() => {
-                      if (!pendingImageSend || sendingPendingImage) return;
-                      hapticSelection();
-                      setPendingImageSend(null);
-                      void pickAndSendImageRef.current();
-                    }}
-                    style={[
-                      styles.imageConfirmBtn,
-                      { backgroundColor: palette.tintSoft },
-                      sendingPendingImage ? { opacity: 0.5 } : null,
-                    ]}
-                  >
-                    <Text style={[styles.imageConfirmBtnText, { color: palette.tint }]}>
-                      {t('重新选择')}
-                    </Text>
-                  </ScalePressable>
-                  <ScalePressable
-                    pressedScale={0.95}
-                    disabled={!pendingImageSend || sendingPendingImage}
-                    onPress={() => {
-                      if (!pendingImageSend || sendingPendingImage) return;
-                      hapticSelection();
-                      void confirmSendPendingImage();
-                    }}
-                    style={[
-                      styles.imageConfirmBtnPrimary,
-                      { backgroundColor: palette.tint },
-                      sendingPendingImage ? { opacity: 0.72 } : null,
-                    ]}
-                  >
-                    {sendingPendingImage ? (
-                      <ActivityIndicator size="small" color={palette.onTint} />
-                    ) : (
-                      <Text style={[styles.imageConfirmBtnText, { color: palette.onTint }]}>
-                        {t('确认发送')}
-                      </Text>
-                    )}
-                  </ScalePressable>
-                </View>
-              </>
-            ) : null}
-          </AppleModalCard>
-
-          <AppleModalCard
-            visible={Boolean(videoModal)}
-            onClose={() => setVideoModal(null)}
-            backdropColor="rgba(0,0,0,0.88)"
-            cardStyle={styles.videoModalCard}
-          >
-            {videoModal ? (
-              <PlayerScreen
-                source={{
-                  kind: videoModal.kind,
-                  url: videoModal.url,
-                  audioOnly: videoModal.kind === 'audio',
-                  headers: buildPocketHeaders(),
-                }}
-                meta={{
-                  title: videoModal.title || t('消息媒体'),
-                  ...(videoModal.cover ? { cover: videoModal.cover } : {}),
-                }}
-                features={{ kernelSwitch: true, rate: true }}
-                onClose={() => setVideoModal(null)}
+              <PrivateComposerBar
+                resetKey={dmTargetId}
+                isMember={Boolean(member)}
+                loading={loading}
+                prices={prices}
+                flipType={flipType}
+                onSelectFlipType={setFlipType}
+                money={money}
+                activeFlipCost={activeFlipCost}
+                composerTint={composerTint}
+                composerBorder={composerBorder}
+                onRecharge={handleRecharge}
+                onPickImage={handlePickImage}
+                onSendText={handleSendText}
               />
-            ) : null}
-          </AppleModalCard>
+            </View>
+            <ZoomImageModal
+              url={zoomPreview?.url || ''}
+              images={zoomPreview?.images}
+              initialIndex={zoomPreview?.index ?? 0}
+              onClose={() => setZoomPreview(null)}
+              onDownload={(activeUrl) => {
+                const target = activeUrl || zoomPreview?.url;
+                if (!target) return;
+                return enqueueDownload({
+                  url: target,
+                  type: 'image',
+                  name: `dm-${dmPeerName || 'image'}-${Date.now()}.jpg`,
+                })
+                  .then(() => showToast(t('下载完成')))
+                  .catch((e) => {
+                    showToast(t('下载失败：{msg}', { msg: errorMessage(e) }));
+                    throw e;
+                  });
+              }}
+              onShare={(activeUrl) => {
+                const target = activeUrl || zoomPreview?.url;
+                if (!target) return;
+                void shareRemoteImage(target).catch(() => showToast(t('分享失败')));
+              }}
+            />
 
-          <AppleBottomSheet
-            visible={Boolean(activeActionMsg)}
-            onClose={closeActionSheet}
-            radius={24}
-            backdropColor="rgba(0,0,0,0.48)"
-            sheetStyle={[
-              styles.actionSheetPanel,
-              {
-                backgroundColor: palette.surfaceElevated,
-                borderTopLeftRadius: 24,
-                borderTopRightRadius: 24,
-                borderCurve: 'continuous',
-                paddingTop: 2,
-                paddingBottom: Math.max(20, insets.bottom + 12),
-              },
-            ]}
-          >
-            {shownActionMsg ? (
-              <>
-                <View style={[styles.msgTimeMetaCard, { backgroundColor: palette.fill2 }]}>
-                  <View style={styles.msgTimeMetaRow}>
-                    <Text style={[styles.msgTimeMetaLabel, { color: palette.labelSecondary }]}>
-                      {t('发送时间')}
+            <AppleModalCard
+              visible={Boolean(pendingImageSend)}
+              onClose={() => {
+                if (!sendingPendingImage) setPendingImageSend(null);
+              }}
+              backdropColor="rgba(0,0,0,0.56)"
+              cardStyle={[
+                styles.imageConfirmCard,
+                {
+                  backgroundColor: palette.surfaceElevated,
+                  borderColor: palette.innerStroke,
+                },
+              ]}
+            >
+              {shownPendingImageSend ? (
+                <>
+                  <View style={styles.imageConfirmHead}>
+                    <Text style={[styles.imageConfirmTitle, { color: palette.label }]}>
+                      {t('发送图片')}
                     </Text>
-                    <Text style={[styles.msgTimeMetaValue, { color: palette.label }]}>
-                      {shownActionMsg.exactTimeLabel || t('未知时间')}
-                    </Text>
+                    {shownPendingImageSend.asset.fileSize ? (
+                      <Text
+                        style={[styles.imageConfirmMeta, { color: palette.labelSecondary }]}
+                        numberOfLines={1}
+                      >
+                        {shownPendingImageSend.asset.width && shownPendingImageSend.asset.height
+                          ? `${shownPendingImageSend.asset.width}×${shownPendingImageSend.asset.height} · `
+                          : ''}
+                        {shownPendingImageSend.asset.fileSize >= 1024 * 1024
+                          ? `${(shownPendingImageSend.asset.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                          : `${Math.max(1, Math.round(shownPendingImageSend.asset.fileSize / 1024))} KB`}
+                      </Text>
+                    ) : null}
                   </View>
-                  {shownActionMsg.flipCard?.question ||
-                  shownActionMsg.flipCard?.answerText ||
-                  !isMediaPlaceholderText(shownActionMsg.text) ? (
-                    <Text
-                      style={[styles.msgSnippetText, { color: palette.labelSecondary }]}
-                      numberOfLines={2}
-                    >
-                      {shownActionMsg.flipCard
-                        ? shownActionMsg.flipCard.question || shownActionMsg.flipCard.answerText
-                        : shownActionMsg.text}
-                    </Text>
-                  ) : null}
-                </View>
 
-                {(
-                  shownActionMsg.flipCard
-                    ? Boolean(
-                        shownActionMsg.flipCard.question || shownActionMsg.flipCard.answerText,
-                      )
-                    : !isMediaPlaceholderText(shownActionMsg.text)
-                ) ? (
-                  <ScalePressable
-                    pressedScale={0.98}
-                    style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
-                    onPress={() => {
-                      if (!activeActionMsg) return;
-                      hapticSelection();
-                      const target = activeActionMsg;
-                      closeActionSheet();
-                      copyActionMsgText(target);
-                    }}
+                  <View
+                    style={[
+                      styles.imageConfirmPreviewBox,
+                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                    ]}
                   >
-                    <MaterialCommunityIcons name="content-copy" size={18} color={palette.label} />
-                    <Text style={[styles.actionItemText, { color: palette.label }]}>
-                      {t('复制文字')}
-                    </Text>
-                  </ScalePressable>
-                ) : null}
-
-                {shownActionMsg.media?.url ? (
-                  <ScalePressable
-                    pressedScale={0.98}
-                    style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
-                    onPress={() => {
-                      if (!activeActionMsg) return;
-                      hapticSelection();
-                      const target = activeActionMsg;
-                      closeActionSheet();
-                      downloadActionMsgMedia(target);
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="download-outline"
-                      size={18}
-                      color={palette.tint}
+                    <Image
+                      source={{ uri: shownPendingImageSend.asset.uri }}
+                      style={styles.imageConfirmPreview}
+                      resizeMode="contain"
                     />
-                    <Text style={[styles.actionItemText, { color: palette.label }]}>
-                      {shownActionMsg.media.type === 'image' ? t('保存图片') : t('下载媒体')}
-                    </Text>
-                  </ScalePressable>
-                ) : null}
+                  </View>
 
-                <ScalePressable
-                  pressedScale={0.98}
-                  style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
-                  onPress={() => {
-                    if (!activeActionMsg) return;
-                    hapticSelection();
-                    const target = activeActionMsg;
-                    closeActionSheet();
-                    handleToggleStarPmMsg(target);
+                  <View style={styles.imageConfirmActions}>
+                    <ScalePressable
+                      pressedScale={0.95}
+                      disabled={!pendingImageSend || sendingPendingImage}
+                      onPress={() => {
+                        if (!pendingImageSend || sendingPendingImage) return;
+                        hapticSelection();
+                        setPendingImageSend(null);
+                      }}
+                      style={[
+                        styles.imageConfirmBtn,
+                        { backgroundColor: palette.fill2 },
+                        sendingPendingImage ? { opacity: 0.5 } : null,
+                      ]}
+                    >
+                      <Text style={[styles.imageConfirmBtnText, { color: palette.labelSecondary }]}>
+                        {t('取消')}
+                      </Text>
+                    </ScalePressable>
+                    <ScalePressable
+                      pressedScale={0.95}
+                      disabled={!pendingImageSend || sendingPendingImage}
+                      onPress={() => {
+                        if (!pendingImageSend || sendingPendingImage) return;
+                        hapticSelection();
+                        setPendingImageSend(null);
+                        void pickAndSendImageRef.current();
+                      }}
+                      style={[
+                        styles.imageConfirmBtn,
+                        { backgroundColor: palette.tintSoft },
+                        sendingPendingImage ? { opacity: 0.5 } : null,
+                      ]}
+                    >
+                      <Text style={[styles.imageConfirmBtnText, { color: palette.tint }]}>
+                        {t('重新选择')}
+                      </Text>
+                    </ScalePressable>
+                    <ScalePressable
+                      pressedScale={0.95}
+                      disabled={!pendingImageSend || sendingPendingImage}
+                      onPress={() => {
+                        if (!pendingImageSend || sendingPendingImage) return;
+                        hapticSelection();
+                        void confirmSendPendingImage();
+                      }}
+                      style={[
+                        styles.imageConfirmBtnPrimary,
+                        { backgroundColor: palette.tint },
+                        sendingPendingImage ? { opacity: 0.72 } : null,
+                      ]}
+                    >
+                      {sendingPendingImage ? (
+                        <ActivityIndicator size="small" color={palette.onTint} />
+                      ) : (
+                        <Text style={[styles.imageConfirmBtnText, { color: palette.onTint }]}>
+                          {t('确认发送')}
+                        </Text>
+                      )}
+                    </ScalePressable>
+                  </View>
+                </>
+              ) : null}
+            </AppleModalCard>
+
+            <AppleModalCard
+              visible={Boolean(videoModal)}
+              onClose={() => setVideoModal(null)}
+              backdropColor="rgba(0,0,0,0.88)"
+              cardStyle={styles.videoModalCard}
+            >
+              {videoModal ? (
+                <PlayerScreen
+                  source={{
+                    kind: videoModal.kind,
+                    url: videoModal.url,
+                    audioOnly: videoModal.kind === 'audio',
+                    headers: buildPocketHeaders(),
                   }}
-                >
-                  <MaterialCommunityIcons
-                    name={
-                      starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
-                        ? 'star'
-                        : 'star-outline'
-                    }
-                    size={18}
-                    color={
-                      starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
-                        ? '#F59E0B'
-                        : palette.tint
-                    }
-                  />
-                  <Text style={[styles.actionItemText, { color: palette.label }]}>
-                    {starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
-                      ? t('取消收藏')
-                      : t('收藏')}
-                  </Text>
-                </ScalePressable>
+                  meta={{
+                    title: videoModal.title || t('消息媒体'),
+                    ...(videoModal.cover ? { cover: videoModal.cover } : {}),
+                  }}
+                  features={{ kernelSwitch: true, rate: true }}
+                  onClose={() => setVideoModal(null)}
+                />
+              ) : null}
+            </AppleModalCard>
 
-                {!isMemberThread ? (
-                  shownActionMsg.isMine && realServerMsgId(shownActionMsg.original) ? (
+            <AppleBottomSheet
+              visible={Boolean(activeActionMsg)}
+              onClose={closeActionSheet}
+              radius={24}
+              backdropColor="rgba(0,0,0,0.48)"
+              sheetStyle={[
+                styles.actionSheetPanel,
+                {
+                  backgroundColor: palette.surfaceElevated,
+                  borderTopLeftRadius: 24,
+                  borderTopRightRadius: 24,
+                  borderCurve: 'continuous',
+                  paddingTop: 2,
+                  paddingBottom: Math.max(20, insets.bottom + 12),
+                },
+              ]}
+            >
+              {shownActionMsg ? (
+                <>
+                  <View style={[styles.msgTimeMetaCard, { backgroundColor: palette.fill2 }]}>
+                    <View style={styles.msgTimeMetaRow}>
+                      <Text style={[styles.msgTimeMetaLabel, { color: palette.labelSecondary }]}>
+                        {t('发送时间')}
+                      </Text>
+                      <Text style={[styles.msgTimeMetaValue, { color: palette.label }]}>
+                        {shownActionMsg.exactTimeLabel || t('未知时间')}
+                      </Text>
+                    </View>
+                    {shownActionMsg.flipCard?.question ||
+                    shownActionMsg.flipCard?.answerText ||
+                    !isMediaPlaceholderText(shownActionMsg.text) ? (
+                      <Text
+                        style={[styles.msgSnippetText, { color: palette.labelSecondary }]}
+                        numberOfLines={2}
+                      >
+                        {shownActionMsg.flipCard
+                          ? shownActionMsg.flipCard.question || shownActionMsg.flipCard.answerText
+                          : shownActionMsg.text}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  {(
+                    shownActionMsg.flipCard
+                      ? Boolean(
+                          shownActionMsg.flipCard.question || shownActionMsg.flipCard.answerText,
+                        )
+                      : !isMediaPlaceholderText(shownActionMsg.text)
+                  ) ? (
                     <ScalePressable
                       pressedScale={0.98}
-                      style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                      style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
                       onPress={() => {
                         if (!activeActionMsg) return;
                         hapticSelection();
-                        const target = activeActionMsg.original;
+                        const target = activeActionMsg;
                         closeActionSheet();
-                        confirmDeletePrivateMessage(target);
+                        copyActionMsgText(target);
                       }}
                     >
-                      <MaterialCommunityIcons
-                        name="trash-can-outline"
-                        size={18}
-                        color={palette.danger}
-                      />
-                      <Text style={[styles.actionItemText, { color: palette.danger }]}>
-                        {t('删除消息')}
+                      <MaterialCommunityIcons name="content-copy" size={18} color={palette.label} />
+                      <Text style={[styles.actionItemText, { color: palette.label }]}>
+                        {t('复制文字')}
                       </Text>
                     </ScalePressable>
-                  ) : null
-                ) : shownActionMsg.isMine &&
-                  isPrivateFlipQuestionMessage(shownActionMsg.original) ? (
-                  shownActionFlipMatch?.actionMode === 'withdraw' ? (
+                  ) : null}
+
+                  {shownActionMsg.media?.url ? (
                     <ScalePressable
                       pressedScale={0.98}
-                      style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                      style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
                       onPress={() => {
-                        if (!activeActionMsg || !shownActionFlipMatch) return;
+                        if (!activeActionMsg) return;
                         hapticSelection();
                         const target = activeActionMsg;
-                        const match = shownActionFlipMatch;
                         closeActionSheet();
-                        confirmWithdrawPmFlip(target, match);
+                        downloadActionMsgMedia(target);
                       }}
                     >
                       <MaterialCommunityIcons
-                        name="undo-variant"
+                        name="download-outline"
                         size={18}
-                        color={palette.danger}
+                        color={palette.tint}
                       />
-                      <Text style={[styles.actionItemText, { color: palette.danger }]}>
-                        {t('撤回翻牌')}
+                      <Text style={[styles.actionItemText, { color: palette.label }]}>
+                        {shownActionMsg.media.type === 'image' ? t('保存图片') : t('下载媒体')}
                       </Text>
                     </ScalePressable>
-                  ) : shownActionFlipMatch?.actionMode === 'delete' ? (
-                    <ScalePressable
-                      pressedScale={0.98}
-                      style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
-                      onPress={() => {
-                        if (!activeActionMsg || !shownActionFlipMatch) return;
-                        hapticSelection();
-                        const target = activeActionMsg;
-                        const match = shownActionFlipMatch;
-                        closeActionSheet();
-                        confirmDeletePmFlip(target, match);
-                      }}
-                    >
-                      <MaterialCommunityIcons
-                        name="trash-can-outline"
-                        size={18}
-                        color={palette.danger}
-                      />
-                      <Text style={[styles.actionItemText, { color: palette.danger }]}>
-                        {t('删除消息')}
-                      </Text>
-                    </ScalePressable>
-                  ) : actionSheetFlipLoading ? (
-                    <View style={[styles.actionItem, { backgroundColor: palette.fill2 }]}>
-                      <ActivityIndicator size="small" color={palette.labelSecondary} />
-                      <Text style={[styles.actionItemText, { color: palette.labelSecondary }]}>
-                        {t('正在查询翻牌状态...')}
-                      </Text>
-                    </View>
-                  ) : null
-                ) : null}
-              </>
-            ) : null}
-          </AppleBottomSheet>
+                  ) : null}
+
+                  <ScalePressable
+                    pressedScale={0.98}
+                    style={[styles.actionItem, { backgroundColor: palette.fill2 }]}
+                    onPress={() => {
+                      if (!activeActionMsg) return;
+                      hapticSelection();
+                      const target = activeActionMsg;
+                      closeActionSheet();
+                      handleToggleStarPmMsg(target);
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name={
+                        starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
+                          ? 'star'
+                          : 'star-outline'
+                      }
+                      size={18}
+                      color={
+                        starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
+                          ? '#F59E0B'
+                          : palette.tint
+                      }
+                    />
+                    <Text style={[styles.actionItemText, { color: palette.label }]}>
+                      {starredIdSet.has(`pm:${dmTargetId}:${shownActionMsg._id}`)
+                        ? t('取消收藏')
+                        : t('收藏')}
+                    </Text>
+                  </ScalePressable>
+
+                  {!isMemberThread ? (
+                    shownActionMsg.isMine && realServerMsgId(shownActionMsg.original) ? (
+                      <ScalePressable
+                        pressedScale={0.98}
+                        style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                        onPress={() => {
+                          if (!activeActionMsg) return;
+                          hapticSelection();
+                          const target = activeActionMsg.original;
+                          closeActionSheet();
+                          confirmDeletePrivateMessage(target);
+                        }}
+                      >
+                        <MaterialCommunityIcons
+                          name="trash-can-outline"
+                          size={18}
+                          color={palette.danger}
+                        />
+                        <Text style={[styles.actionItemText, { color: palette.danger }]}>
+                          {t('删除消息')}
+                        </Text>
+                      </ScalePressable>
+                    ) : null
+                  ) : shownActionMsg.isMine &&
+                    isPrivateFlipQuestionMessage(shownActionMsg.original) ? (
+                    shownActionFlipMatch?.actionMode === 'withdraw' ? (
+                      <ScalePressable
+                        pressedScale={0.98}
+                        style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                        onPress={() => {
+                          if (!activeActionMsg || !shownActionFlipMatch) return;
+                          hapticSelection();
+                          const target = activeActionMsg;
+                          const match = shownActionFlipMatch;
+                          closeActionSheet();
+                          confirmWithdrawPmFlip(target, match);
+                        }}
+                      >
+                        <MaterialCommunityIcons
+                          name="undo-variant"
+                          size={18}
+                          color={palette.danger}
+                        />
+                        <Text style={[styles.actionItemText, { color: palette.danger }]}>
+                          {t('撤回翻牌')}
+                        </Text>
+                      </ScalePressable>
+                    ) : shownActionFlipMatch?.actionMode === 'delete' ? (
+                      <ScalePressable
+                        pressedScale={0.98}
+                        style={[styles.actionItem, { backgroundColor: 'rgba(255,59,48,0.12)' }]}
+                        onPress={() => {
+                          if (!activeActionMsg || !shownActionFlipMatch) return;
+                          hapticSelection();
+                          const target = activeActionMsg;
+                          const match = shownActionFlipMatch;
+                          closeActionSheet();
+                          confirmDeletePmFlip(target, match);
+                        }}
+                      >
+                        <MaterialCommunityIcons
+                          name="trash-can-outline"
+                          size={18}
+                          color={palette.danger}
+                        />
+                        <Text style={[styles.actionItemText, { color: palette.danger }]}>
+                          {t('删除消息')}
+                        </Text>
+                      </ScalePressable>
+                    ) : actionSheetFlipLoading ? (
+                      <View style={[styles.actionItem, { backgroundColor: palette.fill2 }]}>
+                        <ActivityIndicator size="small" color={palette.labelSecondary} />
+                        <Text style={[styles.actionItemText, { color: palette.labelSecondary }]}>
+                          {t('正在查询翻牌状态...')}
+                        </Text>
+                      </View>
+                    ) : null
+                  ) : null}
+                </>
+              ) : null}
+            </AppleBottomSheet>
+          </IosEdgeSwipeBack>
         </Reanimated.View>
       ) : null}
 

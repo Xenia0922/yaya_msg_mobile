@@ -284,17 +284,7 @@ export default function NetfaceScreen() {
   const [adminAudioEnabled, setAdminAudioEnabled] = useState(true);
   const adminAudioEnabledRef = useRef(true);
   adminAudioEnabledRef.current = adminAudioEnabled;
-
-  useEffect(() => {
-    AsyncStorage.getItem('yaya_netface_admin_audio_v1')
-      .then((val) => {
-        if (val === '0') {
-          adminAudioEnabledRef.current = false;
-          setAdminAudioEnabled(false);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const adminAudioUserTouchedRef = useRef(false);
   const [endingBusy, setEndingBusy] = useState(false);
   const [midnightSecs, setMidnightSecs] = useState<number | null>(null);
 
@@ -452,6 +442,22 @@ export default function NetfaceScreen() {
       muteNetfaceRemoteAudio(cur.adminStreamId, !adminAudible);
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem('yaya_netface_admin_audio_v1')
+      .then((val) => {
+        if (!cancelled && !adminAudioUserTouchedRef.current && val === '0') {
+          adminAudioEnabledRef.current = false;
+          setAdminAudioEnabled(false);
+          syncAudioNow();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [syncAudioNow]);
 
   /**
    * 首次入房或 RTC 重连后重新拉起本地预览 + 推流。
@@ -1798,12 +1804,16 @@ export default function NetfaceScreen() {
             for (const s of e.streamList) {
               if (s.streamId === cur.starStreamId) {
                 if (e.updateType === 0) {
-                  void startNetfacePlaying(s.streamId).catch((err) => {
-                    logWarn(
-                      `[netface] startNetfacePlaying(star) failed (${s.streamId}): ${errorMessage(err)}`,
-                      'netface',
-                    );
-                  });
+                  void startNetfacePlaying(s.streamId)
+                    .then(() => {
+                      syncAudioNow();
+                    })
+                    .catch((err) => {
+                      logWarn(
+                        `[netface] startNetfacePlaying(star) failed (${s.streamId}): ${errorMessage(err)}`,
+                        'netface',
+                      );
+                    });
                   syncAudioNow(cur);
                 } else {
                   void stopNetfacePlaying(s.streamId).catch(() => {});
@@ -1813,12 +1823,16 @@ export default function NetfaceScreen() {
               }
               if (cur.adminStreamId && s.streamId === cur.adminStreamId) {
                 if (e.updateType === 0) {
-                  void startNetfacePlaying(s.streamId).catch((err) => {
-                    logWarn(
-                      `[netface] startNetfacePlaying(admin) failed (${s.streamId}): ${errorMessage(err)}`,
-                      'netface',
-                    );
-                  });
+                  void startNetfacePlaying(s.streamId)
+                    .then(() => {
+                      syncAudioNow();
+                    })
+                    .catch((err) => {
+                      logWarn(
+                        `[netface] startNetfacePlaying(admin) failed (${s.streamId}): ${errorMessage(err)}`,
+                        'netface',
+                      );
+                    });
                   syncAudioNow(cur);
                 } else {
                   void stopNetfacePlaying(s.streamId).catch(() => {});
@@ -2435,6 +2449,7 @@ export default function NetfaceScreen() {
         adminAudioEnabled={adminAudioEnabled}
         endingBusy={endingBusy}
         onToggleAdminAudio={() => {
+          adminAudioUserTouchedRef.current = true;
           const next = !adminAudioEnabledRef.current;
           adminAudioEnabledRef.current = next;
           setAdminAudioEnabled(next);
@@ -2672,6 +2687,7 @@ export default function NetfaceScreen() {
         onBusyChange={handleDeviceBusyChange}
         adminAudioEnabled={adminAudioEnabled}
         onToggleAdminAudio={(next) => {
+          adminAudioUserTouchedRef.current = true;
           adminAudioEnabledRef.current = next;
           setAdminAudioEnabled(next);
           AsyncStorage.setItem('yaya_netface_admin_audio_v1', next ? '1' : '0').catch(() => {});

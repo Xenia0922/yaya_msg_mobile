@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { runWhenIdle } from '../utils/idle';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -22,6 +23,7 @@ import { usePalette, radii, radiiAlias, fontFamily } from '../theme';
 import { useI18n } from '../i18n';
 import { useDockInset } from '../hooks/useDockInset';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import { useUiStore } from '../store';
 import { sniffImageBase64Mime } from '../utils/dataUri';
 
@@ -193,6 +195,7 @@ true;
 `;
 
 export default function RechargeScreen() {
+  const navigation = useNavigation();
   const palette = usePalette();
   const { t } = useI18n();
   const showToast = useUiStore((s) => s.showToast);
@@ -210,6 +213,9 @@ export default function RechargeScreen() {
   const webViewRef = useRef<WebView>(null);
   const currentUrlRef = useRef(RECHARGE_URL);
   const canGoBackRef = useRef(false);
+  const [canGoBack, setCanGoBack] = useState(false);
+
+  useIosSwipeBackGuard(canGoBack);
   const mountedRef = useRef(true);
   const slowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const qrTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -412,6 +418,7 @@ export default function RechargeScreen() {
     if (shouldResetHome) {
       currentUrlRef.current = RECHARGE_URL;
       canGoBackRef.current = false;
+      setCanGoBack(false);
       setWebKey((k) => k + 1);
     } else {
       webViewRef.current?.reload();
@@ -425,6 +432,14 @@ export default function RechargeScreen() {
     }
     return false;
   });
+
+  const handleBack = useCallback(() => {
+    if (canGoBackRef.current && webViewRef.current) {
+      webViewRef.current.goBack();
+      return;
+    }
+    navigation.goBack();
+  }, [navigation]);
 
   const handleExternalUrl = useCallback(
     async (rawUrl: string) => {
@@ -469,6 +484,7 @@ export default function RechargeScreen() {
     <View style={styles.container}>
       <ScreenHeader
         title={t('鸡腿充值')}
+        onBack={handleBack}
         right={<HeaderAction label={t('刷新')} loading={webLoading} onPress={reloadWeb} />}
       />
 
@@ -584,9 +600,12 @@ export default function RechargeScreen() {
             domStorageEnabled
             setSupportMultipleWindows={false}
             originWhitelist={['*']}
+            allowsBackForwardNavigationGestures
             onMessage={handleWebMessage}
             onNavigationStateChange={(nav) => {
-              canGoBackRef.current = Boolean(nav?.canGoBack);
+              const nextCanGoBack = Boolean(nav?.canGoBack);
+              canGoBackRef.current = nextCanGoBack;
+              setCanGoBack(nextCanGoBack);
               const nextUrl = String(nav?.url || '').trim();
               if (/^https?:\/\//i.test(nextUrl)) {
                 currentUrlRef.current = nextUrl;

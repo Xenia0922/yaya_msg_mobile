@@ -21,6 +21,7 @@ import { DynamicPill, PulseRingDot, ScalePressable, SpringDisclosure } from '../
 import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useDockInset } from '../hooks/useDockInset';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useI18n } from '../i18n';
 import {
   PUSH_CHANNEL_FLIP,
@@ -214,6 +215,7 @@ export default function RealtimeNotifyScreen() {
   const palette = usePalette();
   const { t } = useI18n();
   const bottomInset = useDockInset(28, false, 'RealtimeNotifyScreen');
+  const kbHeight = useKeyboardHeight(true);
   const insets = useSafeAreaInsets();
   const headerOffset = getScreenHeaderOffset(insets.top);
   const settings = useSettingsStore(
@@ -873,10 +875,14 @@ export default function RealtimeNotifyScreen() {
         style={styles.flex1}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: headerOffset + 4, paddingBottom: bottomInset },
+          {
+            paddingTop: headerOffset + 4,
+            paddingBottom: Platform.OS === 'ios' && kbHeight > 0 ? kbHeight + 24 : bottomInset,
+          },
         ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
       >
         <GlassSurface
           radius={22}

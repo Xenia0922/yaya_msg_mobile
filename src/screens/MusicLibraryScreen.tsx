@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import { AppleBottomSheet } from '../components/AppleSheet';
 import { AppRefreshControl } from '../components/AppRefreshControl';
 import { PerfFlatList } from '../components/PerfFlatList';
@@ -453,6 +454,8 @@ export default function MusicLibraryScreen() {
     const id = setTimeout(() => setQuery(trimmed), 180);
     return () => clearTimeout(id);
   }, [queryInput]);
+
+  useIosSwipeBackGuard(Boolean(albumFilter || searchOpen || actionTrack));
 
   useFocusedBackHandler(() => {
     if (actionTrackRef.current) {
@@ -1321,7 +1324,6 @@ export default function MusicLibraryScreen() {
               <AppRefreshControl
                 refreshing={refreshing}
                 onRefresh={() => void handleRefresh()}
-                progressViewOffset={headerOffset}
                 tintColor={palette.tint}
                 colors={[palette.tint]}
                 progressBackgroundColor={palette.surface}
@@ -1351,7 +1353,6 @@ export default function MusicLibraryScreen() {
               <AppRefreshControl
                 refreshing={refreshing}
                 onRefresh={() => void handleRefresh()}
-                progressViewOffset={headerOffset}
                 tintColor={palette.tint}
                 colors={[palette.tint]}
                 progressBackgroundColor={palette.surface}

@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import Clipboard from '@react-native-clipboard/clipboard';
@@ -1175,6 +1176,8 @@ export default function DownloadScreen() {
     ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     setPlayingTask(null);
   }, []);
+
+  useIosSwipeBackGuard(Boolean(playingTask));
 
   useFocusedBackHandler(() => {
     if (!playingTaskRef.current) return false;

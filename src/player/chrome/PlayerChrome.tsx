@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Keyboard,
   Linking,
   Platform,
   Pressable,
@@ -692,7 +693,8 @@ export function PlayerChrome({
   const insets = useSafeAreaInsets();
 
   const kbHeight = useKeyboardHeight();
-  const kbLift = kbHeight > 0 ? kbHeight + 6 : 0;
+  const iosKbOpen = Platform.OS === 'ios' && kbHeight > 0;
+  const kbLift = kbHeight > 0 ? (iosKbOpen ? kbHeight : kbHeight + 6) : 0;
 
   const kbVisibleRef = useRef(false);
 
@@ -915,7 +917,12 @@ export function PlayerChrome({
   }, [showControls, source?.url, isDraggingSV, thumbScaleSV]);
 
   const toggleControlsVisibility = useCallback(() => {
-    if (kbVisibleRef.current || dragLockRef.current) {
+    if (kbVisibleRef.current) {
+      Keyboard.dismiss();
+      showControls();
+      return;
+    }
+    if (dragLockRef.current) {
       showControls();
       return;
     }
@@ -1721,6 +1728,9 @@ export function PlayerChrome({
             return;
           }
           if (inline && !fullscreen) {
+            if (kbVisibleRef.current) {
+              Keyboard.dismiss();
+            }
             if (source.kind === 'audio' || source.audioOnly) {
               togglePlay();
               return;
@@ -1730,6 +1740,9 @@ export function PlayerChrome({
             return;
           }
           if (inline) {
+            if (kbVisibleRef.current) {
+              Keyboard.dismiss();
+            }
             showControls();
             return;
           }
@@ -1780,7 +1793,9 @@ export function PlayerChrome({
       (replayItems ? replayItems.length > 0 : Boolean(pocket.comments?.length))
         ? (() => {
             const pocketCommentBottom =
-              Math.max(insets.bottom, 10) + (controlsVisible ? (isLive ? 56 : 120) : 16) + kbLift;
+              (iosKbOpen ? 0 : Math.max(insets.bottom, 10)) +
+              (controlsVisible ? (isLive ? 56 : 120) : 16) +
+              kbLift;
             const dockedCommentTop =
               dockedVideoBottom != null
                 ? Math.min(
@@ -1844,7 +1859,7 @@ export function PlayerChrome({
                 paddingLeft: Math.max(16, insets.left),
                 paddingRight: Math.max(16, insets.right),
                 paddingBottom:
-                  Math.max(insets.bottom, Math.round(10 * dockScale)) +
+                  (iosKbOpen ? 0 : Math.max(insets.bottom, Math.round(10 * dockScale))) +
                   Math.round(4 * dockScale) +
                   kbLift,
               },
@@ -2754,6 +2769,7 @@ export function PlayerChrome({
             value={danmakuQuery}
             onChangeText={setDanmakuQuery}
             returnKeyType="search"
+            keyboardAppearance="dark"
           />
           {danmakuQuery ? (
             <ScalePressable onPress={() => setDanmakuQuery('')}>
@@ -2770,6 +2786,7 @@ export function PlayerChrome({
           keyExtractor={(item, idx) => `${idx}-${item.time}-${item.userId || item.nick || ''}`}
           style={{ maxHeight: Math.max(100, Math.round((screenH - kbHeight) * 0.42)) }}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           ListEmptyComponent={
             <Text
               style={[

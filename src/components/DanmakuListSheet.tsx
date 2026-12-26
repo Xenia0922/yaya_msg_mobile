@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -366,7 +367,10 @@ export function DanmakuListSheet({
         styles.sheet,
         {
           height: panelH,
-          paddingBottom: Math.max(insets.bottom, 8) + (kbHeight > 0 ? kbHeight : 0),
+          paddingBottom:
+            Platform.OS === 'ios' && kbHeight > 0
+              ? kbHeight + 8
+              : Math.max(insets.bottom, 8) + (kbHeight > 0 ? kbHeight : 0),
         },
       ]}
     >
@@ -444,6 +448,7 @@ export function DanmakuListSheet({
               onChangeText={setQuery}
               placeholder={t('搜索内容 / 发送者')}
               placeholderTextColor="rgba(255,255,255,0.4)"
+              keyboardAppearance="dark"
               returnKeyType="search"
             />
             {query ? (
@@ -502,6 +507,7 @@ export function DanmakuListSheet({
             maxToRenderPerBatch={16}
             windowSize={9}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
             onScrollToIndexFailed={({ index, averageItemLength }) => {
               try {
                 listRef.current?.scrollToOffset({

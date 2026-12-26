@@ -145,6 +145,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { IosEdgeSwipeBack } from '../components/IosEdgeSwipeBack';
 import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -10679,176 +10680,144 @@ export default function FollowedRoomsScreen() {
           roomEnterStyle,
         ]}
       >
-        {(bgBase || bgOverlay) && !roomPlayerFullscreen ? (
-          <View pointerEvents="none" style={styles.roomBgLayer}>
-            {bgBase ? (
-              <Reanimated.View pointerEvents="none" style={[styles.roomBgLayer, bgBaseAnimStyle]}>
-                <NetworkImage
-                  key={bgBase.uri}
-                  source={bgBase.source}
-                  resizeMode="cover"
-                  style={StyleSheet.absoluteFill}
-                  thumbnail={720}
-                  fallback={false}
-                  fadeDuration={0}
-                  onLoad={() => onBgBaseLoad(bgBase.seq)}
-                  onError={() => onBgBaseError(bgBase)}
-                />
-              </Reanimated.View>
-            ) : null}
-            {bgOverlay ? (
-              <Reanimated.View
-                pointerEvents="none"
-                style={[styles.roomBgLayer, bgOverlayAnimStyle]}
-              >
-                <NetworkImage
-                  key={bgOverlay.uri}
-                  source={bgOverlay.source}
-                  resizeMode="cover"
-                  style={StyleSheet.absoluteFill}
-                  thumbnail={720}
-                  fallback={false}
-                  fadeDuration={0}
-                  onLoad={() => onBgOverlayLoad(bgOverlay)}
-                  onError={() => onBgOverlayError(bgOverlay)}
-                />
-              </Reanimated.View>
-            ) : null}
-            <View
-              pointerEvents="none"
-              style={[styles.roomBgLayer, { backgroundColor: roomScrim }]}
-            />
-          </View>
-        ) : null}
-        <View
-          style={[
-            styles.container,
-            { paddingBottom: roomPlayer && !useDualPlayerPane ? 0 : roomKeyboardHeight },
-          ]}
+        <IosEdgeSwipeBack
+          enabled={Boolean(selectedRoom && !roomPlayer && !roomToolsSheetOpen)}
+          onBack={closeRoom}
+          style={{ flex: 1 }}
         >
-          <View style={{ flex: 1, flexDirection: useDualPlayerPane ? 'row-reverse' : 'column' }}>
-            {roomPlayer ? (
-              <View
-                style={
-                  useDualPlayerPane
-                    ? styles.roomPlayerPaneDual
-                    : [styles.roomPlayerPage, { backgroundColor: '#000' }]
-                }
-              >
-                {roomPlayer.isLive && roomAnnouncement && roomAnnounceOpen && !playerCleanScreen ? (
-                  <>
-                    <Pressable
-                      style={[StyleSheet.absoluteFillObject, { zIndex: 28 }]}
-                      onPress={() => setRoomAnnounceOpen(false)}
-                    />
-                    <View
-                      nativeID="yaya.pip.overlay"
-                      collapsable={false}
-                      style={[styles.roomAnnouncePanel, { top: insets.top + 52 }]}
-                    >
-                      <View style={styles.roomAnnounceHead}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                          <MaterialCommunityIcons name="bullhorn" size={13} color="#fff" />
-                          <Text style={styles.roomAnnounceTitle}>{t('公告')}</Text>
-                        </View>
-                        <ScalePressable onPress={() => setRoomAnnounceOpen(false)}>
-                          <Text style={styles.roomAnnounceClose}>{t('收起')}</Text>
-                        </ScalePressable>
-                      </View>
-                      <ScrollView style={styles.roomAnnounceBody}>
-                        <Text style={styles.roomAnnounceText}>{roomAnnouncement}</Text>
-                      </ScrollView>
-                    </View>
-                  </>
-                ) : null}
-                <RoomVideoSwipeDeck
-                  enabled={
-                    isRoomShortVideoActive &&
-                    activeRoomVideoIndex >= 0 &&
-                    !playerStoreFullscreen &&
-                    !inRoomSystemPip
-                  }
-                  currentIndex={activeRoomVideoIndex}
-                  totalCount={roomVideoFeed.length}
-                  currentItem={activeRoomVideoItem}
-                  prevItem={prevRoomVideoItem}
-                  nextItem={nextRoomVideoItem}
-                  controlsVisible={playerControlsVisible}
-                  cleanScreen={playerCleanScreen}
-                  inPip={inRoomSystemPip}
-                  topInset={insets.top}
-                  bottomInset={insets.bottom}
-                  onStep={stepRoomVideo}
-                  onBoundary={handleRoomVideoBoundary}
+          {(bgBase || bgOverlay) && !roomPlayerFullscreen ? (
+            <View pointerEvents="none" style={styles.roomBgLayer}>
+              {bgBase ? (
+                <Reanimated.View pointerEvents="none" style={[styles.roomBgLayer, bgBaseAnimStyle]}>
+                  <NetworkImage
+                    key={bgBase.uri}
+                    source={bgBase.source}
+                    resizeMode="cover"
+                    style={StyleSheet.absoluteFill}
+                    thumbnail={720}
+                    fallback={false}
+                    fadeDuration={0}
+                    onLoad={() => onBgBaseLoad(bgBase.seq)}
+                    onError={() => onBgBaseError(bgBase)}
+                  />
+                </Reanimated.View>
+              ) : null}
+              {bgOverlay ? (
+                <Reanimated.View
+                  pointerEvents="none"
+                  style={[styles.roomBgLayer, bgOverlayAnimStyle]}
                 >
-                  <PlayerScreen
-                    source={{
-                      kind: roomPlayer.isLive ? 'live' : 'vod',
-                      url: roomPlayer.url,
-                      urls: roomPlayer.urls,
-                      liveId: roomPlayer.liveId,
-                      needsNativeExo: roomPlayer.needsVlc,
+                  <NetworkImage
+                    key={bgOverlay.uri}
+                    source={bgOverlay.source}
+                    resizeMode="cover"
+                    style={StyleSheet.absoluteFill}
+                    thumbnail={720}
+                    fallback={false}
+                    fadeDuration={0}
+                    onLoad={() => onBgOverlayLoad(bgOverlay)}
+                    onError={() => onBgOverlayError(bgOverlay)}
+                  />
+                </Reanimated.View>
+              ) : null}
+              <View
+                pointerEvents="none"
+                style={[styles.roomBgLayer, { backgroundColor: roomScrim }]}
+              />
+            </View>
+          ) : null}
+          <View
+            style={[
+              styles.container,
+              { paddingBottom: roomPlayer && !useDualPlayerPane ? 0 : roomKeyboardHeight },
+            ]}
+          >
+            <View style={{ flex: 1, flexDirection: useDualPlayerPane ? 'row-reverse' : 'column' }}>
+              {roomPlayer ? (
+                <View
+                  style={
+                    useDualPlayerPane
+                      ? styles.roomPlayerPaneDual
+                      : [styles.roomPlayerPage, { backgroundColor: '#000' }]
+                  }
+                >
+                  {roomPlayer.isLive &&
+                  roomAnnouncement &&
+                  roomAnnounceOpen &&
+                  !playerCleanScreen ? (
+                    <>
+                      <Pressable
+                        style={[StyleSheet.absoluteFillObject, { zIndex: 28 }]}
+                        onPress={() => setRoomAnnounceOpen(false)}
+                      />
+                      <View
+                        nativeID="yaya.pip.overlay"
+                        collapsable={false}
+                        style={[styles.roomAnnouncePanel, { top: insets.top + 52 }]}
+                      >
+                        <View style={styles.roomAnnounceHead}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                            <MaterialCommunityIcons name="bullhorn" size={13} color="#fff" />
+                            <Text style={styles.roomAnnounceTitle}>{t('公告')}</Text>
+                          </View>
+                          <ScalePressable onPress={() => setRoomAnnounceOpen(false)}>
+                            <Text style={styles.roomAnnounceClose}>{t('收起')}</Text>
+                          </ScalePressable>
+                        </View>
+                        <ScrollView style={styles.roomAnnounceBody}>
+                          <Text style={styles.roomAnnounceText}>{roomAnnouncement}</Text>
+                        </ScrollView>
+                      </View>
+                    </>
+                  ) : null}
+                  <RoomVideoSwipeDeck
+                    enabled={
+                      isRoomShortVideoActive &&
+                      activeRoomVideoIndex >= 0 &&
+                      !playerStoreFullscreen &&
+                      !inRoomSystemPip
+                    }
+                    currentIndex={activeRoomVideoIndex}
+                    totalCount={roomVideoFeed.length}
+                    currentItem={activeRoomVideoItem}
+                    prevItem={prevRoomVideoItem}
+                    nextItem={nextRoomVideoItem}
+                    controlsVisible={playerControlsVisible}
+                    cleanScreen={playerCleanScreen}
+                    inPip={inRoomSystemPip}
+                    topInset={insets.top}
+                    bottomInset={insets.bottom}
+                    onStep={stepRoomVideo}
+                    onBoundary={handleRoomVideoBoundary}
+                  >
+                    <PlayerScreen
+                      source={{
+                        kind: roomPlayer.isLive ? 'live' : 'vod',
+                        url: roomPlayer.url,
+                        urls: roomPlayer.urls,
+                        liveId: roomPlayer.liveId,
+                        needsNativeExo: roomPlayer.needsVlc,
 
-                      audioOnly: roomPlayer.type === 'audio',
-                      coverPortrait: isRoomLiveStream,
-                      headers: {
-                        'User-Agent': USER_AGENT,
-                        Referer: 'https://h5.48.cn/',
-                        Origin: 'https://h5.48.cn',
-                      },
-                    }}
-                    meta={{
-                      title: isRoomShortVideoActive
-                        ? activeRoomVideoItem?.senderName ||
-                          selectedRoom?.ownerName ||
-                          roomPlayer.title
-                        : roomPlayer.title,
-                      cover: roomPlayer.cover,
-                    }}
-                    pocket={
-                      roomPlayer.type !== 'audio'
-                        ? {
-                            name: isRoomShortVideoActive
-                              ? activeRoomVideoItem?.senderName ||
-                                selectedRoom?.ownerName ||
-                                roomPlayer.title ||
-                                ''
-                              : roomBarrage.liveInfo.hostName ||
-                                selectedRoom?.ownerName ||
-                                roomPlayer.title ||
-                                '',
-                            avatar: normalizeUrl(
-                              isRoomShortVideoActive
-                                ? activeRoomVideoItem?.senderAvatar || selectedRoom?.avatar || ''
-                                : roomBarrage.liveInfo.hostAvatar || selectedRoom?.avatar || '',
-                            ),
-                            liveId: roomPlayer.liveId,
-                            hostUserId: String(
-                              roomBarrage.liveInfo.hostId ||
-                                selectedRoom?.userId ||
-                                selectedRoom?.id ||
-                                '',
-                            ).trim(),
-                            audience: roomBarrage.liveInfo.audience,
-                            rankAvatars: roomBarrage.liveInfo.rankAvatars,
-                            comments: roomPlayer.isLive
-                              ? roomBarrage.items
-                                  .slice()
-                                  .reverse()
-                                  .map((item) => ({
-                                    id: item.id,
-                                    text: item.text,
-                                    nick: item.nick,
-                                    level: item.level,
-                                    kind: item.kind,
-                                    userId: item.userId,
-                                    avatar: item.avatar,
-                                  }))
-                              : [],
-                            replayComments: roomPlayer.isLive ? undefined : roomReplayDanmaku,
-                            onRankPress: isRoomLiveStream ? openRoomRankPanel : undefined,
-                            onHostPress: () => {
-                              const hostName = isRoomShortVideoActive
+                        audioOnly: roomPlayer.type === 'audio',
+                        coverPortrait: isRoomLiveStream,
+                        headers: {
+                          'User-Agent': USER_AGENT,
+                          Referer: 'https://h5.48.cn/',
+                          Origin: 'https://h5.48.cn',
+                        },
+                      }}
+                      meta={{
+                        title: isRoomShortVideoActive
+                          ? activeRoomVideoItem?.senderName ||
+                            selectedRoom?.ownerName ||
+                            roomPlayer.title
+                          : roomPlayer.title,
+                        cover: roomPlayer.cover,
+                      }}
+                      pocket={
+                        roomPlayer.type !== 'audio'
+                          ? {
+                              name: isRoomShortVideoActive
                                 ? activeRoomVideoItem?.senderName ||
                                   selectedRoom?.ownerName ||
                                   roomPlayer.title ||
@@ -10856,551 +10825,580 @@ export default function FollowedRoomsScreen() {
                                 : roomBarrage.liveInfo.hostName ||
                                   selectedRoom?.ownerName ||
                                   roomPlayer.title ||
-                                  '';
-                              const hostAvatar = normalizeUrl(
+                                  '',
+                              avatar: normalizeUrl(
                                 isRoomShortVideoActive
                                   ? activeRoomVideoItem?.senderAvatar || selectedRoom?.avatar || ''
                                   : roomBarrage.liveInfo.hostAvatar || selectedRoom?.avatar || '',
-                              );
-                              const hostId = String(
+                              ),
+                              liveId: roomPlayer.liveId,
+                              hostUserId: String(
                                 roomBarrage.liveInfo.hostId ||
                                   selectedRoom?.userId ||
                                   selectedRoom?.id ||
                                   '',
-                              ).trim();
-                              const matched = members.find((m) =>
-                                [m.id, m.userId].some((v) => String(v ?? '').trim() === hostId),
-                              );
-                              openSenderProfile({
-                                id: hostId,
-                                name: hostName,
-                                avatar: hostAvatar,
-                                member: matched || selectedRoom,
-                                userIds: [
-                                  roomBarrage.liveInfo.hostId || '',
-                                  String(selectedRoom?.userId || ''),
-                                  String(selectedRoom?.id || ''),
-                                ].filter(Boolean),
-                              });
-                            },
-                            onCommentPress: (item) =>
-                              openSenderProfile({
-                                id: String(item.userId || ''),
-                                name: item.nick || '',
-                                avatar: item.avatar || '',
-                                missingIdMessage: roomPlayer.isLive
-                                  ? undefined
-                                  : t('录播弹幕未提供用户 ID，无法加载完整资料'),
-                              }),
-                          }
-                        : undefined
-                    }
-                    onVideoSize={(w, h) => {
-                      if (w > 0 && h > 0) roomVideoAspectRef.current = { w, h };
-                    }}
-                    danmaku={
-                      roomPlayer.isLive
-                        ? { type: 'poll', liveId: roomBarrageLiveId }
-                        : { type: 'lrc', lrcUrl: '' }
-                    }
-                    features={{
-                      rate: !roomPlayer.isLive,
-                      danmaku: isRoomLiveStream,
-                      kernelSwitch: true,
-                      resume: !roomPlayer.isLive,
-                      autoLandscape: false,
-                    }}
-                    chromeHidden={inRoomSystemPip}
-                    dockTopExtra={roomPlayer.isLive && roomAnnouncement ? 36 : 0}
-                    topControlsSlot={
-                      roomPlayer.isLive &&
-                      roomAnnouncement &&
-                      !roomAnnounceOpen &&
-                      !inRoomSystemPip ? (
-                        <ScalePressable
-                          {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
-                          style={[styles.roomAnnounceBadge, { top: insets.top + 52 }]}
-                          onPress={() => setRoomAnnounceOpen(true)}
-                          activeOpacity={0.85}
-                        >
-                          <MaterialCommunityIcons name="bullhorn" size={14} color="#fff" />
-                          <Text style={styles.roomAnnounceBadgeText}>{t('公告')}</Text>
-                        </ScalePressable>
-                      ) : null
-                    }
-                    extraActions={[
-                      ...(roomPlayer.isLive
-                        ? [
-                            {
-                              key: 'gift',
-                              icon: 'gift',
-                              label: t('礼物'),
-                              onPress: () => openRoomGiftPanel(),
-                            },
-                          ]
-                        : []),
-                      ...(isRoomLiveStream
-                        ? [
-                            {
-                              key: 'rank',
-                              icon: 'trophy',
-                              label: t('贡献榜'),
-                              onPress: openRoomRankPanel,
-                            },
-                            {
-                              key: 'danmaku',
-                              icon: 'cog',
-                              label: t('弹幕设置'),
-                              onPress: () => setShowRoomDanmakuSettings(true),
-                            },
-                            {
-                              key: 'danmakuList',
-                              icon: 'format-list-bulleted',
-                              label: t('弹幕列表'),
-                              active: showRoomDanmakuList,
-                              onPress: () => setShowRoomDanmakuList((v) => !v),
-                            },
-                          ]
-                        : []),
-                      ...(dual && isRoomLiveStream
-                        ? [
-                            {
-                              key: 'dualToggle',
-                              icon: roomPlayerFullscreen ? 'fullscreen-exit' : 'fullscreen',
-                              label: roomPlayerFullscreen ? t('分屏') : t('全屏'),
-                              onPress: () => setRoomPlayerFullscreen((v) => !v),
-                            },
-                          ]
-                        : []),
-                      ...(useDualPlayerPane
-                        ? []
-                        : [
-                            {
-                              key: 'pip',
-                              icon: 'picture-in-picture-bottom-right-outline',
-                              label: t('应用内小窗'),
-                              onPress: handleRoomMiniPlayer,
-                            },
-                          ]),
-                    ]}
-                    barrageInput={
-                      roomPlayer.isLive ? (
-                        <LiveBarrageBoard
-                          source={roomBarrage}
-                          liveId={roomBarrageLiveId}
-                          module="live"
-                          inputOnly
-                          variant="pocket"
-                        />
-                      ) : undefined
-                    }
-                    onClose={closeRoomPlayer}
-                    liveTransitionKey={roomBarrage.streamRevision}
-                    onRetry={
-                      roomPlayer.isLive
-                        ? () => {
-                            const retryRoomLive = async (allowFollowup: boolean) => {
-                              const current = roomPlayerRef.current;
-                              if (!current?.liveId) {
-                                usePlayerStore.getState().requestKernelRebuild();
-                                return;
-                              }
-                              if (roomRetryFollowupRef.current) {
-                                clearTimeout(roomRetryFollowupRef.current);
-                                roomRetryFollowupRef.current = null;
-                              }
-                              const detail =
-                                (await pocketApi.getLiveOne(current.liveId).catch(() => null)) ||
-                                (await pocketApi.getOpenLiveOne(current.liveId).catch(() => null));
-                              if (roomPlayerRef.current !== current) return;
-                              const rawDetail = (detail?.content ||
-                                detail?.data ||
-                                detail ||
-                                {}) as Record<string, any>;
-                              const urls = pickPlayableUrls(detail, true).filter(
-                                isPlayableMediaUrl,
-                              );
-                              if (urls[0] && urls[0] !== current.url) {
-                                setRoomPlayer({
-                                  ...current,
-                                  url: urls[0],
-                                  urls,
-                                  needsVlc: streamNeedsProxy(urls[0]),
+                              ).trim(),
+                              audience: roomBarrage.liveInfo.audience,
+                              rankAvatars: roomBarrage.liveInfo.rankAvatars,
+                              comments: roomPlayer.isLive
+                                ? roomBarrage.items
+                                    .slice()
+                                    .reverse()
+                                    .map((item) => ({
+                                      id: item.id,
+                                      text: item.text,
+                                      nick: item.nick,
+                                      level: item.level,
+                                      kind: item.kind,
+                                      userId: item.userId,
+                                      avatar: item.avatar,
+                                    }))
+                                : [],
+                              replayComments: roomPlayer.isLive ? undefined : roomReplayDanmaku,
+                              onRankPress: isRoomLiveStream ? openRoomRankPanel : undefined,
+                              onHostPress: () => {
+                                const hostName = isRoomShortVideoActive
+                                  ? activeRoomVideoItem?.senderName ||
+                                    selectedRoom?.ownerName ||
+                                    roomPlayer.title ||
+                                    ''
+                                  : roomBarrage.liveInfo.hostName ||
+                                    selectedRoom?.ownerName ||
+                                    roomPlayer.title ||
+                                    '';
+                                const hostAvatar = normalizeUrl(
+                                  isRoomShortVideoActive
+                                    ? activeRoomVideoItem?.senderAvatar ||
+                                        selectedRoom?.avatar ||
+                                        ''
+                                    : roomBarrage.liveInfo.hostAvatar || selectedRoom?.avatar || '',
+                                );
+                                const hostId = String(
+                                  roomBarrage.liveInfo.hostId ||
+                                    selectedRoom?.userId ||
+                                    selectedRoom?.id ||
+                                    '',
+                                ).trim();
+                                const matched = members.find((m) =>
+                                  [m.id, m.userId].some((v) => String(v ?? '').trim() === hostId),
+                                );
+                                openSenderProfile({
+                                  id: hostId,
+                                  name: hostName,
+                                  avatar: hostAvatar,
+                                  member: matched || selectedRoom,
+                                  userIds: [
+                                    roomBarrage.liveInfo.hostId || '',
+                                    String(selectedRoom?.userId || ''),
+                                    String(selectedRoom?.id || ''),
+                                  ].filter(Boolean),
                                 });
-                                return;
-                              }
-                              if (!urls.length && Number(rawDetail.status) === 2) {
-                                useDiscoveredLivesStore
-                                  .getState()
-                                  .removeDiscoveredLive(current.liveId);
-                                setRoomLiveEnded(true);
-                                return;
-                              }
-                              usePlayerStore.getState().requestKernelRebuild();
-                              if (allowFollowup) {
-                                roomRetryFollowupRef.current = setTimeout(() => {
-                                  roomRetryFollowupRef.current = null;
-                                  if (roomPlayerRef.current === current) {
-                                    void retryRoomLive(false);
-                                  }
-                                }, 1800);
-                              }
-                            };
-                            void retryRoomLive(true);
-                          }
-                        : undefined
-                    }
-                    persistent
-                  >
-                    {showRoomDanmakuList ? (
-                      <RoomPlayerDanmakuSheet
-                        onClose={() => setShowRoomDanmakuList(false)}
-                        entries={roomDanmakuEntries}
-                        live={!!roomPlayer.isLive}
-                        loading={
-                          !!roomPlayer.isLive &&
-                          (roomBarrage.status === 'connecting' ||
-                            roomBarrage.status === 'resolving')
-                        }
-                        onOpenProfile={(entry) =>
-                          openSenderProfile({
-                            id: String(entry.userId || ''),
-                            name: entry.nick || '',
-                            avatar: entry.avatar || '',
-                          })
-                        }
-                      />
-                    ) : null}
-                  </PlayerScreen>
-                </RoomVideoSwipeDeck>
-
-                {roomLiveEnded && !playerCleanScreen && !inRoomSystemPip ? (
-                  <View style={styles.roomLiveEndedOverlay} pointerEvents="auto">
-                    <View style={styles.roomLiveEndedCard}>
-                      <MaterialCommunityIcons name="broadcast-off" size={34} color="#FFFFFF" />
-                      <Text style={styles.roomLiveEndedTitle}>{t('直播已结束')}</Text>
-                      <Text style={styles.roomLiveEndedSub} numberOfLines={2}>
-                        {roomLiveSummary?.title || roomPlayer.title}
-                      </Text>
-                      {roomLiveSummary ? (
-                        <View style={styles.roomLiveEndedSummary}>
-                          <Text style={styles.roomLiveEndedMeta} numberOfLines={1}>
-                            {[
-                              roomLiveSummary.member,
-                              roomLiveSummary.startTime,
-                              roomLiveSummary.duration,
+                              },
+                              onCommentPress: (item) =>
+                                openSenderProfile({
+                                  id: String(item.userId || ''),
+                                  name: item.nick || '',
+                                  avatar: item.avatar || '',
+                                  missingIdMessage: roomPlayer.isLive
+                                    ? undefined
+                                    : t('录播弹幕未提供用户 ID，无法加载完整资料'),
+                                }),
+                            }
+                          : undefined
+                      }
+                      onVideoSize={(w, h) => {
+                        if (w > 0 && h > 0) roomVideoAspectRef.current = { w, h };
+                      }}
+                      danmaku={
+                        roomPlayer.isLive
+                          ? { type: 'poll', liveId: roomBarrageLiveId }
+                          : { type: 'lrc', lrcUrl: '' }
+                      }
+                      features={{
+                        rate: !roomPlayer.isLive,
+                        danmaku: isRoomLiveStream,
+                        kernelSwitch: true,
+                        resume: !roomPlayer.isLive,
+                        autoLandscape: false,
+                      }}
+                      chromeHidden={inRoomSystemPip}
+                      dockTopExtra={roomPlayer.isLive && roomAnnouncement ? 36 : 0}
+                      topControlsSlot={
+                        roomPlayer.isLive &&
+                        roomAnnouncement &&
+                        !roomAnnounceOpen &&
+                        !inRoomSystemPip ? (
+                          <ScalePressable
+                            {...({ nativeID: 'yaya.pip.overlay', collapsable: false } as any)}
+                            style={[styles.roomAnnounceBadge, { top: insets.top + 52 }]}
+                            onPress={() => setRoomAnnounceOpen(true)}
+                            activeOpacity={0.85}
+                          >
+                            <MaterialCommunityIcons name="bullhorn" size={14} color="#fff" />
+                            <Text style={styles.roomAnnounceBadgeText}>{t('公告')}</Text>
+                          </ScalePressable>
+                        ) : null
+                      }
+                      extraActions={[
+                        ...(roomPlayer.isLive
+                          ? [
+                              {
+                                key: 'gift',
+                                icon: 'gift',
+                                label: t('礼物'),
+                                onPress: () => openRoomGiftPanel(),
+                              },
                             ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </Text>
-                          {roomLiveSummary.top.length ? (
-                            <View style={styles.roomLiveEndedTop}>
-                              <Text style={styles.roomLiveEndedTopTitle}>{t('贡献榜')}</Text>
-                              {roomLiveSummary.top.map((row, index) => (
-                                <Text
-                                  key={`${row.name}-${index}`}
-                                  style={styles.roomLiveEndedTopRow}
-                                >
-                                  {index + 1}. {row.name} {row.value}
-                                </Text>
-                              ))}
-                            </View>
-                          ) : null}
-                        </View>
+                          : []),
+                        ...(isRoomLiveStream
+                          ? [
+                              {
+                                key: 'rank',
+                                icon: 'trophy',
+                                label: t('贡献榜'),
+                                onPress: openRoomRankPanel,
+                              },
+                              {
+                                key: 'danmaku',
+                                icon: 'cog',
+                                label: t('弹幕设置'),
+                                onPress: () => setShowRoomDanmakuSettings(true),
+                              },
+                              {
+                                key: 'danmakuList',
+                                icon: 'format-list-bulleted',
+                                label: t('弹幕列表'),
+                                active: showRoomDanmakuList,
+                                onPress: () => setShowRoomDanmakuList((v) => !v),
+                              },
+                            ]
+                          : []),
+                        ...(dual && isRoomLiveStream
+                          ? [
+                              {
+                                key: 'dualToggle',
+                                icon: roomPlayerFullscreen ? 'fullscreen-exit' : 'fullscreen',
+                                label: roomPlayerFullscreen ? t('分屏') : t('全屏'),
+                                onPress: () => setRoomPlayerFullscreen((v) => !v),
+                              },
+                            ]
+                          : []),
+                        ...(useDualPlayerPane
+                          ? []
+                          : [
+                              {
+                                key: 'pip',
+                                icon: 'picture-in-picture-bottom-right-outline',
+                                label: t('应用内小窗'),
+                                onPress: handleRoomMiniPlayer,
+                              },
+                            ]),
+                      ]}
+                      barrageInput={
+                        roomPlayer.isLive ? (
+                          <LiveBarrageBoard
+                            source={roomBarrage}
+                            liveId={roomBarrageLiveId}
+                            module="live"
+                            inputOnly
+                            variant="pocket"
+                          />
+                        ) : undefined
+                      }
+                      onClose={closeRoomPlayer}
+                      liveTransitionKey={roomBarrage.streamRevision}
+                      onRetry={
+                        roomPlayer.isLive
+                          ? () => {
+                              const retryRoomLive = async (allowFollowup: boolean) => {
+                                const current = roomPlayerRef.current;
+                                if (!current?.liveId) {
+                                  usePlayerStore.getState().requestKernelRebuild();
+                                  return;
+                                }
+                                if (roomRetryFollowupRef.current) {
+                                  clearTimeout(roomRetryFollowupRef.current);
+                                  roomRetryFollowupRef.current = null;
+                                }
+                                const detail =
+                                  (await pocketApi.getLiveOne(current.liveId).catch(() => null)) ||
+                                  (await pocketApi
+                                    .getOpenLiveOne(current.liveId)
+                                    .catch(() => null));
+                                if (roomPlayerRef.current !== current) return;
+                                const rawDetail = (detail?.content ||
+                                  detail?.data ||
+                                  detail ||
+                                  {}) as Record<string, any>;
+                                const urls = pickPlayableUrls(detail, true).filter(
+                                  isPlayableMediaUrl,
+                                );
+                                if (urls[0] && urls[0] !== current.url) {
+                                  setRoomPlayer({
+                                    ...current,
+                                    url: urls[0],
+                                    urls,
+                                    needsVlc: streamNeedsProxy(urls[0]),
+                                  });
+                                  return;
+                                }
+                                if (!urls.length && Number(rawDetail.status) === 2) {
+                                  useDiscoveredLivesStore
+                                    .getState()
+                                    .removeDiscoveredLive(current.liveId);
+                                  setRoomLiveEnded(true);
+                                  return;
+                                }
+                                usePlayerStore.getState().requestKernelRebuild();
+                                if (allowFollowup) {
+                                  roomRetryFollowupRef.current = setTimeout(() => {
+                                    roomRetryFollowupRef.current = null;
+                                    if (roomPlayerRef.current === current) {
+                                      void retryRoomLive(false);
+                                    }
+                                  }, 1800);
+                                }
+                              };
+                              void retryRoomLive(true);
+                            }
+                          : undefined
+                      }
+                      persistent
+                    >
+                      {showRoomDanmakuList ? (
+                        <RoomPlayerDanmakuSheet
+                          onClose={() => setShowRoomDanmakuList(false)}
+                          entries={roomDanmakuEntries}
+                          live={!!roomPlayer.isLive}
+                          loading={
+                            !!roomPlayer.isLive &&
+                            (roomBarrage.status === 'connecting' ||
+                              roomBarrage.status === 'resolving')
+                          }
+                          onOpenProfile={(entry) =>
+                            openSenderProfile({
+                              id: String(entry.userId || ''),
+                              name: entry.nick || '',
+                              avatar: entry.avatar || '',
+                            })
+                          }
+                        />
                       ) : null}
-                      <ScalePressable
-                        onPress={closeRoomPlayer}
-                        activeOpacity={0.85}
-                        style={[styles.roomLiveEndedBtn, { backgroundColor: palette.tint }]}
-                      >
-                        <Text style={styles.roomLiveEndedBtnText}>{t('返回')}</Text>
-                      </ScalePressable>
-                    </View>
-                  </View>
-                ) : null}
-                <DanmakuSettingsSheet
-                  staticFeed
-                  visible={showRoomDanmakuSettings}
-                  onClose={() => setShowRoomDanmakuSettings(false)}
-                />
-              </View>
-            ) : null}
+                    </PlayerScreen>
+                  </RoomVideoSwipeDeck>
 
-            <RoomRankOverlay
-              visible={rankVisible}
-              onClose={handleCloseRank}
-              bottomInset={insets.bottom}
-              palette={palette}
-              t={t}
-              rankStatus={rankStatus}
-              rankLoading={rankLoading}
-              rankRows={rankRows}
-            />
-            <RoomGiftOverlay
-              visible={giftVisible}
-              onClose={handleCloseGift}
-              bottomInset={insets.bottom}
-              palette={palette}
-              t={t}
-              giftMode={giftMode}
-              giftTargetMemberName={giftTarget?.memberName}
-              giftBalance={giftBalance}
-              giftStatus={giftStatus}
-              giftList={giftList}
-              giftSel={giftSel}
-              giftNum={giftNum}
-              onSelectGift={handleSelectGift}
-              onChangeGiftNum={handleChangeGiftNum}
-              onSendGift={sendRoomGift}
-              onOpenRecharge={handleOpenRecharge}
-            />
-            {liveResolve ? (
-              <View style={[styles.roomPlayerPage, { backgroundColor: '#000' }]}>
-                <ScalePressable
-                  style={styles.liveResolveClose}
-                  onPress={cancelLiveResolve}
-                  activeOpacity={0.8}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <View style={styles.liveResolveCloseBtn}>
-                    <MaterialCommunityIcons name="close" color="#fff" size={20} />
-                  </View>
-                </ScalePressable>
-                <View style={styles.liveResolveWrap}>
-                  {liveResolve.error ? (
-                    <>
-                      <MaterialCommunityIcons
-                        name="alert-decagram-outline"
-                        color={palette.tint}
-                        size={46}
-                      />
-                      <Text style={styles.liveResolveTitle}>{t('直播地址解析失败')}</Text>
-                      <Text style={styles.liveResolveText}>{liveResolve.error}</Text>
-                      <View style={styles.liveResolveBtns}>
-                        <ScalePressable
-                          style={[styles.liveResolveBtn, { backgroundColor: palette.tint }]}
-                          pressedScale={0.96}
-                          activeOpacity={0.85}
-                          onPress={() => resolveLiveAndOpen(liveResolve.media)}
-                        >
-                          <Text style={styles.liveResolveBtnText}>{t('重试')}</Text>
-                        </ScalePressable>
-                        <ScalePressable
-                          style={[
-                            styles.liveResolveBtnGhost,
-                            { borderColor: 'rgba(255,255,255,0.35)' },
-                          ]}
-                          pressedScale={0.96}
-                          activeOpacity={0.85}
-                          onPress={cancelLiveResolve}
-                        >
-                          <Text style={styles.liveResolveBtnGhostText}>{t('关闭')}</Text>
-                        </ScalePressable>
-                      </View>
-                    </>
-                  ) : (
-                    <ActivityIndicator color={palette.tint} size="large" />
-                  )}
-                </View>
-              </View>
-            ) : null}
-
-            <AppleBottomSheet
-              visible={Boolean(userCard)}
-              onClose={() => setUserCard(null)}
-              radius={24}
-              backdropColor="rgba(0,0,0,0.48)"
-              sheetStyle={[
-                styles.userCardPanel,
-                {
-                  borderTopLeftRadius: 24,
-                  borderTopRightRadius: 24,
-                  borderCurve: 'continuous',
-                  paddingTop: 2,
-                  paddingBottom: Math.max(20, insets.bottom + 14),
-                },
-              ]}
-            >
-              {shownUserCard ? (
-                <>
-                  <View style={styles.userCardHead}>
-                    {(() => {
-                      const cardAvatar = shownUserCard.detail?.avatar || shownUserCard.avatar || '';
-                      const cardName =
-                        shownUserCard.detail?.name || shownUserCard.name || t('未知用户');
-                      return (
-                        <>
-                          {cardAvatar ? (
-                            <View>
-                              <NetworkImage
-                                source={{ uri: cardAvatar }}
-                                style={[styles.userCardAvatar, { backgroundColor: palette.fill2 }]}
-                                thumbnail={180}
-                              />
-                              {shownUserCard.frameUrl ? (
-                                <NetworkImage
-                                  source={{ uri: normalizeUrl(shownUserCard.frameUrl) }}
-                                  style={{
-                                    position: 'absolute',
-                                    width: USER_CARD_AVATAR_SIZE * 1.42,
-                                    height: USER_CARD_AVATAR_SIZE * 1.42,
-                                    left:
-                                      (USER_CARD_AVATAR_SIZE - USER_CARD_AVATAR_SIZE * 1.42) / 2,
-                                    top: (USER_CARD_AVATAR_SIZE - USER_CARD_AVATAR_SIZE * 1.42) / 2,
-                                  }}
-                                  resizeMode="contain"
-                                  fallback={false}
-                                />
-                              ) : null}
-                            </View>
-                          ) : (
-                            <View
-                              style={[
-                                styles.userCardAvatar,
-                                {
-                                  backgroundColor: palette.fill2,
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                },
-                              ]}
-                            >
-                              <MaterialCommunityIcons
-                                name="account"
-                                size={30}
-                                color={palette.labelTertiary}
-                              />
-                            </View>
-                          )}
-                          <View style={styles.userCardTitleWrap}>
-                            <Text
-                              style={[styles.userCardName, { color: palette.label }]}
-                              numberOfLines={1}
-                            >
-                              {cardName}
+                  {roomLiveEnded && !playerCleanScreen && !inRoomSystemPip ? (
+                    <View style={styles.roomLiveEndedOverlay} pointerEvents="auto">
+                      <View style={styles.roomLiveEndedCard}>
+                        <MaterialCommunityIcons name="broadcast-off" size={34} color="#FFFFFF" />
+                        <Text style={styles.roomLiveEndedTitle}>{t('直播已结束')}</Text>
+                        <Text style={styles.roomLiveEndedSub} numberOfLines={2}>
+                          {roomLiveSummary?.title || roomPlayer.title}
+                        </Text>
+                        {roomLiveSummary ? (
+                          <View style={styles.roomLiveEndedSummary}>
+                            <Text style={styles.roomLiveEndedMeta} numberOfLines={1}>
+                              {[
+                                roomLiveSummary.member,
+                                roomLiveSummary.startTime,
+                                roomLiveSummary.duration,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </Text>
-                            <Text
-                              style={[styles.userCardMeta, { color: palette.labelSecondary }]}
-                              numberOfLines={1}
-                            >
-                              {shownUserCard.id && /^\d+$/.test(shownUserCard.id)
-                                ? `${t('用户 ID')}：${shownUserCard.id}`
-                                : ''}
-                              {shownUserCard.detail?.level
-                                ? ` · ${t('等级 {level}', { level: shownUserCard.detail.level })}`
-                                : ''}
-                            </Text>
-                            {shownUserCard.isMember ||
-                            shownUserCard.detail?.team ||
-                            shownUserCard.detail?.period ? (
-                              <Text
-                                style={[styles.userCardMeta, { color: palette.tint }]}
-                                numberOfLines={1}
-                              >
-                                {[
-                                  shownUserCard.isMember ? t('成员') : '',
-                                  shownUserCard.detail?.team || '',
-                                  shownUserCard.detail?.period || '',
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </Text>
+                            {roomLiveSummary.top.length ? (
+                              <View style={styles.roomLiveEndedTop}>
+                                <Text style={styles.roomLiveEndedTopTitle}>{t('贡献榜')}</Text>
+                                {roomLiveSummary.top.map((row, index) => (
+                                  <Text
+                                    key={`${row.name}-${index}`}
+                                    style={styles.roomLiveEndedTopRow}
+                                  >
+                                    {index + 1}. {row.name} {row.value}
+                                  </Text>
+                                ))}
+                              </View>
                             ) : null}
                           </View>
-                        </>
-                      );
-                    })()}
-                    <ScalePressable
-                      onPress={() => {
-                        hapticSelection();
-                        setUserCard(null);
-                      }}
-                      pressedScale={0.92}
-                      activeOpacity={0.8}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('关闭')}
-                      style={[styles.userCardCloseBtn, { backgroundColor: palette.fill2 }]}
-                    >
-                      <MaterialCommunityIcons
-                        name="close"
-                        size={18}
-                        color={palette.labelSecondary}
-                      />
-                    </ScalePressable>
+                        ) : null}
+                        <ScalePressable
+                          onPress={closeRoomPlayer}
+                          activeOpacity={0.85}
+                          style={[styles.roomLiveEndedBtn, { backgroundColor: palette.tint }]}
+                        >
+                          <Text style={styles.roomLiveEndedBtnText}>{t('返回')}</Text>
+                        </ScalePressable>
+                      </View>
+                    </View>
+                  ) : null}
+                  <DanmakuSettingsSheet
+                    staticFeed
+                    visible={showRoomDanmakuSettings}
+                    onClose={() => setShowRoomDanmakuSettings(false)}
+                  />
+                </View>
+              ) : null}
+
+              <RoomRankOverlay
+                visible={rankVisible}
+                onClose={handleCloseRank}
+                bottomInset={insets.bottom}
+                palette={palette}
+                t={t}
+                rankStatus={rankStatus}
+                rankLoading={rankLoading}
+                rankRows={rankRows}
+              />
+              <RoomGiftOverlay
+                visible={giftVisible}
+                onClose={handleCloseGift}
+                bottomInset={insets.bottom}
+                palette={palette}
+                t={t}
+                giftMode={giftMode}
+                giftTargetMemberName={giftTarget?.memberName}
+                giftBalance={giftBalance}
+                giftStatus={giftStatus}
+                giftList={giftList}
+                giftSel={giftSel}
+                giftNum={giftNum}
+                onSelectGift={handleSelectGift}
+                onChangeGiftNum={handleChangeGiftNum}
+                onSendGift={sendRoomGift}
+                onOpenRecharge={handleOpenRecharge}
+              />
+              {liveResolve ? (
+                <View style={[styles.roomPlayerPage, { backgroundColor: '#000' }]}>
+                  <ScalePressable
+                    style={styles.liveResolveClose}
+                    onPress={cancelLiveResolve}
+                    activeOpacity={0.8}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <View style={styles.liveResolveCloseBtn}>
+                      <MaterialCommunityIcons name="close" color="#fff" size={20} />
+                    </View>
+                  </ScalePressable>
+                  <View style={styles.liveResolveWrap}>
+                    {liveResolve.error ? (
+                      <>
+                        <MaterialCommunityIcons
+                          name="alert-decagram-outline"
+                          color={palette.tint}
+                          size={46}
+                        />
+                        <Text style={styles.liveResolveTitle}>{t('直播地址解析失败')}</Text>
+                        <Text style={styles.liveResolveText}>{liveResolve.error}</Text>
+                        <View style={styles.liveResolveBtns}>
+                          <ScalePressable
+                            style={[styles.liveResolveBtn, { backgroundColor: palette.tint }]}
+                            pressedScale={0.96}
+                            activeOpacity={0.85}
+                            onPress={() => resolveLiveAndOpen(liveResolve.media)}
+                          >
+                            <Text style={styles.liveResolveBtnText}>{t('重试')}</Text>
+                          </ScalePressable>
+                          <ScalePressable
+                            style={[
+                              styles.liveResolveBtnGhost,
+                              { borderColor: 'rgba(255,255,255,0.35)' },
+                            ]}
+                            pressedScale={0.96}
+                            activeOpacity={0.85}
+                            onPress={cancelLiveResolve}
+                          >
+                            <Text style={styles.liveResolveBtnGhostText}>{t('关闭')}</Text>
+                          </ScalePressable>
+                        </View>
+                      </>
+                    ) : (
+                      <ActivityIndicator color={palette.tint} size="large" />
+                    )}
                   </View>
-                  {shownUserCard.error ? (
-                    <View style={[styles.userCardNotice, { backgroundColor: palette.fill2 }]}>
-                      <Text style={[styles.userCardTip, { color: palette.labelSecondary }]}>
-                        {shownUserCard.error}
-                      </Text>
+                </View>
+              ) : null}
+
+              <AppleBottomSheet
+                visible={Boolean(userCard)}
+                onClose={() => setUserCard(null)}
+                radius={24}
+                backdropColor="rgba(0,0,0,0.48)"
+                sheetStyle={[
+                  styles.userCardPanel,
+                  {
+                    borderTopLeftRadius: 24,
+                    borderTopRightRadius: 24,
+                    borderCurve: 'continuous',
+                    paddingTop: 2,
+                    paddingBottom: Math.max(20, insets.bottom + 14),
+                  },
+                ]}
+              >
+                {shownUserCard ? (
+                  <>
+                    <View style={styles.userCardHead}>
+                      {(() => {
+                        const cardAvatar =
+                          shownUserCard.detail?.avatar || shownUserCard.avatar || '';
+                        const cardName =
+                          shownUserCard.detail?.name || shownUserCard.name || t('未知用户');
+                        return (
+                          <>
+                            {cardAvatar ? (
+                              <View>
+                                <NetworkImage
+                                  source={{ uri: cardAvatar }}
+                                  style={[
+                                    styles.userCardAvatar,
+                                    { backgroundColor: palette.fill2 },
+                                  ]}
+                                  thumbnail={180}
+                                />
+                                {shownUserCard.frameUrl ? (
+                                  <NetworkImage
+                                    source={{ uri: normalizeUrl(shownUserCard.frameUrl) }}
+                                    style={{
+                                      position: 'absolute',
+                                      width: USER_CARD_AVATAR_SIZE * 1.42,
+                                      height: USER_CARD_AVATAR_SIZE * 1.42,
+                                      left:
+                                        (USER_CARD_AVATAR_SIZE - USER_CARD_AVATAR_SIZE * 1.42) / 2,
+                                      top:
+                                        (USER_CARD_AVATAR_SIZE - USER_CARD_AVATAR_SIZE * 1.42) / 2,
+                                    }}
+                                    resizeMode="contain"
+                                    fallback={false}
+                                  />
+                                ) : null}
+                              </View>
+                            ) : (
+                              <View
+                                style={[
+                                  styles.userCardAvatar,
+                                  {
+                                    backgroundColor: palette.fill2,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  },
+                                ]}
+                              >
+                                <MaterialCommunityIcons
+                                  name="account"
+                                  size={30}
+                                  color={palette.labelTertiary}
+                                />
+                              </View>
+                            )}
+                            <View style={styles.userCardTitleWrap}>
+                              <Text
+                                style={[styles.userCardName, { color: palette.label }]}
+                                numberOfLines={1}
+                              >
+                                {cardName}
+                              </Text>
+                              <Text
+                                style={[styles.userCardMeta, { color: palette.labelSecondary }]}
+                                numberOfLines={1}
+                              >
+                                {shownUserCard.id && /^\d+$/.test(shownUserCard.id)
+                                  ? `${t('用户 ID')}：${shownUserCard.id}`
+                                  : ''}
+                                {shownUserCard.detail?.level
+                                  ? ` · ${t('等级 {level}', { level: shownUserCard.detail.level })}`
+                                  : ''}
+                              </Text>
+                              {shownUserCard.isMember ||
+                              shownUserCard.detail?.team ||
+                              shownUserCard.detail?.period ? (
+                                <Text
+                                  style={[styles.userCardMeta, { color: palette.tint }]}
+                                  numberOfLines={1}
+                                >
+                                  {[
+                                    shownUserCard.isMember ? t('成员') : '',
+                                    shownUserCard.detail?.team || '',
+                                    shownUserCard.detail?.period || '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </Text>
+                              ) : null}
+                            </View>
+                          </>
+                        );
+                      })()}
+                      <ScalePressable
+                        onPress={() => {
+                          hapticSelection();
+                          setUserCard(null);
+                        }}
+                        pressedScale={0.92}
+                        activeOpacity={0.8}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('关闭')}
+                        style={[styles.userCardCloseBtn, { backgroundColor: palette.fill2 }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="close"
+                          size={18}
+                          color={palette.labelSecondary}
+                        />
+                      </ScalePressable>
                     </View>
-                  ) : null}
-                  {shownUserCard.detail?.signature ? (
-                    <View style={[styles.userCardNotice, { backgroundColor: palette.fill2 }]}>
-                      <Text style={[styles.userCardTip, { color: palette.labelSecondary }]}>
-                        {shownUserCard.detail.signature}
-                      </Text>
-                    </View>
-                  ) : null}
-                  <View style={styles.userCardActions}>
-                    <ScalePressable
-                      style={[
-                        styles.userCardBtn,
-                        { backgroundColor: shownUserCard.following ? palette.fill2 : palette.tint },
-                      ]}
-                      pressedScale={0.95}
-                      activeOpacity={0.85}
-                      disabled={!userCard || userCard.followBusy}
-                      onPress={() => {
-                        if (!userCard) return;
-                        hapticSelection();
-                        void toggleFollowUser(userCard);
-                      }}
-                    >
-                      <MaterialCommunityIcons
-                        name={shownUserCard.following ? 'account-check' : 'account-plus'}
-                        size={14}
-                        color={shownUserCard.following ? palette.labelSecondary : palette.onTint}
-                      />
-                      <Text
+                    {shownUserCard.error ? (
+                      <View style={[styles.userCardNotice, { backgroundColor: palette.fill2 }]}>
+                        <Text style={[styles.userCardTip, { color: palette.labelSecondary }]}>
+                          {shownUserCard.error}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {shownUserCard.detail?.signature ? (
+                      <View style={[styles.userCardNotice, { backgroundColor: palette.fill2 }]}>
+                        <Text style={[styles.userCardTip, { color: palette.labelSecondary }]}>
+                          {shownUserCard.detail.signature}
+                        </Text>
+                      </View>
+                    ) : null}
+                    <View style={styles.userCardActions}>
+                      <ScalePressable
                         style={[
-                          styles.userCardBtnText,
+                          styles.userCardBtn,
                           {
-                            color: shownUserCard.following
-                              ? palette.labelSecondary
-                              : palette.onTint,
+                            backgroundColor: shownUserCard.following ? palette.fill2 : palette.tint,
                           },
                         ]}
+                        pressedScale={0.95}
+                        activeOpacity={0.85}
+                        disabled={!userCard || userCard.followBusy}
+                        onPress={() => {
+                          if (!userCard) return;
+                          hapticSelection();
+                          void toggleFollowUser(userCard);
+                        }}
                       >
-                        {shownUserCard.mutual
-                          ? t('互相关注')
-                          : shownUserCard.following
-                            ? t('已关注')
-                            : t('关注')}
-                      </Text>
-                    </ScalePressable>
-                    <ScalePressable
-                      style={[styles.userCardBtn, { backgroundColor: palette.fill2 }]}
-                      pressedScale={0.95}
-                      activeOpacity={0.85}
-                      disabled={!userCard}
-                      onPress={() => {
-                        if (!userCard) return;
-                        hapticSelection();
-                        openUserPrivateMessage(userCard);
-                      }}
-                    >
-                      <MaterialCommunityIcons
-                        name="message-text-outline"
-                        size={14}
-                        color={palette.tint}
-                      />
-                      <Text style={[styles.userCardBtnText, { color: palette.tint }]}>
-                        {t('私信')}
-                      </Text>
-                    </ScalePressable>
-
-                    {shownUserCard.isMember && shownUserCard.memberDbId ? (
+                        <MaterialCommunityIcons
+                          name={shownUserCard.following ? 'account-check' : 'account-plus'}
+                          size={14}
+                          color={shownUserCard.following ? palette.labelSecondary : palette.onTint}
+                        />
+                        <Text
+                          style={[
+                            styles.userCardBtnText,
+                            {
+                              color: shownUserCard.following
+                                ? palette.labelSecondary
+                                : palette.onTint,
+                            },
+                          ]}
+                        >
+                          {shownUserCard.mutual
+                            ? t('互相关注')
+                            : shownUserCard.following
+                              ? t('已关注')
+                              : t('关注')}
+                        </Text>
+                      </ScalePressable>
                       <ScalePressable
                         style={[styles.userCardBtn, { backgroundColor: palette.fill2 }]}
                         pressedScale={0.95}
@@ -11409,38 +11407,922 @@ export default function FollowedRoomsScreen() {
                         onPress={() => {
                           if (!userCard) return;
                           hapticSelection();
-                          const mid = userCard.memberDbId;
-                          if (usePlayerStore.getState().fullscreen) {
-                            usePlayerStore.getState().setFullscreen(false);
-                          }
-                          setUserCard(null);
-                          navigation.navigate('ProfileScreen', {
-                            memberId: mid,
-                            nonce: Date.now(),
-                          });
+                          openUserPrivateMessage(userCard);
                         }}
                       >
                         <MaterialCommunityIcons
-                          name="card-account-details-outline"
+                          name="message-text-outline"
                           size={14}
                           color={palette.tint}
                         />
-                        <Text
-                          style={[styles.userCardBtnText, { color: palette.tint }]}
-                          numberOfLines={1}
-                        >
-                          {t('成员档案')}
+                        <Text style={[styles.userCardBtnText, { color: palette.tint }]}>
+                          {t('私信')}
                         </Text>
                       </ScalePressable>
+
+                      {shownUserCard.isMember && shownUserCard.memberDbId ? (
+                        <ScalePressable
+                          style={[styles.userCardBtn, { backgroundColor: palette.fill2 }]}
+                          pressedScale={0.95}
+                          activeOpacity={0.85}
+                          disabled={!userCard}
+                          onPress={() => {
+                            if (!userCard) return;
+                            hapticSelection();
+                            const mid = userCard.memberDbId;
+                            if (usePlayerStore.getState().fullscreen) {
+                              usePlayerStore.getState().setFullscreen(false);
+                            }
+                            setUserCard(null);
+                            navigation.navigate('ProfileScreen', {
+                              memberId: mid,
+                              nonce: Date.now(),
+                            });
+                          }}
+                        >
+                          <MaterialCommunityIcons
+                            name="card-account-details-outline"
+                            size={14}
+                            color={palette.tint}
+                          />
+                          <Text
+                            style={[styles.userCardBtnText, { color: palette.tint }]}
+                            numberOfLines={1}
+                          >
+                            {t('成员档案')}
+                          </Text>
+                        </ScalePressable>
+                      ) : null}
+                    </View>
+                  </>
+                ) : null}
+              </AppleBottomSheet>
+
+              <AppleBottomSheet
+                visible={roomToolsSheetOpen}
+                onClose={() => setRoomToolsSheetOpen(false)}
+                radius={24}
+                backdropColor="rgba(0,0,0,0.48)"
+                sheetStyle={[
+                  styles.roomMenuPanel,
+                  {
+                    borderTopLeftRadius: 24,
+                    borderTopRightRadius: 24,
+                    borderCurve: 'continuous',
+                    paddingTop: 2,
+                    paddingBottom: Math.max(18, insets.bottom + 12),
+                  },
+                ]}
+              >
+                <Text style={[styles.roomMenuTitle, { color: palette.label }]} numberOfLines={1}>
+                  {t('房间工具')}
+                </Text>
+
+                {hasActiveRoomOnMic ? (
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      void playRoomRadioInline();
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons name="microphone" size={18} color={palette.tint} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
+                      {t('收听房间连麦')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    setEssenceSheetOpen(true);
+                    void loadRoomEssences(essenceChannelId);
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons name="star-outline" size={18} color={palette.tint} />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {t('精华消息')}
+                  </Text>
+                  {roomEssences.length > 0 ? (
+                    <View style={[styles.roomToolsBadge, { backgroundColor: palette.tintSoft }]}>
+                      <Text style={[styles.roomToolsBadgeText, { color: palette.tint }]}>
+                        {roomEssences.length}
+                      </Text>
+                    </View>
+                  ) : null}
+                </ScalePressable>
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    openSelectedRoomAlbum();
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons
+                    name="image-multiple-outline"
+                    size={18}
+                    color={palette.label}
+                  />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {t('房间相册')}
+                  </Text>
+                </ScalePressable>
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    handleStartBatchAsr();
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons name="text-to-speech" size={18} color={palette.label} />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {t('批量转写本房语音')}
+                  </Text>
+                </ScalePressable>
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    handleExportRoomHistory();
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons
+                    name="file-export-outline"
+                    size={18}
+                    color={palette.label}
+                  />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {t('导出本房记录')}
+                  </Text>
+                </ScalePressable>
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    setStarredOpen(true);
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons name="star-outline" size={18} color={palette.label} />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {t('收藏夹')}
+                  </Text>
+                </ScalePressable>
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    setRoomFilterOpen((v) => !v);
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons name="filter-variant" size={18} color={palette.label} />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {roomFilterOpen ? t('收起消息筛选') : t('按类型筛选消息')}
+                  </Text>
+                </ScalePressable>
+
+                {Platform.OS === 'android' ? (
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      (navigation as any).navigate('RealtimeNotifyScreen');
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons
+                      name="bell-ring-outline"
+                      size={18}
+                      color={palette.label}
+                    />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {t('实时提醒管理')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    if (roomGate && smallRoomQuestionEnabled) {
+                      void openRoom(selectedRoom, roomMode, showFanMessages, 'internal');
+                    } else {
+                      void refreshRoomMessages();
+                    }
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons name="refresh" size={18} color={palette.label} />
+                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    {t('刷新本房消息')}
+                  </Text>
+                </ScalePressable>
+
+                <ScalePressable
+                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                  onPress={() => {
+                    hapticSelection();
+                    setRoomToolsSheetOpen(false);
+                    const cid = activeChannelRef.current;
+                    if (token && cid) {
+                      delete lastPersistedCacheSigRef.current[`${cid}_all`];
+                      delete lastPersistedCacheSigRef.current[`${cid}_idol`];
+                      void clearRoomCache(token, cid).then(() => {
+                        showToast(t('已清除本房本地缓存'));
+                      });
+                    }
+                  }}
+                  activeOpacity={0.72}
+                >
+                  <MaterialCommunityIcons name="broom" size={18} color={palette.labelSecondary} />
+                  <Text style={[styles.roomMenuItemText, { color: palette.labelSecondary }]}>
+                    {t('清除本房本地缓存')}
+                  </Text>
+                </ScalePressable>
+              </AppleBottomSheet>
+
+              <RoomEssenceOverlay
+                visible={essenceSheetOpen}
+                onClose={handleCloseEssence}
+                bottomInset={insets.bottom}
+                palette={palette}
+                t={t}
+                essences={roomEssences}
+                essenceLoading={essenceLoading}
+                selectedRoom={selectedRoom}
+                resolveMedia={roomMedia}
+                onPreviewImage={openEssenceImagePreview}
+              />
+
+              <View
+                nativeID="yaya.pip.overlay"
+                collapsable={false}
+                style={{ flex: 1, minWidth: 0, flexDirection: 'column' }}
+              >
+                <View style={[styles.roomTopBar, { paddingTop: insets.top + 8 }]}>
+                  <ScalePressable
+                    onPress={closeRoom}
+                    pressedScale={0.96}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('返回')}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    style={styles.roomHeaderPress}
+                  >
+                    <GlassSurface
+                      role="bar"
+                      radius={FLOATING_BAR_HEIGHT / 2}
+                      frostedOnly
+                      style={styles.roomHeaderGlass}
+                    >
+                      <View style={styles.roomBackIcon}>
+                        <MaterialCommunityIcons name="arrow-left" size={20} color={palette.label} />
+                      </View>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.roomHeaderTitle, { color: palette.label }]}
+                      >
+                        {headerTitle}
+                      </Text>
+                    </GlassSurface>
+                  </ScalePressable>
+
+                  <View style={styles.roomHeaderActions}>
+                    {hasActiveRoomOnMic ? (
+                      <ScalePressable
+                        onPress={() => void playRoomRadioInline()}
+                        pressedScale={0.94}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('收听房间连麦')}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      >
+                        <GlassSurface
+                          role="bar"
+                          radius={19}
+                          frostedOnly
+                          tintColor={palette.tint}
+                          style={styles.roomOnMicPill}
+                        >
+                          <MaterialCommunityIcons
+                            name="microphone"
+                            size={14}
+                            color={palette.onTint}
+                          />
+                          <Text style={[styles.roomOnMicPillText, { color: palette.onTint }]}>
+                            {t('连麦')}
+                          </Text>
+                        </GlassSurface>
+                      </ScalePressable>
                     ) : null}
+
+                    {Platform.OS === 'android' ? (
+                      <ScalePressable
+                        onPress={() => {
+                          hapticSelection();
+                          void handleToggleMemberPush(selectedRoom);
+                        }}
+                        onLongPress={() => (navigation as any).navigate('RealtimeNotifyScreen')}
+                        delayLongPress={380}
+                        pressedScale={0.94}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          selectedRoomPushState.isActive
+                            ? '关闭实时发言提醒'
+                            : '开启实时发言提醒（只推本人）'
+                        }
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      >
+                        <GlassSurface
+                          role="bar"
+                          radius={19}
+                          frostedOnly
+                          tintColor={selectedRoomPushState.isActive ? palette.tint : undefined}
+                          style={styles.roomMoreBtn}
+                        >
+                          <MaterialCommunityIcons
+                            name={selectedRoomPushState.isActive ? 'bell-ring' : 'bell-outline'}
+                            size={17}
+                            color={
+                              selectedRoomPushState.isActive
+                                ? palette.onTint
+                                : palette.labelSecondary
+                            }
+                          />
+                        </GlassSurface>
+                      </ScalePressable>
+                    ) : null}
+
+                    <ScalePressable
+                      onPress={() => {
+                        hapticSelection();
+                        handleListFollowPress(selectedRoom, fid, isFollowingRoom);
+                      }}
+                      disabled={followBusyRoom}
+                      pressedScale={0.94}
+                      accessibilityRole="button"
+                      accessibilityLabel={isFollowingRoom ? t('已关注') : t('关注')}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    >
+                      <GlassSurface
+                        role="bar"
+                        radius={19}
+                        frostedOnly
+                        tintColor={isFollowingRoom ? undefined : palette.tint}
+                        style={[
+                          styles.roomMoreBtn,
+                          !isFollowingRoom && { borderColor: palette.tint },
+                        ]}
+                      >
+                        {followBusyRoom ? (
+                          <ActivityIndicator
+                            color={isFollowingRoom ? palette.tint : palette.onTint}
+                            size="small"
+                          />
+                        ) : (
+                          <MaterialCommunityIcons
+                            name={isFollowingRoom ? 'heart' : 'heart-outline'}
+                            size={18}
+                            color={isFollowingRoom ? palette.tint : palette.onTint}
+                          />
+                        )}
+                      </GlassSurface>
+                    </ScalePressable>
+
+                    <ScalePressable
+                      onPress={() => {
+                        hapticSelection();
+                        setRoomToolsSheetOpen(true);
+                      }}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('房间工具')}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    >
+                      <GlassSurface role="bar" radius={19} frostedOnly style={styles.roomMoreBtn}>
+                        <MaterialCommunityIcons
+                          name="dots-horizontal"
+                          size={19}
+                          color={palette.label}
+                        />
+                      </GlassSurface>
+                    </ScalePressable>
                   </View>
-                </>
-              ) : null}
-            </AppleBottomSheet>
+                </View>
+
+                <View style={{ zIndex: 10 }}>
+                  <View
+                    style={[
+                      styles.chatToolsClip,
+                      {
+                        borderColor:
+                          resolvedTheme === 'dark'
+                            ? 'rgba(255,255,255,0.14)'
+                            : 'rgba(18,22,36,0.08)',
+                      },
+                    ]}
+                  >
+                    <ToolbarShell
+                      {...(USE_FROSTED_TOOLBAR
+                        ? {}
+                        : {
+                            intensity: 36,
+                            tint: resolvedTheme === 'dark' ? 'dark' : 'light',
+                            blurTarget: blurTarget ?? undefined,
+                            blurMethod: 'dimezisBlurViewSdk31Plus',
+
+                            blurReductionFactor: Platform.OS === 'android' ? 6 : 4,
+                          })}
+                      style={[
+                        styles.chatTools,
+                        USE_FROSTED_TOOLBAR
+                          ? {
+                              backgroundColor:
+                                resolvedTheme === 'dark'
+                                  ? 'rgba(24,24,30,0.82)'
+                                  : 'rgba(244,245,251,0.86)',
+                            }
+                          : {
+                              backgroundColor:
+                                resolvedTheme === 'dark'
+                                  ? 'rgba(20,20,24,0.34)'
+                                  : 'rgba(255,255,255,0.42)',
+                            },
+                      ]}
+                    >
+                      {roomSearchOpen ? (
+                        <>
+                          <MaterialCommunityIcons
+                            name="magnify"
+                            size={17}
+                            color={palette.labelTertiary}
+                          />
+                          <TextInput
+                            ref={roomSearchInputRef}
+                            style={{
+                              flex: 1,
+                              fontSize: 14,
+                              fontFamily: fontFamily.system,
+                              color: palette.label,
+                              padding: 0,
+                              height: 36,
+                              alignSelf: 'center',
+                              includeFontPadding: false,
+                              textAlignVertical: 'center',
+                            }}
+                            placeholder={t('搜索聊天记录...')}
+                            placeholderTextColor={palette.labelTertiary}
+                            value={roomSearchQuery}
+                            onChangeText={setRoomSearchQuery}
+                            autoFocus
+                            returnKeyType="search"
+                          />
+                          {!!roomSearchQuery ? (
+                            <ScalePressable
+                              onPress={() => {
+                                setRoomSearchQuery('');
+                                setDebouncedRoomSearch('');
+                                if (
+                                  roomMsgTypeFiltersRef.current.length === 0 &&
+                                  roomDateFilterRef.current === 'all'
+                                ) {
+                                  searchScanSeqRef.current += 1;
+                                  searchPausedByUserRef.current = false;
+                                  setSearchScanState({
+                                    scanning: false,
+                                    scannedCount: 0,
+                                    pausedAtLimit: false,
+                                    pausedByUser: false,
+                                  });
+                                }
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              activeOpacity={0.7}
+                            >
+                              <MaterialCommunityIcons
+                                name="close-circle"
+                                size={16}
+                                color={palette.labelTertiary}
+                              />
+                            </ScalePressable>
+                          ) : null}
+                          <ScalePressable
+                            onPress={() => {
+                              hapticSelection();
+                              roomSearchInputRef.current?.blur();
+                              Keyboard.dismiss();
+                              setRoomSearchOpen(false);
+                              setRoomSearchQuery('');
+                              setDebouncedRoomSearch('');
+                            }}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                            activeOpacity={0.75}
+                            style={styles.chatSearchCancelBtn}
+                          >
+                            <Text style={[styles.chatSearchCancelText, { color: palette.tint }]}>
+                              {t('取消')}
+                            </Text>
+                          </ScalePressable>
+                        </>
+                      ) : (
+                        <>
+                          <GlassSegmented
+                            options={roomModeOptions}
+                            value={roomMode}
+                            onChange={handleRoomModeChange}
+                            height={36}
+                            labelFontSize={13}
+                            style={{ width: 144, flexShrink: 0 }}
+                          />
+                          <View style={styles.chatToolsRight}>
+                            <ScalePressable
+                              style={[
+                                styles.chatPerspectivePill,
+                                {
+                                  backgroundColor: showFanMessages
+                                    ? palette.tint
+                                    : resolvedTheme === 'dark'
+                                      ? 'rgba(255,255,255,0.12)'
+                                      : 'rgba(255,255,255,0.88)',
+                                },
+                              ]}
+                              onPress={() => {
+                                hapticSelection();
+                                openRoom(selectedRoom, roomMode, !showFanMessages, 'internal');
+                              }}
+                              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                              activeOpacity={0.72}
+                            >
+                              <MaterialCommunityIcons
+                                name={showFanMessages ? 'account-group' : 'account'}
+                                size={14}
+                                color={showFanMessages ? palette.onTint : palette.label}
+                              />
+                              <Text
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                maxFontSizeMultiplier={1.15}
+                                style={[
+                                  styles.chatPerspectivePillText,
+                                  { color: showFanMessages ? palette.onTint : palette.label },
+                                ]}
+                              >
+                                {showFanMessages ? t('含粉丝') : t('只看成员')}
+                              </Text>
+                            </ScalePressable>
+                            <ScalePressable
+                              style={[
+                                styles.chatToolCircle,
+                                {
+                                  backgroundColor:
+                                    roomFilterOpen || hasActiveRoomFilters
+                                      ? palette.tint
+                                      : resolvedTheme === 'dark'
+                                        ? 'rgba(255,255,255,0.12)'
+                                        : 'rgba(255,255,255,0.88)',
+                                },
+                              ]}
+                              onPress={handleToggleRoomFilterOpen}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                              activeOpacity={0.72}
+                              accessibilityLabel={t('消息类型筛选')}
+                            >
+                              <MaterialCommunityIcons
+                                name="filter-variant"
+                                size={17}
+                                color={
+                                  roomFilterOpen || hasActiveRoomFilters
+                                    ? palette.onTint
+                                    : palette.label
+                                }
+                              />
+                            </ScalePressable>
+                            <ScalePressable
+                              style={[
+                                styles.chatToolCircle,
+                                {
+                                  backgroundColor:
+                                    resolvedTheme === 'dark'
+                                      ? 'rgba(255,255,255,0.12)'
+                                      : 'rgba(255,255,255,0.88)',
+                                },
+                              ]}
+                              onPress={() => {
+                                hapticSelection();
+                                setRoomSearchOpen(true);
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                              activeOpacity={0.72}
+                              accessibilityLabel={t('搜索聊天记录')}
+                            >
+                              <MaterialCommunityIcons
+                                name="magnify"
+                                size={17}
+                                color={palette.label}
+                              />
+                            </ScalePressable>
+                          </View>
+                        </>
+                      )}
+                    </ToolbarShell>
+                  </View>
+
+                  {roomFilterOpen ? (
+                    <RoomFilterPanel
+                      typeOptions={roomTypeFilterOptions}
+                      dateOptions={roomDateFilterOptions}
+                      availableDates={roomAvailableDates}
+                      selectedTypes={roomMsgTypeFilters}
+                      selectedDate={roomDateFilter}
+                      typeCounts={roomTypeCounts}
+                      isSpecificDateActive={isSpecificDateActive}
+                      customDateChipLabel={customDateChipLabel}
+                      hasActiveFilters={hasActiveRoomFilters}
+                      palette={palette}
+                      resetLabel={t('重置')}
+                      onToggleType={toggleRoomMsgTypeFilter}
+                      onSelectDate={selectRoomDateFilter}
+                      onOpenCalendar={handleOpenDateJump}
+                      onReset={resetRoomFilters}
+                    />
+                  ) : null}
+                </View>
+
+                {(roomSearchOpen && debouncedRoomSearch) || hasActiveRoomFilters ? (
+                  <View
+                    style={{
+                      alignSelf: 'center',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      marginBottom: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 5,
+                      borderRadius: 16,
+                      borderCurve: 'continuous',
+                      backgroundColor:
+                        resolvedTheme === 'dark' ? 'rgba(28,28,34,0.84)' : 'rgba(255,255,255,0.88)',
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: palette.hairline,
+                      maxWidth: '92%',
+                    }}
+                  >
+                    <ScalePressable
+                      disabled={searchScanState.scanning || !canScanEarlier}
+                      onPress={() => {
+                        if (!searchScanState.scanning && canScanEarlier) {
+                          void loadMoreRoomMessages();
+                        }
+                      }}
+                      activeOpacity={0.75}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexShrink: 1,
+                      }}
+                    >
+                      {searchScanState.scanning ? (
+                        <ActivityIndicator size="small" color={palette.tint} />
+                      ) : (
+                        <MaterialCommunityIcons
+                          name={canScanEarlier ? 'history' : 'check-circle-outline'}
+                          size={13}
+                          color={canScanEarlier ? palette.tint : palette.labelSecondary}
+                        />
+                      )}
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 11,
+                          fontFamily: fontFamily.system,
+                          fontWeight: '600',
+                          color: canScanEarlier ? palette.label : palette.labelSecondary,
+                          flexShrink: 1,
+                        }}
+                      >
+                        {activeFilterSummary ? `${activeFilterSummary} · ` : ''}
+                        {searchScanState.scanning
+                          ? t('正在深搜历史 · 已查 {scanned} 条 · 命中 {hits} 条', {
+                              scanned: Math.max(roomMessages.length, searchScanState.scannedCount),
+                              hits: filteredRoomMessages.length,
+                            })
+                          : !canScanEarlier && hasMoreMessages && beyondDateFloor
+                            ? t('已搜完该时段 · 命中 {hits} 条', {
+                                hits: filteredRoomMessages.length,
+                              })
+                            : searchScanState.pausedByUser && canScanEarlier
+                              ? t('已暂停 · 已查 {scanned} 条 · 命中 {hits} 条 · 继续搜更早', {
+                                  scanned: Math.max(
+                                    roomMessages.length,
+                                    searchScanState.scannedCount,
+                                  ),
+                                  hits: filteredRoomMessages.length,
+                                })
+                              : canScanEarlier
+                                ? t('已查 {scanned} 条 · 命中 {hits} 条 · 继续搜更早', {
+                                    scanned: roomMessages.length,
+                                    hits: filteredRoomMessages.length,
+                                  })
+                                : t('已搜全部 {scanned} 条消息 · 命中 {hits} 条', {
+                                    scanned: roomMessages.length,
+                                    hits: filteredRoomMessages.length,
+                                  })}
+                      </Text>
+                    </ScalePressable>
+                    {searchScanState.scanning ? (
+                      <ScalePressable
+                        activeOpacity={0.72}
+                        hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                        onPress={() => {
+                          searchPausedByUserRef.current = true;
+                          searchScanSeqRef.current += 1;
+                          setSearchScanState((prev) => ({
+                            ...prev,
+                            scanning: false,
+                            pausedAtLimit: false,
+                            pausedByUser: true,
+                          }));
+                        }}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 2,
+                          borderRadius: 10,
+                          borderCurve: 'continuous',
+                          backgroundColor: palette.tintSoft,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontFamily: fontFamily.system,
+                            fontWeight: '700',
+                            color: palette.tint,
+                          }}
+                        >
+                          {t('暂停')}
+                        </Text>
+                      </ScalePressable>
+                    ) : (
+                      <>
+                        {isSpecificDateActive && filteredRoomMessages.length > 0 ? (
+                          <ScalePressable
+                            activeOpacity={0.72}
+                            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                            onPress={handleJumpToDateContext}
+                            style={{
+                              paddingHorizontal: 8,
+                              paddingVertical: 2,
+                              borderRadius: 10,
+                              borderCurve: 'continuous',
+                              backgroundColor: palette.tint,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontFamily: fontFamily.system,
+                                fontWeight: '700',
+                                color: palette.onTint,
+                              }}
+                            >
+                              {t('看上下文')}
+                            </Text>
+                          </ScalePressable>
+                        ) : null}
+                        {hasActiveRoomFilters && !roomFilterOpen ? (
+                          <ScalePressable
+                            activeOpacity={0.72}
+                            hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                            onPress={resetRoomFilters}
+                            style={{
+                              paddingHorizontal: 8,
+                              paddingVertical: 2,
+                              borderRadius: 10,
+                              borderCurve: 'continuous',
+                              backgroundColor: palette.tintSoft,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontFamily: fontFamily.system,
+                                fontWeight: '700',
+                                color: palette.tint,
+                              }}
+                            >
+                              {t('重置')}
+                            </Text>
+                          </ScalePressable>
+                        ) : null}
+                      </>
+                    )}
+                  </View>
+                ) : null}
+
+                <RoomBatchAsrBanner
+                  activeChannelId={activeChannelRef.current}
+                  resolvedTheme={resolvedTheme}
+                  palette={palette}
+                  t={t}
+                  showToast={showToast}
+                />
+
+                <RoomChatListPane
+                  key={`${String(selectedRoom.id || '')}:${roomMode}:${showFanMessages ? 'all' : 'idol'}`}
+                  messages={roomListIms}
+                  listRef={roomListRef}
+                  listProps={roomChatListProps}
+                  renderMessage={renderChatMessage}
+                  renderDay={renderDayLabel}
+                  loadEarlierProps={roomLoadEarlierProps}
+                  showJumpBtn={!roomAtBottom || roomPendingCount > 0}
+                  pendingCount={roomPendingCount}
+                  onJumpOut={roomJumpOut}
+                  emptyOverlay={roomFilterEmptyOverlay}
+                  loading={loading}
+                  palette={palette}
+                  t={t}
+                />
+
+                {roomPlayer?.isLive && roomPlayer.liveId ? (
+                  <LiveBarrageBoard
+                    source={roomBarrage}
+                    liveId={roomBarrageLiveId}
+                    module="live"
+                    height={149}
+                    hideInput
+                    style={styles.roomBarrageBoard}
+                  />
+                ) : null}
+
+                {roomGate && smallRoomQuestionEnabled && !loading ? (
+                  <RoomGateCard
+                    gate={roomGate}
+                    answer={roomGateAnswer}
+                    onChangeAnswer={(v) => {
+                      setRoomGateAnswer(v);
+                      if (roomGateError) setRoomGateError('');
+                    }}
+                    submitting={roomGateSubmitting}
+                    error={roomGateError}
+                    onSubmitAnswer={() => void handleSubmitRoomGateAnswer()}
+                    onRetry={() =>
+                      void openRoom(selectedRoom, 'small', showFanMessages, 'internal')
+                    }
+                    onBackToBig={() => handleRoomModeChange('big')}
+                    scrollable={false}
+                    bottomPadding={6}
+                  />
+                ) : null}
+
+                <RoomComposerBar
+                  resetKey={`${String(selectedRoom.id || '')}:${essenceChannelId}:${composerResetSeq}`}
+                  inputRef={roomChatInputRef}
+                  replyTarget={replyTarget}
+                  onClearReply={clearReplyTarget}
+                  sendHint={roomSendHint}
+                  onClearSendHint={clearRoomSendHint}
+                  sending={roomSending}
+                  onSendText={handleSendRoomMessage}
+                  onSendSticker={handleSendRoomSticker}
+                  onOpenGift={openRoomGiftPanel}
+                  channelId={activeRoomRef.current.channelId}
+                  memberId={activeRoomRef.current.memberId}
+                  roomKeyboardHeight={roomKeyboardHeight}
+                  bottomInset={roomNavigationInset}
+                  stickerBottomInset={Math.max(8, roomNavigationInset)}
+                  resolvedTheme={resolvedTheme}
+                  palette={palette}
+                  t={t}
+                />
+              </View>
+            </View>
 
             <AppleBottomSheet
-              visible={roomToolsSheetOpen}
-              onClose={() => setRoomToolsSheetOpen(false)}
+              visible={Boolean(msgMenu)}
+              onClose={() => setMsgMenu(null)}
               radius={24}
               backdropColor="rgba(0,0,0,0.48)"
               sheetStyle={[
@@ -11454,1030 +12336,175 @@ export default function FollowedRoomsScreen() {
                 },
               ]}
             >
-              <Text style={[styles.roomMenuTitle, { color: palette.label }]} numberOfLines={1}>
-                {t('房间工具')}
-              </Text>
-
-              {hasActiveRoomOnMic ? (
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    void playRoomRadioInline();
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="microphone" size={18} color={palette.tint} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
-                    {t('收听房间连麦')}
-                  </Text>
-                </ScalePressable>
-              ) : null}
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  setEssenceSheetOpen(true);
-                  void loadRoomEssences(essenceChannelId);
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons name="star-outline" size={18} color={palette.tint} />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {t('精华消息')}
-                </Text>
-                {roomEssences.length > 0 ? (
-                  <View style={[styles.roomToolsBadge, { backgroundColor: palette.tintSoft }]}>
-                    <Text style={[styles.roomToolsBadgeText, { color: palette.tint }]}>
-                      {roomEssences.length}
-                    </Text>
-                  </View>
-                ) : null}
-              </ScalePressable>
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  openSelectedRoomAlbum();
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons
-                  name="image-multiple-outline"
-                  size={18}
-                  color={palette.label}
-                />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {t('房间相册')}
-                </Text>
-              </ScalePressable>
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  handleStartBatchAsr();
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons name="text-to-speech" size={18} color={palette.label} />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {t('批量转写本房语音')}
-                </Text>
-              </ScalePressable>
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  handleExportRoomHistory();
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons
-                  name="file-export-outline"
-                  size={18}
-                  color={palette.label}
-                />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {t('导出本房记录')}
-                </Text>
-              </ScalePressable>
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  setStarredOpen(true);
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons name="star-outline" size={18} color={palette.label} />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {t('收藏夹')}
-                </Text>
-              </ScalePressable>
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  setRoomFilterOpen((v) => !v);
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons name="filter-variant" size={18} color={palette.label} />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {roomFilterOpen ? t('收起消息筛选') : t('按类型筛选消息')}
-                </Text>
-              </ScalePressable>
-
-              {Platform.OS === 'android' ? (
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    (navigation as any).navigate('RealtimeNotifyScreen');
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons
-                    name="bell-ring-outline"
-                    size={18}
-                    color={palette.label}
-                  />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('实时提醒管理')}
-                  </Text>
-                </ScalePressable>
-              ) : null}
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  if (roomGate && smallRoomQuestionEnabled) {
-                    void openRoom(selectedRoom, roomMode, showFanMessages, 'internal');
-                  } else {
-                    void refreshRoomMessages();
-                  }
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons name="refresh" size={18} color={palette.label} />
-                <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                  {t('刷新本房消息')}
-                </Text>
-              </ScalePressable>
-
-              <ScalePressable
-                style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                onPress={() => {
-                  hapticSelection();
-                  setRoomToolsSheetOpen(false);
-                  const cid = activeChannelRef.current;
-                  if (token && cid) {
-                    delete lastPersistedCacheSigRef.current[`${cid}_all`];
-                    delete lastPersistedCacheSigRef.current[`${cid}_idol`];
-                    void clearRoomCache(token, cid).then(() => {
-                      showToast(t('已清除本房本地缓存'));
-                    });
-                  }
-                }}
-                activeOpacity={0.72}
-              >
-                <MaterialCommunityIcons name="broom" size={18} color={palette.labelSecondary} />
-                <Text style={[styles.roomMenuItemText, { color: palette.labelSecondary }]}>
-                  {t('清除本房本地缓存')}
-                </Text>
-              </ScalePressable>
-            </AppleBottomSheet>
-
-            <RoomEssenceOverlay
-              visible={essenceSheetOpen}
-              onClose={handleCloseEssence}
-              bottomInset={insets.bottom}
-              palette={palette}
-              t={t}
-              essences={roomEssences}
-              essenceLoading={essenceLoading}
-              selectedRoom={selectedRoom}
-              resolveMedia={roomMedia}
-              onPreviewImage={openEssenceImagePreview}
-            />
-
-            <View
-              nativeID="yaya.pip.overlay"
-              collapsable={false}
-              style={{ flex: 1, minWidth: 0, flexDirection: 'column' }}
-            >
-              <View style={[styles.roomTopBar, { paddingTop: insets.top + 8 }]}>
-                <ScalePressable
-                  onPress={closeRoom}
-                  pressedScale={0.96}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('返回')}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                  style={styles.roomHeaderPress}
-                >
-                  <GlassSurface
-                    role="bar"
-                    radius={FLOATING_BAR_HEIGHT / 2}
-                    frostedOnly
-                    style={styles.roomHeaderGlass}
-                  >
-                    <View style={styles.roomBackIcon}>
-                      <MaterialCommunityIcons name="arrow-left" size={20} color={palette.label} />
-                    </View>
+              {shownMsgMenu ? (
+                <>
+                  {shownMsgMenu.name ? (
                     <Text
+                      style={[styles.roomMenuTitle, { color: palette.labelSecondary }]}
                       numberOfLines={1}
-                      style={[styles.roomHeaderTitle, { color: palette.label }]}
                     >
-                      {headerTitle}
+                      {shownMsgMenu.name}
                     </Text>
-                  </GlassSurface>
-                </ScalePressable>
-
-                <View style={styles.roomHeaderActions}>
-                  {hasActiveRoomOnMic ? (
-                    <ScalePressable
-                      onPress={() => void playRoomRadioInline()}
-                      pressedScale={0.94}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('收听房间连麦')}
-                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                    >
-                      <GlassSurface
-                        role="bar"
-                        radius={19}
-                        frostedOnly
-                        tintColor={palette.tint}
-                        style={styles.roomOnMicPill}
-                      >
-                        <MaterialCommunityIcons
-                          name="microphone"
-                          size={14}
-                          color={palette.onTint}
-                        />
-                        <Text style={[styles.roomOnMicPillText, { color: palette.onTint }]}>
-                          {t('连麦')}
-                        </Text>
-                      </GlassSurface>
-                    </ScalePressable>
                   ) : null}
-
-                  {Platform.OS === 'android' ? (
-                    <ScalePressable
-                      onPress={() => {
-                        hapticSelection();
-                        void handleToggleMemberPush(selectedRoom);
-                      }}
-                      onLongPress={() => (navigation as any).navigate('RealtimeNotifyScreen')}
-                      delayLongPress={380}
-                      pressedScale={0.94}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        selectedRoomPushState.isActive
-                          ? '关闭实时发言提醒'
-                          : '开启实时发言提醒（只推本人）'
-                      }
-                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                    >
-                      <GlassSurface
-                        role="bar"
-                        radius={19}
-                        frostedOnly
-                        tintColor={selectedRoomPushState.isActive ? palette.tint : undefined}
-                        style={styles.roomMoreBtn}
-                      >
-                        <MaterialCommunityIcons
-                          name={selectedRoomPushState.isActive ? 'bell-ring' : 'bell-outline'}
-                          size={17}
-                          color={
-                            selectedRoomPushState.isActive ? palette.onTint : palette.labelSecondary
-                          }
-                        />
-                      </GlassSurface>
-                    </ScalePressable>
-                  ) : null}
-
-                  <ScalePressable
-                    onPress={() => {
-                      hapticSelection();
-                      handleListFollowPress(selectedRoom, fid, isFollowingRoom);
-                    }}
-                    disabled={followBusyRoom}
-                    pressedScale={0.94}
-                    accessibilityRole="button"
-                    accessibilityLabel={isFollowingRoom ? t('已关注') : t('关注')}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                  >
-                    <GlassSurface
-                      role="bar"
-                      radius={19}
-                      frostedOnly
-                      tintColor={isFollowingRoom ? undefined : palette.tint}
-                      style={[
-                        styles.roomMoreBtn,
-                        !isFollowingRoom && { borderColor: palette.tint },
-                      ]}
-                    >
-                      {followBusyRoom ? (
-                        <ActivityIndicator
-                          color={isFollowingRoom ? palette.tint : palette.onTint}
-                          size="small"
-                        />
-                      ) : (
-                        <MaterialCommunityIcons
-                          name={isFollowingRoom ? 'heart' : 'heart-outline'}
-                          size={18}
-                          color={isFollowingRoom ? palette.tint : palette.onTint}
-                        />
-                      )}
-                    </GlassSurface>
-                  </ScalePressable>
-
-                  <ScalePressable
-                    onPress={() => {
-                      hapticSelection();
-                      setRoomToolsSheetOpen(true);
-                    }}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('房间工具')}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                  >
-                    <GlassSurface role="bar" radius={19} frostedOnly style={styles.roomMoreBtn}>
-                      <MaterialCommunityIcons
-                        name="dots-horizontal"
-                        size={19}
-                        color={palette.label}
-                      />
-                    </GlassSurface>
-                  </ScalePressable>
-                </View>
-              </View>
-
-              <View style={{ zIndex: 10 }}>
-                <View
-                  style={[
-                    styles.chatToolsClip,
-                    {
-                      borderColor:
-                        resolvedTheme === 'dark' ? 'rgba(255,255,255,0.14)' : 'rgba(18,22,36,0.08)',
-                    },
-                  ]}
-                >
-                  <ToolbarShell
-                    {...(USE_FROSTED_TOOLBAR
-                      ? {}
-                      : {
-                          intensity: 36,
-                          tint: resolvedTheme === 'dark' ? 'dark' : 'light',
-                          blurTarget: blurTarget ?? undefined,
-                          blurMethod: 'dimezisBlurViewSdk31Plus',
-
-                          blurReductionFactor: Platform.OS === 'android' ? 6 : 4,
-                        })}
-                    style={[
-                      styles.chatTools,
-                      USE_FROSTED_TOOLBAR
-                        ? {
-                            backgroundColor:
-                              resolvedTheme === 'dark'
-                                ? 'rgba(24,24,30,0.82)'
-                                : 'rgba(244,245,251,0.86)',
-                          }
-                        : {
-                            backgroundColor:
-                              resolvedTheme === 'dark'
-                                ? 'rgba(20,20,24,0.34)'
-                                : 'rgba(255,255,255,0.42)',
-                          },
-                    ]}
-                  >
-                    {roomSearchOpen ? (
-                      <>
-                        <MaterialCommunityIcons
-                          name="magnify"
-                          size={17}
-                          color={palette.labelTertiary}
-                        />
-                        <TextInput
-                          ref={roomSearchInputRef}
-                          style={{
-                            flex: 1,
-                            fontSize: 14,
-                            fontFamily: fontFamily.system,
-                            color: palette.label,
-                            padding: 0,
-                            height: 36,
-                            alignSelf: 'center',
-                            includeFontPadding: false,
-                            textAlignVertical: 'center',
-                          }}
-                          placeholder={t('搜索聊天记录...')}
-                          placeholderTextColor={palette.labelTertiary}
-                          value={roomSearchQuery}
-                          onChangeText={setRoomSearchQuery}
-                          autoFocus
-                          returnKeyType="search"
-                        />
-                        {!!roomSearchQuery ? (
-                          <ScalePressable
-                            onPress={() => {
-                              setRoomSearchQuery('');
-                              setDebouncedRoomSearch('');
-                              if (
-                                roomMsgTypeFiltersRef.current.length === 0 &&
-                                roomDateFilterRef.current === 'all'
-                              ) {
-                                searchScanSeqRef.current += 1;
-                                searchPausedByUserRef.current = false;
-                                setSearchScanState({
-                                  scanning: false,
-                                  scannedCount: 0,
-                                  pausedAtLimit: false,
-                                  pausedByUser: false,
-                                });
-                              }
-                            }}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            activeOpacity={0.7}
-                          >
-                            <MaterialCommunityIcons
-                              name="close-circle"
-                              size={16}
-                              color={palette.labelTertiary}
-                            />
-                          </ScalePressable>
-                        ) : null}
-                        <ScalePressable
-                          onPress={() => {
-                            hapticSelection();
-                            roomSearchInputRef.current?.blur();
-                            Keyboard.dismiss();
-                            setRoomSearchOpen(false);
-                            setRoomSearchQuery('');
-                            setDebouncedRoomSearch('');
-                          }}
-                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                          activeOpacity={0.75}
-                          style={styles.chatSearchCancelBtn}
-                        >
-                          <Text style={[styles.chatSearchCancelText, { color: palette.tint }]}>
-                            {t('取消')}
-                          </Text>
-                        </ScalePressable>
-                      </>
-                    ) : (
-                      <>
-                        <GlassSegmented
-                          options={roomModeOptions}
-                          value={roomMode}
-                          onChange={handleRoomModeChange}
-                          height={36}
-                          labelFontSize={13}
-                          style={{ width: 144, flexShrink: 0 }}
-                        />
-                        <View style={styles.chatToolsRight}>
-                          <ScalePressable
-                            style={[
-                              styles.chatPerspectivePill,
-                              {
-                                backgroundColor: showFanMessages
-                                  ? palette.tint
-                                  : resolvedTheme === 'dark'
-                                    ? 'rgba(255,255,255,0.12)'
-                                    : 'rgba(255,255,255,0.88)',
-                              },
-                            ]}
-                            onPress={() => {
-                              hapticSelection();
-                              openRoom(selectedRoom, roomMode, !showFanMessages, 'internal');
-                            }}
-                            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-                            activeOpacity={0.72}
-                          >
-                            <MaterialCommunityIcons
-                              name={showFanMessages ? 'account-group' : 'account'}
-                              size={14}
-                              color={showFanMessages ? palette.onTint : palette.label}
-                            />
-                            <Text
-                              numberOfLines={1}
-                              ellipsizeMode="tail"
-                              maxFontSizeMultiplier={1.15}
-                              style={[
-                                styles.chatPerspectivePillText,
-                                { color: showFanMessages ? palette.onTint : palette.label },
-                              ]}
-                            >
-                              {showFanMessages ? t('含粉丝') : t('只看成员')}
-                            </Text>
-                          </ScalePressable>
-                          <ScalePressable
-                            style={[
-                              styles.chatToolCircle,
-                              {
-                                backgroundColor:
-                                  roomFilterOpen || hasActiveRoomFilters
-                                    ? palette.tint
-                                    : resolvedTheme === 'dark'
-                                      ? 'rgba(255,255,255,0.12)'
-                                      : 'rgba(255,255,255,0.88)',
-                              },
-                            ]}
-                            onPress={handleToggleRoomFilterOpen}
-                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                            activeOpacity={0.72}
-                            accessibilityLabel={t('消息类型筛选')}
-                          >
-                            <MaterialCommunityIcons
-                              name="filter-variant"
-                              size={17}
-                              color={
-                                roomFilterOpen || hasActiveRoomFilters
-                                  ? palette.onTint
-                                  : palette.label
-                              }
-                            />
-                          </ScalePressable>
-                          <ScalePressable
-                            style={[
-                              styles.chatToolCircle,
-                              {
-                                backgroundColor:
-                                  resolvedTheme === 'dark'
-                                    ? 'rgba(255,255,255,0.12)'
-                                    : 'rgba(255,255,255,0.88)',
-                              },
-                            ]}
-                            onPress={() => {
-                              hapticSelection();
-                              setRoomSearchOpen(true);
-                            }}
-                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                            activeOpacity={0.72}
-                            accessibilityLabel={t('搜索聊天记录')}
-                          >
-                            <MaterialCommunityIcons
-                              name="magnify"
-                              size={17}
-                              color={palette.label}
-                            />
-                          </ScalePressable>
-                        </View>
-                      </>
-                    )}
-                  </ToolbarShell>
-                </View>
-
-                {roomFilterOpen ? (
-                  <RoomFilterPanel
-                    typeOptions={roomTypeFilterOptions}
-                    dateOptions={roomDateFilterOptions}
-                    availableDates={roomAvailableDates}
-                    selectedTypes={roomMsgTypeFilters}
-                    selectedDate={roomDateFilter}
-                    typeCounts={roomTypeCounts}
-                    isSpecificDateActive={isSpecificDateActive}
-                    customDateChipLabel={customDateChipLabel}
-                    hasActiveFilters={hasActiveRoomFilters}
-                    palette={palette}
-                    resetLabel={t('重置')}
-                    onToggleType={toggleRoomMsgTypeFilter}
-                    onSelectDate={selectRoomDateFilter}
-                    onOpenCalendar={handleOpenDateJump}
-                    onReset={resetRoomFilters}
-                  />
-                ) : null}
-              </View>
-
-              {(roomSearchOpen && debouncedRoomSearch) || hasActiveRoomFilters ? (
-                <View
-                  style={{
-                    alignSelf: 'center',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginBottom: 6,
-                    paddingHorizontal: 12,
-                    paddingVertical: 5,
-                    borderRadius: 16,
-                    borderCurve: 'continuous',
-                    backgroundColor:
-                      resolvedTheme === 'dark' ? 'rgba(28,28,34,0.84)' : 'rgba(255,255,255,0.88)',
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: palette.hairline,
-                    maxWidth: '92%',
-                  }}
-                >
-                  <ScalePressable
-                    disabled={searchScanState.scanning || !canScanEarlier}
-                    onPress={() => {
-                      if (!searchScanState.scanning && canScanEarlier) {
-                        void loadMoreRoomMessages();
-                      }
-                    }}
-                    activeOpacity={0.75}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                      flexShrink: 1,
-                    }}
-                  >
-                    {searchScanState.scanning ? (
-                      <ActivityIndicator size="small" color={palette.tint} />
-                    ) : (
-                      <MaterialCommunityIcons
-                        name={canScanEarlier ? 'history' : 'check-circle-outline'}
-                        size={13}
-                        color={canScanEarlier ? palette.tint : palette.labelSecondary}
-                      />
-                    )}
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        fontSize: 11,
-                        fontFamily: fontFamily.system,
-                        fontWeight: '600',
-                        color: canScanEarlier ? palette.label : palette.labelSecondary,
-                        flexShrink: 1,
-                      }}
-                    >
-                      {activeFilterSummary ? `${activeFilterSummary} · ` : ''}
-                      {searchScanState.scanning
-                        ? t('正在深搜历史 · 已查 {scanned} 条 · 命中 {hits} 条', {
-                            scanned: Math.max(roomMessages.length, searchScanState.scannedCount),
-                            hits: filteredRoomMessages.length,
-                          })
-                        : !canScanEarlier && hasMoreMessages && beyondDateFloor
-                          ? t('已搜完该时段 · 命中 {hits} 条', {
-                              hits: filteredRoomMessages.length,
-                            })
-                          : searchScanState.pausedByUser && canScanEarlier
-                            ? t('已暂停 · 已查 {scanned} 条 · 命中 {hits} 条 · 继续搜更早', {
-                                scanned: Math.max(
-                                  roomMessages.length,
-                                  searchScanState.scannedCount,
-                                ),
-                                hits: filteredRoomMessages.length,
-                              })
-                            : canScanEarlier
-                              ? t('已查 {scanned} 条 · 命中 {hits} 条 · 继续搜更早', {
-                                  scanned: roomMessages.length,
-                                  hits: filteredRoomMessages.length,
-                                })
-                              : t('已搜全部 {scanned} 条消息 · 命中 {hits} 条', {
-                                  scanned: roomMessages.length,
-                                  hits: filteredRoomMessages.length,
-                                })}
-                    </Text>
-                  </ScalePressable>
-                  {searchScanState.scanning ? (
-                    <ScalePressable
-                      activeOpacity={0.72}
-                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
-                      onPress={() => {
-                        searchPausedByUserRef.current = true;
-                        searchScanSeqRef.current += 1;
-                        setSearchScanState((prev) => ({
-                          ...prev,
-                          scanning: false,
-                          pausedAtLimit: false,
-                          pausedByUser: true,
-                        }));
-                      }}
-                      style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 2,
-                        borderRadius: 10,
-                        borderCurve: 'continuous',
-                        backgroundColor: palette.tintSoft,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontFamily: fontFamily.system,
-                          fontWeight: '700',
-                          color: palette.tint,
-                        }}
-                      >
-                        {t('暂停')}
-                      </Text>
-                    </ScalePressable>
-                  ) : (
+                  {shownMsgMenu.media ? (
                     <>
-                      {isSpecificDateActive && filteredRoomMessages.length > 0 ? (
-                        <ScalePressable
-                          activeOpacity={0.72}
-                          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-                          onPress={handleJumpToDateContext}
-                          style={{
-                            paddingHorizontal: 8,
-                            paddingVertical: 2,
-                            borderRadius: 10,
-                            borderCurve: 'continuous',
-                            backgroundColor: palette.tint,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 11,
-                              fontFamily: fontFamily.system,
-                              fontWeight: '700',
-                              color: palette.onTint,
-                            }}
-                          >
-                            {t('看上下文')}
-                          </Text>
-                        </ScalePressable>
-                      ) : null}
-                      {hasActiveRoomFilters && !roomFilterOpen ? (
-                        <ScalePressable
-                          activeOpacity={0.72}
-                          hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
-                          onPress={resetRoomFilters}
-                          style={{
-                            paddingHorizontal: 8,
-                            paddingVertical: 2,
-                            borderRadius: 10,
-                            borderCurve: 'continuous',
-                            backgroundColor: palette.tintSoft,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 11,
-                              fontFamily: fontFamily.system,
-                              fontWeight: '700',
-                              color: palette.tint,
-                            }}
-                          >
-                            {t('重置')}
-                          </Text>
-                        </ScalePressable>
-                      ) : null}
-                    </>
-                  )}
-                </View>
-              ) : null}
-
-              <RoomBatchAsrBanner
-                activeChannelId={activeChannelRef.current}
-                resolvedTheme={resolvedTheme}
-                palette={palette}
-                t={t}
-                showToast={showToast}
-              />
-
-              <RoomChatListPane
-                key={`${String(selectedRoom.id || '')}:${roomMode}:${showFanMessages ? 'all' : 'idol'}`}
-                messages={roomListIms}
-                listRef={roomListRef}
-                listProps={roomChatListProps}
-                renderMessage={renderChatMessage}
-                renderDay={renderDayLabel}
-                loadEarlierProps={roomLoadEarlierProps}
-                showJumpBtn={!roomAtBottom || roomPendingCount > 0}
-                pendingCount={roomPendingCount}
-                onJumpOut={roomJumpOut}
-                emptyOverlay={roomFilterEmptyOverlay}
-                loading={loading}
-                palette={palette}
-                t={t}
-              />
-
-              {roomPlayer?.isLive && roomPlayer.liveId ? (
-                <LiveBarrageBoard
-                  source={roomBarrage}
-                  liveId={roomBarrageLiveId}
-                  module="live"
-                  height={149}
-                  hideInput
-                  style={styles.roomBarrageBoard}
-                />
-              ) : null}
-
-              {roomGate && smallRoomQuestionEnabled && !loading ? (
-                <RoomGateCard
-                  gate={roomGate}
-                  answer={roomGateAnswer}
-                  onChangeAnswer={(v) => {
-                    setRoomGateAnswer(v);
-                    if (roomGateError) setRoomGateError('');
-                  }}
-                  submitting={roomGateSubmitting}
-                  error={roomGateError}
-                  onSubmitAnswer={() => void handleSubmitRoomGateAnswer()}
-                  onRetry={() => void openRoom(selectedRoom, 'small', showFanMessages, 'internal')}
-                  onBackToBig={() => handleRoomModeChange('big')}
-                  scrollable={false}
-                  bottomPadding={6}
-                />
-              ) : null}
-
-              <RoomComposerBar
-                resetKey={`${String(selectedRoom.id || '')}:${essenceChannelId}:${composerResetSeq}`}
-                inputRef={roomChatInputRef}
-                replyTarget={replyTarget}
-                onClearReply={clearReplyTarget}
-                sendHint={roomSendHint}
-                onClearSendHint={clearRoomSendHint}
-                sending={roomSending}
-                onSendText={handleSendRoomMessage}
-                onSendSticker={handleSendRoomSticker}
-                onOpenGift={openRoomGiftPanel}
-                channelId={activeRoomRef.current.channelId}
-                memberId={activeRoomRef.current.memberId}
-                roomKeyboardHeight={roomKeyboardHeight}
-                bottomInset={roomNavigationInset}
-                stickerBottomInset={Math.max(8, roomNavigationInset)}
-                resolvedTheme={resolvedTheme}
-                palette={palette}
-                t={t}
-              />
-            </View>
-          </View>
-
-          <AppleBottomSheet
-            visible={Boolean(msgMenu)}
-            onClose={() => setMsgMenu(null)}
-            radius={24}
-            backdropColor="rgba(0,0,0,0.48)"
-            sheetStyle={[
-              styles.roomMenuPanel,
-              {
-                borderTopLeftRadius: 24,
-                borderTopRightRadius: 24,
-                borderCurve: 'continuous',
-                paddingTop: 2,
-                paddingBottom: Math.max(18, insets.bottom + 12),
-              },
-            ]}
-          >
-            {shownMsgMenu ? (
-              <>
-                {shownMsgMenu.name ? (
-                  <Text
-                    style={[styles.roomMenuTitle, { color: palette.labelSecondary }]}
-                    numberOfLines={1}
-                  >
-                    {shownMsgMenu.name}
-                  </Text>
-                ) : null}
-                {shownMsgMenu.media ? (
-                  <>
-                    <ScalePressable
-                      style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                      onPress={() => {
-                        if (!msgMenu) return;
-                        hapticSelection();
-                        msgMenuReply();
-                      }}
-                      activeOpacity={0.72}
-                    >
-                      <MaterialCommunityIcons name="reply" size={18} color={palette.label} />
-                      <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                        {t('回复')}
-                      </Text>
-                    </ScalePressable>
-                    <ScalePressable
-                      style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                      onPress={() => {
-                        if (!msgMenu) return;
-                        hapticSelection();
-                        const m = msgMenu.media;
-                        const srcItem = msgMenu.item;
-                        const sender = msgMenu.name;
-                        setMsgMenu(null);
-                        if (m) void downloadMedia(m, srcItem, sender);
-                      }}
-                      activeOpacity={0.72}
-                    >
-                      <MaterialCommunityIcons name="download" size={18} color={palette.label} />
-                      <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                        {t('下载')}
-                      </Text>
-                    </ScalePressable>
-                  </>
-                ) : (
-                  <>
-                    <ScalePressable
-                      style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                      onPress={() => {
-                        if (!msgMenu) return;
-                        hapticSelection();
-                        msgMenuReply();
-                      }}
-                      activeOpacity={0.72}
-                    >
-                      <MaterialCommunityIcons name="reply" size={18} color={palette.label} />
-                      <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                        {t('回复')}
-                      </Text>
-                    </ScalePressable>
-                    {shownMsgMenu.text ? (
                       <ScalePressable
                         style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                         onPress={() => {
                           if (!msgMenu) return;
                           hapticSelection();
-                          msgMenuCopy();
+                          msgMenuReply();
+                        }}
+                        activeOpacity={0.72}
+                      >
+                        <MaterialCommunityIcons name="reply" size={18} color={palette.label} />
+                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          {t('回复')}
+                        </Text>
+                      </ScalePressable>
+                      <ScalePressable
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          if (!msgMenu) return;
+                          hapticSelection();
+                          const m = msgMenu.media;
+                          const srcItem = msgMenu.item;
+                          const sender = msgMenu.name;
+                          setMsgMenu(null);
+                          if (m) void downloadMedia(m, srcItem, sender);
+                        }}
+                        activeOpacity={0.72}
+                      >
+                        <MaterialCommunityIcons name="download" size={18} color={palette.label} />
+                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          {t('下载')}
+                        </Text>
+                      </ScalePressable>
+                    </>
+                  ) : (
+                    <>
+                      <ScalePressable
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          if (!msgMenu) return;
+                          hapticSelection();
+                          msgMenuReply();
+                        }}
+                        activeOpacity={0.72}
+                      >
+                        <MaterialCommunityIcons name="reply" size={18} color={palette.label} />
+                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          {t('回复')}
+                        </Text>
+                      </ScalePressable>
+                      {shownMsgMenu.text ? (
+                        <ScalePressable
+                          style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                          onPress={() => {
+                            if (!msgMenu) return;
+                            hapticSelection();
+                            msgMenuCopy();
+                          }}
+                          activeOpacity={0.72}
+                        >
+                          <MaterialCommunityIcons
+                            name="content-copy"
+                            size={18}
+                            color={palette.label}
+                          />
+                          <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                            {t('复制')}
+                          </Text>
+                        </ScalePressable>
+                      ) : null}
+                    </>
+                  )}
+                  {(() => {
+                    const starId =
+                      shownMsgMenu.item && selectedRoom
+                        ? `room:${activeChannelRef.current || selectedRoom.memberId || selectedRoom.id}:${messageKey(shownMsgMenu.item)}`
+                        : '';
+                    const isMsgStarred = Boolean(starId && starredIdSet.has(starId));
+                    return (
+                      <ScalePressable
+                        style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                        onPress={() => {
+                          if (!msgMenu) return;
+                          hapticSelection();
+                          handleToggleStarRoomMsg();
                         }}
                         activeOpacity={0.72}
                       >
                         <MaterialCommunityIcons
-                          name="content-copy"
+                          name={isMsgStarred ? 'star-off-outline' : 'star-outline'}
                           size={18}
-                          color={palette.label}
+                          color={isMsgStarred ? palette.tint : palette.label}
                         />
-                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                          {t('复制')}
+                        <Text
+                          style={[
+                            styles.roomMenuItemText,
+                            { color: isMsgStarred ? palette.tint : palette.label },
+                          ]}
+                        >
+                          {isMsgStarred ? t('取消收藏') : t('收藏')}
                         </Text>
                       </ScalePressable>
-                    ) : null}
-                  </>
-                )}
-                {(() => {
-                  const starId =
-                    shownMsgMenu.item && selectedRoom
-                      ? `room:${activeChannelRef.current || selectedRoom.memberId || selectedRoom.id}:${messageKey(shownMsgMenu.item)}`
-                      : '';
-                  const isMsgStarred = Boolean(starId && starredIdSet.has(starId));
-                  return (
+                    );
+                  })()}
+                  {shownMsgMenu.item && isSharePostRoomMessage(shownMsgMenu.item) ? (
                     <ScalePressable
                       style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                       onPress={() => {
                         if (!msgMenu) return;
                         hapticSelection();
-                        handleToggleStarRoomMsg();
+                        const it = msgMenu.item;
+                        setMsgMenu(null);
+                        const spec = extractRoomDeleteSpec(
+                          it,
+                          String(activeChannelRef.current || ''),
+                        );
+                        if (!spec) {
+                          showToast(t('该消息不支持撤回'));
+                          return;
+                        }
+                        Clipboard.setString(formatDeleteSpecToken(spec));
+                        showToast(t('已复制删帖参数，可切回原号到成长与资产中心粘贴直删'));
+                      }}
+                      activeOpacity={0.72}
+                    >
+                      <MaterialCommunityIcons name="link-variant" size={18} color={palette.tint} />
+                      <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
+                        {t('复制删帖参数')}
+                      </Text>
+                    </ScalePressable>
+                  ) : null}
+                  {shownMsgMenu.mine ? (
+                    <ScalePressable
+                      style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                      onPress={() => {
+                        if (!msgMenu) return;
+                        hapticSelection();
+                        const it = msgMenu.item;
+                        setMsgMenu(null);
+                        if (it) confirmDeleteMessage(it);
                       }}
                       activeOpacity={0.72}
                     >
                       <MaterialCommunityIcons
-                        name={isMsgStarred ? 'star-off-outline' : 'star-outline'}
+                        name="delete-outline"
                         size={18}
-                        color={isMsgStarred ? palette.tint : palette.label}
+                        color={palette.danger}
                       />
-                      <Text
-                        style={[
-                          styles.roomMenuItemText,
-                          { color: isMsgStarred ? palette.tint : palette.label },
-                        ]}
-                      >
-                        {isMsgStarred ? t('取消收藏') : t('收藏')}
+                      <Text style={[styles.roomMenuItemText, { color: palette.danger }]}>
+                        {t('删除')}
                       </Text>
                     </ScalePressable>
-                  );
-                })()}
-                {shownMsgMenu.item && isSharePostRoomMessage(shownMsgMenu.item) ? (
-                  <ScalePressable
-                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                    onPress={() => {
-                      if (!msgMenu) return;
-                      hapticSelection();
-                      const it = msgMenu.item;
-                      setMsgMenu(null);
-                      const spec = extractRoomDeleteSpec(
-                        it,
-                        String(activeChannelRef.current || ''),
-                      );
-                      if (!spec) {
-                        showToast(t('该消息不支持撤回'));
-                        return;
-                      }
-                      Clipboard.setString(formatDeleteSpecToken(spec));
-                      showToast(t('已复制删帖参数，可切回原号到成长与资产中心粘贴直删'));
-                    }}
-                    activeOpacity={0.72}
-                  >
-                    <MaterialCommunityIcons name="link-variant" size={18} color={palette.tint} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
-                      {t('复制删帖参数')}
-                    </Text>
-                  </ScalePressable>
-                ) : null}
-                {shownMsgMenu.mine ? (
-                  <ScalePressable
-                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                    onPress={() => {
-                      if (!msgMenu) return;
-                      hapticSelection();
-                      const it = msgMenu.item;
-                      setMsgMenu(null);
-                      if (it) confirmDeleteMessage(it);
-                    }}
-                    activeOpacity={0.72}
-                  >
-                    <MaterialCommunityIcons
-                      name="delete-outline"
-                      size={18}
-                      color={palette.danger}
-                    />
-                    <Text style={[styles.roomMenuItemText, { color: palette.danger }]}>
-                      {t('删除')}
-                    </Text>
-                  </ScalePressable>
-                ) : null}
-              </>
-            ) : null}
-          </AppleBottomSheet>
-        </View>
+                  ) : null}
+                </>
+              ) : null}
+            </AppleBottomSheet>
+          </View>
+        </IosEdgeSwipeBack>
       </Reanimated.View>
     );
   })();

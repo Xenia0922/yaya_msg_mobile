@@ -116,6 +116,7 @@ import { GlassSurface } from '../components/GlassSurface';
 import { SearchBar } from '../components/SearchBar';
 import { NetworkImage } from '../components/NetworkImage';
 import { VoiceMessageBar } from '../components/VoiceMessageBar';
+import { IOS_KB_DONE_ID } from '../components/IosKeyboardDoneAccessory';
 
 type FlipNavProp = StackNavigationProp<RootStackParamList, 'FlipScreen'>;
 type FlipRouteProp = RouteProp<RootStackParamList, 'FlipScreen'>;
@@ -2830,6 +2831,7 @@ export default function FlipScreen() {
         <ScrollView
           style={pageStyle}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           contentContainerStyle={{ paddingTop: headerOffset, paddingBottom: listBottomInset }}
         >
           <FadeInView duration={220} distance={5}>
@@ -3015,6 +3017,8 @@ export default function FlipScreen() {
                   <TextInput
                     style={[styles.costInput, { color: palette.label }]}
                     keyboardType="numeric"
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     value={cost}
                     onChangeText={setCost}
                     placeholder={minCost ? t('最低 {min}', { min: minCost }) : t('先选择翻牌配置')}

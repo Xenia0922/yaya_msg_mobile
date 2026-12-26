@@ -40,6 +40,8 @@ import { errorMessage, normalizeUrl, pickText } from '../utils/data';
 import { NetworkImage } from '../components/NetworkImage';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
 import { useDockInset } from '../hooks/useDockInset';
+import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import { hapticSelection } from '../utils/haptics';
 import { getPageBackground, usePalette, radii, fontFamily } from '../theme';
 import type { Palette } from '../theme/colors';
@@ -204,12 +206,6 @@ export default function BilibiliLiveScreen() {
     }
   }, [streamSource, streamUrl]);
 
-  useEffect(() => {
-    const parent = navigation.getParent?.();
-    parent?.setOptions({ tabBarStyle: streamUrl ? { display: 'none' } : undefined });
-    return () => parent?.setOptions({ tabBarStyle: undefined });
-  }, [navigation, streamUrl]);
-
   const loadConfig = useCallback(async () => {
     void fetchActiveOpenLives()
       .then((list) => setActiveOpenLives(list))
@@ -290,6 +286,19 @@ export default function BilibiliLiveScreen() {
 
     if (paramRoomId || paramOpenLiveId) navigation.goBack();
   }, [navigation, paramOpenLiveId, paramRoomId]);
+
+  const streamUrlRef = useRef(streamUrl);
+  streamUrlRef.current = streamUrl;
+  const closePlayerRef = useRef(closePlayer);
+  closePlayerRef.current = closePlayer;
+
+  useIosSwipeBackGuard(Boolean(streamUrl));
+
+  useFocusedBackHandler(() => {
+    if (!streamUrlRef.current) return false;
+    closePlayerRef.current();
+    return true;
+  });
 
   const handleMiniPlayer = useCallback(() => {
     if (!streamUrl) return;

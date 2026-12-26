@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import pocketApi from '../api/pocket48';
 import { showDialog } from './AppDialog';
 import { AppleBottomSheet } from './AppleSheet';
+import { IOS_MODAL_KB_DONE_ID } from './IosKeyboardDoneAccessory';
 import { Button } from './Button';
 import { GlassSegmented } from './GlassSegmented';
 import { GlassSurface } from './GlassSurface';
@@ -1454,6 +1455,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                     placeholderTextColor={palette.labelTertiary}
                     style={[styles.textInput, { color: palette.label }]}
                     keyboardType="number-pad"
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_MODAL_KB_DONE_ID : undefined}
                   />
                   {overrideUid ? (
                     <ScalePressable pressedScale={0.9} onPress={() => setOverrideUid('')}>
@@ -1942,6 +1945,8 @@ export default function RoomShareCleanupModal({ visible, onClose }: Props) {
                 placeholderTextColor={palette.labelTertiary}
                 style={[styles.textInput, { color: palette.label }]}
                 keyboardType="number-pad"
+                keyboardAppearance={palette.name}
+                inputAccessoryViewID={Platform.OS === 'ios' ? IOS_MODAL_KB_DONE_ID : undefined}
               />
             </View>
 

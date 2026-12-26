@@ -57,6 +57,7 @@ import { useDockInset } from '../hooks/useDockInset';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { hapticSelection } from '../utils/haptics';
+import { IOS_KB_DONE_ID } from '../components/IosKeyboardDoneAccessory';
 
 const SAVED_PROFILE_KEY_PREFIX = 'yaya_invoice_saved_profile_v1';
 const AUTO_PAGINATE_MAX_PAGES = 50;
@@ -72,6 +73,13 @@ type MonthMode = 'recent' | 'month' | 'all';
 
 const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BASIC_PHONE_RE = /^\+?[\d\s-]{6,20}$/;
+
+function isInvoiceRecordsUnavailableError(e: any): boolean {
+  if (!e) return false;
+  if (e.status === 404 || e.apiStatus === 404) return true;
+  const msg = String(e.message || e.rawMessage || e || '');
+  return /\b404\b|接口暂不可用|not found/i.test(msg);
+}
 
 function hashAccountKey(raw: string): string {
   const input = String(raw || '').trim();
@@ -221,6 +229,7 @@ export default function InvoiceScreen() {
   const [recordsRefreshing, setRecordsRefreshing] = useState(false);
   const [recordsLoadingMore, setRecordsLoadingMore] = useState(false);
   const [recordsError, setRecordsError] = useState('');
+  const [recordsApiUnavailable, setRecordsApiUnavailable] = useState(false);
   const [recordSearchQuery, setRecordSearchQuery] = useState('');
   const [recordStatusFilter, setRecordStatusFilter] = useState<RecordStatusFilter>('all');
   const [activeRecord, setActiveRecord] = useState<InvoiceRecord | null>(null);
@@ -251,6 +260,13 @@ export default function InvoiceScreen() {
   const recordsLoadingMoreRef = useRef(false);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const formKeyboardHeight = useKeyboardHeight(step === 'form');
+  const buyerTaxNoRef = useRef<TextInput>(null);
+  const buyerAddressRef = useRef<TextInput>(null);
+  const buyerPhoneRef = useRef<TextInput>(null);
+  const buyerBankNameRef = useRef<TextInput>(null);
+  const buyerBankAccountRef = useRef<TextInput>(null);
+  const notifyEmailRef = useRef<TextInput>(null);
+  const notifyMobileRef = useRef<TextInput>(null);
   const activeQueryMonth =
     monthMode === 'recent' ? '' : monthMode === 'all' ? 'ALL' : selectedMonth;
   const activeQueryMonthRef = useRef(activeQueryMonth);
@@ -271,6 +287,16 @@ export default function InvoiceScreen() {
     }
     return false;
   });
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return undefined;
+    navigation.setOptions({
+      gestureEnabled: !(step !== 'orders' || activeRecord || monthPickerOpen),
+    });
+    return () => {
+      navigation.setOptions({ gestureEnabled: true });
+    };
+  }, [activeRecord, monthPickerOpen, navigation, step]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -318,6 +344,7 @@ export default function InvoiceScreen() {
     setRecordsNextCursor('');
     recordsCursorRef.current = '';
     setRecordsError('');
+    setRecordsApiUnavailable(false);
     setActiveRecord(null);
     lastActiveRecordRef.current = null;
     setMonthPickerOpen(false);
@@ -369,13 +396,51 @@ export default function InvoiceScreen() {
     };
   }, [profileKey, resetProfileFields, token]);
 
+  const fallbackRecords = useMemo<InvoiceRecord[]>(() => {
+    if (!recordsApiUnavailable) return [];
+    const out: InvoiceRecord[] = [];
+    const seen = new Set<string>();
+    for (const o of orders) {
+      const st = Number(o.invoiceStatus ?? 0);
+      const hasNo = Boolean(o.invoiceNo);
+      if (st !== 1 && st !== 2 && !hasNo) continue;
+      const key = o.invoiceNo || o.dataId;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const isIssued = st === 2 || hasNo;
+      out.push({
+        invoiceId: o.dataId,
+        invoiceNo: o.invoiceNo,
+        buyerName: o.goodsName || o.summary || '',
+        buyerTaxNo: '',
+        totalFee: String(o.totalFee || '0'),
+        applyTime: o.tradeTime || '',
+        successTime: '',
+        invoiceStatus: isIssued ? '已开票' : '申请中',
+        statusKind: isIssued ? 'success' : 'pending',
+        invoicePdfUrl: '',
+        saleName: formatInvoiceCompanyName(o, configs, t('主体')),
+        companyId: o.companyId || 0,
+        notifyEmail: '',
+        notifyMobile: '',
+        failReason: '',
+      });
+    }
+    return out;
+  }, [configs, orders, recordsApiUnavailable, t]);
+
+  const effectiveRecords = useMemo(
+    () => (records.length > 0 ? records : fallbackRecords),
+    [fallbackRecords, records],
+  );
+
   const recordByNo = useMemo(() => {
     const map = new Map<string, InvoiceRecord>();
-    for (const r of records) {
+    for (const r of effectiveRecords) {
       if (r.invoiceNo) map.set(r.invoiceNo, r);
     }
     return map;
-  }, [records]);
+  }, [effectiveRecords]);
 
   const canInvoice = useMemo(() => orders.filter((o) => canSelectInvoiceOrder(o)).length, [orders]);
   const visibleOrders = useMemo(() => {
@@ -401,7 +466,7 @@ export default function InvoiceScreen() {
 
   const visibleRecords = useMemo(() => {
     const q = recordSearchQuery.trim().toLowerCase();
-    return records.filter((r) => {
+    return effectiveRecords.filter((r) => {
       if (recordStatusFilter === 'pending' && r.statusKind !== 'pending') return false;
       if (recordStatusFilter === 'success' && r.statusKind !== 'success') return false;
       if (recordStatusFilter === 'failed' && r.statusKind !== 'failed') return false;
@@ -411,7 +476,7 @@ export default function InvoiceScreen() {
         `${r.invoiceNo} ${r.buyerName} ${r.totalFee} ${r.applyTime} ${r.invoiceStatus} ${company} ${r.failReason}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [configs, orders, recordSearchQuery, recordStatusFilter, records, t]);
+  }, [configs, effectiveRecords, orders, recordSearchQuery, recordStatusFilter, t]);
 
   const activeRecordOrders = useMemo(() => {
     if (!displayRecord?.invoiceNo) return [];
@@ -607,7 +672,13 @@ export default function InvoiceScreen() {
           setRecordsNextCursor(nextCursor);
         } catch (e: any) {
           if (mountedRef.current && seq === recordsSeqRef.current) {
-            showToast(errorMessage(e));
+            if (isInvoiceRecordsUnavailableError(e)) {
+              setRecordsApiUnavailable(true);
+              recordsCursorRef.current = '';
+              setRecordsNextCursor('');
+            } else {
+              showToast(errorMessage(e));
+            }
           }
         } finally {
           if (seq === recordsSeqRef.current) {
@@ -624,6 +695,7 @@ export default function InvoiceScreen() {
       recordsCursorRef.current = '';
       setRecordsNextCursor('');
       setRecordsError('');
+      setRecordsApiUnavailable(false);
       if (isPull) setRecordsRefreshing(true);
       else setRecordsLoading(true);
 
@@ -650,10 +722,18 @@ export default function InvoiceScreen() {
         if (mountedRef.current && seq === recordsSeqRef.current) {
           recordsCursorRef.current = cursor;
           setRecordsNextCursor(cursor);
+          setRecordsApiUnavailable(false);
         }
       } catch (e: any) {
         if (mountedRef.current && seq === recordsSeqRef.current) {
-          setRecordsError(errorMessage(e));
+          if (isInvoiceRecordsUnavailableError(e)) {
+            setRecordsApiUnavailable(true);
+            setRecordsError('');
+            recordsCursorRef.current = '';
+            setRecordsNextCursor('');
+          } else {
+            setRecordsError(errorMessage(e));
+          }
         }
       } finally {
         if (seq === recordsSeqRef.current && mountedRef.current) {
@@ -1260,6 +1340,7 @@ export default function InvoiceScreen() {
               onPress={() => {
                 if (step === 'records') {
                   void fetchInvoiceRecords(true, true);
+                  if (recordsApiUnavailable) void fetchOrders(true, false);
                 } else {
                   void fetchOrders(true, true);
                   void fetchInvoiceRecords(true, false);
@@ -1282,8 +1363,8 @@ export default function InvoiceScreen() {
               {
                 key: 'records',
                 label:
-                  records.length > 0
-                    ? t('开票记录 ({count})', { count: records.length })
+                  effectiveRecords.length > 0
+                    ? t('开票记录 ({count})', { count: effectiveRecords.length })
                     : t('开票记录'),
               },
               { key: 'form', label: t('开票信息') },
@@ -1553,15 +1634,15 @@ export default function InvoiceScreen() {
                   numberOfLines={2}
                 >
                   {t('共 {count} 条开票记录 · 点击查看详情或下载电子发票', {
-                    count: records.length,
+                    count: effectiveRecords.length,
                   })}
                 </Text>
               </View>
             </View>
 
-            {recordsLoading && records.length === 0 ? (
+            {recordsLoading && effectiveRecords.length === 0 ? (
               <InvoiceSkeletonList />
-            ) : recordsError && records.length === 0 ? (
+            ) : recordsError && effectiveRecords.length === 0 ? (
               <ErrorState
                 title={t('加载失败')}
                 hint={recordsError}
@@ -1576,7 +1657,10 @@ export default function InvoiceScreen() {
                 refreshControl={
                   <AppRefreshControl
                     refreshing={recordsRefreshing}
-                    onRefresh={() => void fetchInvoiceRecords(true, true)}
+                    onRefresh={() => {
+                      void fetchInvoiceRecords(true, true);
+                      if (recordsApiUnavailable) void fetchOrders(true, false);
+                    }}
                   />
                 }
                 ListEmptyComponent={
@@ -1616,6 +1700,7 @@ export default function InvoiceScreen() {
             ]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           >
             <GlassSurface
               radius={20}
@@ -1713,8 +1798,15 @@ export default function InvoiceScreen() {
                 }}
                 placeholder={t('输入发票抬头')}
                 placeholderTextColor={palette.labelTertiary}
+                keyboardAppearance={palette.name}
+                inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                 maxLength={80}
                 returnKeyType="next"
+                blurOnSubmit={false}
+                onSubmitEditing={() => {
+                  if (buyerType === 1) buyerTaxNoRef.current?.focus();
+                  else notifyEmailRef.current?.focus();
+                }}
               />
 
               {buyerType === 1 && (
@@ -1723,6 +1815,7 @@ export default function InvoiceScreen() {
                     {t('纳税人识别号')}
                   </Text>
                   <TextInput
+                    ref={buyerTaxNoRef}
                     style={inputStyle('buyerTaxNo')}
                     value={buyerTaxNo}
                     onChangeText={(v) => {
@@ -1731,15 +1824,20 @@ export default function InvoiceScreen() {
                     }}
                     placeholder={t('输入纳税人识别号')}
                     placeholderTextColor={palette.labelTertiary}
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     autoCapitalize="characters"
                     autoCorrect={false}
                     maxLength={24}
                     returnKeyType="next"
+                    blurOnSubmit={false}
+                    onSubmitEditing={() => buyerAddressRef.current?.focus()}
                   />
                   <Text style={[styles.label, { color: palette.labelSecondary }]}>
                     {t('企业地址')}
                   </Text>
                   <TextInput
+                    ref={buyerAddressRef}
                     style={inputStyle('enterprise')}
                     value={buyerAddress}
                     onChangeText={(v) => {
@@ -1748,13 +1846,18 @@ export default function InvoiceScreen() {
                     }}
                     placeholder={t('输入企业地址')}
                     placeholderTextColor={palette.labelTertiary}
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     maxLength={120}
                     returnKeyType="next"
+                    blurOnSubmit={false}
+                    onSubmitEditing={() => buyerPhoneRef.current?.focus()}
                   />
                   <Text style={[styles.label, { color: palette.labelSecondary }]}>
                     {t('企业电话')}
                   </Text>
                   <TextInput
+                    ref={buyerPhoneRef}
                     style={inputStyle('enterprise')}
                     value={buyerPhone}
                     onChangeText={(v) => {
@@ -1763,14 +1866,19 @@ export default function InvoiceScreen() {
                     }}
                     placeholder={t('输入企业电话')}
                     placeholderTextColor={palette.labelTertiary}
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     keyboardType="phone-pad"
                     maxLength={24}
                     returnKeyType="next"
+                    blurOnSubmit={false}
+                    onSubmitEditing={() => buyerBankNameRef.current?.focus()}
                   />
                   <Text style={[styles.label, { color: palette.labelSecondary }]}>
                     {t('开户银行')}
                   </Text>
                   <TextInput
+                    ref={buyerBankNameRef}
                     style={inputStyle('enterprise')}
                     value={buyerBankName}
                     onChangeText={(v) => {
@@ -1779,13 +1887,18 @@ export default function InvoiceScreen() {
                     }}
                     placeholder={t('输入开户银行')}
                     placeholderTextColor={palette.labelTertiary}
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     maxLength={80}
                     returnKeyType="next"
+                    blurOnSubmit={false}
+                    onSubmitEditing={() => buyerBankAccountRef.current?.focus()}
                   />
                   <Text style={[styles.label, { color: palette.labelSecondary }]}>
                     {t('银行账号')}
                   </Text>
                   <TextInput
+                    ref={buyerBankAccountRef}
                     style={inputStyle('enterprise')}
                     value={buyerBankAccount}
                     onChangeText={(v) => {
@@ -1794,15 +1907,20 @@ export default function InvoiceScreen() {
                     }}
                     placeholder={t('输入银行账号')}
                     placeholderTextColor={palette.labelTertiary}
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     keyboardType="numeric"
                     maxLength={32}
                     returnKeyType="next"
+                    blurOnSubmit={false}
+                    onSubmitEditing={() => notifyEmailRef.current?.focus()}
                   />
                 </>
               )}
 
               <Text style={[styles.label, { color: palette.labelSecondary }]}>{t('接收邮箱')}</Text>
               <TextInput
+                ref={notifyEmailRef}
                 style={inputStyle('notifyEmail')}
                 value={notifyEmail}
                 onChangeText={(v) => {
@@ -1811,15 +1929,20 @@ export default function InvoiceScreen() {
                 }}
                 placeholder={t('输入邮箱地址')}
                 placeholderTextColor={palette.labelTertiary}
+                keyboardAppearance={palette.name}
+                inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="email"
                 maxLength={80}
                 returnKeyType="next"
+                blurOnSubmit={false}
+                onSubmitEditing={() => notifyMobileRef.current?.focus()}
               />
               <Text style={[styles.label, { color: palette.labelSecondary }]}>{t('手机号')}</Text>
               <TextInput
+                ref={notifyMobileRef}
                 style={inputStyle('notifyMobile')}
                 value={notifyMobile}
                 onChangeText={(v) => {
@@ -1828,10 +1951,15 @@ export default function InvoiceScreen() {
                 }}
                 placeholder={t('输入手机号')}
                 placeholderTextColor={palette.labelTertiary}
+                keyboardAppearance={palette.name}
+                inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                 keyboardType="phone-pad"
                 autoComplete="tel"
                 maxLength={20}
                 returnKeyType="done"
+                onSubmitEditing={() => {
+                  if (selectedCount > 0 && !submitting) void handleSubmit();
+                }}
               />
 
               <Button

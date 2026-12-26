@@ -1,5 +1,5 @@
 import React, { useCallback } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
@@ -11,6 +11,7 @@ import { saveSettings } from '../services/settings';
 import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n } from '../i18n';
 import { useDockInset } from '../hooks/useDockInset';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'VoiceAsrSettingsScreen'>;
 
@@ -21,6 +22,7 @@ export default function VoiceAsrSettingsScreen() {
   const showToast = useUiStore((state) => state.showToast);
   const { t } = useI18n();
   const bottomInset = useDockInset(24, false, 'VoiceAsrSettingsScreen');
+  const kbHeight = useKeyboardHeight(true);
   const insets = useSafeAreaInsets();
   const headerOffset = getScreenHeaderOffset(insets.top);
 
@@ -60,9 +62,14 @@ export default function VoiceAsrSettingsScreen() {
         style={{ flex: 1 }}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: headerOffset, paddingBottom: bottomInset },
+          {
+            paddingTop: headerOffset,
+            paddingBottom: Platform.OS === 'ios' && kbHeight > 0 ? kbHeight + 24 : bottomInset,
+          },
         ]}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
       >
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>
           {t('本地离线插件与云端 API 识别设置')}

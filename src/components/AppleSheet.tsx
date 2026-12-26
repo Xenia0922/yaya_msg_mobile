@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Keyboard,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Reanimated, {
   Easing,
@@ -17,6 +26,7 @@ import { usePalette } from '../theme';
 import { APPLE_SPRING_SHEET, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { hapticSelection } from '../utils/haptics';
 import { GlassSurface } from './GlassSurface';
+import { IOS_MODAL_KB_DONE_ID, IosKeyboardDoneAccessory } from './IosKeyboardDoneAccessory';
 
 const SHEET_ENTER_OFFSET = 420;
 const SHEET_BACKDROP_ENTER_DURATION = 190;
@@ -301,6 +311,14 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
     transform: [{ translateY: sheetY.value + dragY.value }],
   }));
 
+  const handleBackdropPress = useCallback(() => {
+    if (Keyboard.isVisible()) {
+      Keyboard.dismiss();
+      return;
+    }
+    onClose();
+  }, [onClose]);
+
   if (!mounted) return null;
 
   return (
@@ -320,7 +338,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
         />
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={onClose}
+          onPress={handleBackdropPress}
           accessibilityRole="button"
           accessibilityLabel={t('关闭')}
         />
@@ -376,6 +394,9 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
           {children}
         </Reanimated.View>
       </GestureHandlerRootView>
+      {visible && Platform.OS === 'ios' ? (
+        <IosKeyboardDoneAccessory nativeID={IOS_MODAL_KB_DONE_ID} />
+      ) : null}
     </Modal>
   );
 });
@@ -579,6 +600,9 @@ export const AppleModalCard = React.memo(function AppleModalCard({
           {children}
         </Reanimated.View>
       </View>
+      {visible && Platform.OS === 'ios' ? (
+        <IosKeyboardDoneAccessory nativeID={IOS_MODAL_KB_DONE_ID} />
+      ) : null}
     </Modal>
   );
 });

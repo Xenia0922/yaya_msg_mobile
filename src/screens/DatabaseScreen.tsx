@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, StyleSheet, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { runWhenIdle } from '../utils/idle';
@@ -10,6 +11,7 @@ import { FadeInView } from '../components/Motion';
 import { Skeleton } from '../components/Skeleton';
 import { useDockInset } from '../hooks/useDockInset';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import { useI18n } from '../i18n';
 import { usePalette, radii } from '../theme';
 import { hapticSelection } from '../utils/haptics';
@@ -39,8 +41,12 @@ export default function DatabaseScreen() {
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [webReady, setWebReady] = useState(false);
+  const navigation = useNavigation();
   const webRef = useRef<WebView | null>(null);
   const canGoBackRef = useRef(false);
+  const [canGoBack, setCanGoBack] = useState(false);
+
+  useIosSwipeBackGuard(canGoBack);
 
   useFocusedBackHandler(() => {
     if (canGoBackRef.current && webRef.current) {
@@ -50,6 +56,14 @@ export default function DatabaseScreen() {
     return false;
   });
 
+  const handleBack = useCallback(() => {
+    if (canGoBackRef.current && webRef.current) {
+      webRef.current.goBack();
+      return;
+    }
+    navigation.goBack();
+  }, [navigation]);
+
   useEffect(() => {
     const task = runWhenIdle(() => setWebReady(true));
     return () => task.cancel();
@@ -58,6 +72,7 @@ export default function DatabaseScreen() {
   const handleRefresh = useCallback(() => {
     hapticSelection();
     canGoBackRef.current = false;
+    setCanGoBack(false);
     setFailed(false);
     setLoading(true);
     setReloadKey((k) => k + 1);
@@ -72,6 +87,7 @@ export default function DatabaseScreen() {
     <View style={styles.container}>
       <ScreenHeader
         title={t('数据库')}
+        onBack={handleBack}
         right={
           <View style={styles.headerActions}>
             <HeaderAction
@@ -103,8 +119,11 @@ export default function DatabaseScreen() {
             domStorageEnabled
             originWhitelist={['https://*', 'http://*']}
             mixedContentMode="compatibility"
+            allowsBackForwardNavigationGestures
             onNavigationStateChange={(navState) => {
-              canGoBackRef.current = Boolean(navState?.canGoBack);
+              const nextCanGoBack = Boolean(navState?.canGoBack);
+              canGoBackRef.current = nextCanGoBack;
+              setCanGoBack(nextCanGoBack);
             }}
             onLoadStart={() => {
               setFailed(false);
@@ -115,6 +134,7 @@ export default function DatabaseScreen() {
             }}
             onError={() => {
               canGoBackRef.current = false;
+              setCanGoBack(false);
               setLoading(false);
               setFailed(true);
             }}

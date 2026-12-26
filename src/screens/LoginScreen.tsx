@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, TextInput, StyleSheet, Linking } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text, TextInput, StyleSheet, Linking, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useNavigation } from '@react-navigation/native';
@@ -51,6 +51,7 @@ import {
 import { getLiveUserAvatar, normalizeLiveAvatar } from '../services/liveAvatarCache';
 import { encryptPocketPassword, validateRegistrationPassword } from '../utils/pocketRegistration';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { IOS_KB_DONE_ID } from '../components/IosKeyboardDoneAccessory';
 
 function AccountSectionTitle({
   icon,
@@ -1012,13 +1013,15 @@ export default function LoginScreen() {
     }
   };
 
-  const SEGMENTS: { key: LoginMode; label: string; icon: string }[] = [
-    { key: 'sms', label: t('验证码'), icon: 'message-text-outline' },
-    { key: 'password', label: t('密码'), icon: 'lock-outline' },
-    { key: 'token', label: t('Token'), icon: 'key-variant' },
-
-    { key: 'bilibili', label: t('B站扫码'), icon: 'qrcode' },
-  ];
+  const segmentOptions = useMemo(
+    () => [
+      { key: 'sms', label: t('验证码') },
+      { key: 'password', label: t('密码') },
+      { key: 'token', label: t('Token') },
+      { key: 'bilibili', label: t('B站扫码') },
+    ],
+    [t],
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: getPageBackground() }]}>
@@ -1030,6 +1033,7 @@ export default function LoginScreen() {
           { paddingTop: headerOffset, paddingBottom: bottomInset },
         ]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         bottomOffset={24}
       >
         <GlassSurface radius={22} role="card" style={styles.card}>
@@ -1266,7 +1270,7 @@ export default function LoginScreen() {
         <Text style={[styles.groupLabel, { color: palette.labelSecondary }]}>{t('登录方式')}</Text>
 
         <GlassSegmented
-          options={SEGMENTS.map((seg) => ({ key: String(seg.key), label: seg.label }))}
+          options={segmentOptions}
           value={String(mode)}
           onChange={(k) => {
             if (!loading) {
@@ -1292,6 +1296,8 @@ export default function LoginScreen() {
                     placeholder="86"
                     placeholderTextColor={palette.labelTertiary}
                     keyboardType="phone-pad"
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                     maxLength={5}
                     value={area}
                     onChangeText={(v) => {
@@ -1311,6 +1317,8 @@ export default function LoginScreen() {
                   placeholder={t('手机号')}
                   placeholderTextColor={palette.labelTertiary}
                   keyboardType="phone-pad"
+                  keyboardAppearance={palette.name}
+                  inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                   value={phone}
                   onChangeText={(value) => {
                     setVerify(null);
@@ -1325,6 +1333,8 @@ export default function LoginScreen() {
                 placeholder={t('短信验证码')}
                 placeholderTextColor={palette.labelTertiary}
                 keyboardType="number-pad"
+                keyboardAppearance={palette.name}
+                inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                 value={code}
                 onChangeText={setCode}
                 maxLength={10}
@@ -1516,6 +1526,8 @@ export default function LoginScreen() {
                 placeholder={t('手机号')}
                 placeholderTextColor={palette.labelTertiary}
                 keyboardType="phone-pad"
+                keyboardAppearance={palette.name}
+                inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                 value={phone}
                 onChangeText={setPhone}
                 editable={!loading}
@@ -1851,6 +1863,8 @@ export default function LoginScreen() {
                   placeholder={t('等级')}
                   placeholderTextColor={palette.labelTertiary}
                   keyboardType="number-pad"
+                  keyboardAppearance={palette.name}
+                  inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                 />
               </>
             ) : null}
@@ -1874,6 +1888,8 @@ export default function LoginScreen() {
                     placeholder={t('roleId')}
                     placeholderTextColor={palette.labelTertiary}
                     keyboardType="number-pad"
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                   />
                   <TextInput
                     underlineColorAndroid="transparent"
@@ -1889,6 +1905,8 @@ export default function LoginScreen() {
                     placeholder={t('sessionRole')}
                     placeholderTextColor={palette.labelTertiary}
                     keyboardType="number-pad"
+                    keyboardAppearance={palette.name}
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
                   />
                 </View>
                 <Text style={[styles.sendIdHint, { color: palette.labelTertiary, marginTop: 8 }]}>

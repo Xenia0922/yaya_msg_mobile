@@ -6,6 +6,7 @@ import { NetworkImage } from '../components/NetworkImage';
 import { PerfFlatList } from '../components/PerfFlatList';
 import { AppRefreshControl } from '../components/AppRefreshControl';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
+import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import { useDockInset } from '../hooks/useDockInset';
 import PlayerScreen, { buildPocketHeaders } from '../player';
 import { Member } from '../types';
@@ -410,6 +411,8 @@ export default function OpenLiveScreen() {
   const playRequestRef = useRef(0);
   const loadingMoreRef = useRef(false);
   const participantRequest = useRef(0);
+
+  useIosSwipeBackGuard(Boolean(playing));
 
   useFocusedBackHandler(() => {
     if (!playingRef.current) return false;

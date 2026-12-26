@@ -21,6 +21,7 @@ import {
   View,
 } from 'react-native';
 import { AppleBottomSheet } from '../components/AppleSheet';
+import { IOS_MODAL_KB_DONE_ID } from '../components/IosKeyboardDoneAccessory';
 import { FadeInView, ScalePressable, SpringDisclosure, SpringIconPop } from '../components/Motion';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
@@ -3182,15 +3183,17 @@ export default function MediaScreen() {
                   {balance ? `${t('余额：{balance} 鸡腿', { balance })} · ` : ''}
                   {giftStatus}
                 </Text>
-                <LiveGiftGrid
-                  gifts={gifts}
-                  selectedGiftId={String(selectedGift?.giftId || selectedGift?.id || '')}
-                  isLandscape={isGiftLandscape}
-                  maxHeight={giftGridMaxH}
-                  palette={liveSheetPalette}
-                  t={t}
-                  onSelect={setSelectedGift}
-                />
+                {!(isGiftLandscape && Platform.OS === 'ios' && giftKbHeight > 0) ? (
+                  <LiveGiftGrid
+                    gifts={gifts}
+                    selectedGiftId={String(selectedGift?.giftId || selectedGift?.id || '')}
+                    isLandscape={isGiftLandscape}
+                    maxHeight={giftGridMaxH}
+                    palette={liveSheetPalette}
+                    t={t}
+                    onSelect={setSelectedGift}
+                  />
+                ) : null}
                 <View style={styles.giftFooter}>
                   <TextInput
                     style={[
@@ -3204,6 +3207,7 @@ export default function MediaScreen() {
                     keyboardType="numeric"
                     keyboardAppearance="dark"
                     returnKeyType="done"
+                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_MODAL_KB_DONE_ID : undefined}
                     value={giftNum}
                     maxLength={3}
                     onChangeText={(s) => setGiftNum(String(s).replace(/\D/g, '').slice(0, 3))}
