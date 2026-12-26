@@ -28,6 +28,7 @@ Pod::Spec.new do |s|
     "AVKit",
     "CoreImage",
     "CoreVideo",
+    "ImageIO",
     "MediaPlayer",
     "Network",
     "Photos",

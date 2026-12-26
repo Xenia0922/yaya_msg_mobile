@@ -231,6 +231,7 @@ export default function BilibiliLiveScreen() {
 
   useEffect(
     () => () => {
+      watchSeqRef.current += 1;
       try {
         danmakuRef.current?.disconnect();
       } catch {}
@@ -247,7 +248,7 @@ export default function BilibiliLiveScreen() {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       setAppActive(state === 'active');
-      if (state !== 'active') {
+      if (state === 'background') {
         ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
       }
     });
@@ -453,13 +454,15 @@ export default function BilibiliLiveScreen() {
       const nameUpper = String(room.name || '')
         .trim()
         .toUpperCase();
-      const matched = liveOpenLives.find(
-        (ol) =>
-          !usedOpenIds.has(ol.liveId) &&
-          (ol.groupTag.toUpperCase() === nameUpper ||
-            ol.teamNames.some((n) => n.toUpperCase().includes(nameUpper)) ||
-            ol.title.toUpperCase().includes(nameUpper)),
-      );
+      const matched = nameUpper
+        ? liveOpenLives.find(
+            (ol) =>
+              !usedOpenIds.has(ol.liveId) &&
+              (ol.groupTag.toUpperCase() === nameUpper ||
+                ol.teamNames.some((n) => n.toUpperCase().includes(nameUpper)) ||
+                ol.title.toUpperCase().includes(nameUpper)),
+          )
+        : undefined;
       if (matched) {
         usedOpenIds.add(matched.liveId);
         map[room.roomId] = matched;
@@ -712,6 +715,9 @@ export default function BilibiliLiveScreen() {
       setGiftOpen(false);
       danmakuRef.current?.disconnect();
       danmakuRef.current = null;
+      if (dmFlushTimer.current) clearTimeout(dmFlushTimer.current);
+      dmFlushTimer.current = null;
+      dmBuffer.current = [];
       setDmItems([]);
       setDmTick(0);
       setShowDanmaku(false);
@@ -788,7 +794,7 @@ export default function BilibiliLiveScreen() {
   useEffect(() => {
     if (!paramRoomId && !paramOpenLiveId) return;
     const key = `${paramRoomId}|${paramOpenLiveId}|${paramName}|${paramSource}`;
-    if (lastRouteWatchRef.current === key && streamUrl) return;
+    if (lastRouteWatchRef.current === key) return;
     lastRouteWatchRef.current = key;
     void startWatch(
       {
@@ -805,16 +811,7 @@ export default function BilibiliLiveScreen() {
         cover: paramCover || undefined,
       },
     );
-  }, [
-    paramCover,
-    paramName,
-    paramOpenLiveId,
-    paramRoomId,
-    paramSource,
-    paramTitle,
-    startWatch,
-    streamUrl,
-  ]);
+  }, [paramCover, paramName, paramOpenLiveId, paramRoomId, paramSource, paramTitle, startWatch]);
 
   const switchToSource = useCallback(
     async (nextSource: LiveSourceMode) => {
@@ -840,6 +837,9 @@ export default function BilibiliLiveScreen() {
           store.setUseWebKernel(false);
           danmakuRef.current?.disconnect();
           danmakuRef.current = null;
+          if (dmFlushTimer.current) clearTimeout(dmFlushTimer.current);
+          dmFlushTimer.current = null;
+          dmBuffer.current = [];
           setDmItems([]);
           setDmTick(0);
           setShowDanmaku(false);
@@ -904,7 +904,10 @@ export default function BilibiliLiveScreen() {
           return;
         }
         setPocketStreamIdx(idx);
-        setPocketStreamUrlOverride(option.vipShow || !option.url ? nextUrl : '');
+        const needsProtocolUpgrade = Platform.OS === 'ios' && !option.isHls;
+        setPocketStreamUrlOverride(
+          option.vipShow || !option.url || needsProtocolUpgrade ? nextUrl : '',
+        );
         showToast(t('已切换线路：{name}', { name: option.name }));
       } catch (err) {
         const msg = errorMessage(err);

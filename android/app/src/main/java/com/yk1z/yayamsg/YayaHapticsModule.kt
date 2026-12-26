@@ -137,6 +137,12 @@ class YayaHapticsModule(context: ReactApplicationContext) : ReactContextBaseJava
             20L,
             210,
           )
+        "rigid" ->
+          Triple(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) VibrationEffect.EFFECT_HEAVY_CLICK else 0,
+            14L,
+            190,
+          )
         else ->
           Triple(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) VibrationEffect.EFFECT_CLICK else 0,
@@ -157,6 +163,12 @@ class YayaHapticsModule(context: ReactApplicationContext) : ReactContextBaseJava
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) VibrationEffect.EFFECT_DOUBLE_CLICK else 0,
             14L,
             135,
+          )
+        "warning" ->
+          Triple(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) VibrationEffect.EFFECT_CLICK else 0,
+            18L,
+            175,
           )
         "error" ->
           Triple(

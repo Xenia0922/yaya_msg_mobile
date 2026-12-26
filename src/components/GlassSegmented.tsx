@@ -147,6 +147,7 @@ export function GlassSegmented<T extends string>({
   const cellWSV = useSharedValue(initialCellW);
   const countSV = useSharedValue(options.length);
   const idxSV = useSharedValue(idx);
+  const rawIdxSV = useSharedValue(rawIdx);
 
   const lastPanEndAtRef = useRef(0);
   const rollbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -207,6 +208,7 @@ export function GlassSegmented<T extends string>({
     cellWSV.value = cellW;
     countSV.value = options.length;
     idxSV.value = idx;
+    rawIdxSV.value = rawIdx;
     reduceMotionSV.value = reduceMotion;
     if (draggingSV.value) return;
     if (rollbackTimerRef.current) {
@@ -226,7 +228,7 @@ export function GlassSegmented<T extends string>({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idx, cellW, options.length]);
+  }, [idx, rawIdx, cellW, options.length, reduceMotion]);
   useEffect(
     () => () => {
       if (rollbackTimerRef.current) clearTimeout(rollbackTimerRef.current);
@@ -314,7 +316,7 @@ export function GlassSegmented<T extends string>({
           h = Math.min(n - 1, Math.max(0, curIdx + (e.translationX > 0 ? 1 : -1)));
         }
         posSV.value = rm ? h * cw : withSpring(h * cw, SEGMENT_SPRING);
-        if (h !== curIdx) {
+        if (h !== rawIdxSV.value) {
           runOnJS(commitIndex)(h);
         }
       })
@@ -349,6 +351,7 @@ export function GlassSegmented<T extends string>({
     draggingSV,
     followFingerSV,
     idxSV,
+    rawIdxSV,
     markPanEnded,
     posSV,
     reduceMotionSV,

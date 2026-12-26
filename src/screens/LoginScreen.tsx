@@ -819,17 +819,20 @@ export default function LoginScreen() {
       if (activePollKeyRef.current !== key) return;
       try {
         const res = await bilibiliApi.pollQrCode(key);
+        if (!pollingRef.current || activePollKeyRef.current !== key) return;
         if (res.data.code === 0) {
           const rawUrl = String(res.data?.url || '');
           let cookie = buildBilibiliCookieFromUrl(rawUrl);
           if (!cookie.includes('SESSDATA') && /ticket=|crossDomain/i.test(rawUrl)) {
             try {
               cookie = pickBiliCookies(await bilibiliApi.exchangeTicket(rawUrl));
+              if (!pollingRef.current || activePollKeyRef.current !== key) return;
               logWarn(
                 `[bili-login] ticket 换 cookie ${cookie.includes('SESSDATA') ? '成功' : '失败（无 SESSDATA）'}`,
                 'login.pollBili',
               );
             } catch (_e) {
+              if (!pollingRef.current || activePollKeyRef.current !== key) return;
               logWarn('[bili-login] ticket 换 cookie 异常', 'login.pollBili');
             }
           }
@@ -842,6 +845,7 @@ export default function LoginScreen() {
             return;
           }
           const nav = await bilibiliApi.checkLoginStatus(cookie);
+          if (!pollingRef.current || activePollKeyRef.current !== key) return;
           const userInfo =
             nav?.code === 0 && nav?.data?.isLogin
               ? {
@@ -852,6 +856,7 @@ export default function LoginScreen() {
               : null;
           setSettings({ bilibiliCookie: cookie, bilibiliUserInfo: userInfo });
           await saveSettings({ bilibiliCookie: cookie, bilibiliUserInfo: userInfo });
+          if (!pollingRef.current || activePollKeyRef.current !== key) return;
           setBiliStatus(t('B站登录成功'));
           return;
         }
@@ -867,6 +872,7 @@ export default function LoginScreen() {
         }
       }
     }
+    if (!pollingRef.current || activePollKeyRef.current !== key) return;
     setBiliStatus(t('B站登录超时'));
     setBiliExpired(true);
   };

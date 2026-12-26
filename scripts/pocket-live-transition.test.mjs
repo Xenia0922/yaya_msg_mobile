@@ -295,6 +295,9 @@ const { buildLiveBarrageRoomKey } = load('../src/hooks/useLiveBarrage.ts', {
     subscribeNimSession: () => () => {},
   },
   '../services/pocketNim/types': {},
+  '../store': {
+    useSettingsStore: { getState: () => ({ settings: { p48Token: '' } }) },
+  },
   '../services/pocketNim/codec': {
     isLiveEndMessage: () => false,
     isLiveStreamTransition: () => false,

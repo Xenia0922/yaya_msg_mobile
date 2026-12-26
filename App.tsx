@@ -1578,7 +1578,7 @@ export default function App() {
   announceOpenRef.current = Boolean(announceModal);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !settingsReady) return;
     let mounted = true;
     let inFlight = false;
     let lastFetchAt = 0;
@@ -1688,8 +1688,8 @@ export default function App() {
       pollTimer = null;
     };
 
-    void pullNotice();
     if (AppState.currentState === 'active') {
+      void pullNotice();
       startPolling();
     }
 
@@ -1709,7 +1709,7 @@ export default function App() {
       stopPolling();
       appSub.remove();
     };
-  }, [hydrated]);
+  }, [hydrated, settingsReady]);
 
   useEffect(() => {
     let mounted = true;
@@ -1961,6 +1961,13 @@ export default function App() {
           animationType="none"
           statusBarTranslucent
           navigationBarTranslucent
+          supportedOrientations={[
+            'portrait',
+            'portrait-upside-down',
+            'landscape',
+            'landscape-left',
+            'landscape-right',
+          ]}
           onRequestClose={() => {
             if (!displayAnnounce?.force) {
               hapticSelection();

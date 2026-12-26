@@ -4,6 +4,7 @@ import { LiveChatroom, type ChatroomStatus } from '../services/pocketNim/chatroo
 import { loadNimCredentials, loadSelfProfile } from '../services/pocketNim/credentials';
 import { getNimSessionEpoch, subscribeNimSession } from '../services/pocketNim/session';
 import { BarrageItem } from '../services/pocketNim/types';
+import { useSettingsStore } from '../store';
 import {
   isLiveEndMessage,
   isLiveStreamTransition,
@@ -16,6 +17,8 @@ const RESOLVE_TIMEOUT_MS = 10_000;
 const CONNECT_STALL_TIMEOUT_MS = 12_000;
 const RECONNECT_BACKOFF_MS = [3000, 5000, 8000, 12000, 15000] as const;
 const MAX_AUTO_RETRIES = 12;
+const RECENT_LOCAL_MAX = 6;
+const RECENT_LOCAL_WINDOW_MS = 15_000;
 let localMsgSeq = 0;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -124,13 +127,15 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
   const autoRetryCountRef = useRef(0);
   const permanentErrorRef = useRef(false);
 
-  const lastLocalRef = useRef<{
-    nick: string;
-    userId: string;
-    text: string;
-    ts: number;
-    consumed: boolean;
-  } | null>(null);
+  const recentLocalRef = useRef<
+    Array<{
+      nick: string;
+      userId: string;
+      text: string;
+      ts: number;
+      consumed: boolean;
+    }>
+  >([]);
 
   const retry = useCallback(() => {
     autoRetryCountRef.current = 0;
@@ -147,7 +152,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       roomKeyRef.current = roomKey;
       autoRetryCountRef.current = 0;
       permanentErrorRef.current = false;
-      lastLocalRef.current = null;
+      recentLocalRef.current = [];
       transitionIdsRef.current.clear();
       pkStateRef.current = { active: false, users: [] };
       setItems([]);
@@ -232,9 +237,17 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
         !!credentials,
       );
       if (!credentials) {
-        permanentErrorRef.current = true;
-        setStatus('error');
-        setError('未取到云信登录凭证，请先登录口袋48账号');
+        const hasPocketToken = Boolean(
+          String(useSettingsStore.getState().settings?.p48Token || '').trim(),
+        );
+        if (!hasPocketToken) {
+          permanentErrorRef.current = true;
+          setStatus('error');
+          setError('未取到云信登录凭证，请先登录口袋48账号');
+        } else {
+          setStatus('error');
+          setError('云信登录凭证获取失败，正在重试…');
+        }
         return;
       }
       if (!chatroom?.roomId) {
@@ -277,32 +290,48 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
             setLastLiveEvent(item.messageType);
             if (!transitionIdsRef.current.has(item.id)) {
               transitionIdsRef.current.add(item.id);
-              if (transitionIdsRef.current.size > 100) transitionIdsRef.current.clear();
+              if (transitionIdsRef.current.size > 100) {
+                const half = Math.floor(transitionIdsRef.current.size / 2);
+                let removed = 0;
+                for (const key of transitionIdsRef.current) {
+                  transitionIdsRef.current.delete(key);
+                  removed += 1;
+                  if (removed >= half) break;
+                }
+              }
               setStreamRevision((n) => n + 1);
             }
             return false;
           });
 
-          const lastLocal = lastLocalRef.current;
-          const canMatchLocal = Boolean(lastLocal && (lastLocal.userId || lastLocal.nick));
-          const deduped =
-            lastLocal && canMatchLocal && !lastLocal.consumed && Date.now() - lastLocal.ts < 60000
-              ? chatItems.filter((it) => {
+          const now = Date.now();
+          const activeLocals = recentLocalRef.current.filter(
+            (entry) => !entry.consumed && now - entry.ts < RECENT_LOCAL_WINDOW_MS,
+          );
+          recentLocalRef.current = activeLocals;
+          const deduped = activeLocals.length
+            ? chatItems.filter((it) => {
+                const matchIdx = activeLocals.findIndex((entry) => {
+                  if (entry.consumed || it.text !== entry.text) return false;
+                  const hasIdentity = Boolean(entry.userId || entry.nick);
+                  if (!hasIdentity) return true;
                   const userMatch =
-                    Boolean(lastLocal.userId) &&
+                    Boolean(entry.userId) &&
                     Boolean(it.userId) &&
-                    String(it.userId) === lastLocal.userId;
-                  const nickMatch = Boolean(lastLocal.nick) && it.nick === lastLocal.nick;
-                  if (
-                    it.text === lastLocal.text &&
-                    (userMatch || ((!lastLocal.userId || !it.userId) && nickMatch))
-                  ) {
-                    lastLocal.consumed = true;
-                    return false;
-                  }
-                  return true;
-                })
-              : chatItems;
+                    String(it.userId) === entry.userId;
+                  const nickMatch = Boolean(entry.nick) && it.nick === entry.nick;
+                  return userMatch || ((!entry.userId || !it.userId) && nickMatch);
+                });
+                if (matchIdx >= 0) {
+                  activeLocals[matchIdx].consumed = true;
+                  return false;
+                }
+                return true;
+              })
+            : chatItems;
+          if (activeLocals.some((entry) => entry.consumed)) {
+            recentLocalRef.current = activeLocals.filter((entry) => !entry.consumed);
+          }
           setItems((prev) => {
             const seen = new Set(prev.map((item) => item.id));
             const fresh = deduped.filter((item) => !seen.has(item.id));
@@ -368,7 +397,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       setRetryToken((n) => n + 1);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [enabled, liveEnded, liveId, retryToken, status]);
+  }, [enabled, explicitRoomId, liveEnded, liveId, module, retryToken, status]);
 
   const send = useCallback(async (text: string) => {
     const instance = chatroomRef.current;
@@ -377,7 +406,10 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     const content = String(text || '').trim();
 
     const pending = { nick: '', userId: '', text: content, ts: Date.now(), consumed: false };
-    lastLocalRef.current = pending;
+    recentLocalRef.current = recentLocalRef.current
+      .filter((entry) => !entry.consumed && pending.ts - entry.ts < RECENT_LOCAL_WINDOW_MS)
+      .slice(-(RECENT_LOCAL_MAX - 1));
+    recentLocalRef.current.push(pending);
     const profilePromise = loadSelfProfile().catch(() => null);
     void profilePromise.then((self) => {
       if (!self || pending.consumed) return;
@@ -387,7 +419,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     try {
       await instance.send(content);
     } catch (err) {
-      if (lastLocalRef.current === pending) lastLocalRef.current = null;
+      recentLocalRef.current = recentLocalRef.current.filter((entry) => entry !== pending);
       throw err;
     }
 

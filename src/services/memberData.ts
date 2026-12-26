@@ -310,6 +310,7 @@ async function fetchSelfMemberDb(): Promise<{ members: Member[]; updatedAt: numb
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = parseMaybeJson(await res.text());
+      if (!json || typeof json !== 'object') throw new Error('成员库格式无效');
       const parsedTime = Date.parse(String(json?.updatedAt || ''));
       const updatedAt =
         Number.isFinite(parsedTime) && parsedTime <= Date.now() + 86400000 ? parsedTime : 0;
@@ -347,10 +348,13 @@ async function fetchSelfMemberDb(): Promise<{ members: Member[]; updatedAt: numb
   throw lastErr || new Error('成员库拉取失败');
 }
 
-let lastDbSourceOk = true;
-let lastDbSourceUpdatedAt = 0;
+interface FetchOfficialMembersResult {
+  members: Member[];
+  dbSourceOk: boolean;
+  dbSourceUpdatedAt: number;
+}
 
-export async function fetchOfficialMembers(): Promise<Member[]> {
+async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResult> {
   const [dbSettled, catalogSettled, mapSettled, starListSettled, accidSettled] =
     await Promise.allSettled([
       fetchSelfMemberDb(),
@@ -361,8 +365,8 @@ export async function fetchOfficialMembers(): Promise<Member[]> {
         : Promise.resolve(null),
       syncStarAccids(),
     ]);
-  lastDbSourceOk = dbSettled.status === 'fulfilled';
-  lastDbSourceUpdatedAt = dbSettled.status === 'fulfilled' ? dbSettled.value.updatedAt : 0;
+  const dbSourceOk = dbSettled.status === 'fulfilled';
+  const dbSourceUpdatedAt = dbSettled.status === 'fulfilled' ? dbSettled.value.updatedAt : 0;
 
   let dbMembers: Member[] = dbSettled.status === 'fulfilled' ? dbSettled.value.members : [];
   if (!dbMembers.length) {
@@ -681,12 +685,11 @@ export async function fetchOfficialMembers(): Promise<Member[]> {
     );
   }
 
-  try {
-    await hydrateRoomMap();
-    seedRoomMapFromMembers(members);
-  } catch (e: any) {
-    logWarn(`[memberData] 房间映射缓存预热失败：${e?.message || String(e)}`, 'memberData');
-  }
+  return { members, dbSourceOk, dbSourceUpdatedAt };
+}
+
+export async function fetchOfficialMembers(): Promise<Member[]> {
+  const { members } = await fetchOfficialMembersInternal();
   return members;
 }
 
@@ -702,27 +705,25 @@ async function persist(
     source,
     sourceUpdatedAt,
   };
-  await Promise.all([
-    AsyncStorage.setItem(
-      CACHE_KEY,
-      JSON.stringify({
-        members,
-        ...meta,
-      }),
-    ),
-    AsyncStorage.setItem(MEMBER_META_KEY, JSON.stringify(meta)),
-  ]);
+  await AsyncStorage.setItem(
+    CACHE_KEY,
+    JSON.stringify({
+      members,
+      ...meta,
+    }),
+  );
+  await AsyncStorage.setItem(MEMBER_META_KEY, JSON.stringify(meta));
 }
 
 async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
-  const members = await fetchOfficialMembers();
+  const { members, dbSourceOk, dbSourceUpdatedAt } = await fetchOfficialMembersInternal();
 
   let prev: Member[] = [];
   try {
     prev = (await loadCachedMemberData()) ?? [];
   } catch {}
 
-  if (!lastDbSourceOk && prev.length) {
+  if (!dbSourceOk && prev.length) {
     logWarn(
       `[memberData] yk1z 成员库不可用 → 拒绝退化为「无房间映射」的官方目录（900 位），保留本地 ${prev.length} 位`,
       'memberData',
@@ -804,8 +805,8 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
           (!e.yklzId || Number(m.yklzId) > Number(e.yklzId));
         const remoteIsNewerSmall =
           remoteHasLargerSmall &&
-          ((lastDbSourceUpdatedAt > 0 && e.verifiedAt < lastDbSourceUpdatedAt) ||
-            (lastDbSourceUpdatedAt === 0 && Date.now() - e.verifiedAt > 10 * 60 * 1000));
+          ((dbSourceUpdatedAt > 0 && e.verifiedAt < dbSourceUpdatedAt) ||
+            (dbSourceUpdatedAt === 0 && Date.now() - e.verifiedAt > 10 * 60 * 1000));
         m.channelId = e.channelId;
         m.serverId = e.serverId;
         if (e.yklzId && !remoteIsNewerSmall) m.yklzId = e.yklzId;
@@ -835,7 +836,7 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
     );
   }
 
-  await persist(members, 'official', lastDbSourceUpdatedAt);
+  await persist(members, 'official', dbSourceUpdatedAt);
 
   try {
     await AsyncStorage.multiRemove(OLD_CACHE_KEYS);

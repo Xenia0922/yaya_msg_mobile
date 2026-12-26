@@ -264,7 +264,6 @@ final class PocketNimChatroomModule: RCTEventEmitter, NimChatroomClientListener 
     resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
   ) {
-    disconnectSlot(channelKey: channelKey, emitDisconnected: false)
     guard !appKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -272,6 +271,7 @@ final class PocketNimChatroomModule: RCTEventEmitter, NimChatroomClientListener 
       reject("E_PARAM", "缺少有效的 appKey/account/token/roomId", nil)
       return
     }
+    disconnectSlot(channelKey: channelKey, emitDisconnected: false)
     let next = NimChatroomClient(
       appKey: appKey,
       account: account,

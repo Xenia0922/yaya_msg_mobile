@@ -507,6 +507,8 @@ export default function InvoiceScreen() {
       initialCursor: string,
       seq: number,
       onProgress?: (page: number) => void,
+      replaceFirst = false,
+      onItems?: (count: number) => void,
     ): Promise<{ items: OrderItem[]; remainingCursor: string; cancelled: boolean }> => {
       let cursor = String(initialCursor || '0');
       let page = 0;
@@ -530,13 +532,18 @@ export default function InvoiceScreen() {
         const list = unwrapList(data?.orderList || data?.list || data?.data || data);
         const mapped = mapRawOrders(list);
         collected.push(...mapped);
-
         if (mapped.length > 0) {
+          onItems?.(mapped.length);
+        }
+
+        if (replaceFirst && page === 1) {
+          setOrders(mapped);
+        } else if (mapped.length > 0) {
           setOrders((prev) => mergeOrderItems(prev, mapped));
         }
 
         const nextCursor = String(data?.nextTime || '').trim();
-        if (!nextCursor || nextCursor === cursor || mapped.length === 0) {
+        if (!nextCursor || nextCursor === '0' || nextCursor === cursor || mapped.length === 0) {
           cursor = '';
         } else {
           cursor = nextCursor;
@@ -591,12 +598,13 @@ export default function InvoiceScreen() {
       nextTimeRef.current = '';
       setNextTime('');
       setError('');
-      setOrders([]);
+      if (!isPull) setOrders([]);
       setProgressText('');
 
       if (isPull) setRefreshing(true);
       else setLoading(true);
 
+      let partialLoaded = 0;
       try {
         const configRes = await pocketApi.getInvoiceConfig().catch(() => null);
         if (!mountedRef.current || seq !== fetchSeqRef.current) return;
@@ -617,7 +625,16 @@ export default function InvoiceScreen() {
                 month: ym,
               }),
             );
-            const res = await fetchMonthPages(ym, '0', seq);
+            const res = await fetchMonthPages(
+              ym,
+              '0',
+              seq,
+              undefined,
+              isPull && i === 0,
+              (count) => {
+                partialLoaded += count;
+              },
+            );
             if (res.cancelled) return;
           }
           if (mountedRef.current && seq === fetchSeqRef.current) {
@@ -626,11 +643,20 @@ export default function InvoiceScreen() {
             setProgressText('');
           }
         } else {
-          const res = await fetchMonthPages(targetMonth, '0', seq, (page) => {
-            if (mountedRef.current && seq === fetchSeqRef.current) {
-              setProgressText(page > 1 ? t('正在加载第 {page} 页…', { page }) : '');
-            }
-          });
+          const res = await fetchMonthPages(
+            targetMonth,
+            '0',
+            seq,
+            (page) => {
+              if (mountedRef.current && seq === fetchSeqRef.current) {
+                setProgressText(page > 1 ? t('正在加载第 {page} 页…', { page }) : '');
+              }
+            },
+            isPull,
+            (count) => {
+              partialLoaded += count;
+            },
+          );
           if (res.cancelled) return;
           if (mountedRef.current && seq === fetchSeqRef.current) {
             nextTimeRef.current = res.remainingCursor;
@@ -640,8 +666,12 @@ export default function InvoiceScreen() {
         }
       } catch (e: any) {
         if (mountedRef.current && seq === fetchSeqRef.current) {
+          const errMsg = errorMessage(e);
           setProgressText('');
-          setError(errorMessage(e));
+          setError(errMsg);
+          if (partialLoaded > 0 || isPull) {
+            showToast(errMsg);
+          }
         }
       } finally {
         if (seq === fetchSeqRef.current && mountedRef.current) {

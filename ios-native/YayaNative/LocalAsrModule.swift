@@ -6,6 +6,7 @@ import Speech
 @objc(LocalAsr)
 final class LocalAsrModule: RCTEventEmitter {
   private static let engineId = "apple-speech-native"
+  private let listenersLock = NSLock()
   private var hasListeners = false
 
   @objc
@@ -17,11 +18,23 @@ final class LocalAsrModule: RCTEventEmitter {
     return ["AsrPluginProgress", "AsrTranscribeProgress"]
   }
 
-  override func startObserving() { hasListeners = true }
-  override func stopObserving() { hasListeners = false }
+  override func startObserving() {
+    listenersLock.lock()
+    hasListeners = true
+    listenersLock.unlock()
+  }
+
+  override func stopObserving() {
+    listenersLock.lock()
+    hasListeners = false
+    listenersLock.unlock()
+  }
 
   private func emitProgress(audioUrl: String, phase: String, partialText: String = "") {
-    guard hasListeners else { return }
+    listenersLock.lock()
+    let listening = hasListeners
+    listenersLock.unlock()
+    guard listening else { return }
     sendEvent(withName: "AsrTranscribeProgress", body: [
       "audioUrl": audioUrl,
       "phase": phase,
@@ -72,7 +85,10 @@ final class LocalAsrModule: RCTEventEmitter {
     resolver resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
-    if hasListeners {
+    listenersLock.lock()
+    let listening = hasListeners
+    listenersLock.unlock()
+    if listening {
       sendEvent(withName: "AsrPluginProgress", body: [
         "modelId": modelId,
         "phase": "ready",
@@ -127,9 +143,17 @@ final class LocalAsrModule: RCTEventEmitter {
     var req = URLRequest(url: url, timeoutInterval: 30)
     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
 
-    URLSession.shared.downloadTask(with: req) { tmpURL, _, err in
+    URLSession.shared.downloadTask(with: req) { tmpURL, response, err in
       if let err {
         completion(.failure(err))
+        return
+      }
+      if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+        completion(.failure(NSError(
+          domain: "LocalAsr",
+          code: http.statusCode,
+          userInfo: [NSLocalizedDescriptionKey: "音频下载失败 (HTTP \(http.statusCode))"]
+        )))
         return
       }
       guard let tmpURL else {
@@ -191,11 +215,17 @@ final class LocalAsrModule: RCTEventEmitter {
     let useOnDevice = preferOnDevice && recognizer.supportsOnDeviceRecognition
     req.requiresOnDeviceRecognition = useOnDevice
 
+    let settleLock = NSLock()
     var settled = false
     recognizer.recognitionTask(with: req) { [weak self] taskResult, taskErr in
-      if settled { return }
+      settleLock.lock()
+      if settled {
+        settleLock.unlock()
+        return
+      }
       if let taskErr = taskErr {
         settled = true
+        settleLock.unlock()
         if useOnDevice && allowOnlineFallback, let self = self {
           self.runRecognition(
             recognizer: recognizer,
@@ -209,8 +239,12 @@ final class LocalAsrModule: RCTEventEmitter {
         completion(.failure(taskErr))
         return
       }
-      guard let taskResult = taskResult, taskResult.isFinal else { return }
+      guard let taskResult = taskResult, taskResult.isFinal else {
+        settleLock.unlock()
+        return
+      }
       settled = true
+      settleLock.unlock()
       completion(.success(taskResult))
     }
   }

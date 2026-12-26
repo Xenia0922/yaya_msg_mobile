@@ -272,6 +272,19 @@ export default function HomeScreen() {
   const scrollRef = useRef<ScrollView>(null);
   useScrollToTop(scrollRef);
   const focusedRef = useRef(navigation.isFocused());
+  useEffect(() => {
+    focusedRef.current = navigation.isFocused();
+    const offFocus = navigation.addListener('focus', () => {
+      focusedRef.current = true;
+    });
+    const offBlur = navigation.addListener('blur', () => {
+      focusedRef.current = false;
+    });
+    return () => {
+      offFocus();
+      offBlur();
+    };
+  }, [navigation]);
   const lastGongyanAtRef = useRef(0);
   const lastFollowedIdsAtRef = useRef(0);
   const lastLivesAtRef = useRef(0);
@@ -352,9 +365,13 @@ export default function HomeScreen() {
   const gongyanRetryRef = useRef(0);
   const gongyanHasDataRef = useRef(false);
 
+  const gongyanRoomsRef = useRef<BilibiliLiveRoom[]>([]);
   const gongyanLiveRef = useRef<Record<string, boolean>>({});
 
   const gongyanInfoRef = useRef<Record<string, { title: string; cover: string }>>({});
+  useEffect(() => {
+    gongyanRoomsRef.current = gongyanRooms;
+  }, [gongyanRooms]);
   useEffect(() => {
     gongyanLiveRef.current = gongyanLive;
   }, [gongyanLive]);
@@ -467,7 +484,7 @@ export default function HomeScreen() {
       AsyncStorage.setItem(
         GONGYAN_CACHE_KEY,
         JSON.stringify({
-          rooms: biliSettled.status === 'fulfilled' ? filtered : undefined,
+          rooms: biliSettled.status === 'fulfilled' ? filtered : gongyanRoomsRef.current,
           live: next,
           info: infoMap,
           openLives: nextOpenLives,

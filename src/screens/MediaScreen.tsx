@@ -1580,13 +1580,13 @@ export default function MediaScreen() {
   const inSystemPipRef = useRef(false);
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') {
+      if (state === 'background') {
         if (!inSystemPipRef.current) {
           ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(
             () => {},
           );
         }
-      } else if (playing) {
+      } else if (state === 'active' && playing) {
         const wantLandscape = usePlayerStore.getState().fullscreen || isFullscreen || isLandscape;
         ScreenOrientation.lockAsync(
           wantLandscape

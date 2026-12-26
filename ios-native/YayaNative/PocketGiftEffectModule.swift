@@ -10,6 +10,7 @@ final class PocketGiftEffectModule: NSObject, PAGViewListener {
   private static let host = "https://source.48.cn"
   private static let ua = "PocketFans201807/7.0.41 (iPhone; iOS 18.0; Scale/3.00)"
   private static let maxQueue = 12
+  private static let maxUncompressedBytes = 20 * 1024 * 1024
   private static let bottomInsetPt: CGFloat = 120
 
   private struct EffectItem {
@@ -171,7 +172,9 @@ final class PocketGiftEffectModule: NSObject, PAGViewListener {
     lock.lock()
     let stop = activeStop
     lock.unlock()
-    stop?()
+    if let stop {
+      DispatchQueue.main.async(execute: stop)
+    }
   }
 
   private func finish() {
@@ -274,7 +277,9 @@ final class PocketGiftEffectModule: NSObject, PAGViewListener {
       let lNameLen = u16(localOffset + 26)
       let lExtraLen = u16(localOffset + 28)
       let dataStart = localOffset + 30 + lNameLen + lExtraLen
-      guard dataStart + compSize <= count, uncompSize <= 20 * 1024 * 1024 else { continue }
+      guard dataStart + compSize <= count,
+            compSize <= Self.maxUncompressedBytes,
+            uncompSize <= Self.maxUncompressedBytes else { continue }
       let slice = zip.subdata(in: dataStart ..< (dataStart + compSize))
       if method == 0 {
         return slice
@@ -291,24 +296,31 @@ final class PocketGiftEffectModule: NSObject, PAGViewListener {
     guard initStatus == Z_OK else { return nil }
     defer { inflateEnd(&stream) }
 
+    let maxBytes = Self.maxUncompressedBytes
     var out = Data()
-    out.reserveCapacity(max(expectedSize, 4096))
+    out.reserveCapacity(min(max(expectedSize, 4096), maxBytes))
     var chunk = [UInt8](repeating: 0, count: 4096)
     let ok: Bool = data.withUnsafeBytes { rawBuf in
       guard let base = rawBuf.bindMemory(to: Bytef.self).baseAddress else { return false }
       stream.next_in = UnsafeMutablePointer(mutating: base)
       stream.avail_in = uInt(data.count)
       while true {
+        var streamStatus: Int32 = Z_OK
         let produced: Int = chunk.withUnsafeMutableBytes { outBuf in
           stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
           stream.avail_out = uInt(4096)
           let st = zlib.inflate(&stream, Z_NO_FLUSH)
+          streamStatus = st
           let n = 4096 - Int(stream.avail_out)
           return (st == Z_OK || st == Z_STREAM_END) ? n : -1
         }
         if produced < 0 { return false }
-        if produced > 0 { out.append(chunk, count: produced) }
-        if stream.avail_in == 0 && produced == 0 { break }
+        if produced > 0 {
+          if out.count + produced > maxBytes { return false }
+          out.append(chunk, count: produced)
+        }
+        if streamStatus == Z_STREAM_END { break }
+        if stream.avail_in == 0 && produced == 0 { return false }
       }
       return true
     }

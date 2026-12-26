@@ -47,6 +47,7 @@ const CACHE_TTL_MS = 20_000;
 
 let cachedLives: { at: number; items: ActiveOpenLiveItem[] } | null = null;
 let inflightLives: Promise<ActiveOpenLiveItem[]> | null = null;
+let livesSeq = 0;
 
 function isHlsUrl(url: string): boolean {
   const lower = url.toLowerCase();
@@ -235,7 +236,9 @@ function isLiveOpenLiveItem(raw: any): boolean {
   }
   // Pocket48 OpenLive official status enum (C6558):
   // 1 = upcoming / not started (playStreams: []), 2 = LIVE, 4 = ended / replay.
-  const st = Number(raw.status ?? raw.liveStatus ?? NaN);
+  const rawStatus = raw.status ?? raw.liveStatus;
+  const st =
+    rawStatus === undefined || rawStatus === null || rawStatus === '' ? NaN : Number(rawStatus);
   if (Number.isFinite(st)) {
     return st === 2;
   }
@@ -251,7 +254,8 @@ export async function fetchActiveOpenLives(force = false): Promise<ActiveOpenLiv
     return inflightLives;
   }
 
-  inflightLives = (async () => {
+  const seq = ++livesSeq;
+  const req = (async () => {
     const res = await pocketApi.getOpenLivePublicList({ groupId: 0, next: 0, record: false });
     const rawList = unwrapList(res, [
       'content.liveList',
@@ -290,13 +294,17 @@ export async function fetchActiveOpenLives(force = false): Promise<ActiveOpenLiv
         playStreams: extractOpenLiveStreams(raw),
       });
     }
-    cachedLives = { at: Date.now(), items };
+    if (seq === livesSeq) {
+      cachedLives = { at: Date.now(), items };
+    }
     return items;
   })().finally(() => {
-    inflightLives = null;
+    if (seq === livesSeq && inflightLives === req) {
+      inflightLives = null;
+    }
   });
-
-  return inflightLives;
+  inflightLives = req;
+  return req;
 }
 
 export async function resolveOpenLiveDetail(liveId: string): Promise<ResolvedOpenLiveDetail> {

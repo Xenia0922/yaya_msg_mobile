@@ -5,9 +5,12 @@ import { requestJson } from '../utils/network';
 const BILIBILI_WEB_API = 'https://api.bilibili.com';
 const BILIBILI_LIVE_API = 'https://api.live.bilibili.com';
 const ANON_COOKIE_TTL_MS = 6 * 60 * 60 * 1000;
+const ANON_COOKIE_FAIL_BACKOFF_MS = 30 * 1000;
 
 let cachedAnonCookie = '';
 let cachedAnonCookieAt = 0;
+let anonCookieFailAt = 0;
+let anonCookieGen = 0;
 let inflightAnonCookie: Promise<string> | null = null;
 
 function getCookie(): string {
@@ -34,30 +37,44 @@ async function ensureAnonBiliCookie(force = false): Promise<string> {
   if (!force && cachedAnonCookie && now - cachedAnonCookieAt < ANON_COOKIE_TTL_MS) {
     return mergeBiliCookies(userCookie, cachedAnonCookie);
   }
+  if (!force && anonCookieFailAt > 0 && now - anonCookieFailAt < ANON_COOKIE_FAIL_BACKOFF_MS) {
+    return mergeBiliCookies(userCookie, cachedAnonCookie);
+  }
   if (!force && inflightAnonCookie) {
     const anon = await inflightAnonCookie;
     return mergeBiliCookies(userCookie, anon);
   }
-  inflightAnonCookie = (async () => {
+  const gen = ++anonCookieGen;
+  const req = (async () => {
     try {
       const res = await requestJson<any>(`${BILIBILI_WEB_API}/x/frontend/finger/spi`, {
         headers: biliHeaders('', 'https://www.bilibili.com/'),
         timeout: 6000,
       });
+      if (gen !== anonCookieGen) return cachedAnonCookie;
       const b3 = String(res?.data?.b_3 || '').trim();
       const b4 = String(res?.data?.b_4 || '').trim();
       if (b3) {
         cachedAnonCookie = b4 ? `buvid3=${b3}; buvid4=${b4}` : `buvid3=${b3}`;
         cachedAnonCookieAt = Date.now();
+        anonCookieFailAt = 0;
+      } else {
+        anonCookieFailAt = Date.now();
       }
     } catch {
+      if (gen === anonCookieGen) {
+        anonCookieFailAt = Date.now();
+      }
       // Keep previous cachedAnonCookie if available.
     }
     return cachedAnonCookie;
   })().finally(() => {
-    inflightAnonCookie = null;
+    if (gen === anonCookieGen && inflightAnonCookie === req) {
+      inflightAnonCookie = null;
+    }
   });
-  const anon = await inflightAnonCookie;
+  inflightAnonCookie = req;
+  const anon = await req;
   return mergeBiliCookies(userCookie, anon);
 }
 
@@ -388,7 +405,10 @@ export const bilibiliApi = {
       if (playData.is_hidden === true) {
         throw new Error('该直播间当前为隐藏/测试状态，尚未正式开播');
       }
-      if (playData.encrypted === true && playData.pwd_verified !== true) {
+      if (
+        (playData.encrypted === true || playData.is_encrypted === true) &&
+        playData.pwd_verified !== true
+      ) {
         throw new Error('该直播间当前为加密房间，暂无法直接播放');
       }
       throw new Error('未找到可用的直播播放地址');

@@ -335,6 +335,7 @@ export default function NetfaceScreen() {
   const pendingSignalsRef = useRef<NetfacePendingSignal[]>([]);
   const signalOverflowRef = useRef(false);
   const refreshBusyRef = useRef(false);
+  const lastSignalLobbyRefreshRef = useRef(0);
   const lobbySeqRef = useRef(0);
   const historyBusyRef = useRef(false);
   const historySeqRef = useRef(0);
@@ -648,12 +649,12 @@ export default function NetfaceScreen() {
             }
             if (status !== 'connecting') {
               clearSignalGraceTimer();
-              if (sessionRef.current && !enteringRef.current) {
+              if (sessionRef.current && !sessionRef.current.ending && !enteringRef.current) {
                 finishInteractionRef.current(
                   detail || t('实时通知中断，已停止音视频，请重新进入房间'),
                   true,
                 );
-              } else if (!enteringRef.current) {
+              } else if (!sessionRef.current && !enteringRef.current) {
                 scheduleLobbyReconnect();
               }
             }
@@ -716,6 +717,9 @@ export default function NetfaceScreen() {
               return;
             }
 
+            const now = Date.now();
+            if (now - lastSignalLobbyRefreshRef.current < 3000) return;
+            lastSignalLobbyRefreshRef.current = now;
             void loadLobbyRef.current(false);
           },
         });
@@ -1597,6 +1601,7 @@ export default function NetfaceScreen() {
       setDismissedEntryId(item.eventId);
 
       const gen = generationRef.current;
+      let ownerAttemptId = attemptId;
       let admitted = false;
       let rollbackDone = false;
       let timedOut = false;
@@ -1673,7 +1678,10 @@ export default function NetfaceScreen() {
 
         // 先初始化 ZEGO 引擎再调 joinNetface（失败不消耗资格）
         await createNetfaceEngine(appId, appSign, 3);
-        if (attemptId !== joinAttemptIdRef.current) return;
+        if (attemptId !== joinAttemptIdRef.current) {
+          void destroyNetfaceEngine().catch(() => {});
+          return;
+        }
         engineCreatedRef.current = true;
         if (isStaleAttempt()) {
           stopRtc();
@@ -1702,7 +1710,10 @@ export default function NetfaceScreen() {
 
         // 正式占位入房
         const joinRes: any = await pocketApi.joinNetface(item.eventId);
-        if (attemptId !== joinAttemptIdRef.current) return;
+        if (attemptId !== joinAttemptIdRef.current) {
+          void pocketApi.quitNetface(item.eventId).catch(() => {});
+          return;
+        }
         admitted = true;
         if (isStaleAttempt()) {
           await rollback();
@@ -1892,7 +1903,9 @@ export default function NetfaceScreen() {
 
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutTimer = setTimeout(() => {
+          if (attemptId !== joinAttemptIdRef.current) return;
           timedOut = true;
+          ownerAttemptId = ++joinAttemptIdRef.current;
           reject(new Error(t('进入云握手超时，请稍后重试')));
         }, NETFACE_JOIN_TIMEOUT_MS);
       });
@@ -1900,13 +1913,15 @@ export default function NetfaceScreen() {
       try {
         await Promise.race([runJoin(), timeoutPromise]);
       } catch (err) {
-        if (attemptId !== joinAttemptIdRef.current) return;
+        if (ownerAttemptId !== joinAttemptIdRef.current) return;
         const msg = errorMessage(err);
         logWarn(`[netface] join failed: ${msg}`, 'netface');
         stopRtc();
         await rtcCleanupRef.current.catch(() => {});
-        sessionRef.current = null;
-        if (mountedRef.current) setSession(null);
+        if (ownerAttemptId === joinAttemptIdRef.current) {
+          sessionRef.current = null;
+          if (mountedRef.current) setSession(null);
+        }
         let quitFailed = false;
         if (admitted && !rollbackDone) {
           rollbackDone = true;
@@ -1916,7 +1931,7 @@ export default function NetfaceScreen() {
             quitFailed = true;
           }
         }
-        if (mountedRef.current && attemptId === joinAttemptIdRef.current) {
+        if (mountedRef.current && ownerAttemptId === joinAttemptIdRef.current) {
           if (lobbyChatRoomIdRef.current) {
             void connectLobbySignals(lobbyChatRoomIdRef.current);
           }
@@ -1936,7 +1951,7 @@ export default function NetfaceScreen() {
           clearTimeout(timeoutTimer);
           timeoutTimer = null;
         }
-        if (attemptId === joinAttemptIdRef.current) {
+        if (ownerAttemptId === joinAttemptIdRef.current) {
           enteringRef.current = false;
           enteringEventIdRef.current = '';
           busyIdRef.current = '';

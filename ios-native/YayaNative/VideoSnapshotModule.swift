@@ -147,11 +147,10 @@ final class VideoSnapshotModule: NSObject {
 
   private func copyOutputPixelBuffer(
     _ output: AVPlayerItemVideoOutput,
-    item: AVPlayerItem
+    itemTime: CMTime
   ) -> CVPixelBuffer? {
-    let currentTime = item.currentTime()
-    if currentTime.isValid, !currentTime.isIndefinite,
-       let buffer = output.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
+    if itemTime.isValid, !itemTime.isIndefinite,
+       let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
       return buffer
     }
     let hostItemTime = output.itemTime(forHostTime: CACurrentMediaTime())
@@ -184,7 +183,11 @@ final class VideoSnapshotModule: NSObject {
       newlyAttached = true
     }
 
-    let immediateBuffer = copyOutputPixelBuffer(output, item: item)
+    let itemCurrentTime = item.currentTime()
+    let itemStatus = item.status
+    let itemDuration = item.duration
+    let itemAsset = item.asset
+    let immediateBuffer = copyOutputPixelBuffer(output, itemTime: itemCurrentTime)
     let filename = sanitizeHint(filenameHint)
 
     DispatchQueue.global(qos: .userInitiated).async {
@@ -193,10 +196,10 @@ final class VideoSnapshotModule: NSObject {
         return
       }
 
-      if newlyAttached || item.status == .readyToPlay {
+      if newlyAttached || itemStatus == .readyToPlay {
         for _ in 0..<6 {
           Thread.sleep(forTimeInterval: 0.025)
-          if let buffer = self.copyOutputPixelBuffer(output, item: item),
+          if let buffer = self.copyOutputPixelBuffer(output, itemTime: itemCurrentTime),
              let image = self.imageFromPixelBuffer(buffer) {
             self.persistImage(image, filename: filename, saveToGallery: saveToGallery, resolve: resolve, reject: reject)
             return
@@ -205,13 +208,12 @@ final class VideoSnapshotModule: NSObject {
       }
 
       // Fallback path 1: finite VOD frame extraction via AVAssetImageGenerator
-      let duration = item.duration
-      if duration.isNumeric && !duration.isIndefinite {
-        let generator = AVAssetImageGenerator(asset: item.asset)
+      if itemDuration.isNumeric && !itemDuration.isIndefinite {
+        let generator = AVAssetImageGenerator(asset: itemAsset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
-        if let cgImage = try? generator.copyCGImage(at: item.currentTime(), actualTime: nil) {
+        if let cgImage = try? generator.copyCGImage(at: itemCurrentTime, actualTime: nil) {
           let image = UIImage(cgImage: cgImage)
           self.persistImage(image, filename: filename, saveToGallery: saveToGallery, resolve: resolve, reject: reject)
           return

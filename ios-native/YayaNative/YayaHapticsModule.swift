@@ -60,12 +60,12 @@ final class YayaHapticsModule: NSObject {
     }
   }
 
-  private static func machineIdentifier() -> String {
+  private static func machineIdentifier(fallbackModel: String) -> String {
     var systemInfo = utsname()
     uname(&systemInfo)
     return withUnsafePointer(to: &systemInfo.machine) {
       $0.withMemoryRebound(to: CChar.self, capacity: 1) { ptr in
-        String(validatingUTF8: ptr) ?? UIDevice.current.model
+        String(validatingUTF8: ptr) ?? fallbackModel
       }
     }
   }
@@ -75,35 +75,41 @@ final class YayaHapticsModule: NSObject {
     _ resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
-    let osVer = UIDevice.current.systemVersion
-    let model = Self.machineIdentifier()
-    let monitor = NWPathMonitor()
-    let queue = DispatchQueue(label: "com.yk1z.yayamsg.netenv")
-    var settled = false
-    let finish: (String) -> Void = { net in
-      if settled { return }
-      settled = true
-      monitor.cancel()
-      resolve(["os": osVer, "model": model, "net": net])
-    }
-    monitor.pathUpdateHandler = { path in
-      let net: String
-      if path.usesInterfaceType(.wifi) {
-        net = "wifi"
-      } else if path.usesInterfaceType(.cellular) {
-        net = "cellular"
-      } else if path.usesInterfaceType(.wiredEthernet) {
-        net = "ethernet"
-      } else if path.usesInterfaceType(.other) {
-        net = "vpn"
-      } else {
-        net = "other"
+    DispatchQueue.main.async {
+      let osVer = UIDevice.current.systemVersion
+      let model = Self.machineIdentifier(fallbackModel: UIDevice.current.model)
+      let monitor = NWPathMonitor()
+      let queue = DispatchQueue(label: "com.yk1z.yayamsg.netenv")
+      var settled = false
+      let finish: (String) -> Void = { net in
+        if settled { return }
+        settled = true
+        monitor.cancel()
+        resolve(["os": osVer, "model": model, "net": net])
       }
-      finish(net)
-    }
-    monitor.start(queue: queue)
-    queue.asyncAfter(deadline: .now() + 0.18) {
-      finish("other")
+      monitor.pathUpdateHandler = { path in
+        let hasVpn = path.usesInterfaceType(.other)
+          || path.availableInterfaces.contains { iface in
+            iface.type == .other || iface.name.hasPrefix("utun")
+          }
+        let net: String
+        if hasVpn {
+          net = "vpn"
+        } else if path.usesInterfaceType(.wifi) {
+          net = "wifi"
+        } else if path.usesInterfaceType(.cellular) {
+          net = "cellular"
+        } else if path.usesInterfaceType(.wiredEthernet) {
+          net = "ethernet"
+        } else {
+          net = "other"
+        }
+        finish(net)
+      }
+      monitor.start(queue: queue)
+      queue.asyncAfter(deadline: .now() + 0.18) {
+        finish("other")
+      }
     }
   }
 }

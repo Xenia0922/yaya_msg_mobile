@@ -246,17 +246,35 @@ final class RadioServiceModule: RCTEventEmitter {
 
     var req = URLRequest(url: url)
     req.setValue("https://h5.48.cn/", forHTTPHeaderField: "Referer")
-    let task = URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
-      guard let self, let data, let img = UIImage(data: data) else { return }
+    weak var weakTask: URLSessionDataTask?
+    let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+      guard let self else { return }
+      let statusOk: Bool
+      if let http = response as? HTTPURLResponse {
+        statusOk = (200...299).contains(http.statusCode)
+      } else {
+        statusOk = response != nil
+      }
+      guard error == nil, statusOk, let data, let img = UIImage(data: data) else {
+        DispatchQueue.main.async {
+          if let t = weakTask, self.artworkTask === t {
+            self.artworkTask = nil
+          }
+        }
+        return
+      }
       let artwork = self.makeArtwork(from: img)
       DispatchQueue.main.async {
-        self.artworkTask = nil
+        if let t = weakTask, self.artworkTask === t {
+          self.artworkTask = nil
+        }
         self.artworkCache.setObject(artwork, forKey: trimmed as NSString)
         guard self.lastCoverUrl == trimmed, !self.nowPlayingInfo.isEmpty else { return }
         self.nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = self.nowPlayingInfo
       }
     }
+    weakTask = task
     artworkTask = task
     task.resume()
   }

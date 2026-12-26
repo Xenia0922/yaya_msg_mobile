@@ -72,6 +72,7 @@ export function resolveEffectiveMusicConfig(
 }
 
 let cachedRemoteConfig: R2MusicHeaderConfig | null = null;
+let configVersion = 0;
 let lastAppliedKey = '';
 let nativeSynced = false;
 let lastFetchAt = 0;
@@ -133,8 +134,12 @@ export function subscribeR2MusicConfig(listener: () => void): () => void {
 }
 
 export async function hydrateR2MusicConfig(): Promise<EffectiveR2MusicHeaders> {
+  const startVersion = configVersion;
   try {
     const raw = await AsyncStorage.getItem(R2_MUSIC_CONFIG_STORAGE_KEY);
+    if (configVersion !== startVersion) {
+      return getEffectiveR2MusicConfig();
+    }
     if (raw) {
       let parsed: unknown;
       let shouldRemove = false;
@@ -158,6 +163,9 @@ export async function hydrateR2MusicConfig(): Promise<EffectiveR2MusicHeaders> {
       }
     }
   } catch {}
+  if (configVersion !== startVersion) {
+    return getEffectiveR2MusicConfig();
+  }
   return applyEffectiveConfig(true, true);
 }
 
@@ -209,6 +217,7 @@ export async function refreshR2MusicConfig(opts?: {
       }
     }
     if (remote) {
+      configVersion += 1;
       cachedRemoteConfig = remote;
       lastFetchAt = Date.now();
       lastFetchFailedAt = 0;
@@ -234,6 +243,7 @@ export async function refreshR2MusicConfig(opts?: {
 
 export function resetR2MusicConfigForTest(): void {
   cachedRemoteConfig = null;
+  configVersion = 0;
   lastAppliedKey = '';
   nativeSynced = false;
   lastFetchAt = 0;

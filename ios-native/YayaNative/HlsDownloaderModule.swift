@@ -6,7 +6,9 @@ import React
 final class HlsDownloaderModule: RCTEventEmitter {
   private let lock = NSLock()
   private var activeSessions: [String: AVAssetExportSession] = [:]
+  private var activeTimers: [String: DispatchSourceTimer] = [:]
   private var cancelledTasks = Set<String>()
+  private var pausedTasks = Set<String>()
   private var hasListeners = false
 
   @objc
@@ -77,9 +79,12 @@ final class HlsDownloaderModule: RCTEventEmitter {
     let outURL = resolveOutputURL(outputUri, taskId: taskId)
     lock.lock()
     let previousExporter = activeSessions[taskId]
+    let previousTimer = activeTimers.removeValue(forKey: taskId)
     cancelledTasks.remove(taskId)
+    pausedTasks.remove(taskId)
     activeSessions[taskId] = exporter
     lock.unlock()
+    previousTimer?.cancel()
     previousExporter?.cancelExport()
 
     try? FileManager.default.removeItem(at: outURL)
@@ -106,30 +111,50 @@ final class HlsDownloaderModule: RCTEventEmitter {
         ])
       }
     }
-    timer.resume()
+    lock.lock()
+    if activeSessions[taskId] === exporter {
+      activeTimers[taskId] = timer
+      lock.unlock()
+      timer.resume()
+    } else {
+      lock.unlock()
+      timer.resume()
+      timer.cancel()
+    }
 
     exporter.exportAsynchronously { [weak self] in
-      timer.cancel()
       guard let self else {
+        timer.cancel()
         try? FileManager.default.removeItem(at: outURL)
-        reject("E_CANCELLED", "模块已销毁", nil)
+        reject("ECANCEL", "模块已销毁", nil)
         return
       }
       self.lock.lock()
       let isCurrentSession = self.activeSessions[taskId] === exporter
+      var wasPaused = false
       var wasCancelled = false
       if isCurrentSession {
         self.activeSessions.removeValue(forKey: taskId)
+        self.activeTimers.removeValue(forKey: taskId)
+        wasPaused = self.pausedTasks.remove(taskId) != nil
         wasCancelled = self.cancelledTasks.remove(taskId) != nil
       }
       let listening = self.hasListeners
       self.lock.unlock()
+      timer.cancel()
 
+      if wasPaused {
+        if isCurrentSession {
+          try? FileManager.default.removeItem(at: outURL)
+        }
+        reject("EPAUSED", "下载已暂停", exporter.error)
+        return
+      }
       if wasCancelled || exporter.status == .cancelled || !isCurrentSession {
         if isCurrentSession {
           try? FileManager.default.removeItem(at: outURL)
         }
-        reject("E_CANCELLED", "下载已取消", exporter.error)
+        reject("ECANCEL", "下载已取消", exporter.error)
         return
       }
       if exporter.status == .completed {
@@ -159,19 +184,47 @@ final class HlsDownloaderModule: RCTEventEmitter {
   @objc(cancelDownload:)
   func cancelDownload(_ taskId: String) {
     lock.lock()
+    pausedTasks.remove(taskId)
     cancelledTasks.insert(taskId)
     let session = activeSessions[taskId]
+    let timer = activeTimers.removeValue(forKey: taskId)
     lock.unlock()
+    timer?.cancel()
     session?.cancelExport()
   }
 
   @objc(pauseDownload:)
   func pauseDownload(_ taskId: String) {
-    cancelDownload(taskId)
+    lock.lock()
+    cancelledTasks.remove(taskId)
+    pausedTasks.insert(taskId)
+    let session = activeSessions[taskId]
+    let timer = activeTimers.removeValue(forKey: taskId)
+    lock.unlock()
+    timer?.cancel()
+    session?.cancelExport()
   }
 
   @objc(cleanupTask:)
   func cleanupTask(_ taskId: String) {
     cancelDownload(taskId)
+  }
+
+  override func invalidate() {
+    lock.lock()
+    let sessions = Array(activeSessions.values)
+    let timers = Array(activeTimers.values)
+    activeSessions.removeAll()
+    activeTimers.removeAll()
+    cancelledTasks.removeAll()
+    pausedTasks.removeAll()
+    lock.unlock()
+    for timer in timers {
+      timer.cancel()
+    }
+    for session in sessions {
+      session.cancelExport()
+    }
+    super.invalidate()
   }
 }

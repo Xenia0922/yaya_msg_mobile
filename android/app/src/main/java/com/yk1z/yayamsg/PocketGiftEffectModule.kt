@@ -12,6 +12,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -19,6 +20,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import org.libpag.PAGView
 
@@ -126,10 +128,10 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
             Gravity.CENTER,
         ).apply { bottomMargin = bottomInset },
     )
-    var stopped = false
+    val stopped = AtomicBoolean(false)
+    val mainHandler = Handler(Looper.getMainLooper())
     val stop: () -> Unit = {
-      if (!stopped) {
-        stopped = true
+      if (stopped.compareAndSet(false, true)) {
         synchronized(this) { activeStop = null }
         try {
           if (view.isAttachedToWindow) root.removeView(view)
@@ -143,7 +145,7 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
     if (synchronized(this) { generation != playGeneration }) { stop(); return }
     view.addListener(object : PAGView.PAGViewListener {
       override fun onAnimationStart(pagView: PAGView?) {}
-      override fun onAnimationEnd(pagView: PAGView?) = stop()
+      override fun onAnimationEnd(pagView: PAGView?) { mainHandler.post { stop() } }
       override fun onAnimationCancel(pagView: PAGView?) {}
       override fun onAnimationRepeat(pagView: PAGView?) {}
       override fun onAnimationUpdate(pagView: PAGView?) {}
@@ -200,7 +202,19 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
       while (entry != null) {
         val name = entry.name ?: ""
         if (!entry.isDirectory && name.endsWith(".pag", ignoreCase = true) && !name.startsWith("__MACOSX")) {
-          return zis.readBytes()
+          val out = ByteArrayOutputStream()
+          val buf = ByteArray(8192)
+          var total = 0
+          while (true) {
+            val read = zis.read(buf)
+            if (read == -1) break
+            if (read > 0) {
+              total += read
+              if (total > MAX_PAG_BYTES) return null
+              out.write(buf, 0, read)
+            }
+          }
+          return out.toByteArray()
         }
         entry = zis.nextEntry
       }
@@ -220,6 +234,7 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
     private const val HOST = "https://source.48.cn"
     private const val UA = "PocketFans201807/7.1.43 (Android)"
     private const val MAX_QUEUE = 3
+    private const val MAX_PAG_BYTES = 20 * 1024 * 1024
 
     private const val BOTTOM_INSET_DP = 96f
   }

@@ -140,6 +140,10 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
     closeTimerRef.current = setTimeout(
       () => {
         closeTimerRef.current = null;
+        if (visibleRef.current) {
+          finalizeSwipeClose();
+          return;
+        }
         exitingBySwipeRef.current = false;
         mountedRef.current = false;
         setMounted(false);
@@ -147,7 +151,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
       reduceMotionSV.value ? 0 : SHEET_SWIPE_EXIT_FALLBACK_MS,
     );
     onCloseRef.current();
-  }, [clearCloseTimer, reduceMotionSV]);
+  }, [clearCloseTimer, finalizeSwipeClose, reduceMotionSV]);
 
   useEffect(() => {
     if (visible) {

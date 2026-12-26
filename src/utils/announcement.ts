@@ -164,8 +164,9 @@ export function parseAnnouncementSeenStorage(
         for (const [key, val] of Object.entries(obj.seenCounts as Record<string, unknown>)) {
           const cleanKey = String(key || '').trim();
           const n = Number(val);
-          if (!cleanKey || !Number.isFinite(n) || n <= 0) continue;
+          if (!cleanKey || !Number.isFinite(n)) continue;
           const count = Math.floor(n);
+          if (count <= 0) continue;
           seenCounts[cleanKey] = Math.max(seenCounts[cleanKey] || 0, count);
           if (!seenIds.includes(cleanKey)) seenIds.push(cleanKey);
         }
