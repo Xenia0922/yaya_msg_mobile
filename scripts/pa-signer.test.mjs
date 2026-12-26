@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
@@ -50,7 +51,7 @@ for (const sample of [
 
 // 2. Pure JS generatePaPure matches assets/2.wasm byte-for-byte for the same (ts, rand32)
 /** @type {any} */
-const wasmGlue = require('../src/auth/wasm.js');
+const wasmGlue = require(fileURLToPath(new URL('../src/auth/wasm.js', import.meta.url)));
 const initWasmBinary = wasmGlue.default || wasmGlue;
 await initWasmBinary(readFileSync(new URL('../assets/2.wasm', import.meta.url)));
 
