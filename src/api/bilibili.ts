@@ -191,6 +191,24 @@ export interface BiliRoomBaseSummary {
   live: boolean;
   title: string;
   cover: string;
+  hidden?: boolean;
+  locked?: boolean;
+  encrypted?: boolean;
+}
+
+/**
+ * Bilibili rooms doing private rehearsal / encrypted test streams still report `live_status === 1`
+ * while setting `hidden_status: 1` / `is_hidden: true`, `lock_status > 0` / `is_locked: true`, or
+ * `is_encrypted: true` / `encrypted: true` (with `pwd_verified !== true`) and returning no playurl.
+ */
+export function isBiliRoomPubliclyLive(room: any): boolean {
+  if (!room || typeof room !== 'object') return false;
+  if (Number(room.live_status) !== 1) return false;
+  if (room.is_hidden === true || Number(room.hidden_status) > 0) return false;
+  if (room.is_locked === true || Number(room.lock_status) > 0) return false;
+  const encrypted = room.is_encrypted === true || room.encrypted === true;
+  if (encrypted && room.pwd_verified !== true) return false;
+  return true;
 }
 
 export function mapRoomBaseInfoEntries(
@@ -213,9 +231,12 @@ export function mapRoomBaseInfoEntries(
     if (!hit) continue;
     out[id] = {
       roomId: String(hit.room_id || id),
-      live: Number(hit.live_status) === 1,
+      live: isBiliRoomPubliclyLive(hit),
       title: String(hit.title || ''),
       cover: String(hit.cover || hit.user_cover || ''),
+      hidden: hit.is_hidden === true || Number(hit.hidden_status) > 0,
+      locked: hit.is_locked === true || Number(hit.lock_status) > 0,
+      encrypted: hit.is_encrypted === true || hit.encrypted === true,
     };
   }
   return out;
@@ -343,12 +364,35 @@ export const bilibiliApi = {
 
   async resolveLive(roomId: string) {
     const init = await this.getRoomInit(roomId);
-    const realRoomId = String(init.data?.room_id || roomId);
-    if (Number(init.data?.live_status) !== 1) throw new Error('该直播间当前未开播');
+    const initData = init.data || {};
+    const realRoomId = String(initData.room_id || roomId);
+    if (Number(initData.live_status) !== 1) throw new Error('该直播间当前未开播');
+    if (initData.is_locked === true || Number(initData.lock_status) > 0) {
+      throw new Error('该直播间已被锁定，暂无法观看');
+    }
+    if (initData.is_hidden === true || Number(initData.hidden_status) > 0) {
+      throw new Error('该直播间当前为隐藏/测试状态，尚未正式开播');
+    }
+    if (
+      (initData.encrypted === true || initData.is_encrypted === true) &&
+      initData.pwd_verified !== true
+    ) {
+      throw new Error('该直播间当前为加密房间，暂无法直接播放');
+    }
 
     const playInfo = await this.getRoomPlayInfo(realRoomId);
     const candidates = liveCandidates(playInfo, realRoomId);
-    if (!candidates.length) throw new Error('未找到可用的直播播放地址');
+    if (!candidates.length) {
+      const playData = playInfo?.data || {};
+      if (playData.is_locked === true) throw new Error('该直播间已被锁定，暂无法观看');
+      if (playData.is_hidden === true) {
+        throw new Error('该直播间当前为隐藏/测试状态，尚未正式开播');
+      }
+      if (playData.encrypted === true && playData.pwd_verified !== true) {
+        throw new Error('该直播间当前为加密房间，暂无法直接播放');
+      }
+      throw new Error('未找到可用的直播播放地址');
+    }
 
     return {
       realRoomId,

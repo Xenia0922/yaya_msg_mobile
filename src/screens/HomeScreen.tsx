@@ -46,7 +46,7 @@ import {
 } from '../services/pocketSharedData';
 import { pocketApi } from '../api/pocket48';
 import { externalApi } from '../api/external';
-import bilibiliApi from '../api/bilibili';
+import bilibiliApi, { isBiliRoomPubliclyLive } from '../api/bilibili';
 import { BilibiliLiveRoom } from '../types';
 import { normalizeUrl, pickText, unwrapList } from '../utils/data';
 import { privateUnreadCount, sumPrivateConversationUnread } from '../utils/privateUnread';
@@ -422,7 +422,7 @@ export default function HomeScreen() {
           filtered.forEach((room, index) => {
             const r = results[index];
             if (r.status === 'fulfilled' && r.value) {
-              next[room.roomId] = Number(r.value?.data?.live_status) === 1;
+              next[room.roomId] = isBiliRoomPubliclyLive(r.value?.data);
             } else {
               next[room.roomId] = !!prevLive[room.roomId];
             }

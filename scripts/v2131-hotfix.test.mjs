@@ -213,16 +213,61 @@ console.log(
         title: '轮播',
         cover: 'https://c/3.jpg',
       },
+      63728: {
+        room_id: 63728,
+        short_id: 49,
+        live_status: 1,
+        hidden_status: 1,
+        lock_status: 0,
+        is_encrypted: true,
+        title: '彩排加密房',
+        cover: 'https://c/4.jpg',
+      },
+      63729: {
+        room_id: 63729,
+        short_id: 0,
+        live_status: 1,
+        hidden_status: 0,
+        lock_status: 1,
+        is_encrypted: false,
+        title: '锁定房',
+        cover: 'https://c/5.jpg',
+      },
     },
-    ['48', '391199', '383045'],
+    ['48', '391199', '383045', '49', '63729'],
   );
   assert.equal(mapped['48'].live, true);
   assert.equal(mapped['48'].roomId, '63727');
   assert.equal(mapped['48'].title, 'SNH48 SII《48Hz》公演');
   assert.equal(mapped['391199'].live, true);
   assert.equal(mapped['383045'].live, false);
+  assert.equal(mapped['49'].live, false);
+  assert.equal(mapped['49'].hidden, true);
+  assert.equal(mapped['49'].encrypted, true);
+  assert.equal(mapped['63729'].live, false);
+  assert.equal(mapped['63729'].locked, true);
+  assert.equal(
+    biliMod.isBiliRoomPubliclyLive({
+      live_status: 1,
+      is_hidden: true,
+      is_locked: false,
+      encrypted: true,
+      pwd_verified: false,
+    }),
+    false,
+  );
+  assert.equal(
+    biliMod.isBiliRoomPubliclyLive({
+      live_status: 1,
+      is_hidden: false,
+      is_locked: false,
+      encrypted: true,
+      pwd_verified: true,
+    }),
+    true,
+  );
   console.log(
-    '[PASS] 4. bilibili mapRoomBaseInfoEntries maps short_id (48 -> 63727) and live_status',
+    '[PASS] 4. bilibili mapRoomBaseInfoEntries maps short_id (48 -> 63727) and excludes hidden/encrypted/locked rooms',
   );
 }
 

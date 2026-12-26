@@ -19,7 +19,7 @@ import { EmptyState, ErrorState } from '../components/StateViews';
 import { BilibiliLiveRoom } from '../types';
 import { RootStackParamList } from '../navigation/types';
 import { externalApi } from '../api/external';
-import bilibiliApi from '../api/bilibili';
+import bilibiliApi, { isBiliRoomPubliclyLive } from '../api/bilibili';
 import pocketApi from '../api/pocket48';
 import {
   extractOpenLiveStreams,
@@ -398,7 +398,7 @@ export default function BilibiliLiveScreen() {
                   const room = rooms[cursor++];
                   try {
                     const init = await bilibiliApi.getRoomInit(room.roomId);
-                    next[room.roomId] = Number(init.data?.live_status) === 1;
+                    next[room.roomId] = isBiliRoomPubliclyLive(init.data);
                   } catch {
                     next[room.roomId] = false;
                   }
@@ -489,17 +489,23 @@ export default function BilibiliLiveScreen() {
 
   const filteredRooms = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return mergedRooms.filter((room) => {
+    const liveList: TheaterRoomItem[] = [];
+    const offlineList: TheaterRoomItem[] = [];
+    for (const room of mergedRooms) {
       const biliLive = !!liveStatuses[room.roomId];
       const pocketItem = pocketByRoomId[room.roomId];
       const anyLive = biliLive || !!pocketItem;
-      if (statusFilter === 'live' && !anyLive) return false;
-      if (!q) return true;
-      const info = roomInfo[room.roomId];
-      const hay =
-        `${room.name || ''} ${room.roomId || ''} ${info?.title || ''} ${pocketItem?.title || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
+      if (statusFilter === 'live' && !anyLive) continue;
+      if (q) {
+        const info = roomInfo[room.roomId];
+        const hay =
+          `${room.name || ''} ${room.roomId || ''} ${info?.title || ''} ${pocketItem?.title || ''}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      if (anyLive) liveList.push(room);
+      else offlineList.push(room);
+    }
+    return [...liveList, ...offlineList];
   }, [mergedRooms, pocketByRoomId, statusFilter, liveStatuses, searchQuery, roomInfo]);
   useEffect(() => {
     if (rooms.length && !didAutoCheck.current) {

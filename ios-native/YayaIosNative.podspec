@@ -29,6 +29,7 @@ Pod::Spec.new do |s|
     "CoreImage",
     "CoreVideo",
     "MediaPlayer",
+    "Network",
     "Photos",
     "QuartzCore",
     "QuickLook",

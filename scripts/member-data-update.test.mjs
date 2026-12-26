@@ -108,18 +108,17 @@ const api = moduleObject.exports;
 const oldResponse = { updatedAt: new Date(oldTime).toISOString(), members: members(9) };
 const newResponse = { updatedAt: new Date(newTime).toISOString(), members: members(10) };
 
-// 1. 实时 yk1z 上游成功：直连上游优先（不带 updatedAt 也能立即同步，且携带 WAF 所需 Referer/UA）
+// 1. 仅请求自建主源与备用镜像（不再直连 data.gnz.hk / upstream），且不携带 gnz.hk Referer
 requests = [];
 requestHeaders = [];
-responses = [{ members: members(11) }];
+responses = [{ updatedAt: new Date(newTime + 500).toISOString(), members: members(11) }];
 const liveRes = await api.updateMemberData();
 assert.equal(liveRes.updated, true);
-assert.equal(requests.join(','), 'upstream', '应优先请求实时上游 yk1z');
-assert.equal(requestHeaders[0]?.Referer, 'https://gnz.hk/database');
-assert.ok(String(requestHeaders[0]?.['User-Agent'] || '').includes('Mozilla/5.0'));
+assert.equal(requests.join(','), 'mirror1', '应优先请求自建主源，不再请求 upstream');
+assert.equal(requestHeaders[0]?.Referer, undefined);
 assert.equal(JSON.parse(values.get(cacheKey)).count, 11);
 
-// 2. 上游失败时回退自建镜像 CDN，并跳过版本早于缓存的旧节点
+// 2. 主源失败或版本早于缓存时回退备用镜像 CDN，并跳过旧节点
 values.set(
   cacheKey,
   JSON.stringify({
@@ -130,15 +129,15 @@ values.set(
   }),
 );
 requests = [];
-responses = [new Error('upstream blocked'), oldResponse, newResponse];
+responses = [oldResponse, newResponse];
 await api.updateMemberData();
-assert.equal(requests.join(','), 'upstream,mirror1,mirror2', '上游失败后应回退镜像并跳过旧 CDN');
+assert.equal(requests.join(','), 'mirror1,mirror2', '主源过旧时应跳过并回退备用镜像');
 assert.equal(JSON.parse(values.get(cacheKey)).count, 10);
 assert.equal(JSON.parse(values.get(cacheKey)).sourceUpdatedAt, newTime);
 
-// 3. 所有源均失败时应保留缓存
+// 3. 所有自建/备用源均失败时应保留缓存
 requests = [];
-responses = [new Error('upstream offline'), oldResponse, oldResponse];
+responses = [new Error('primary offline'), oldResponse];
 const rejected = await api.updateMemberData();
 assert.equal(rejected.updated, false, '全部源失败时应保留缓存');
 assert.equal(JSON.parse(values.get(cacheKey)).count, 10);

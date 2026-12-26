@@ -15,7 +15,7 @@ export const MEMBERS_URL_SELF_LIST = [
   MEMBERS_URL_SELF,
 ];
 
-export const MEMBERS_URL = 'https://data.gnz.hk/members.json';
+export const MEMBERS_URL = MEMBERS_URL_SELF_LIST[0];
 
 export const APP_VERSION = '2.14.3';
 

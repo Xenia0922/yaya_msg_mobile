@@ -9,7 +9,7 @@ import {
 } from '../utils/members';
 import { Member } from '../types';
 import { useMemberStore } from '../store';
-import { MEMBERS_URL, MEMBERS_URL_SELF_LIST } from '../constants';
+import { MEMBERS_URL_SELF_LIST } from '../constants';
 import { fetchWithTimeout } from '../utils/network';
 import pocketApi from '../api/pocket48';
 import { logInfo, logWarn } from '../utils/runtimeLog';
@@ -154,14 +154,6 @@ function extractStarMemberVisuals(res: any): {
   return { byTeamId, byTeamName, byMemberId };
 }
 
-const UPSTREAM_DB_HEADERS = {
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-  Referer: 'https://gnz.hk/database',
-  Accept: 'application/json, text/plain, */*',
-  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-};
-
 function countMapping(list: Member[]): { channel: number; yklz: number; server: number } {
   let channel = 0,
     yklz = 0,
@@ -289,8 +281,8 @@ function sampleKeys(list: any[], label: string) {
   );
 }
 
-async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> {
-  const sources = [MEMBERS_URL, ...MEMBERS_URL_SELF_LIST].filter(Boolean);
+async function fetchSelfMemberDb(): Promise<{ members: Member[]; updatedAt: number }> {
+  const sources = MEMBERS_URL_SELF_LIST.filter(Boolean);
   let previousUpdatedAt = (await getMemberDataMeta())?.sourceUpdatedAt || 0;
   if (!previousUpdatedAt) {
     try {
@@ -304,20 +296,21 @@ async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> 
     } catch {}
   }
   let lastErr: any = null;
-  for (const url of sources) {
-    const isMirror = MEMBERS_URL_SELF_LIST.includes(url);
+  for (let idx = 0; idx < sources.length; idx += 1) {
+    const url = sources[idx];
+    const isPrimary = idx === 0;
     try {
       const res = await fetchWithTimeout(
         `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`,
         {
           method: 'GET',
-          headers: isMirror ? { Accept: 'application/json' } : UPSTREAM_DB_HEADERS,
+          headers: { Accept: 'application/json' },
         },
-        isMirror ? 8000 : 3500,
+        isPrimary ? 6000 : 8000,
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = parseMaybeJson(await res.text());
-      const parsedTime = isMirror ? Date.parse(String(json?.updatedAt || '')) : NaN;
+      const parsedTime = Date.parse(String(json?.updatedAt || ''));
       const updatedAt =
         Number.isFinite(parsedTime) && parsedTime <= Date.now() + 86400000 ? parsedTime : 0;
 
@@ -341,13 +334,12 @@ async function fetchYk1zDb(): Promise<{ members: Member[]; updatedAt: number }> 
         if (raw && !raw.channelId) m.channelId = '';
       }
       logInfo(
-        `[memberData] 成员库拉取成功：${members.length} 位（源 ${MEMBERS_URL_SELF_LIST.includes(url) ? '自建镜像' : '上游 yk1z'} · ${url.split('/')[2]}）`,
+        `[memberData] 成员库拉取成功：${members.length} 位（源 ${isPrimary ? '自建主源' : '备用镜像'} · ${url.split('/')[2]}）`,
         'memberData',
       );
       return { members, updatedAt };
     } catch (e: any) {
       lastErr = e;
-
       logInfo(`[memberData] 成员库源失败（${url}）：${e?.message || String(e)}`, 'memberData');
     }
   }
@@ -361,7 +353,7 @@ let lastDbSourceUpdatedAt = 0;
 export async function fetchOfficialMembers(): Promise<Member[]> {
   const [dbSettled, catalogSettled, mapSettled, starListSettled, accidSettled] =
     await Promise.allSettled([
-      fetchYk1zDb(),
+      fetchSelfMemberDb(),
       pocketApi.getGroupTeamStar(),
       pocketApi.getStarServerMap(),
       typeof pocketApi.getStarMemberList === 'function'

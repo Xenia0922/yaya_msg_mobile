@@ -1,6 +1,8 @@
 package com.yk1z.yayamsg
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.os.VibrationAttributes
@@ -9,7 +11,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -168,6 +172,46 @@ class YayaHapticsModule(context: ReactApplicationContext) : ReactContextBaseJava
           )
       }
     triggerPredefined(predefinedId, ms, amp)
+  }
+
+  @ReactMethod
+  fun getRuntimeEnv(promise: Promise) {
+    try {
+      val map = Arguments.createMap()
+      val brand = (Build.BRAND ?: "").trim()
+      val model = (Build.MODEL ?: "").trim()
+      val displayModel =
+        if (brand.isNotEmpty() && model.isNotEmpty() && !model.startsWith(brand, ignoreCase = true)) {
+          "$brand $model"
+        } else {
+          model.ifEmpty { brand }
+        }
+      map.putString("os", (Build.VERSION.RELEASE ?: Build.VERSION.SDK_INT.toString()).trim())
+      map.putString("model", displayModel)
+
+      var net = "other"
+      try {
+        val cm =
+          reactApplicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager
+        val active = cm?.activeNetwork
+        val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+        if (caps != null) {
+          net =
+            when {
+              caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+              caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+              caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+              caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+              else -> "other"
+            }
+        }
+      } catch (_: Throwable) {}
+      map.putString("net", net)
+      promise.resolve(map)
+    } catch (t: Throwable) {
+      promise.resolve(Arguments.createMap())
+    }
   }
 }
 

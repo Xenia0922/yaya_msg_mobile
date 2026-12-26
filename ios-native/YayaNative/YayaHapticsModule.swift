@@ -1,3 +1,4 @@
+import Network
 import React
 import UIKit
 
@@ -56,6 +57,53 @@ final class YayaHapticsModule: NSObject {
       let gen = UINotificationFeedbackGenerator()
       gen.prepare()
       gen.notificationOccurred(feedbackType)
+    }
+  }
+
+  private static func machineIdentifier() -> String {
+    var systemInfo = utsname()
+    uname(&systemInfo)
+    return withUnsafePointer(to: &systemInfo.machine) {
+      $0.withMemoryRebound(to: CChar.self, capacity: 1) { ptr in
+        String(validatingUTF8: ptr) ?? UIDevice.current.model
+      }
+    }
+  }
+
+  @objc(getRuntimeEnv:rejecter:)
+  func getRuntimeEnv(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    let osVer = UIDevice.current.systemVersion
+    let model = Self.machineIdentifier()
+    let monitor = NWPathMonitor()
+    let queue = DispatchQueue(label: "com.yk1z.yayamsg.netenv")
+    var settled = false
+    let finish: (String) -> Void = { net in
+      if settled { return }
+      settled = true
+      monitor.cancel()
+      resolve(["os": osVer, "model": model, "net": net])
+    }
+    monitor.pathUpdateHandler = { path in
+      let net: String
+      if path.usesInterfaceType(.wifi) {
+        net = "wifi"
+      } else if path.usesInterfaceType(.cellular) {
+        net = "cellular"
+      } else if path.usesInterfaceType(.wiredEthernet) {
+        net = "ethernet"
+      } else if path.usesInterfaceType(.other) {
+        net = "vpn"
+      } else {
+        net = "other"
+      }
+      finish(net)
+    }
+    monitor.start(queue: queue)
+    queue.asyncAfter(deadline: .now() + 0.18) {
+      finish("other")
     }
   }
 }

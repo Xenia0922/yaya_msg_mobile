@@ -53,6 +53,8 @@ RCT_EXTERN_METHOD(setKeepScreenAwake:(BOOL)enabled)
 RCT_EXTERN_METHOD(impact:(NSString *)style)
 RCT_EXTERN_METHOD(selection)
 RCT_EXTERN_METHOD(notification:(NSString *)kind)
+RCT_EXTERN_METHOD(getRuntimeEnv:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 @end
 
 @interface RCT_EXTERN_MODULE(YayaSafari, NSObject)

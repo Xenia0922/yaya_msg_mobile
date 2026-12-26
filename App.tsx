@@ -12,6 +12,7 @@ import {
   AppState,
   Appearance,
   DeviceEventEmitter,
+  NativeModules,
   Platform,
   Pressable,
   ToastAndroid,
@@ -1573,39 +1574,140 @@ export default function App() {
     transform: [{ scale: announceScale.value }, { translateY: announceY.value }],
   }));
 
+  const announceOpenRef = useRef(false);
+  announceOpenRef.current = Boolean(announceModal);
+
   useEffect(() => {
     if (!hydrated) return;
     let mounted = true;
-    (async () => {
-      const ts = Date.now();
-      let notice: any = null;
+    let inFlight = false;
+    let lastFetchAt = 0;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const shownKeys = new Set<string>();
+
+    const NOTICE_POLL_MS = 90 * 1000;
+    const NOTICE_RESUME_MIN_GAP_MS = 30 * 1000;
+
+    const readRuntimeParams = async (): Promise<Record<string, string>> => {
+      const constants: any = Platform.constants || {};
+      let os =
+        Platform.OS === 'android'
+          ? String(constants.Release || Platform.Version || '').trim()
+          : String(Platform.Version || '').trim();
+      const rawBrand = String(constants.Brand || '').trim();
+      const rawModel = String(constants.Model || '').trim();
+      let model =
+        Platform.OS === 'android'
+          ? rawBrand && rawModel && !rawModel.toLowerCase().startsWith(rawBrand.toLowerCase())
+            ? `${rawBrand} ${rawModel}`
+            : rawModel || rawBrand
+          : constants.interfaceIdiom === 'pad'
+            ? 'iPad'
+            : 'iPhone';
+      let net = '';
       try {
-        notice = await fetchJson<any>(`${NOTICE_URL}?t=${ts}`);
-      } catch {
-        notice = null;
-      }
-      if (!notice || typeof notice !== 'object') {
+        const mod = (NativeModules as any)?.YayaHaptics;
+        if (typeof mod?.getRuntimeEnv === 'function') {
+          const env = await mod.getRuntimeEnv();
+          if (env?.os) os = String(env.os).trim();
+          if (env?.model) model = String(env.model).trim();
+          if (env?.net) net = String(env.net).trim();
+        }
+      } catch {}
+      const s = useSettingsStore.getState().settings;
+      const theme = String(s?.theme || '').trim();
+      const lang = String(s?.language || '').trim();
+      const out: Record<string, string> = {};
+      if (os) out.os = os;
+      if (model) out.m = model;
+      if (net) out.n = net;
+      if (theme) out.theme = theme;
+      if (lang && lang !== 'system') out.lang = lang;
+      return out;
+    };
+
+    const pullNotice = async () => {
+      if (!mounted || inFlight) return;
+      inFlight = true;
+      lastFetchAt = Date.now();
+      try {
+        const extra = await readRuntimeParams();
+        const params = [
+          `t=${lastFetchAt}`,
+          `v=${encodeURIComponent(APP_VERSION)}`,
+          `p=${encodeURIComponent(Platform.OS)}`,
+        ];
+        Object.entries(extra).forEach(([k, val]) => {
+          params.push(`${k}=${encodeURIComponent(val)}`);
+        });
+        const qs = params.join('&');
+        let notice: any = null;
         try {
-          notice = await fetchJson<any>(`${NOTICE_FALLBACK_URL}?t=${ts}`);
+          notice = await fetchJson<any>(`${NOTICE_URL}?${qs}`);
         } catch {
           notice = null;
         }
+        if (!notice || typeof notice !== 'object') {
+          try {
+            notice = await fetchJson<any>(`${NOTICE_FALLBACK_URL}?${qs}`);
+          } catch {
+            notice = null;
+          }
+        }
+        if (!mounted || !notice || typeof notice !== 'object') return;
+        if (announceOpenRef.current) return;
+        const store = useAnnouncementStore.getState();
+        const decision = evaluateAnnouncement(notice, {
+          appVersion: APP_VERSION,
+          seenCounts: store.seenCounts,
+          seenIds: store.seenIds,
+        });
+        if (!decision.shouldShow || shownKeys.has(decision.seenKey)) return;
+        shownKeys.add(decision.seenKey);
+        if (decision.maxShows > 0) {
+          store.recordShow(decision.seenKey);
+        }
+        setAnnounceModal(normalizeAnnouncementModal(notice));
+      } finally {
+        inFlight = false;
       }
-      if (!mounted || !notice || typeof notice !== 'object') return;
-      const store = useAnnouncementStore.getState();
-      const decision = evaluateAnnouncement(notice, {
-        appVersion: APP_VERSION,
-        seenCounts: store.seenCounts,
-        seenIds: store.seenIds,
-      });
-      if (!decision.shouldShow) return;
-      if (decision.maxShows > 0) {
-        store.recordShow(decision.seenKey);
+    };
+
+    const startPolling = () => {
+      if (pollTimer) return;
+      pollTimer = setInterval(() => {
+        if (AppState.currentState === 'active') {
+          void pullNotice();
+        }
+      }, NOTICE_POLL_MS);
+    };
+
+    const stopPolling = () => {
+      if (!pollTimer) return;
+      clearInterval(pollTimer);
+      pollTimer = null;
+    };
+
+    void pullNotice();
+    if (AppState.currentState === 'active') {
+      startPolling();
+    }
+
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        startPolling();
+        if (Date.now() - lastFetchAt >= NOTICE_RESUME_MIN_GAP_MS) {
+          void pullNotice();
+        }
+      } else {
+        stopPolling();
       }
-      setAnnounceModal(normalizeAnnouncementModal(notice));
-    })();
+    });
+
     return () => {
       mounted = false;
+      stopPolling();
+      appSub.remove();
     };
   }, [hydrated]);
 
