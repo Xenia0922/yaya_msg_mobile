@@ -60,7 +60,12 @@ function fmtSec(ms: number): string {
   return formatClockMs(Math.max(0, Math.round(ms)));
 }
 
-export function ReplayClipStudio({ visible, onClose, source, name, presetRange }: Props) {
+export function ReplayClipStudio(props: Props) {
+  if (!props.visible) return null;
+  return <ReplayClipStudioInner {...props} />;
+}
+
+function ReplayClipStudioInner({ visible, onClose, source, name, presetRange }: Props) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { width: winW, height: winH } = useWindowDimensions();

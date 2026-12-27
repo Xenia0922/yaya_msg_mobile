@@ -22,7 +22,6 @@ export function PlayerCore({
   const activeKernel = usePlayerStore((s) => s.activeKernel);
   const useWebKernel = usePlayerStore((s) => s.useWebKernel);
   const openToken = usePlayerStore((s) => s.openToken);
-  const position = usePlayerStore((s) => s.position);
   const nativeRef = useRef<NativeKernelHandle>(null);
   const webRef = useRef<WebKernelHandle>(null);
 
@@ -408,6 +407,81 @@ export function PlayerCore({
   }, []);
 
   const kernel = useWebKernel ? 'web' : activeKernel;
+  const resumeSnapshotRef = useRef<{ key: string; web: number; native: number }>({
+    key: '',
+    web: 0,
+    native: 0,
+  });
+  const resumeKey = `${kernel}|${source?.url || ''}|${retryNonce}|${externalResumeAt ?? ''}`;
+  if (resumeSnapshotRef.current.key !== resumeKey) {
+    const p = usePlayerStore.getState().position;
+    const pos = p > 1 ? p : 0;
+    resumeSnapshotRef.current = {
+      key: resumeKey,
+      web: pos,
+      native: externalResumeAt && externalResumeAt > 1 ? externalResumeAt : pos,
+    };
+  }
+  const webResumeAt = resumeSnapshotRef.current.web;
+  const nativeResumeAt = resumeSnapshotRef.current.native;
+
+  const handleEnded = useCallback(() => setState('paused'), [setState]);
+  const handlePlaybackPause = useCallback(() => {
+    if (usePlayerStore.getState().state === 'playing') setState('paused');
+  }, [setState]);
+  const handleNativeFirstFrame = useCallback(() => {
+    const st = usePlayerStore.getState();
+    const url = st.source?.url;
+    if (url) st.markFirstFrame(url);
+    if (st.state === 'loading') setState('playing');
+  }, [setState]);
+  const handleWebFirstFrame = useCallback(() => {
+    const st = usePlayerStore.getState();
+    const url = st.source?.url;
+    if (url) st.markFirstFrame(url);
+    if (st.state === 'loading') setState('playing');
+    if (st.rate > 0) webRef.current?.setRate(st.rate);
+  }, [setState]);
+  const handleBufferChange = useCallback((buffering: boolean) => {
+    try {
+      logWarn(`[vod] buffer ${buffering ? 'start' : 'end'}`, 'player.native');
+    } catch {}
+    if (buffering) usePlayerStore.getState().toggleControls(true);
+  }, []);
+  const handleNativeError = useCallback(
+    (detail: string) => kernelError(`原生播放器失败：${detail}`),
+    [kernelError],
+  );
+  const handleWebError = useCallback(
+    (msg: string) => {
+      const st0 = usePlayerStore.getState();
+      if (st0.forceWebOnce && !webFallbackDone.current) {
+        webFallbackDone.current = true;
+        st0.setForceWebOnce(false);
+        st0.setUseWebKernel(false);
+        return;
+      }
+      kernelError(msg);
+    },
+    [kernelError],
+  );
+  const handleExoError = useCallback(
+    (msg: string) => {
+      kernelError(msg);
+      const st = usePlayerStore.getState();
+      const curSource = st.source;
+      const uWeb = String(curSource?.url || '').toLowerCase();
+      const webable =
+        !curSource?.audioOnly &&
+        /^https?:/i.test(uWeb) &&
+        !isRtmpUrl(uWeb) &&
+        !uWeb.includes('.flv');
+      if (webable && st.state === 'error' && st.errorMeta?.allowWebFallback !== false) {
+        switchToWeb();
+      }
+    },
+    [kernelError, switchToWeb],
+  );
 
   useEffect(() => {
     if (useWebKernel) {
@@ -437,26 +511,12 @@ export function PlayerCore({
         key={`web-${source.url}-${retryNonce}`}
         ref={webRef}
         source={source}
-        resumeAt={position > 1 ? position : 0}
+        resumeAt={webResumeAt}
         onProgress={handleProgress}
-        onEnded={() => setState('paused')}
-        onFirstFrame={() => {
-          const st = usePlayerStore.getState();
-          if (source.url) st.markFirstFrame(source.url);
-          if (st.state === 'loading') setState('playing');
-          if (st.rate > 0) webRef.current?.setRate(st.rate);
-        }}
+        onEnded={handleEnded}
+        onFirstFrame={handleWebFirstFrame}
         onVideoSize={onVideoSize}
-        onError={(msg) => {
-          const st0 = usePlayerStore.getState();
-          if (st0.forceWebOnce && !webFallbackDone.current) {
-            webFallbackDone.current = true;
-            st0.setForceWebOnce(false);
-            st0.setUseWebKernel(false);
-            return;
-          }
-          kernelError(msg);
-        }}
+        onError={handleWebError}
       />
     );
   }
@@ -466,20 +526,7 @@ export function PlayerCore({
         key={`exo-${source.url}-${retryNonce}`}
         source={source}
         onVideoSize={onVideoSize}
-        onError={(msg) => {
-          kernelError(msg);
-
-          const uWeb = String(source.url || '').toLowerCase();
-          const webable =
-            !source.audioOnly &&
-            /^https?:/i.test(uWeb) &&
-            !isRtmpUrl(uWeb) &&
-            !uWeb.includes('.flv');
-          const st = usePlayerStore.getState();
-          if (webable && st.state === 'error' && st.errorMeta?.allowWebFallback !== false) {
-            switchToWeb();
-          }
-        }}
+        onError={handleExoError}
       />
     );
   }
@@ -491,28 +538,14 @@ export function PlayerCore({
       paused={paused}
       rate={rate}
       volume={source.volume}
-      resumeAt={
-        externalResumeAt && externalResumeAt > 1 ? externalResumeAt : position > 1 ? position : 0
-      }
+      resumeAt={nativeResumeAt}
       onLoad={handleLoad}
       onProgress={handleProgress}
-      onEnd={() => setState('paused')}
-      onPlaybackPause={() => {
-        if (usePlayerStore.getState().state === 'playing') setState('paused');
-      }}
-      onFirstFrame={() => {
-        const st = usePlayerStore.getState();
-        if (source.url) st.markFirstFrame(source.url);
-        if (st.state === 'loading') setState('playing');
-      }}
-      onBufferChange={(buffering) => {
-        try {
-          logWarn(`[vod] buffer ${buffering ? 'start' : 'end'}`, 'player.native');
-        } catch {}
-
-        if (buffering) usePlayerStore.getState().toggleControls(true);
-      }}
-      onError={(detail) => kernelError(`原生播放器失败：${detail}`)}
+      onEnd={handleEnded}
+      onPlaybackPause={handlePlaybackPause}
+      onFirstFrame={handleNativeFirstFrame}
+      onBufferChange={handleBufferChange}
+      onError={handleNativeError}
     />
   );
 }

@@ -48,11 +48,18 @@ async function saveMap(map: BgMap): Promise<void> {
   } catch {}
 }
 
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+const PERSIST_DEBOUNCE_MS = 2500;
+
 function schedulePersistCurrent(): void {
-  const task = mapWriteChain.then(async () => {
-    if (mapCache) await saveMap(mapCache);
-  });
-  mapWriteChain = task.catch(() => undefined);
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const task = mapWriteChain.then(async () => {
+      if (mapCache) await saveMap(mapCache);
+    });
+    mapWriteChain = task.catch(() => undefined);
+  }, PERSIST_DEBOUNCE_MS);
 }
 
 function touchEntry(abs: string): void {

@@ -22,9 +22,18 @@ const shadowImpl = (level: 'xs' | 'sm' | 'md' | 'lg', isDark: boolean) => {
   } as ViewStyle;
 };
 
-export const makeShadows = (isDark: boolean) => ({
-  xs: shadowImpl('xs', isDark),
-  sm: shadowImpl('sm', isDark),
-  md: shadowImpl('md', isDark),
-  lg: shadowImpl('lg', isDark),
+const LIGHT_SHADOWS = Object.freeze({
+  xs: shadowImpl('xs', false),
+  sm: shadowImpl('sm', false),
+  md: shadowImpl('md', false),
+  lg: shadowImpl('lg', false),
 });
+
+const DARK_SHADOWS = Object.freeze({
+  xs: shadowImpl('xs', true),
+  sm: shadowImpl('sm', true),
+  md: shadowImpl('md', true),
+  lg: shadowImpl('lg', true),
+});
+
+export const makeShadows = (isDark: boolean) => (isDark ? DARK_SHADOWS : LIGHT_SHADOWS);

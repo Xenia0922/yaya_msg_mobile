@@ -40,33 +40,63 @@ const MiniProgressLine = React.memo(function MiniProgressLine({
   trackColor: string;
   bufferColor: string;
 }) {
-  const progressPct = useMusicPlayerStore((s) =>
-    s.duration > 0 ? Math.round(Math.min(1, Math.max(0, s.position / s.duration)) * 200) / 2 : 0,
-  );
-  const bufPct = useMusicPlayerStore((s) => {
-    if (s.duration <= 0) return 0;
-    const p = Math.min(1, Math.max(0, s.position / s.duration));
-    const b = Math.min(1, Math.max(p, s.buffered / s.duration));
-    return Math.round(b * 100);
-  });
+  const progressSV = useSharedValue(0);
+  const bufferSV = useSharedValue(0);
+
+  useEffect(() => {
+    const sync = (st: ReturnType<typeof useMusicPlayerStore.getState>) => {
+      if (st.duration <= 0) {
+        progressSV.value = 0;
+        bufferSV.value = 0;
+        return;
+      }
+      const p = Math.min(1, Math.max(0, st.position / st.duration));
+      const b = Math.min(1, Math.max(p, st.buffered / st.duration));
+      progressSV.value = p;
+      bufferSV.value = b;
+    };
+    sync(useMusicPlayerStore.getState());
+    return useMusicPlayerStore.subscribe((st, prev) => {
+      if (
+        st.position !== prev.position ||
+        st.duration !== prev.duration ||
+        st.buffered !== prev.buffered
+      ) {
+        sync(st);
+      }
+    });
+  }, [bufferSV, progressSV]);
+
+  const bufferAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: bufferSV.value }],
+  }));
+
+  const fillAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: progressSV.value }],
+  }));
 
   return (
     <View pointerEvents="none" style={[styles.progressTrack, { backgroundColor: trackColor }]}>
-      {bufPct > 0 ? (
-        <View
-          style={[
-            styles.progressBuffer,
-            { backgroundColor: bufferColor, width: `${bufPct}%` as any },
-          ]}
-        />
-      ) : null}
-      <View
+      <Reanimated.View
+        style={[
+          styles.progressBuffer,
+          {
+            width: '100%',
+            backgroundColor: bufferColor,
+            transformOrigin: 'left',
+          },
+          bufferAnimStyle,
+        ]}
+      />
+      <Reanimated.View
         style={[
           styles.progressFill,
           {
+            width: '100%',
             backgroundColor: tintColor,
-            width: `${progressPct}%` as any,
+            transformOrigin: 'left',
           },
+          fillAnimStyle,
         ]}
       />
     </View>

@@ -542,7 +542,8 @@ export function GlassSegmentedScroll<T extends string>({
   optionKeysRef.current = options.map((o) => o.key);
 
   const [viewportW, setViewportW] = useState(0);
-  const [scrollX, setScrollX] = useState(0);
+  const scrollXRef = useRef(0);
+  const [canScrollRight, setCanScrollRight] = useState(false);
   const [layoutState, setLayoutState] = useState<ScrollSegmentLayout>(() =>
     computeScrollSegmentRects([], {}, SCROLL_PAD),
   );
@@ -625,6 +626,13 @@ export function GlassSegmentedScroll<T extends string>({
   }>({ value, keysSig, x: 0, w: 0, scrolled: false });
   useEffect(() => {
     if (!activeRect || viewportW <= 0 || layoutState.contentW <= 0) return;
+    const syncCanScrollRight = (sx: number) => {
+      const nextRight =
+        viewportW > 0 &&
+        layoutState.contentW > viewportW + 4 &&
+        layoutState.contentW - viewportW - sx > 4;
+      setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
+    };
     const desired = computeSegmentedScrollTarget(activeRect, viewportW, layoutState.contentW);
     const prev = scrollTrackingRef.current;
     if (!prev.scrolled) {
@@ -635,6 +643,8 @@ export function GlassSegmentedScroll<T extends string>({
         w: activeRect.w,
         scrolled: true,
       };
+      scrollXRef.current = desired;
+      syncCanScrollRight(desired);
       scrollRef.current?.scrollTo({ x: desired, animated: false });
       return;
     }
@@ -648,21 +658,20 @@ export function GlassSegmentedScroll<T extends string>({
         w: activeRect.w,
         scrolled: true,
       };
+      scrollXRef.current = desired;
+      syncCanScrollRight(desired);
       scrollRef.current?.scrollTo({ x: desired, animated: !reduceMotion });
       return;
     }
     const maxScroll = Math.max(0, layoutState.contentW - viewportW);
-    if (scrollX > maxScroll + 1) {
+    if (scrollXRef.current > maxScroll + 1) {
+      scrollXRef.current = maxScroll;
       scrollRef.current?.scrollTo({ x: maxScroll, animated: false });
     }
-  }, [activeRect, keysSig, layoutState.contentW, reduceMotion, scrollX, value, viewportW]);
+    syncCanScrollRight(scrollXRef.current);
+  }, [activeRect, keysSig, layoutState.contentW, reduceMotion, value, viewportW]);
 
   if (!options.length) return null;
-
-  const canScrollRight =
-    viewportW > 0 &&
-    layoutState.contentW > viewportW + 4 &&
-    layoutState.contentW - viewportW - scrollX > 4;
 
   return (
     <GlassSurface
@@ -693,7 +702,12 @@ export function GlassSegmentedScroll<T extends string>({
           scrollEventThrottle={32}
           onScroll={(e) => {
             const sx = e.nativeEvent.contentOffset.x;
-            setScrollX((prev) => (Math.abs(prev - sx) < 1 ? prev : sx));
+            scrollXRef.current = sx;
+            const nextRight =
+              viewportW > 0 &&
+              layoutState.contentW > viewportW + 4 &&
+              layoutState.contentW - viewportW - sx > 4;
+            setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
           }}
         >
           <View style={styles.scrollRow}>

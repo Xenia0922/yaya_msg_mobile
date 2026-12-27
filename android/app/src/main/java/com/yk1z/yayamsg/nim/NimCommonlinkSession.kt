@@ -338,6 +338,7 @@ class NimCommonlinkSession(
       var totalRead = 0L
       val chunk = ByteArray(8192)
       var lastHeartbeat = System.currentTimeMillis()
+      var currentSoTimeout = 1_000
 
       while (!stopped && !destroyed.get()) {
         val now = System.currentTimeMillis()
@@ -359,6 +360,7 @@ class NimCommonlinkSession(
             out.flush()
           }
         }
+        var earliestPendingMs = Long.MAX_VALUE
         synchronized(lock) {
           val iterator = pending.entries.iterator()
           while (iterator.hasNext()) {
@@ -366,8 +368,32 @@ class NimCommonlinkSession(
             if (entry.value.deadline < now) {
               iterator.remove()
               entry.value.reject(IllegalStateException("$tag 请求超时"))
+            } else {
+              val rem = entry.value.deadline - now
+              if (rem < earliestPendingMs) earliestPendingMs = rem
             }
           }
+        }
+
+        val desiredTimeout = if (!loggedIn) {
+          1_000
+        } else {
+          var nextWakeMs = (lastHeartbeat + hbInterval - now).coerceAtLeast(500L)
+          if (lastRxAt > 0L) {
+            val nextHbTimeoutMs = (lastRxAt + hbTimeoutMs - now).coerceAtLeast(500L)
+            if (nextHbTimeoutMs < nextWakeMs) nextWakeMs = nextHbTimeoutMs
+          }
+          if (earliestPendingMs < Long.MAX_VALUE) {
+            val pendingWake = earliestPendingMs.coerceIn(500L, 2_000L)
+            if (pendingWake < nextWakeMs) nextWakeMs = pendingWake
+          }
+          nextWakeMs.coerceIn(500L, 60_000L).toInt()
+        }
+        if (desiredTimeout != currentSoTimeout) {
+          try {
+            sock.soTimeout = desiredTimeout
+            currentSoTimeout = desiredTimeout
+          } catch (_: Throwable) {}
         }
 
         val read = try {

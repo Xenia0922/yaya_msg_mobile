@@ -19,6 +19,7 @@ import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader'
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { HeaderAction } from '../components/HeaderAction';
 import { GlassSurface } from '../components/GlassSurface';
+import { PerfFlatList } from '../components/PerfFlatList';
 import { GlassSegmented } from '../components/GlassSegmented';
 import { SearchBar } from '../components/SearchBar';
 import { NetworkImage } from '../components/NetworkImage';
@@ -1342,7 +1343,7 @@ export default function GlobalFeedScreen() {
           </Pressable>
         ) : null}
 
-        <FlatList
+        <PerfFlatList
           ref={listRef}
           data={feedRows}
           keyExtractor={(row) => row.key}

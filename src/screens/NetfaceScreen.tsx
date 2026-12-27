@@ -1124,9 +1124,12 @@ export default function NetfaceScreen() {
     }
   }, [route.params?.ticketId]);
 
-  // 10s 大厅轮询 + 1s 倒计时与 deadline+5s 兜底结束
+  // 10s 大厅轮询 + 1s 倒计时与 deadline+5s 兜底结束（失焦/后台且无进行中会话时完全停表省电）
   useEffect(() => {
-    const refreshTimer = setInterval(() => {
+    let refreshTimer: ReturnType<typeof setInterval> | null = null;
+    let tickTimer: ReturnType<typeof setInterval> | null = null;
+
+    const runRefresh = () => {
       if (
         !mountedRef.current ||
         !navigation.isFocused() ||
@@ -1138,9 +1141,9 @@ export default function NetfaceScreen() {
         return;
       }
       void loadLobbyRef.current(false);
-    }, 10_000);
+    };
 
-    const tickTimer = setInterval(() => {
+    const runTick = () => {
       const cur = sessionRef.current;
       if (!cur && entryCallsRef.current.size === 0) return;
       if (AppState.currentState !== 'active' && !cur) return;
@@ -1183,11 +1186,46 @@ export default function NetfaceScreen() {
           syncAudioNow(cur);
         }
       }
-    }, 1000);
+    };
+
+    const stopTimers = () => {
+      if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+      if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+    };
+
+    const syncTimers = () => {
+      const activeFg = navigation.isFocused() && AppState.currentState === 'active';
+      const needsTick = activeFg || Boolean(sessionRef.current);
+      if (activeFg) {
+        if (!refreshTimer) refreshTimer = setInterval(runRefresh, 10_000);
+      } else if (refreshTimer) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+      }
+      if (needsTick) {
+        if (!tickTimer) tickTimer = setInterval(runTick, 1000);
+      } else if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+    };
+
+    syncTimers();
+    const offFocus = navigation.addListener('focus', syncTimers);
+    const offBlur = navigation.addListener('blur', syncTimers);
+    const appSub = AppState.addEventListener('change', syncTimers);
 
     return () => {
-      clearInterval(refreshTimer);
-      clearInterval(tickTimer);
+      stopTimers();
+      offFocus();
+      offBlur();
+      appSub.remove();
     };
   }, [navigation, syncAudioNow, t]);
 

@@ -1564,11 +1564,35 @@ export default function MediaScreen() {
 
   useEffect(() => {
     if (tab !== 'live' || playing) return;
-    const id = setInterval(() => {
-      if (AppState.currentState !== 'active' || !navigation.isFocused()) return;
-      doFetch('live', 0, false, true);
-    }, 60000);
-    return () => clearInterval(id);
+    let id: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (id) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const sync = () => {
+      if (AppState.currentState === 'active' && navigation.isFocused()) {
+        if (!id) {
+          id = setInterval(() => {
+            if (AppState.currentState !== 'active' || !navigation.isFocused()) return;
+            doFetch('live', 0, false, true);
+          }, 60000);
+        }
+      } else {
+        stop();
+      }
+    };
+    sync();
+    const offFocus = navigation.addListener('focus', sync);
+    const offBlur = navigation.addListener('blur', stop);
+    const appSub = AppState.addEventListener('change', sync);
+    return () => {
+      stop();
+      offFocus();
+      offBlur();
+      appSub.remove();
+    };
   }, [tab, playing, doFetch, navigation]);
 
   useEffect(

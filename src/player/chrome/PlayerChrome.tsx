@@ -1069,7 +1069,22 @@ export function PlayerChrome({
       .catch(() => {});
     const unsub = subscribeDownloads((list) => {
       if (!alive) return;
-      setDlRecord(list.find((entry) => entry.url === downloadUrl) || null);
+      const found = list.find((entry) => entry.url === downloadUrl) || null;
+      setDlRecord((prev) => {
+        if (prev === found) return prev;
+        if (!prev || !found) return found;
+        if (
+          prev.id !== found.id ||
+          prev.status !== found.status ||
+          prev.localUri !== found.localUri
+        ) {
+          return found;
+        }
+        const prevPct = Math.round((prev.progress || 0) * 100);
+        const nextPct = Math.round((found.progress || 0) * 100);
+        if (Math.abs(nextPct - prevPct) < 2) return prev;
+        return found;
+      });
     });
     return () => {
       alive = false;

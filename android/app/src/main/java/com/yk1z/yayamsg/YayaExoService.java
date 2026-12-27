@@ -205,7 +205,11 @@ public class YayaExoService extends Service {
       }
       long nextDelayMs = fg
           ? ((playing || buffering) ? 500L : 1500L)
-          : ((playing || buffering) ? 2500L : 5000L);
+          : ((playing || buffering) ? 5000L : 10000L);
+      if (!playing && !buffering && !fg) {
+        pollRunning = false;
+        return;
+      }
       h.postDelayed(this, nextDelayMs);
     }
   };
@@ -299,7 +303,9 @@ public class YayaExoService extends Service {
     @Override
     public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
       musicActuallyPlaying = playWhenReady && exo != null && exo.getPlaybackState() != Player.STATE_ENDED;
-      if (!playWhenReady && exo != null) {
+      if (musicActuallyPlaying) {
+        startPolling();
+      } else if (!playWhenReady && exo != null) {
         completeTrackCacheIfListened(lastTrackUrl, Math.max(0L, exo.getCurrentPosition()));
       }
       emitProgress();
@@ -711,6 +717,9 @@ public class YayaExoService extends Service {
         public void onPause() {
           if (exo != null) {
             exo.pause();
+            if (!RadioExoModule.isHostResumed()) {
+              stopPolling();
+            }
             pushState();
             updateNotification(true);
           }

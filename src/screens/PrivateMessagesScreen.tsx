@@ -908,12 +908,29 @@ export default function PrivateMessagesScreen() {
       });
     };
     // 跨午夜/长时间后台回到前台时刷新“今天/昨天”分组
-    const timer = setInterval(refreshDayKeys, 60_000);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stopTimer = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startTimer = () => {
+      if (!timer && AppState.currentState === 'active') {
+        timer = setInterval(refreshDayKeys, 60_000);
+      }
+    };
+    startTimer();
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refreshDayKeys();
+      if (state === 'active') {
+        refreshDayKeys();
+        startTimer();
+      } else {
+        stopTimer();
+      }
     });
     return () => {
-      clearInterval(timer);
+      stopTimer();
       sub.remove();
     };
   }, []);

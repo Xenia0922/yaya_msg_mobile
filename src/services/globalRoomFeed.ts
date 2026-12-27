@@ -22,7 +22,7 @@ const STORAGE_KEY = 'yaya_global_feed_cache_v1';
 const MAX_FEED_ITEMS = 300;
 const SEED_HISTORY_LIMIT = 35;
 const LOAD_MORE_HISTORY_LIMIT = 40;
-const PERSIST_DEBOUNCE_MS = 800;
+const PERSIST_DEBOUNCE_MS = 3000;
 
 export interface GlobalFeedItem {
   id: string;

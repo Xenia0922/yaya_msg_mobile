@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Animated, {
+  cancelAnimation,
   FadeIn,
   FadeOut,
   LinearTransition,
@@ -112,15 +113,27 @@ function PkAvatar({
 
 function CountdownBadge({ remainSec, reduceMotion }: { remainSec: number; reduceMotion: boolean }) {
   const urgent = remainSec > 0 && remainSec <= 10;
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const pulse = useSharedValue(1);
 
   useEffect(() => {
-    if (urgent && !reduceMotion) {
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (urgent && !reduceMotion && appActive) {
       pulse.value = withRepeat(withTiming(0.45, { duration: 480 }), -1, true);
     } else {
+      cancelAnimation(pulse);
       pulse.value = 1;
     }
-  }, [pulse, reduceMotion, urgent]);
+    return () => {
+      cancelAnimation(pulse);
+    };
+  }, [appActive, pulse, reduceMotion, urgent]);
 
   const animStyle = useAnimatedStyle(() => ({
     opacity: pulse.value,
@@ -149,14 +162,42 @@ export function PkScoreOverlay({
   const [expanded, setExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const hasTimer = status !== 'result' && typeof countdownMs === 'number' && countdownMs > 0;
+  const hasUsers = Array.isArray(users) && users.length > 0;
+  const hasTimer =
+    hasUsers && status !== 'result' && typeof countdownMs === 'number' && countdownMs > 0;
   useEffect(() => {
-    if (!hasTimer) return undefined;
-    setNowMs(Date.now());
-    const id = setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => clearInterval(id);
+    if (!hasTimer || typeof countdownMs !== 'number') return undefined;
+    let id: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (id) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const start = () => {
+      const cur = Date.now();
+      setNowMs(cur);
+      if (cur >= countdownMs) {
+        stop();
+        return;
+      }
+      if (!id && AppState.currentState === 'active') {
+        id = setInterval(() => {
+          const tick = Date.now();
+          setNowMs(tick);
+          if (tick >= countdownMs) stop();
+        }, 1000);
+      }
+    };
+    start();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') start();
+      else stop();
+    });
+    return () => {
+      stop();
+      sub.remove();
+    };
   }, [countdownMs, hasTimer]);
 
   const { red, blue, grouped, ranked, leaderValue, hostRank } = pkScores(users, hostId);

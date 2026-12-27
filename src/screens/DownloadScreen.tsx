@@ -987,7 +987,9 @@ export default function DownloadScreen() {
     const resumeId = item.liveId || item.id;
     const trackRecentWatch = item.type === 'replay' || item.type === 'video';
     const syncWatch = () => {
+      if (AppState.currentState !== 'active') return;
       const st = usePlayerStore.getState();
+      if (st.state !== 'playing') return;
       const pos = st.position;
       if (pos >= 2) void saveResumePosition(resumeId, pos);
       if (trackRecentWatch && pos >= 3) {
@@ -1004,7 +1006,7 @@ export default function DownloadScreen() {
         });
       }
     };
-    const id = setInterval(syncWatch, 5000);
+    const id = setInterval(syncWatch, 10000);
     return () => {
       clearInterval(id);
       const st = usePlayerStore.getState();
@@ -1014,17 +1016,20 @@ export default function DownloadScreen() {
         if (dur > 10 && st.position >= dur - 8) {
           void removeRecentWatch(`download:${resumeId}`);
         } else if (st.position >= 3) {
-          void saveRecentWatch({
-            id: `download:${resumeId}`,
-            sourceType: 'download',
-            downloadId: item.id,
-            liveId: item.liveId,
-            title: stripMediaExtension(item.name),
-            memberName: item.nickname,
-            cover: item.cover,
-            positionSec: st.position,
-            durationSec: dur,
-          });
+          void saveRecentWatch(
+            {
+              id: `download:${resumeId}`,
+              sourceType: 'download',
+              downloadId: item.id,
+              liveId: item.liveId,
+              title: stripMediaExtension(item.name),
+              memberName: item.nickname,
+              cover: item.cover,
+              positionSec: st.position,
+              durationSec: dur,
+            },
+            true,
+          );
         }
       }
     };

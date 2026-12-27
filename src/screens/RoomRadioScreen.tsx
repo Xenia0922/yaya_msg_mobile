@@ -159,26 +159,55 @@ function RadioEqBar({
 
 const ListeningDurationText = React.memo(function ListeningDurationText({
   active,
+  visible = true,
   resetEpoch,
   prefix,
   style,
 }: {
   active: boolean;
+  visible?: boolean;
   resetEpoch: number;
   prefix?: string;
   style: any;
 }) {
   const [sec, setSec] = useState(0);
+  const accMsRef = useRef(0);
+  const startedAtRef = useRef<number | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
   useEffect(() => {
+    accMsRef.current = 0;
+    startedAtRef.current = activeRef.current ? Date.now() : null;
     setSec(0);
   }, [resetEpoch]);
+
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => {
-      setSec((s) => s + 1);
-    }, 1000);
-    return () => clearInterval(timer);
+    if (active) {
+      if (startedAtRef.current == null) {
+        startedAtRef.current = Date.now();
+      }
+    } else if (startedAtRef.current != null) {
+      accMsRef.current += Math.max(0, Date.now() - startedAtRef.current);
+      startedAtRef.current = null;
+      setSec(Math.floor(accMsRef.current / 1000));
+    }
   }, [active]);
+
+  useEffect(() => {
+    if (!active || !visible) return;
+    const sync = () => {
+      const elapsed =
+        accMsRef.current +
+        (startedAtRef.current != null ? Math.max(0, Date.now() - startedAtRef.current) : 0);
+      const next = Math.floor(elapsed / 1000);
+      setSec((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const timer = setInterval(sync, 1000);
+    return () => clearInterval(timer);
+  }, [active, visible]);
+
   return (
     <Text style={style}>{prefix ? `${prefix}${formatDuration(sec)}` : formatDuration(sec)}</Text>
   );
@@ -884,6 +913,7 @@ export default function RoomRadioScreen() {
               <View style={[styles.metaTag, { backgroundColor: palette.fill2 }]}>
                 <ListeningDurationText
                   active={playing && Boolean(radioUrl)}
+                  visible={animActive}
                   resetEpoch={timerEpoch}
                   style={[styles.timerText, { color: palette.labelSecondary }]}
                 />
@@ -1258,6 +1288,7 @@ export default function RoomRadioScreen() {
             />
             <ListeningDurationText
               active={playing && Boolean(radioUrl)}
+              visible={animActive}
               resetEpoch={timerEpoch}
               prefix={`${t('后台保活已开启')} · ${t('收听时长')} `}
               style={[styles.keepAliveText, { color: palette.labelTertiary }]}

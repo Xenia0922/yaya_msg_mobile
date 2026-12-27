@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   FlatList,
   Platform,
@@ -97,6 +98,21 @@ interface FullScreenProgressBarProps {
   compact?: boolean;
 }
 
+const FullScreenPosTimeText = React.memo(function FullScreenPosTimeText({
+  isScrubbing,
+  scrubSec,
+}: {
+  isScrubbing: boolean;
+  scrubSec: number;
+}) {
+  const posSec = useMusicPlayerStore((s) => Math.floor(s.position));
+  return (
+    <Text style={[styles.progTime, isScrubbing && { color: '#FFFFFF', fontWeight: '700' }]}>
+      {formatTime(isScrubbing ? scrubSec : posSec)}
+    </Text>
+  );
+});
+
 const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
   tintColor,
   bufferingText,
@@ -104,18 +120,13 @@ const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
 }: FullScreenProgressBarProps) {
   const { reduceMotion } = useAccessibilityPrefs();
   const duration = useMusicPlayerStore((s) => s.duration);
-  const position = useMusicPlayerStore((s) => s.position);
-  const buffered = useMusicPlayerStore((s) => s.buffered);
   const buffering = useMusicPlayerStore((s) => s.buffering);
   const playbackState = useMusicPlayerStore((s) => s.playbackState);
 
-  const progress = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
-  const bufferedRatio =
-    duration > 0 ? Math.min(1, Math.max(progress, buffered / duration)) : progress;
-
   const trackWidthSV = useSharedValue(0);
-  const progressSV = useSharedValue(progress);
-  const dragRatioSV = useSharedValue(progress);
+  const progressSV = useSharedValue(0);
+  const bufferedSV = useSharedValue(0);
+  const dragRatioSV = useSharedValue(0);
   const isDraggingSV = useSharedValue(false);
   const thumbScaleSV = useSharedValue(1);
   const durationSV = useSharedValue(duration);
@@ -134,8 +145,28 @@ const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
   }, [reduceMotion, reduceMotionSV]);
 
   useEffect(() => {
-    progressSV.value = progress;
-  }, [progress, progressSV]);
+    const sync = (st: ReturnType<typeof useMusicPlayerStore.getState>) => {
+      if (st.duration <= 0) {
+        progressSV.value = 0;
+        bufferedSV.value = 0;
+        return;
+      }
+      const p = Math.min(1, Math.max(0, st.position / st.duration));
+      const b = Math.min(1, Math.max(p, st.buffered / st.duration));
+      progressSV.value = p;
+      bufferedSV.value = b;
+    };
+    sync(useMusicPlayerStore.getState());
+    return useMusicPlayerStore.subscribe((st, prev) => {
+      if (
+        st.position !== prev.position ||
+        st.duration !== prev.duration ||
+        st.buffered !== prev.buffered
+      ) {
+        sync(st);
+      }
+    });
+  }, [bufferedSV, progressSV]);
 
   const handleScrubStart = useCallback((ratio: number) => {
     hapticSelection();
@@ -216,6 +247,10 @@ const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
     ],
   );
 
+  const bufAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: bufferedSV.value }],
+  }));
+
   const fgAnimStyle = useAnimatedStyle(() => ({
     transform: [{ scaleX: isDraggingSV.value ? dragRatioSV.value : progressSV.value }],
   }));
@@ -227,7 +262,6 @@ const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
     };
   });
 
-  const shownTime = isScrubbing ? scrubSec : position;
   const isBufferingActive = buffering && playbackState === 'playing' && !isScrubbing;
 
   return (
@@ -240,12 +274,10 @@ const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
           }}
         >
           <View pointerEvents="none" style={styles.progTrack} />
-          {bufferedRatio > 0 ? (
-            <View
-              pointerEvents="none"
-              style={[styles.progBuffer, { width: `${bufferedRatio * 100}%` as any }]}
-            />
-          ) : null}
+          <Reanimated.View
+            pointerEvents="none"
+            style={[styles.progBuffer, { width: '100%', transformOrigin: 'left' }, bufAnimStyle]}
+          />
           <Reanimated.View
             pointerEvents="none"
             style={[
@@ -273,9 +305,7 @@ const FullScreenProgressBar = React.memo(function FullScreenProgressBar({
         </View>
       </GestureDetector>
       <View style={styles.timeRow}>
-        <Text style={[styles.progTime, isScrubbing && { color: '#FFFFFF', fontWeight: '700' }]}>
-          {formatTime(shownTime)}
-        </Text>
+        <FullScreenPosTimeText isScrubbing={isScrubbing} scrubSec={scrubSec} />
         {isBufferingActive ? <Text style={styles.bufferingCaption}>{bufferingText}</Text> : null}
         <Text style={styles.progTime}>{formatTime(duration)}</Text>
       </View>
@@ -726,17 +756,37 @@ function SleepCountdownBadge({
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!sleepTimerEndAt) return;
-    const initial = Date.now();
-    setNow(initial);
-    if (initial >= sleepTimerEndAt) return;
-    const id = setInterval(() => {
-      const tick = Date.now();
-      setNow(tick);
-      if (tick >= sleepTimerEndAt) {
+    let id: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (id) {
         clearInterval(id);
+        id = null;
       }
-    }, 1000);
-    return () => clearInterval(id);
+    };
+    const start = () => {
+      const cur = Date.now();
+      setNow(cur);
+      if (cur >= sleepTimerEndAt) {
+        stop();
+        return;
+      }
+      if (!id && AppState.currentState === 'active') {
+        id = setInterval(() => {
+          const tick = Date.now();
+          setNow(tick);
+          if (tick >= sleepTimerEndAt) stop();
+        }, 1000);
+      }
+    };
+    start();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') start();
+      else stop();
+    });
+    return () => {
+      stop();
+      sub.remove();
+    };
   }, [sleepTimerEndAt]);
 
   if (sleepAfterTrack) {

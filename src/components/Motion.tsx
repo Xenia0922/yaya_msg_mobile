@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   Easing,
   Pressable,
   PressableProps,
@@ -27,19 +28,12 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
-import {
-  APPLE_DURATION,
-  APPLE_SPRING_BOUNCY,
-  APPLE_SPRING_SNAPPY,
-  APPLE_SPRING_STANDARD,
-} from '../theme/motion';
+import { APPLE_SPRING_BOUNCY, APPLE_SPRING_SNAPPY, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { hapticLight, hapticMedium, hapticSelection, hapticSuccess } from '../utils/haptics';
 
 export const EASE_OUT = Easing.out(Easing.cubic);
 
 export const EASE_IN_OUT = Easing.bezier(0.77, 0, 0.175, 1);
-
-const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
 
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 const SPRING_MORPH = LinearTransition.springify()
@@ -70,31 +64,50 @@ export function FadeInView({
   pointerEvents,
 }: FadeInViewProps) {
   const { reduceMotion } = useAccessibilityPrefs();
-  const progress = useSharedValue(reduceMotion ? 1 : delay > 0 ? 0 : 0.45);
+  if (reduceMotion) {
+    return (
+      <View pointerEvents={pointerEvents} style={style}>
+        {children}
+      </View>
+    );
+  }
+  return (
+    <FadeInViewAnimated
+      delay={delay}
+      duration={duration}
+      distance={distance}
+      style={style}
+      pointerEvents={pointerEvents}
+    >
+      {children}
+    </FadeInViewAnimated>
+  );
+}
+
+function FadeInViewAnimated({
+  children,
+  delay = 0,
+  duration = 160,
+  distance = 5,
+  style,
+  pointerEvents,
+}: FadeInViewProps) {
+  const progress = useSharedValue(delay > 0 ? 0 : 0.45);
 
   useEffect(() => {
-    if (reduceMotion) {
-      progress.value = 1;
-      return;
-    }
     progress.value = delay > 0 ? 0 : 0.45;
     progress.value = withDelay(
       delay,
       withTiming(1, { duration, easing: REasing.bezier(0.23, 1, 0.32, 1) }),
     );
-
-    const guard = setTimeout(
-      () => {
-        progress.value = 1;
-      },
-      delay + duration + 160,
-    );
-    return () => clearTimeout(guard);
-  }, [delay, duration, progress, reduceMotion]);
+    return () => {
+      cancelAnimation(progress);
+    };
+  }, [delay, duration, progress]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: progress.value,
-    transform: [{ translateY: reduceMotion ? 0 : distance * (1 - progress.value) }],
+    transform: [{ translateY: distance * (1 - progress.value) }],
   }));
 
   return (
@@ -111,10 +124,23 @@ interface ScalePressableProps extends Omit<TouchableOpacityProps, 'style'> {
   children: React.ReactNode;
 }
 
+function fireHaptic(haptic: ScalePressableProps['haptic']): void {
+  if (haptic === true || haptic === 'selection') {
+    hapticSelection();
+  } else if (haptic === 'light') {
+    hapticLight();
+  } else if (haptic === 'medium') {
+    hapticMedium();
+  } else if (haptic === 'success') {
+    hapticSuccess();
+  }
+}
+
 export function ScalePressable({
-  pressedScale = 0.97,
-  activeOpacity = 0.9,
+  pressedScale: _pressedScale,
+  activeOpacity = 0.72,
   haptic = false,
+  onPress,
   onPressIn,
   onPressOut,
   style,
@@ -122,65 +148,39 @@ export function ScalePressable({
   disabled,
   ...props
 }: ScalePressableProps) {
-  const { reduceMotion } = useAccessibilityPrefs();
-  const pressProgress = useSharedValue(0);
-  const flatStyle = StyleSheet.flatten(style) as ViewStyle | undefined;
-  const baseOpacity = typeof flatStyle?.opacity === 'number' ? flatStyle.opacity : 1;
-  const baseTransform = Array.isArray(flatStyle?.transform) ? flatStyle.transform : null;
-  const targetScale = reduceMotion ? 1 : Math.min(1, Math.max(0.9, pressedScale));
-  const targetOpacity = reduceMotion
-    ? Math.max(0.7, Math.min(1, activeOpacity))
-    : Math.max(0.5, Math.min(1, activeOpacity));
-
-  useEffect(() => {
-    if (disabled) {
-      pressProgress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
-    }
-  }, [disabled, pressProgress, reduceMotion]);
-
-  const animatedStyle = useAnimatedStyle(() => {
-    const pressScale = 1 - (1 - targetScale) * pressProgress.value;
-    const pressOpacity = baseOpacity * (1 - (1 - targetOpacity) * pressProgress.value);
-    return {
-      opacity: pressOpacity,
-      transform: baseTransform
-        ? ([...baseTransform, { scale: pressScale }] as NonNullable<ViewStyle['transform']>)
-        : [{ scale: pressScale }],
-    };
-  });
+  const targetOpacity = Math.max(0.45, Math.min(1, activeOpacity));
 
   return (
-    <AnimatedPressable
+    <Pressable
       {...(props as PressableProps)}
       disabled={disabled}
-      onPressIn={(event) => {
-        if (!disabled) {
-          if (haptic === true || haptic === 'selection') {
-            hapticSelection();
-          } else if (haptic === 'light') {
-            hapticLight();
-          } else if (haptic === 'medium') {
-            hapticMedium();
-          } else if (haptic === 'success') {
-            hapticSuccess();
-          }
-          pressProgress.value = reduceMotion
-            ? 1
-            : withTiming(1, {
-                duration: APPLE_DURATION.pressIn,
-                easing: REasing.out(REasing.quad),
-              });
-        }
-        onPressIn?.(event);
-      }}
-      onPressOut={(event) => {
-        pressProgress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
-        onPressOut?.(event);
-      }}
-      style={[style, animatedStyle]}
+      onPress={
+        onPress
+          ? (event) => {
+              if (!disabled && haptic) {
+                fireHaptic(haptic);
+              }
+              onPress(event);
+            }
+          : undefined
+      }
+      onPressIn={
+        onPressIn || (haptic && !onPress)
+          ? (event) => {
+              if (!disabled && haptic && !onPress) {
+                fireHaptic(haptic);
+              }
+              onPressIn?.(event);
+            }
+          : undefined
+      }
+      onPressOut={onPressOut}
+      style={({ pressed }) =>
+        pressed && !disabled && targetOpacity < 1 ? [style, { opacity: targetOpacity }] : style
+      }
     >
       {children}
-    </AnimatedPressable>
+    </Pressable>
   );
 }
 
@@ -427,10 +427,18 @@ export function ShimmerBar({
   style?: StyleProp<ViewStyle>;
 }) {
   const { reduceMotion } = useAccessibilityPrefs();
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const sweep = useSharedValue(-1);
 
   useEffect(() => {
-    if (reduceMotion) {
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (reduceMotion || !appActive) {
       cancelAnimation(sweep);
       sweep.value = -1;
       return;
@@ -444,7 +452,7 @@ export function ShimmerBar({
     return () => {
       cancelAnimation(sweep);
     };
-  }, [reduceMotion, sweep]);
+  }, [appActive, reduceMotion, sweep]);
 
   const highlightWidth = Math.max(36, Math.round(width * 0.42));
   const beamStyle = useAnimatedStyle(() => ({

@@ -340,6 +340,7 @@ class NimChatroomClient(
       var lastHeartbeat = System.currentTimeMillis()
 
       var lastOnlineRequest = 0L
+      var currentSoTimeout = 1_000
 
       while (!stopped && !destroyed.get() && generation == workerGeneration) {
 
@@ -366,6 +367,7 @@ class NimChatroomClient(
           }
         }
 
+        var earliestPendingMs = Long.MAX_VALUE
         synchronized(lock) {
           val iterator = pending.entries.iterator()
           while (iterator.hasNext()) {
@@ -374,6 +376,9 @@ class NimChatroomClient(
               val idClient = entry.value.idClient
               iterator.remove()
               post { listener.onSendResult(idClient, false, "发送弹幕超时") }
+            } else {
+              val rem = entry.value.deadline - now
+              if (rem < earliestPendingMs) earliestPendingMs = rem
             }
           }
           val historyIter = pendingHistory.entries.iterator()
@@ -383,8 +388,36 @@ class NimChatroomClient(
               val cb = entry.value.callback
               historyIter.remove()
               post { cb(false, emptyList(), "拉取聊天室历史超时") }
+            } else {
+              val rem = entry.value.deadline - now
+              if (rem < earliestPendingMs) earliestPendingMs = rem
             }
           }
+        }
+
+        val desiredTimeout = if (!connected) {
+          1_000
+        } else {
+          var nextWakeMs = (lastHeartbeat + hbInterval - now).coerceAtLeast(500L)
+          if (pollOnlineCount) {
+            val nextOnlineMs = (lastOnlineRequest + ONLINE_REFRESH_MS - now).coerceAtLeast(500L)
+            if (nextOnlineMs < nextWakeMs) nextWakeMs = nextOnlineMs
+          }
+          if (lastRxAt > 0L) {
+            val nextHbTimeoutMs = (lastRxAt + hbTimeoutMs - now).coerceAtLeast(500L)
+            if (nextHbTimeoutMs < nextWakeMs) nextWakeMs = nextHbTimeoutMs
+          }
+          if (earliestPendingMs < Long.MAX_VALUE) {
+            val pendingWake = earliestPendingMs.coerceIn(500L, 2_000L)
+            if (pendingWake < nextWakeMs) nextWakeMs = pendingWake
+          }
+          nextWakeMs.coerceIn(500L, 60_000L).toInt()
+        }
+        if (desiredTimeout != currentSoTimeout) {
+          try {
+            sock.soTimeout = desiredTimeout
+            currentSoTimeout = desiredTimeout
+          } catch (_: Throwable) {}
         }
 
         val read = try {

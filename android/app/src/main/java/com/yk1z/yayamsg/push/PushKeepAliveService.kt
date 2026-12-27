@@ -999,6 +999,8 @@ class PushKeepAliveService : Service() {
     }
   }
 
+  @Volatile private var lastWatchdogStatusSig: String = ""
+
   private fun runConnectionWatchdog() {
     if (!isRunning) return
     try {
@@ -1073,7 +1075,12 @@ class PushKeepAliveService : Service() {
       }
 
       updateKeepAliveNotification(cfg)
-      PushNotifyModule.emitStatusChanged()
+      val statusSig =
+        "${cfg.enabled}|${NimGlobalFeedHub.isConnected()}|${NimQChatHub.isQChatConnected()}|${NimQChatHub.lastQChatState}|$authExpiredToken"
+      if (statusSig != lastWatchdogStatusSig) {
+        lastWatchdogStatusSig = statusSig
+        PushNotifyModule.emitStatusChanged()
+      }
     } catch (t: Throwable) {
       Log.w(TAG, "watchdog failed: ${t.message}")
     }

@@ -122,12 +122,32 @@ export async function getRecentWatches(): Promise<RecentWatchEntry[]> {
   }
 }
 
-export function saveRecentWatch(entry: Omit<RecentWatchEntry, 'updatedAt'>): Promise<void> {
+const lastRecentWatchWrite = new Map<string, { ts: number; pos: number; finished: boolean }>();
+const RECENT_WATCH_THROTTLE_MS = 25_000;
+const RECENT_WATCH_THROTTLE_DELTA = 15;
+
+export function saveRecentWatch(
+  entry: Omit<RecentWatchEntry, 'updatedAt'>,
+  force = false,
+): Promise<void> {
   const id = String(entry?.id || '').trim();
   if (!id) return Promise.resolve();
   const pos = Number(entry.positionSec) || 0;
   const dur = Number(entry.durationSec) || 0;
   const finished = pos < 3 || (dur > 10 && pos >= dur - 8);
+  const now = Date.now();
+  const prevWrite = lastRecentWatchWrite.get(id);
+  if (
+    !force &&
+    !finished &&
+    prevWrite &&
+    !prevWrite.finished &&
+    now - prevWrite.ts < RECENT_WATCH_THROTTLE_MS &&
+    Math.abs(pos - prevWrite.pos) < RECENT_WATCH_THROTTLE_DELTA
+  ) {
+    return Promise.resolve();
+  }
+  lastRecentWatchWrite.set(id, { ts: now, pos, finished });
   recentWatchChain = recentWatchChain.then(async () => {
     const prev = await getRecentWatches();
     const rest = prev.filter((item) => item.id !== id);

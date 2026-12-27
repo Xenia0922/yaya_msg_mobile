@@ -60,8 +60,9 @@ public class RadioForegroundService extends Service {
   private final Handler progressHandler = new Handler(Looper.getMainLooper());
   private volatile boolean destroyed = false;
   private boolean tickerRunning = false;
-  private long lastNotifyMs = 0;
+  private long lastTickElapsedMs = 0;
   private long lastWakeRenewMs = 0;
+  private static final long TICK_INTERVAL_MS = 15_000L;
   private final Runnable progressTicker = new Runnable() {
     @Override
     public void run() {
@@ -70,29 +71,23 @@ public class RadioForegroundService extends Service {
         return;
       }
       if (isPlaying) {
-        position += 500;
+        long elapsedNow = android.os.SystemClock.elapsedRealtime();
+        if (lastTickElapsedMs > 0 && elapsedNow > lastTickElapsedMs) {
+          position += Math.min(elapsedNow - lastTickElapsedMs, TICK_INTERVAL_MS * 2);
+        }
+        lastTickElapsedMs = elapsedNow;
         pushSessionState();
         long now = System.currentTimeMillis();
 
-        if (wakeLock != null && wakeLock.isHeld() && now - lastWakeRenewMs >= 60000) {
+        if (wakeLock != null && wakeLock.isHeld() && now - lastWakeRenewMs >= 60_000L) {
           try {
             wakeLock.acquire(10 * 60 * 1000L);
             lastWakeRenewMs = now;
           } catch (Throwable ignored) {
           }
         }
-
-        if (now - lastNotifyMs >= 1000) {
-          lastNotifyMs = now;
-          try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            Notification n = buildNotification();
-            if (nm != null && n != null) nm.notify(NOTIFICATION_ID, n);
-          } catch (Throwable ignored) {
-          }
-        }
       }
-      if (isPlaying) progressHandler.postDelayed(this, 500);
+      if (isPlaying) progressHandler.postDelayed(this, TICK_INTERVAL_MS);
       else tickerRunning = false;
     }
   };
@@ -107,12 +102,14 @@ public class RadioForegroundService extends Service {
   private void startTicker() {
     if (tickerRunning) return;
     tickerRunning = true;
+    lastTickElapsedMs = android.os.SystemClock.elapsedRealtime();
     progressHandler.removeCallbacks(progressTicker);
-    progressHandler.postDelayed(progressTicker, 1000);
+    progressHandler.postDelayed(progressTicker, TICK_INTERVAL_MS);
   }
 
   private void stopTicker() {
     tickerRunning = false;
+    lastTickElapsedMs = 0;
     progressHandler.removeCallbacks(progressTicker);
   }
 
@@ -201,7 +198,10 @@ public class RadioForegroundService extends Service {
   public int onStartCommand(Intent intent, int flags, int startId) {
 
     if (intent != null && intent.getBooleanExtra("tickOnly", false)) {
-      if (intent.hasExtra("position")) position = (long) (intent.getDoubleExtra("position", 0) * 1000);
+      if (intent.hasExtra("position")) {
+        position = (long) (intent.getDoubleExtra("position", 0) * 1000);
+        lastTickElapsedMs = android.os.SystemClock.elapsedRealtime();
+      }
       if (isPlaying) pushSessionState();
       return START_NOT_STICKY;
     }
@@ -212,7 +212,10 @@ public class RadioForegroundService extends Service {
       if (intent.hasExtra("album")) album = intent.getStringExtra("album") == null ? "" : intent.getStringExtra("album");
       if (intent.hasExtra("lyric")) lyric = intent.getStringExtra("lyric") == null ? "" : intent.getStringExtra("lyric");
       if (intent.hasExtra("isPlaying")) isPlaying = intent.getBooleanExtra("isPlaying", false);
-      if (intent.hasExtra("position")) position = (long) (intent.getDoubleExtra("position", 0) * 1000);
+      if (intent.hasExtra("position")) {
+        position = (long) (intent.getDoubleExtra("position", 0) * 1000);
+        lastTickElapsedMs = android.os.SystemClock.elapsedRealtime();
+      }
       if (intent.hasExtra("duration")) duration = (long) (intent.getDoubleExtra("duration", 0) * 1000);
       if (intent.hasExtra("cover")) {
         String nextCover = intent.getStringExtra("cover") == null ? "" : intent.getStringExtra("cover");

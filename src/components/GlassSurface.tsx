@@ -416,10 +416,7 @@ export function GlassSurface({
   const fillColor =
     tintColor ??
     (reduceTransparency ? m.opaqueOverlay : effectiveFrostedOnly ? m.frostedOverlay : m.overlay);
-  const showSpecularHighlight =
-    !reduceTransparency &&
-    !officialTransparent &&
-    (isLiveGlassRole || !(Platform.OS === 'android' && effectiveFrostedOnly));
+  const showSpecularHighlight = isLiveGlassRole && !reduceTransparency && !officialTransparent;
   const backdropLayers = (
     <GlassBackdropLayers
       useOfficialIosGlass={useOfficialIosGlass}
