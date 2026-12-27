@@ -1164,6 +1164,9 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
 
   const pushSvcKt = fs.readFileSync(new URL('PushKeepAliveService.kt', pushKtDir), 'utf8');
   assert.match(pushSvcKt, /PushNotifyModule\.isViewingLive\(item\.liveId, item\.memberId\)/);
+  assert.doesNotMatch(pushSvcKt, /\.addAction\(0, "停止"/);
+  const settingsScreen = fs.readFileSync('src/screens/RealtimeNotifyScreen.tsx', 'utf8');
+  assert.match(settingsScreen, /openPushNotificationSettings\(PUSH_CHANNEL_KEEPALIVE\)/);
   assert.match(pushSvcKt, /QCHAT_CATCHUP_MAX_PAGES = 4/);
   assert.match(pushSvcKt, /excludeMsgId = curExcludeMsgId/);
   assert.match(pushSvcKt, /scheduleQChatCatchUpRetryLocked/);

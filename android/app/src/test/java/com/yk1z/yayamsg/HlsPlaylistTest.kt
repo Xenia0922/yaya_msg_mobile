@@ -14,6 +14,42 @@ import javax.crypto.spec.SecretKeySpec
 
 class HlsPlaylistTest {
   @Test
+  fun `clip window keeps byte ranges and media sequence and excludes both adjacent segments`() {
+    val playlist = HlsPlaylist.parseMediaPlaylist("https://example.com/index.m3u8", listOf(
+      "#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:50", "#EXT-X-MAP:URI=\"init.mp4\"",
+      "#EXTINF:1.125,", "#EXT-X-BYTERANGE:100@0", "part.mp4",
+      "#EXT-X-DISCONTINUITY", "#EXTINF:2.5,", "#EXT-X-BYTERANGE:80", "part.mp4",
+      "#EXTINF:4,", "#EXT-X-BYTERANGE:200", "part.mp4",
+    ))
+    val window = HlsPlaylist.clipWindow(playlist, 1125.0, 3625.0)
+    assertEquals(1125.0, window.offsetMs, 0.001)
+    assertEquals(playlist.initUrl, window.playlist.initUrl)
+    assertFalse(window.playlist.hasMidDiscontinuity)
+    assertEquals(2.5, window.playlist.totalDurationSec, 0.0001)
+    val seg = window.playlist.segments.single()
+    assertEquals(0, seg.index)
+    assertEquals(51L, seg.sequence)
+    assertEquals(HlsPlaylist.ByteRange(80, 100), seg.byteRange)
+  }
+
+  @Test
+  fun `clip window covers partial segments including across discontinuities`() {
+    val playlist = HlsPlaylist.parseMediaPlaylist("https://example.com/index.m3u8", listOf(
+      "#EXTM3U", "#EXTINF:2,", "a.ts", "#EXTINF:3,", "b.ts",
+      "#EXT-X-DISCONTINUITY", "#EXTINF:4,", "c.ts",
+    ))
+    val window = HlsPlaylist.clipWindow(playlist, 4900.0, 12000.0)
+    assertEquals(2000.0, window.offsetMs, 0.001)
+    assertEquals(listOf(0, 1), window.playlist.segments.map { it.index })
+    assertEquals(listOf(1L, 2L), window.playlist.segments.map { it.sequence })
+    assertTrue(window.playlist.hasMidDiscontinuity)
+    assertEquals(7.0, window.playlist.totalDurationSec, 0.0001)
+    for ((start, end) in listOf(-1.0 to 600.0, 9000.0 to 10000.0, 3000.0 to 3000.0, Double.NaN to 4000.0)) {
+      assertTrue(runCatching { HlsPlaylist.clipWindow(playlist, start, end) }.isFailure)
+    }
+  }
+
+  @Test
   fun `selectMasterVariantUrl chooses highest bandwidth and resolves relative URL`() {
     val lines = listOf(
       "#EXTM3U",
@@ -269,5 +305,108 @@ class HlsPlaylistTest {
     assertTrue(HlsPlaylist.isContinuousClockTransition(firstRawPtsUs = 4_000_000L, prevMaxRawPtsUs = 3_966_667L))
     assertFalse(HlsPlaylist.isContinuousClockTransition(firstRawPtsUs = 0L, prevMaxRawPtsUs = 3_966_667L))
     assertFalse(HlsPlaylist.isContinuousClockTransition(firstRawPtsUs = 30_000_000L, prevMaxRawPtsUs = 3_966_667L))
+  }
+
+  @Test
+  fun `looksLikeMpegTsBytes rejects G-prefixed non-TS payloads`() {
+    val httpGet = "GET /index.m3u8 HTTP/1.1\r\nHost: example.com\r\n".padEnd(400, ' ').toByteArray(Charsets.US_ASCII)
+    assertEquals('G'.code.toByte(), httpGet[0])
+    assertFalse(HlsPlaylist.looksLikeMpegTsBytes(httpGet))
+
+    val gifHeader = "GIF89a".padEnd(400, 'x').toByteArray(Charsets.US_ASCII)
+    assertEquals('G'.code.toByte(), gifHeader[0])
+    assertFalse(HlsPlaylist.looksLikeMpegTsBytes(gifHeader))
+  }
+
+  @Test
+  fun `parseMediaPlaylist resets prevByteRangeEnd when segment URI changes`() {
+    val parsed = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        "#EXTINF:2.0,",
+        "#EXT-X-BYTERANGE:100@0",
+        "partA.mp4",
+        "#EXTINF:2.0,",
+        "#EXT-X-BYTERANGE:80",
+        "partB.mp4",
+        "#EXTINF:2.0,",
+        "#EXT-X-BYTERANGE:50",
+        "partB.mp4",
+      ),
+    )
+    assertEquals(3, parsed.segments.size)
+    assertEquals(HlsPlaylist.ByteRange(100L, 0L), parsed.segments[0].byteRange)
+    assertEquals(HlsPlaylist.ByteRange(80L, 0L), parsed.segments[1].byteRange)
+    assertEquals(HlsPlaylist.ByteRange(50L, 80L), parsed.segments[2].byteRange)
+  }
+
+  @Test
+  fun `computeResumeFingerprint detects AES key URI change while ignoring token params`() {
+    val k1 = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        """#EXT-X-KEY:METHOD=AES-128,URI="keys/v1.key?token=a",IV=0x00000000000000000000000000000001""",
+        "#EXTINF:4.0,",
+        "seg0.ts",
+      ),
+    )
+    val k1RotatedToken = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        """#EXT-X-KEY:METHOD=AES-128,URI="keys/v1.key?token=b",IV=0x00000000000000000000000000000001""",
+        "#EXTINF:4.0,",
+        "seg0.ts",
+      ),
+    )
+    val k2 = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        """#EXT-X-KEY:METHOD=AES-128,URI="keys/v2.key?token=b",IV=0x00000000000000000000000000000001""",
+        "#EXTINF:4.0,",
+        "seg0.ts",
+      ),
+    )
+    assertEquals(
+      HlsPlaylist.computeResumeFingerprint(k1),
+      HlsPlaylist.computeResumeFingerprint(k1RotatedToken),
+    )
+    assertNotEquals(
+      HlsPlaylist.computeResumeFingerprint(k1),
+      HlsPlaylist.computeResumeFingerprint(k2),
+    )
+  }
+
+  @Test
+  fun `clipWindow skips zero-duration EXTINF segments safely and rejects all-zero playlists`() {
+    val playlist = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/list.m3u8",
+      listOf(
+        "#EXTM3U",
+        "#EXTINF:0,",
+        "empty0.ts",
+        "#EXTINF:2.0,",
+        "a.ts",
+        "#EXT-X-DISCONTINUITY",
+        "#EXTINF:0.0,",
+        "empty1.ts",
+        "#EXTINF:3.0,",
+        "b.ts",
+      ),
+    )
+    val window = HlsPlaylist.clipWindow(playlist, 0.0, 5000.0)
+    assertEquals(listOf("a.ts", "b.ts"), window.playlist.segments.map { it.url.substringAfterLast('/') })
+    assertTrue(window.playlist.segments[1].discontinuityBefore)
+    assertTrue(window.playlist.hasMidDiscontinuity)
+    assertEquals(5.0, window.playlist.totalDurationSec, 0.001)
+
+    val allZero = HlsPlaylist.parseMediaPlaylist(
+      "https://cdn.example.com/vod/zero.m3u8",
+      listOf("#EXTM3U", "#EXTINF:0,", "empty.ts"),
+    )
+    assertTrue(runCatching { HlsPlaylist.clipWindow(allZero, 0.0, 1000.0) }.isFailure)
   }
 }

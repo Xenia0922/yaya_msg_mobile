@@ -1,5 +1,6 @@
 package com.yk1z.yayamsg
 
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToLong
 
@@ -48,9 +49,9 @@ object MediaTrimRange {
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
     return if (h > 0L) {
-      String.format("%02dh%02dm%02ds", h, m, s)
+      String.format(Locale.US, "%02dh%02dm%02ds", h, m, s)
     } else {
-      String.format("%02dm%02ds", m, s)
+      String.format(Locale.US, "%02dm%02ds", m, s)
     }
   }
 

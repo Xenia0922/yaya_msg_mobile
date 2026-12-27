@@ -30,6 +30,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
+import { PlayerTools, type PlayerTool } from '../../components/PlayerTools';
+import { supportsClips } from '../../services/replayClip';
 import { AppleBottomSheet } from '../../components/AppleSheet';
 import { GlassSurface } from '../../components/GlassSurface';
 import { DynamicPill, ScalePressable, SlidingNumber } from '../../components/Motion';
@@ -590,6 +592,7 @@ export function PlayerChrome({
   const danmakuHideGift = useDanmakuSettings((s) => s.hideGift);
   const danmakuFeedHeight = useDanmakuSettings((s) => s.feedHeight);
   const hideEnter = usePlayerStore((s) => s.hideEnter);
+  const showPkScores = usePlayerStore((s) => s.showPkScores);
   const hideEffects = usePlayerStore((s) => s.hideEffects);
   const rate = usePlayerStore((s) => s.rate);
   const rotateDeg = usePlayerStore((s) => s.rotateDeg);
@@ -599,6 +602,7 @@ export function PlayerChrome({
   const [speedBoostRate, setSpeedBoostRate] = useState<number | null>(null);
   const speedBoostPrevRateRef = useRef<number | null>(null);
   const longPressHandledRef = useRef(false);
+  const [tool, setTool] = useState<PlayerTool | null>(null);
   const [moreVisible, setMoreVisible] = useState(false);
   const [rateSheetVisible, setRateSheetVisible] = useState(false);
   const [danmakuSearchVisible, setDanmakuSearchVisible] = useState(false);
@@ -1263,6 +1267,9 @@ export function PlayerChrome({
     source.kind !== 'audio' &&
     !source.audioOnly;
 
+  const canClip = source.kind === 'vod' && !source.audioOnly && supportsClips;
+  const canSummarize = !!pocket && (isLive || canClip);
+  const trimLoop = onTrimAbLoop ?? (canClip ? () => setTool('clip') : undefined);
   const runCleanSnapshot = () => {
     if (!canCleanSnapshot || snapshotBusyRef.current) return;
     snapshotBusyRef.current = true;
@@ -1882,10 +1889,10 @@ export function PlayerChrome({
                           : `A-B ${formatPlayTime(abLoopStart)} ~ ${formatPlayTime(abLoopEnd)}`}
                       </Text>
                     </ScalePressable>
-                    {abLoopEnd != null && onTrimAbLoop ? (
+                    {abLoopEnd != null && trimLoop ? (
                       <ScalePressable
                         style={styles.abTrimBtn}
-                        onPress={() => onTrimAbLoop(abLoopStart, abLoopEnd)}
+                        onPress={() => trimLoop(abLoopStart, abLoopEnd)}
                         activeOpacity={0.8}
                       >
                         <MaterialCommunityIcons name="content-cut" size={12} color={ON_TINT} />
@@ -2276,6 +2283,15 @@ export function PlayerChrome({
         </View>
       </AppleBottomSheet>
 
+      {canClip || canSummarize ? (
+        <PlayerTools
+          key={`${source.liveId || ''}:${source.url}`}
+          source={source}
+          name={meta?.title || 'clip'}
+          tool={tool}
+          open={setTool}
+        />
+      ) : null}
       <AppleBottomSheet
         visible={moreVisible}
         onClose={() => setMoreVisible(false)}
@@ -2308,6 +2324,43 @@ export function PlayerChrome({
         )}
         <ScrollView style={{ maxHeight: Math.round(screenH * (screenW > screenH ? 0.78 : 0.6)) }}>
           <View style={styles.moreGrid}>
+            {canClip ? (
+              <ScalePressable
+                accessibilityRole="button"
+                style={styles.moreItem}
+                onPress={() => {
+                  setMoreVisible(false);
+                  setTool('clip');
+                }}
+              >
+                <MaterialCommunityIcons
+                  name="content-cut"
+                  size={pocket ? 28 : 22}
+                  color={pocket ? '#fff' : palette.label}
+                />
+                <Text
+                  style={[
+                    styles.moreLabel,
+                    pocket ? styles.pocketMoreLabel : { color: palette.label },
+                  ]}
+                >
+                  {t('裁剪片段')}
+                </Text>
+              </ScalePressable>
+            ) : null}
+            {canSummarize ? (
+              <ScalePressable
+                accessibilityRole="button"
+                style={styles.moreItem}
+                onPress={() => {
+                  setMoreVisible(false);
+                  setTool('notes');
+                }}
+              >
+                <MaterialCommunityIcons name="text-box-search-outline" size={28} color="#fff" />
+                <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>{t('AI 总结')}</Text>
+              </ScalePressable>
+            ) : null}
             {pocket && features.danmaku ? (
               <ScalePressable
                 style={styles.moreItem}
@@ -2326,6 +2379,22 @@ export function PlayerChrome({
                 <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
                   {t(danmakuOn && danmakuEnabled ? '屏蔽弹幕' : '显示弹幕')}
                 </Text>
+              </ScalePressable>
+            ) : null}
+            {pocket && isLive ? (
+              <ScalePressable
+                style={styles.moreItem}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: showPkScores }}
+                accessibilityLabel={t('PK贡献值')}
+                onPress={() => usePlayerStore.getState().togglePkScores()}
+              >
+                <MaterialCommunityIcons
+                  name={showPkScores ? 'toggle-switch' : 'toggle-switch-off-outline'}
+                  size={28}
+                  color={showPkScores ? '#fff' : '#aaaab4'}
+                />
+                <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>{t('PK贡献值')}</Text>
               </ScalePressable>
             ) : null}
             {pocket && isLive ? (

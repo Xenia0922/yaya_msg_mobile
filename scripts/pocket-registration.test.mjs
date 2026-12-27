@@ -137,4 +137,21 @@ assert.equal(JSON.parse(origXhrPost[2].headers.appInfo).deviceId, '');
 await apiWithFallback.loginSendSms('000000', '86');
 assert.notEqual(JSON.parse(origXhrPost[3].headers.appInfo).deviceId, '');
 
+// 直播详情允许游客访问，但已登录观众不能丢失身份。
+response = { status: 200, success: true, content: { roomId: '42' } };
+for (const getDetail of [api.getLiveOne, api.getOpenLiveOne]) {
+  const previous = mockedSettings.p48Token;
+  await getDetail('42');
+  assert.equal(calls.at(-1).headers.token, undefined, '后台详情查询不携带观看身份');
+  await getDetail('42', true);
+  assert.ok(calls.at(-1).headers.token === previous, '已登录观看需携带当前账号身份');
+  mockedSettings.p48Token = '';
+  await getDetail('42', true);
+  assert.equal(calls.at(-1).headers.token, undefined);
+  mockedSettings.p48Token = previous;
+}
+
+await api.getLiveChatroom('42');
+assert.ok(calls.at(-1).headers.token === mockedSettings.p48Token, '进入直播间需关联当前账号');
+
 console.log('注册、密码协议和登录请求测试通过');

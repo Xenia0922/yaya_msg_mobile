@@ -11,7 +11,9 @@ export function formatClockMs(ms: number): string {
 }
 
 export function parseClockToMs(input: string): number | null {
-  const raw = String(input || '').trim();
+  const raw = String(input || '')
+    .trim()
+    .replace(/：/g, ':');
   if (!raw) return null;
 
   // Support plain seconds e.g. "95" or "95.5"
@@ -21,12 +23,15 @@ export function parseClockToMs(input: string): number | null {
     return Math.round(sec * 1000);
   }
 
-  // Support MM:SS or HH:MM:SS (with optional decimal seconds)
-  const parts = raw.split(':');
+  // Support MM:SS or HH:MM:SS (hours/minutes must be integers; seconds may have decimals)
+  const parts = raw.split(':').map((p) => p.trim());
   if (parts.length !== 2 && parts.length !== 3) return null;
-  if (parts.some((p) => !/^\d+(?:\.\d+)?$/.test(p.trim()))) return null;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!/^\d+$/.test(parts[i])) return null;
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(parts[parts.length - 1])) return null;
 
-  const nums = parts.map((p) => Number(p.trim()));
+  const nums = parts.map((p) => Number(p));
   if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
 
   if (nums.length === 2) {
@@ -50,6 +55,14 @@ export function validateTrimWindow(
   }
   if (startMs < 0) {
     return { ok: false, reason: '开始时间不能小于 0' };
+  }
+  if (
+    typeof durationMs === 'number' &&
+    Number.isFinite(durationMs) &&
+    durationMs > 0 &&
+    startMs >= durationMs
+  ) {
+    return { ok: false, reason: '开始时间不能超过视频时长' };
   }
   const effectiveEnd =
     typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0

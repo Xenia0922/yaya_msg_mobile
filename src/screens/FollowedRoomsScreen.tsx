@@ -47,6 +47,7 @@ import {
   subscribeGiftPriceCatalog,
 } from '../services/giftPriceCatalog';
 import { getNimSessionEpoch, subscribeNimSession } from '../services/pocketNim/session';
+import { PkScoreOverlay } from '../components/PkScoreOverlay';
 import { LiveBarrageBoard } from '../components/LiveBarrageBoard';
 import { NetworkImage } from '../components/NetworkImage';
 import { useLiveBarrage } from '../hooks/useLiveBarrage';
@@ -3806,6 +3807,7 @@ export default function FollowedRoomsScreen() {
 
   const roomBarrageLiveId =
     roomPlayer?.isLive && roomPlayer.liveId ? String(roomPlayer.liveId) : '';
+  const showPkScores = usePlayerStore((s) => s.showPkScores);
   const roomBarrage = useLiveBarrage({
     liveId: roomBarrageLiveId,
     enabled: !!roomBarrageLiveId,
@@ -3813,14 +3815,9 @@ export default function FollowedRoomsScreen() {
   });
   const [roomLiveEnded, setRoomLiveEnded] = useState(false);
   const [roomLiveSummary, setRoomLiveSummary] = useState<LiveEndSummary | null>(null);
-  const roomRetryFollowupRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     setRoomLiveEnded(false);
     setRoomLiveSummary(null);
-    if (roomRetryFollowupRef.current) {
-      clearTimeout(roomRetryFollowupRef.current);
-      roomRetryFollowupRef.current = null;
-    }
   }, [roomPlayer?.liveId, roomPlayer?.url]);
   useEffect(() => {
     if (!roomBarrage.liveEnded && !roomLiveEnded) return;
@@ -3907,7 +3904,12 @@ export default function FollowedRoomsScreen() {
     roomPlayer?.isLive && roomPlayer?.url ? String(roomPlayer.liveId || '').trim() : '';
   const roomActiveLiveMemberId =
     roomPlayer?.isLive && roomPlayer?.url
-      ? String(roomBarrage.liveInfo.hostId || selectedRoom?.userId || selectedRoom?.id || '').trim()
+      ? String(
+          roomBarrage.liveInfo.hostId ||
+            selectedRoom?.userId ||
+            (/^\d+$/.test(String(selectedRoom?.id || '').trim()) ? selectedRoom?.id : '') ||
+            '',
+        ).trim()
       : '';
   useEffect(() => {
     if (!roomActiveLiveId && !roomActiveLiveMemberId) return;
@@ -4250,10 +4252,6 @@ export default function FollowedRoomsScreen() {
   });
 
   const closeRoomPlayer = useCallback(() => {
-    if (roomRetryFollowupRef.current) {
-      clearTimeout(roomRetryFollowupRef.current);
-      roomRetryFollowupRef.current = null;
-    }
     setRoomLiveEnded(false);
     setRoomLiveSummary(null);
     setShowRoomDanmakuList(false);
@@ -11010,15 +11008,11 @@ export default function FollowedRoomsScreen() {
                       onRetry={
                         roomPlayer.isLive
                           ? () => {
-                              const retryRoomLive = async (allowFollowup: boolean) => {
+                              const retryRoomLive = async () => {
                                 const current = roomPlayerRef.current;
                                 if (!current?.liveId) {
                                   usePlayerStore.getState().requestKernelRebuild();
                                   return;
-                                }
-                                if (roomRetryFollowupRef.current) {
-                                  clearTimeout(roomRetryFollowupRef.current);
-                                  roomRetryFollowupRef.current = null;
                                 }
                                 const detail =
                                   (await pocketApi.getLiveOne(current.liveId).catch(() => null)) ||
@@ -11050,16 +11044,8 @@ export default function FollowedRoomsScreen() {
                                   return;
                                 }
                                 usePlayerStore.getState().requestKernelRebuild();
-                                if (allowFollowup) {
-                                  roomRetryFollowupRef.current = setTimeout(() => {
-                                    roomRetryFollowupRef.current = null;
-                                    if (roomPlayerRef.current === current) {
-                                      void retryRoomLive(false);
-                                    }
-                                  }, 1800);
-                                }
                               };
-                              void retryRoomLive(true);
+                              void retryRoomLive();
                             }
                           : undefined
                       }
@@ -11087,6 +11073,22 @@ export default function FollowedRoomsScreen() {
                     </PlayerScreen>
                   </RoomVideoSwipeDeck>
 
+                  {showPkScores &&
+                  roomPlayer?.isLive &&
+                  !roomLiveEnded &&
+                  !playerCleanScreen &&
+                  !inRoomSystemPip &&
+                  (roomBarrage.pkState === 'start' || roomBarrage.pkState === 'result') ? (
+                    <PkScoreOverlay
+                      top={insets.top + 58}
+                      users={roomBarrage.multiMicUsers}
+                      hostId={roomActiveLiveMemberId}
+                      countdownMs={roomBarrage.pkCountdownMs}
+                      status={roomBarrage.pkState === 'result' ? 'result' : 'active'}
+                      topUserInfo={roomBarrage.pkResult?.topUserInfo}
+                      onDismissResult={roomBarrage.dismissPkResult}
+                    />
+                  ) : null}
                   {roomLiveEnded && !playerCleanScreen && !inRoomSystemPip ? (
                     <View style={styles.roomLiveEndedOverlay} pointerEvents="auto">
                       <View style={styles.roomLiveEndedCard}>

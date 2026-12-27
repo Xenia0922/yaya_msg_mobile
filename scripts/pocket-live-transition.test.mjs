@@ -22,11 +22,66 @@ function load(path, imports = {}) {
   return module.exports;
 }
 
+const {pkScores} = load('../src/utils/pkScores.ts');
+const sides = pkScores([
+  {userId: 1, teamNo: 2, pkValue: '22', score: 100},
+  {userId: 2, teamNo: 2, pkValue: 4},
+  {userId: 2, teamNo: 2, pkValue: 5},
+  {userId: 3, teamNo: 1, pkValue: 0},
+], '1');
+assert.equal(sides.red.total, 27);
+assert.equal(sides.blue.total, 0);
+assert.equal(sides.red.rows.length, 2);
+assert.equal(pkScores([{userId:1, teamNo:1, score: 42}], '').red.total,null);
+
+// 口袋允许 2~6 位成员，分队顺序不等于画面顺序。
+for (let size=2;size<=6;size++){
+ const users=Array.from({length:size},(_,i)=>({userId:String(100+i),nickname:'成员'+i,teamNo:i%2+1,pkValue:10+i}));
+ const scores=pkScores(users,'101');
+ assert.equal(scores.grouped,true);
+ assert.equal(scores.red.rows.length,Math.floor(size/2));
+ assert.equal(scores.blue.rows.length,Math.ceil(size/2));
+ assert.equal(scores.red.total+scores.blue.total,users.reduce((sum,u)=>sum+u.pkValue,0));
+ assert.equal(pkScores(users,'100').red.total,scores.blue.total);
+ assert.equal(pkScores(users,'').grouped,false);
+}
+const unassigned=pkScores([{nickname:'甲',userId:1,pkValue:9},{userId:2,nickname:'乙',teamNo:2,pkValue:30}],'1');
+assert.equal(unassigned.grouped,false);
+assert.equal(unassigned.members.length,2);
+assert.equal(unassigned.members[0].value,30);
+assert.equal(unassigned.ranked[0].rank,1);
+assert.equal(unassigned.ranked[1].rank,2);
+assert.equal(unassigned.leaderValue,30);
+assert.equal(unassigned.hostRank,2);
+
+// 降序排列、null 排在 0 之后、并列竞争排名、头像与房主标识
+const rankedTest = pkScores([
+  { userId: 'a', nickname: '甲', teamNo: 1, pkValue: null, userAvatar: '/avatar/a.jpg' },
+  { userId: 'b', nickname: '乙', teamNo: 2, pkValue: 0 },
+  { userId: 'c', nickname: '丙', teamNo: 1, pkValue: 500, avatar: '/avatar/c.jpg' },
+  { userId: 'd', nickname: '丁', teamNo: 2, pkValue: 500 },
+  { userId: 'e', nickname: '戊', teamNo: 1, pkValue: 120 },
+], 'e');
+assert.equal(rankedTest.ranked.map((m) => m.id).join(','), 'c,d,e,b,a');
+assert.equal(rankedTest.ranked.map((m) => m.rank).join(','), '1,1,3,4,5');
+assert.equal(rankedTest.ranked[0].tied, true);
+assert.equal(rankedTest.ranked[1].tied, true);
+assert.equal(rankedTest.ranked[2].tied, false);
+assert.equal(rankedTest.ranked[2].isHost, true);
+assert.equal(rankedTest.hostRank, 3);
+assert.equal(rankedTest.ranked[0].avatar, '/avatar/c.jpg');
+assert.equal(rankedTest.ranked[4].avatar, '/avatar/a.jpg');
+assert.equal(rankedTest.ranked[3].value, 0);
+assert.equal(rankedTest.ranked[4].value, null);
+assert.equal(rankedTest.leaderValue, 500);
+assert.equal(rankedTest.grouped, true);
+
 const types = load('../src/services/pocketNim/types.ts');
 const htmlMod = load('../src/utils/html.ts');
 const membersMod = load('../src/utils/members.ts');
 const runtimeLogMod = { logInfo: () => {}, logWarn: () => {}, logError: () => {} };
 const {
+  readExt,
   parseChatroomMessage,
   isLiveStreamTransition,
   parseLiveUpdate,
@@ -39,15 +94,12 @@ const {
   '../../utils/runtimeLog': runtimeLogMod,
 });
 for (const type of [
-  'MULTI_MIC_PK_START',
-  'MULTI_MIC_PK_AGREE',
   'MULTI_MIC_PK_SUCCESS',
   'MULTI_MIC_PK_FINISH',
   'MICROPHONE_CONNECTION_START',
-  'MICROPHONE_CONNECTION_AGREE_V2',
   'MICROPHONE_CONNECTION_FINISH_V2',
 ]) {
-  assert.equal(isLiveStreamTransition(type), true);
+  assert.equal(isLiveStreamTransition(type), true, `${type} 应触发切流`);
   const message = parseChatroomMessage({
     type: 'custom',
     idClient: type,
@@ -55,11 +107,29 @@ for (const type of [
   });
   assert.equal(message?.messageType, type, `${type} 无正文时仍应通知播放器`);
 }
+for (const event of [
+  'MULTI_MIC_PK_START',
+  'MULTI_MIC_PK_AGREE',
+  'MULTI_MIC_PK_REFUSE',
+  'MULTI_MIC_PK_TIMEOUT',
+  'MICROPHONE_CONNECTION_START_V2',
+  'MICROPHONE_CONNECTION_APPLY',
+  'MICROPHONE_CONNECTION_AGREE_V2',
+  'MICROPHONE_CONNECTION_SETTLEMENT',
+  'PK_SCORE',
+]) {
+  assert.equal(isLiveStreamTransition(event), false, event);
+}
 assert.equal(isLiveStreamTransition('MULTI_MIC_PK_SCORE'), false, 'PK 分数变化不应反复重载');
 assert.equal(
   parseChatroomMessage({ type: 'custom', remoteExtension: { messageType: 'MULTI_MIC_PK_SCORE' } }),
   null,
 );
+const bigIdsExt = readExt({
+  remoteExtension: '{"messageType":"MULTI_MIC_PK_SCORE","pkId":1234567890123456789,"liveId":9876543210987654321}',
+});
+assert.equal(bigIdsExt.pkId, '1234567890123456789', 'readExt 必须保真 16+ 位 pkId');
+assert.equal(bigIdsExt.liveId, '9876543210987654321', 'readExt 必须保真 16+ 位 liveId');
 const message = parseChatroomMessage({
   type: 'custom',
   idClient: 'a',
@@ -228,22 +298,119 @@ pkState = reduceLivePkState(pkState, pkScoreEv);
 assert.equal(pkState.active, true);
 assert.equal(pkState.users.map((u) => u.nickname).join(','), '成员甲,成员丙');
 
-// 5) MULTI_MIC_PK_FINISH 立即清空 PK 状态；随后到达的同 pkId 延迟 SCORE 不得复活
+const roster = Array.from({length:6}, (_,i)=>({userId:String(i+1),nickname:'成员'+i,teamNo:i%2+1,pkValue:10}));
+const full = reduceLivePkState({active:false,users:[]},{messageType:'MULTI_MIC_PK_SUCCESS',pkId:'2001',users:roster});
+const delta = reduceLivePkState(full,{messageType:'MULTI_MIC_PK_SCORE',pkId:'2001',users:[{userId:6,pkValue:123}]});
+assert.equal(delta.users.length,6);
+assert.equal(pkScores(delta.users,'1').blue.total,143);
+assert.equal(delta.users[5].nickname,'成员5');
+assert.equal(reduceLivePkState(delta,{messageType:'MULTI_MIC_PK_FINISH',pkId:'2000'}).active,true);
+assert.equal(reduceLivePkState(delta,{messageType:'MULTI_MIC_PK_SCORE',pkId:'2000',users:roster}),delta);
+
+// 5) MULTI_MIC_PK_FINISH (pkStatus === 3) 进入 45s 结算态并锁定延迟 SCORE；非 3 或结算立即清空
+const tNow = 1_700_000_000_000;
 const pkFinishEv = parseLivePkEvent({
   type: 'custom',
   remoteExtension: {
     messageType: 'MULTI_MIC_PK_FINISH',
     pkId: '1001',
     pkStatus: 3,
-    multiMicUserInfoList: [{ nickname: '成员甲' }, { nickname: '成员丙' }],
+    topUserInfo: { userName: 'MVP用户' },
+    multiMicUserInfoList: [{ nickname: '成员甲', pkValue: 100 }, { nickname: '成员丙', pkValue: 50 }],
   },
 });
-pkState = reduceLivePkState(pkState, pkFinishEv);
+pkState = reduceLivePkState(pkState, { ...pkFinishEv, nowMs: tNow });
 assert.equal(pkState.active, false);
-assert.equal(pkState.users.length, 0);
+assert.ok(pkState.result && pkState.result.untilMs === tNow + 45_000);
+assert.equal(pkState.result.topUserInfo?.userName, 'MVP用户');
+assert.equal(pkState.users.length, 2);
 
-pkState = reduceLivePkState(pkState, pkScoreEv);
+pkState = reduceLivePkState(pkState, { ...pkScoreEv, nowMs: tNow + 5_000 });
 assert.equal(pkState.active, false, '已结束的同 pkId 延迟分数包不得再次拉起浮层');
+assert.ok(pkState.result, '结算窗口内延迟分数包不得抹掉结果横幅');
+
+const pkNoIdLateScore = reduceLivePkState(pkState, {
+  messageType: 'MULTI_MIC_PK_SCORE',
+  users: [{ nickname: '旧甲', pkValue: 999 }],
+  nowMs: tNow + 5_000,
+});
+assert.equal(pkNoIdLateScore.active, false, '结算窗口内无 pkId 延迟分数包不得复活');
+
+// 5b) 错过 FINISH 后新 pkId 的 SCORE 与 FINISH 均可正常接管，不永久卡死
+const afterMissedFinish = reduceLivePkState(delta, {
+  messageType: 'MULTI_MIC_PK_SCORE',
+  pkId: '2002',
+  users: [
+    { userId: '10', nickname: '新甲', teamNo: 1, pkValue: 50 },
+    { userId: '11', nickname: '新乙', teamNo: 2, pkValue: 60 },
+  ],
+});
+assert.equal(afterMissedFinish.active, true);
+assert.equal(afterMissedFinish.pkId, '2002');
+assert.equal(afterMissedFinish.users.length, 2);
+assert.equal(
+  reduceLivePkState(afterMissedFinish, { messageType: 'MULTI_MIC_PK_FINISH', pkId: '2003', pkStatus: 1 }).active,
+  false,
+);
+
+// 5c) 完整快照移除离场成员，且空字段/teamNo:0 不覆盖有效值
+const deltaEmptyFields = reduceLivePkState(full, {
+  messageType: 'MULTI_MIC_PK_SCORE',
+  pkId: '2001',
+  users: [{ userId: '1', nickname: '', avatar: '', teamNo: 0, pkValue: 99 }],
+});
+assert.equal(deltaEmptyFields.users[0].nickname, '成员0');
+assert.equal(deltaEmptyFields.users[0].teamNo, 1);
+assert.equal(deltaEmptyFields.users[0].pkValue, 99);
+const snapshotDrop = reduceLivePkState(
+  reduceLivePkState(
+    { active: false, users: [] },
+    {
+      messageType: 'MULTI_MIC_PK_SUCCESS',
+      pkId: '3001',
+      users: [
+        { userId: '1', nickname: '甲', avatar: '/a.jpg', teamNo: 1, pkValue: 10 },
+        { userId: '2', nickname: '乙', avatar: '/b.jpg', teamNo: 2, pkValue: 20 },
+        { userId: '3', nickname: '丙', avatar: '/c.jpg', teamNo: 1, pkValue: 30 },
+        { userId: '4', nickname: '丁', avatar: '/d.jpg', teamNo: 2, pkValue: 40 },
+      ],
+    },
+  ),
+  {
+    messageType: 'MULTI_MIC_PK_SCORE',
+    pkId: '3001',
+    users: [
+      { userId: '1', nickname: '甲', teamNo: 1, pkValue: 15 },
+      { userId: '2', nickname: '乙', teamNo: 2, pkValue: 25 },
+    ],
+  },
+);
+assert.equal(snapshotDrop.users.length, 2, '完整快照应移除已离场成员');
+assert.equal(snapshotDrop.users[0].avatar, '/a.jpg', '快照缺头像时应保留原头像');
+
+// 5d) 空 users 的新回合 SUCCESS 不得沿用上一回合名单
+const newEmptySuccess = reduceLivePkState(full, {
+  messageType: 'MULTI_MIC_PK_SUCCESS',
+  pkId: '2099',
+  users: [],
+});
+assert.equal(newEmptySuccess.active, false);
+assert.equal(newEmptySuccess.users.length, 0);
+
+// 5e) 无 pkId 的 FINISH 在 10s 宽限期内拦截无 pkId 延迟 SCORE
+const noIdFinish = reduceLivePkState(
+  { active: true, users: [{ userId: '1', nickname: '甲', pkValue: 10 }] },
+  { messageType: 'MULTI_MIC_PK_FINISH', pkStatus: 1, nowMs: tNow },
+);
+assert.equal(noIdFinish.active, false);
+assert.equal(
+  reduceLivePkState(noIdFinish, {
+    messageType: 'MULTI_MIC_PK_SCORE',
+    users: [{ userId: '1', nickname: '甲', pkValue: 20 }],
+    nowMs: tNow + 3_000,
+  }).active,
+  false,
+);
 
 // 6) MICROPHONE_CONNECTION_SETTLEMENT 不得在结束后把连麦列表当 PK 挂出来
 const settlementEv = parseLivePkEvent({

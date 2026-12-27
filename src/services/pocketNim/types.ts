@@ -70,9 +70,11 @@ export interface BarrageItem {
 
   liveEvent?: {
     multiMicUserInfoList?: any[];
+    pkId?: string;
     pkStatus?: number;
     pkCreateSuccess?: number;
     pkFailStatus?: number;
+    countdown?: number;
     topUserInfo?: any;
     [key: string]: unknown;
   };

@@ -897,17 +897,6 @@ class PushKeepAliveService : Service() {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    val stopIntent = Intent(this, PushKeepAliveService::class.java).apply {
-      action = ACTION_STOP
-      putExtra(EXTRA_DISABLE_IN_CONFIG, true)
-    }
-    val stopPendingIntent = PendingIntent.getService(
-      this,
-      KEEPALIVE_NOTIFY_ID + 10,
-      stopIntent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-
     val subtitle = subtitleOverride ?: buildStatusSubtitle(config)
     val builder = NotificationCompat.Builder(this, PushOemHelper.CHANNEL_KEEPALIVE)
       .setSmallIcon(R.mipmap.ic_launcher)
@@ -921,7 +910,21 @@ class PushKeepAliveService : Service() {
       .setCategory(Notification.CATEGORY_SERVICE)
       .setVisibility(NotificationCompat.VISIBILITY_SECRET)
       .setContentIntent(contentIntent)
-      .addAction(0, "停止", stopPendingIntent)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      val stopIntent = Intent(this, PushKeepAliveService::class.java).apply {
+        action = ACTION_STOP
+        putExtra(EXTRA_DISABLE_IN_CONFIG, true)
+      }
+      val stopPendingIntent = PendingIntent.getService(
+        this,
+        KEEPALIVE_NOTIFY_ID + 1,
+        stopIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      builder.addAction(
+        NotificationCompat.Action.Builder(0, "停止", stopPendingIntent).build(),
+      )
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
     }

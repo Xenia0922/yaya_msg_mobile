@@ -398,10 +398,12 @@ async function tryPocketPost(
     label: string;
   }>,
   fallback: string,
-  opts: { perAttemptTimeout?: number; deadlineMs?: number } = {},
+  opts: { perAttemptTimeout?: number; deadlineMs?: number; withViewerSession?: boolean } = {},
 ) {
   const errors: string[] = [];
   const startedAt = Date.now();
+  const hasViewerToken = Boolean(opts.withViewerSession && tokenFromStore());
+  let retriedAnonymous = false;
   for (let i = 0; i < attempts.length; i += 1) {
     const attempt = attempts[i];
     const remaining = opts.deadlineMs ? opts.deadlineMs - (Date.now() - startedAt) : undefined;
@@ -417,8 +419,9 @@ async function tryPocketPost(
         : opts.perAttemptTimeout;
     try {
       const res = await pocketPost(attempt.url, attempt.payload, {
+        token: opts.withViewerSession && !retriedAnonymous ? tokenFromStore() : undefined,
         modern: attempt.modern,
-        tokenRequired: attempt.tokenRequired,
+        tokenRequired: retriedAnonymous ? false : attempt.tokenRequired,
         signed: attempt.signed,
         headers: attempt.headers,
         fallback: `${fallback}: ${attempt.label}`,
@@ -437,6 +440,30 @@ async function tryPocketPost(
       }
       const msg = error instanceof Error ? error.message : String(error);
       errors.push(`${attempt.label}: ${msg}`);
+      if (hasViewerToken && !retriedAnonymous && isPocketAuthError(msg)) {
+        retriedAnonymous = true;
+        try {
+          const anonRes = await pocketPost(attempt.url, attempt.payload, {
+            token: '',
+            modern: attempt.modern,
+            tokenRequired: false,
+            signed: attempt.signed,
+            headers: attempt.headers,
+            fallback: `${fallback}: ${attempt.label}`,
+            timeout,
+          });
+          return {
+            ...anonRes,
+            _request: {
+              label: `${attempt.label}:anon`,
+              payload: attempt.payload,
+            },
+          };
+        } catch (anonError: unknown) {
+          const anonMsg = anonError instanceof Error ? anonError.message : String(anonError);
+          errors.push(`${attempt.label}:anon: ${anonMsg}`);
+        }
+      }
       if (attempt.tokenRequired !== false && isPocketAuthError(msg)) {
         break;
       }
@@ -1595,10 +1622,11 @@ export const pocketApi = {
     );
   },
 
-  async getOpenLiveOne(liveId: string) {
+  async getOpenLiveOne(liveId: string, withViewerSession = false) {
     return tryPocketPost(
       buildLiveOneAttempts('getOpenLiveOne', liveId, 'open live one', true),
       '获取公演详情失败',
+      { withViewerSession },
     );
   },
 
@@ -1640,10 +1668,11 @@ export const pocketApi = {
     );
   },
 
-  async getLiveOne(liveId: string) {
+  async getLiveOne(liveId: string, withViewerSession = false) {
     return tryPocketPost(
       buildLiveOneAttempts('getLiveOne', liveId, 'live one'),
       '获取直播详情失败',
+      { withViewerSession },
     );
   },
 
@@ -1656,12 +1685,14 @@ export const pocketApi = {
     hostId?: string;
     hostName?: string;
     hostAvatar?: string;
-    pkInfo?: { active: boolean; pkId?: string; users: any[] };
+    hasPkSnapshot?: boolean;
+    pkInfo?: { active: boolean; pkId?: string; users: any[]; countdownMs?: number };
   } | null> {
     const id = String(liveId || '');
     if (!id) return null;
     try {
-      const res = await pocketApi.getLiveOne(id);
+      // 仅进入直播间时关联观看账号，后台探测直播状态仍使用公开详情。
+      const res = await pocketApi.getLiveOne(id, true);
       const content = ((res && (res.content || res.data)) || {}) as WireRecord;
       const roomId = String(content.roomId || content.chatroomId || content.chatRoomId || '');
       const rawPk =
@@ -1671,6 +1702,21 @@ export const pocketApi = {
       const pkUsers = Array.isArray(rawPk?.pkUserInfoList) ? rawPk.pkUserInfoList : [];
       const pkIdRaw =
         rawPk?.pkId !== undefined && rawPk?.pkId !== null ? String(rawPk.pkId).trim() : '';
+      const rawCountdown = rawPk?.countdown ?? rawPk?.pkCountdown ?? rawPk?.endTime;
+      const countdownNum =
+        rawCountdown !== null && rawCountdown !== undefined && rawCountdown !== ''
+          ? Number(rawCountdown)
+          : NaN;
+      const countdownMs =
+        Number.isFinite(countdownNum) && countdownNum > 0
+          ? countdownNum < 86_400
+            ? Date.now() + Math.round(countdownNum * 1000)
+            : countdownNum < 1_000_000_000
+              ? Date.now() + Math.round(countdownNum)
+              : countdownNum < 100_000_000_000
+                ? Math.round(countdownNum * 1000)
+                : Math.round(countdownNum)
+          : undefined;
       const pkActive = Boolean(rawPk?.inMicrophonePkConnection) && pkUsers.length > 0;
       return {
         roomId,
@@ -1701,12 +1747,14 @@ export const pocketApi = {
               )
               .filter(Boolean)
           : undefined,
+        hasPkSnapshot: true,
         ...(pkActive
           ? {
               pkInfo: {
                 active: true,
                 pkId: pkIdRaw && pkIdRaw !== '0' ? pkIdRaw : undefined,
                 users: pkUsers,
+                ...(countdownMs ? { countdownMs } : {}),
               },
             }
           : {}),

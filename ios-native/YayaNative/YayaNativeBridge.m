@@ -177,12 +177,21 @@ RCT_EXTERN_METHOD(getDurationSeconds:(NSString *)urlString
 @end
 
 @interface RCT_EXTERN_MODULE(MediaTrim, NSObject)
+RCT_EXTERN_METHOD(prepareClip:(NSString *)sourceUri
+                  startMs:(double)startMs
+                  endMs:(double)endMs
+                  displayName:(NSString *)displayName
+                  headers:(NSDictionary *)headers
+                  audioOnly:(BOOL)audioOnly
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(trimMp4:(NSString *)sourceUri
                   startMs:(double)startMs
                   endMs:(double)endMs
                   displayName:(NSString *)displayName
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(cancelClip)
 @end
 
 @interface RCT_EXTERN_MODULE(VideoSnapshot, NSObject)

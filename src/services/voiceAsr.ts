@@ -466,28 +466,105 @@ export async function clearVoiceAsrCache(): Promise<void> {
 
 const inflightRequests = new Map<string, Promise<TranscriptCacheEntry>>();
 
+function createAbortError(): Error {
+  const err = new Error('转写已取消');
+  err.name = 'AbortError';
+  return err;
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function resolveUploadFileMeta(
+  prepared: { fileUri: string; mimeType?: string; fileName?: string },
+  audioUrl: string,
+): { name: string; type: string } {
+  const hint = String(prepared.fileName || prepared.fileUri || '').toLowerCase();
+  const mimeRaw = String(prepared.mimeType || '').toLowerCase();
+  let ext = '.wav';
+  let type = prepared.mimeType || 'audio/wav';
+  if (hint.endsWith('.m4a') || mimeRaw.includes('mp4') || mimeRaw.includes('m4a')) {
+    ext = '.m4a';
+    type = 'audio/mp4';
+  } else if (hint.endsWith('.amr') || mimeRaw.includes('amr')) {
+    ext = '.amr';
+    type = 'audio/amr';
+  } else if (hint.endsWith('.mp3') || mimeRaw.includes('mpeg') || mimeRaw.includes('mp3')) {
+    ext = '.mp3';
+    type = 'audio/mpeg';
+  } else if (hint.endsWith('.wav') || mimeRaw.includes('wav')) {
+    ext = '.wav';
+    type = 'audio/wav';
+  }
+  return { name: `${tokenHash(audioUrl)}${ext}`, type };
+}
+
+function sanitizeUpstreamError(raw: string, status: number, apiKey: string): string {
+  let msg = String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+  if (!msg) return `云端识别失败 (${status})`;
+  if (apiKey) {
+    msg = msg.split(apiKey).join('[REDACTED]');
+  }
+  msg = msg.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]');
+  msg = msg.replace(/https?:\/\/\S+/gi, '[URL]');
+  if (msg.length > 160 || (/^[\[{]/.test(msg) && msg.length > 80)) {
+    return `云端识别失败 (${status})`;
+  }
+  return msg;
+}
+
 async function requestCloudTranscription(
   audioUrl: string,
   endpoint: string,
   model: string,
   apiKey: string,
   language?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw createAbortError();
   let preparedPath = '';
+  const cleanApiKey = String(apiKey || '')
+    .trim()
+    .replace(/^Bearer\s+/i, '')
+    .replace(/^["']|["']$/g, '')
+    .trim();
+  if (!cleanApiKey) {
+    throw new Error('请先在「语音转文字设置」中填写云端 API Key');
+  }
+  if (!/^[!-~]+$/.test(cleanApiKey)) {
+    throw new Error('云端 API Key 格式无效，请检查是否包含空格或换行');
+  }
   try {
     // 先在本地转码为标准 16kHz 单声道 WAV，确保 .amr 语音也可被所有第三方 ASR 接收；
     // 请求仅携带单条音频二进制与模型名，绝不附带口袋48 Token、用户信息或翻牌问题文本。
     const prepared = await prepareAudioForCloud(audioUrl, ROOM_MEDIA_HEADERS);
     preparedPath = prepared.filePath;
+    if (signal?.aborted) throw createAbortError();
     const cloudLang = resolveCloudAsrLanguageParam(language);
+    const uploadMeta = resolveUploadFileMeta(prepared, audioUrl);
 
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) throw createAbortError();
       const form = new FormData();
       form.append('file', {
         uri: prepared.fileUri,
-        type: prepared.mimeType || 'audio/wav',
-        name: `${tokenHash(audioUrl)}.wav`,
+        type: uploadMeta.type,
+        name: uploadMeta.name,
       } as any);
       form.append('model', model);
       form.append('response_format', 'json');
@@ -496,24 +573,37 @@ async function requestCloudTranscription(
       }
 
       const ctrl = new AbortController();
+      const onCallerAbort = () => ctrl.abort();
+      signal?.addEventListener('abort', onCallerAbort, { once: true });
       const timer = setTimeout(() => ctrl.abort(), 45000);
       try {
         const resp = await fetch(endpoint, {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${apiKey}`,
+            Authorization: `Bearer ${cleanApiKey}`,
           },
           body: form,
           signal: ctrl.signal,
         });
         const rawText = await resp.text();
         if (!resp.ok) {
-          let msg = `云端识别失败 (${resp.status})`;
+          let rawErr = '';
           try {
             const parsed = JSON.parse(rawText);
             const errMsg = parsed?.error?.message || parsed?.message;
-            if (errMsg) msg = String(errMsg);
+            if (errMsg) rawErr = String(errMsg);
           } catch {}
+          let msg = '';
+          if (
+            resp.status === 401 ||
+            resp.status === 403 ||
+            /token is invalid|invalid api key|incorrect api key|unauthorized/i.test(rawErr)
+          ) {
+            msg =
+              '云端语音识别 API Key 无效或已过期，请在「语音转文字设置」检查 Key 或改用本地识别';
+          } else {
+            msg = sanitizeUpstreamError(rawErr, resp.status, cleanApiKey);
+          }
           const err = new Error(msg) as Error & { retryable?: boolean };
           err.retryable = resp.status === 429 || resp.status >= 500;
           throw err;
@@ -526,18 +616,23 @@ async function requestCloudTranscription(
         } catch {}
         return cleanAsrTranscript(recognized);
       } catch (err: any) {
+        if (signal?.aborted) throw createAbortError();
         const isAbortOrNetwork =
           err?.retryable === true ||
           (err?.retryable === undefined &&
             !(err instanceof Error && /\((4\d\d)\)/.test(err.message)));
-        lastErr = err instanceof Error ? err : new Error(String(err || '云端识别失败'));
+        lastErr =
+          err instanceof Error
+            ? err
+            : new Error(sanitizeUpstreamError(String(err || ''), 0, cleanApiKey));
         if (attempt === 0 && isAbortOrNetwork) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 900));
+          await abortableDelay(900, signal);
           continue;
         }
         throw lastErr;
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onCallerAbort);
       }
     }
     throw lastErr || new Error('云端识别失败');
@@ -552,26 +647,33 @@ export async function transcribeVoiceUrl(params: {
   url: string;
   scene: AsrScene;
   force?: boolean;
+  signal?: AbortSignal;
 }): Promise<TranscriptCacheEntry> {
   const cleanUrl = String(params.url || '').trim();
   if (!cleanUrl) throw new Error('语音地址无效');
+  if (params.signal?.aborted) throw createAbortError();
 
   const store = useVoiceAsrStore.getState();
   await store.hydrate();
+  if (params.signal?.aborted) throw createAbortError();
 
   if (!params.force) {
     const cached = useVoiceAsrStore.getState().transcriptsByUrl[cleanUrl];
     if (cached && cached.text) return cached;
   }
 
-  const inflight = inflightRequests.get(cleanUrl);
+  const requestKey = `${params.scene}::${cleanUrl}`;
+  const inflight = inflightRequests.get(requestKey);
   if (inflight) return inflight;
 
+  const isLiveScene = params.scene === 'live';
   const task = (async () => {
     const startedAt = Date.now();
-    useVoiceAsrStore.getState().setError(cleanUrl, '');
-    useVoiceAsrStore.getState().setProgress(cleanUrl, null);
-    useVoiceAsrStore.getState().setLoading(cleanUrl, true);
+    if (!isLiveScene) {
+      useVoiceAsrStore.getState().setError(cleanUrl, '');
+      useVoiceAsrStore.getState().setProgress(cleanUrl, null);
+      useVoiceAsrStore.getState().setLoading(cleanUrl, true);
+    }
     try {
       const settings = useSettingsStore.getState().settings;
       const perm = evaluateAsrPermission(settings, params.scene);
@@ -589,6 +691,7 @@ export async function transcribeVoiceUrl(params: {
         let modelId = configuredModelId || 'zipformer-small';
         if (isLocalAsrAvailable) {
           const pluginStatus = await getAsrPluginStatus().catch(() => null);
+          if (params.signal?.aborted) throw createAbortError();
           if (pluginStatus && Array.isArray(pluginStatus.installedModels)) {
             const resolvedId = resolveActiveLocalAsrModel(
               configuredModelId,
@@ -599,7 +702,7 @@ export async function transcribeVoiceUrl(params: {
               throw new Error('请先在「使用偏好 → 语音转文字」下载至少一个本地语音识别模型');
             }
             modelId = resolvedId;
-            if (resolvedId !== settings.yaya_asr_local_model) {
+            if (!isLiveScene && resolvedId !== settings.yaya_asr_local_model) {
               useSettingsStore.getState().setSettings({ yaya_asr_local_model: resolvedId });
               void saveSettings({ yaya_asr_local_model: resolvedId }).catch(() => {});
             }
@@ -607,6 +710,7 @@ export async function transcribeVoiceUrl(params: {
         }
         const engineType = resolveLocalAsrEngine(modelId);
         const asrLanguage = normalizeAsrLanguage(settings.yaya_asr_language);
+        if (params.signal?.aborted) throw createAbortError();
         const res = await transcribeLocalAudio(modelId, engineType, cleanUrl, ROOM_MEDIA_HEADERS, {
           hotwords: '',
           enablePunctuation: true,
@@ -628,10 +732,23 @@ export async function transcribeVoiceUrl(params: {
           model,
           apiKey,
           settings.yaya_asr_language,
+          params.signal,
         );
         elapsedMs = Date.now() - startedAt;
       }
 
+      if (params.scene === 'live') {
+        // 分段音频用完即删，临时路径和文字稿不进入房间语音缓存。
+        return {
+          url: cleanUrl,
+          text: finalText,
+          engine: perm.engine,
+          modelId: usedModelId,
+          elapsedMs,
+          segments,
+          updatedAt: Date.now(),
+        };
+      }
       if (!finalText) {
         throw new Error('未识别出有效文字（音频可能过短、静音或噪音较大）');
       }
@@ -642,15 +759,19 @@ export async function transcribeVoiceUrl(params: {
       return useVoiceAsrStore.getState().transcriptsByUrl[cleanUrl];
     } catch (err: any) {
       const msg = String(err?.message || err || '转文字失败');
-      useVoiceAsrStore.getState().setError(cleanUrl, msg);
+      if (!isLiveScene) {
+        useVoiceAsrStore.getState().setError(cleanUrl, msg);
+      }
       throw err;
     } finally {
-      useVoiceAsrStore.getState().setProgress(cleanUrl, null);
-      useVoiceAsrStore.getState().setLoading(cleanUrl, false);
-      inflightRequests.delete(cleanUrl);
+      if (!isLiveScene) {
+        useVoiceAsrStore.getState().setProgress(cleanUrl, null);
+        useVoiceAsrStore.getState().setLoading(cleanUrl, false);
+      }
+      inflightRequests.delete(requestKey);
     }
   })();
 
-  inflightRequests.set(cleanUrl, task);
+  inflightRequests.set(requestKey, task);
   return task;
 }

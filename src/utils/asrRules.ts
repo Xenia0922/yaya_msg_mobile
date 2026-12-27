@@ -2,7 +2,7 @@ export const ASR_CLOUD_CONSENT_VERSION = 1;
 export const ASR_CONSENT_MIN_SECONDS = 15;
 
 export type AsrMode = 'off' | 'local' | 'cloud';
-export type AsrScene = 'room' | 'flip' | 'pm';
+export type AsrScene = 'room' | 'flip' | 'pm' | 'live';
 export type AsrCloudProvider = 'siliconflow' | 'groq' | 'custom';
 export type AsrLanguage = 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko';
 

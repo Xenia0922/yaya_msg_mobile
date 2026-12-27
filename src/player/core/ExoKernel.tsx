@@ -17,8 +17,16 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
   const attemptsRef = useRef(0);
   const [nonce, setNonce] = useState(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const audioReadyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onVideoSizeRef = useRef(onVideoSize);
   onVideoSizeRef.current = onVideoSize;
+
+  const clearAudioReadyTimer = useCallback(() => {
+    if (audioReadyTimerRef.current) {
+      clearTimeout(audioReadyTimerRef.current);
+      audioReadyTimerRef.current = null;
+    }
+  }, []);
 
   const applyDetectedSize = useCallback(
     (payload: {
@@ -32,7 +40,16 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
       const rawH = Number(payload.height) || 0;
       const visW = Number(payload.visualWidth) || rawW;
       const visH = Number(payload.visualHeight) || rawH;
-      if (rawW <= 0 || rawH <= 0) return;
+      if (rawW <= 0 || rawH <= 0) {
+        if (source.audioOnly) {
+          clearAudioReadyTimer();
+          const cur = usePlayerStore.getState();
+          if (cur.source?.url) cur.markFirstFrame(cur.source.url);
+          if (cur.state === 'loading' || cur.state === 'idle') cur.setState('playing');
+        }
+        return;
+      }
+      clearAudioReadyTimer();
       const isLand = typeof payload.isLandscape === 'boolean' ? payload.isLandscape : visW > visH;
       const cur = usePlayerStore.getState();
       if (cur.source?.url) cur.markFirstFrame(cur.source.url);
@@ -45,11 +62,12 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
         setPipAspect(visW, visH);
       }
     },
-    [],
+    [clearAudioReadyTimer, source.audioOnly],
   );
 
   const handleFailure = useCallback(
     (msg: string) => {
+      clearAudioReadyTimer();
       if (attemptsRef.current >= MAX_RECONNECT) {
         try {
           logInfo(`[live] 自动重连已达上限(${MAX_RECONNECT})，报错终止 msg=${msg}`, 'player.exo');
@@ -70,14 +88,15 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => setNonce((v) => v + 1), delay);
     },
-    [onError],
+    [clearAudioReadyTimer, onError],
   );
 
   useEffect(
     () => () => {
+      clearAudioReadyTimer();
       if (timerRef.current) clearTimeout(timerRef.current);
     },
-    [],
+    [clearAudioReadyTimer],
   );
 
   useEffect(() => {
@@ -95,7 +114,7 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
     if (!url) return () => {};
     const offSize = onLiveFirstFrame((p) => {
       if (p.url && p.url !== url) return;
-      if (p.width <= 0 || p.height <= 0) return;
+      if (!source.audioOnly && (p.width <= 0 || p.height <= 0)) return;
       try {
         logInfo('[live] ExoKernel first frame (native event) → playing', 'player.exo');
       } catch {}
@@ -113,9 +132,27 @@ export function ExoKernel({ source, onError, onVideoSize }: Props) {
       offError();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source.url]);
+  }, [source.url, source.audioOnly]);
 
   const paused = usePlayerStore((s) => s.state === 'paused');
+
+  useEffect(() => {
+    clearAudioReadyTimer();
+    const url = String(source.url || '');
+    if (!source.audioOnly || !url || paused || Platform.OS !== 'android' || !LiveExoView) {
+      return undefined;
+    }
+    // 纯音频直播不会产生视频尺寸回调；若未报错则切入 playing，避免永久停留在 loading。
+    audioReadyTimerRef.current = setTimeout(() => {
+      audioReadyTimerRef.current = null;
+      const cur = usePlayerStore.getState();
+      if (cur.source?.url === url && cur.state === 'loading' && !cur.error) {
+        cur.markFirstFrame(url);
+        cur.setState('playing');
+      }
+    }, 800);
+    return clearAudioReadyTimer;
+  }, [clearAudioReadyTimer, nonce, paused, source.audioOnly, source.url]);
   const isQuarterRotated = usePlayerStore((s) => ((s.rotateDeg % 180) + 180) % 180 !== 0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;

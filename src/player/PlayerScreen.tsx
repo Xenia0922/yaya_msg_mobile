@@ -1,5 +1,6 @@
 import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   DeviceEventEmitter,
   findNodeHandle,
   Modal,
@@ -70,19 +71,6 @@ export function PlayerScreen({
 
   const onRetryRef = useRef(onRetry);
   onRetryRef.current = onRetry;
-  const lastTransition = useRef(liveTransitionKey);
-  useEffect(() => {
-    if (lastTransition.current === liveTransitionKey) return;
-    lastTransition.current = liveTransitionKey;
-    if (source.kind !== 'live') return;
-
-    const timer = setTimeout(() => {
-      if (usePlayerStore.getState().state === 'paused') return;
-      if (onRetryRef.current) onRetryRef.current();
-      else usePlayerStore.getState().requestKernelRebuild();
-    }, 900);
-    return () => clearTimeout(timer);
-  }, [liveTransitionKey, source.kind]);
   useEffect(() => {
     autoRetryLeft.current = 2;
   }, [source.url]);
@@ -127,6 +115,8 @@ export function PlayerScreen({
   const detectedLandscape = usePlayerStore((s) => s.detectedLandscape);
   const detectedAspect = usePlayerStore((s) => s.detectedAspect);
   const [inPip, setInPip] = useState(false);
+  const inPipRef = useRef(false);
+  inPipRef.current = inPip;
   const autoLandscapeRef = useRef('');
   const captureHostRef = useRef<View | null>(null);
   const getCaptureViewTag = useCallback(
@@ -203,6 +193,60 @@ export function PlayerScreen({
 
   const activeLiveId =
     source.kind === 'live' ? String(pocket?.liveId || source.liveId || '').trim() : '';
+  const lastTransition = useRef(liveTransitionKey);
+  const pendingTransitionRef = useRef(false);
+  useEffect(() => {
+    pendingTransitionRef.current = false;
+  }, [activeLiveId]);
+
+  const flushLiveTransition = useCallback(() => {
+    pendingTransitionRef.current = false;
+    if (onRetryRef.current) onRetryRef.current();
+    else usePlayerStore.getState().requestKernelRebuild();
+  }, []);
+
+  useEffect(() => {
+    if (lastTransition.current === liveTransitionKey) return;
+    lastTransition.current = liveTransitionKey;
+    if (source.kind !== 'live') return;
+
+    // PK 事件可能成批到达，等混流稳定后只刷新一次。同地址也要重建解码器。
+    const timer = setTimeout(() => {
+      const state = usePlayerStore.getState().state;
+      if (
+        state === 'paused' ||
+        state === 'idle' ||
+        inPipRef.current ||
+        AppState.currentState !== 'active'
+      ) {
+        pendingTransitionRef.current = true;
+        return;
+      }
+      flushLiveTransition();
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [activeLiveId, flushLiveTransition, liveTransitionKey, source.kind]);
+
+  useEffect(() => {
+    if (!pendingTransitionRef.current || source.kind !== 'live') return undefined;
+    const tryFlush = () => {
+      if (!pendingTransitionRef.current) return;
+      const state = usePlayerStore.getState().state;
+      if (
+        state === 'paused' ||
+        state === 'idle' ||
+        inPipRef.current ||
+        AppState.currentState !== 'active'
+      ) {
+        return;
+      }
+      flushLiveTransition();
+    };
+    tryFlush();
+    const sub = AppState.addEventListener('change', tryFlush);
+    return () => sub.remove();
+  }, [dbgState, flushLiveTransition, inPip, source.kind]);
+
   const activeLiveMemberId = source.kind === 'live' ? String(pocket?.hostUserId || '').trim() : '';
   useEffect(() => {
     if (!sourceUrl || (!activeLiveId && !activeLiveMemberId)) return;

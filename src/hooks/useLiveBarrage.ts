@@ -85,9 +85,14 @@ export interface UseLiveBarrageResult {
 
   multiMicUsers: any[];
 
-  pkState: 'start' | 'finish' | null;
+  pkState: 'start' | 'result' | null;
 
-  lastLiveEvent: string;
+  pkCountdownMs?: number;
+
+  pkResult?: LivePkState['result'];
+
+  dismissPkResult: () => void;
+
   liveInfo: {
     audience?: string;
     rankAvatars?: string[];
@@ -106,8 +111,9 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
   const [streamRevision, setStreamRevision] = useState(0);
   const [liveEnded, setLiveEnded] = useState(false);
   const [multiMicUsers, setMultiMicUsers] = useState<any[]>([]);
-  const [pkState, setPkState] = useState<'start' | 'finish' | null>(null);
-  const [lastLiveEvent, setLastLiveEvent] = useState('');
+  const [pkState, setPkState] = useState<'start' | 'result' | null>(null);
+  const [pkCountdownMs, setPkCountdownMs] = useState<number | undefined>(undefined);
+  const [pkResult, setPkResult] = useState<LivePkState['result']>(null);
   const [liveInfo, setLiveInfo] = useState<{
     audience?: string;
     rankAvatars?: string[];
@@ -143,6 +149,32 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     setRetryToken((n) => n + 1);
   }, []);
   const clear = useCallback(() => setItems([]), []);
+  const dismissPkResult = useCallback(() => {
+    const cur = pkStateRef.current;
+    pkStateRef.current = {
+      ...cur,
+      users: cur.active ? cur.users : [],
+      result: null,
+    };
+    setPkResult(null);
+    if (!cur.active) {
+      setMultiMicUsers([]);
+      setPkState(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (pkState !== 'result' || !pkResult?.untilMs) return undefined;
+    const remaining = pkResult.untilMs - Date.now();
+    if (remaining <= 0) {
+      dismissPkResult();
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      dismissPkResult();
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [dismissPkResult, pkResult?.untilMs, pkState]);
 
   useEffect(() => {
     const id = String(liveId || '').trim();
@@ -160,7 +192,8 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       setLiveEnded(false);
       setMultiMicUsers([]);
       setPkState(null);
-      setLastLiveEvent('');
+      setPkCountdownMs(undefined);
+      setPkResult(null);
       setError('');
     }
     if (!enabled || !id) {
@@ -184,7 +217,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
         }
         if (module === 'public') {
           try {
-            const raw = await pocketApi.getOpenLiveOne(id);
+            const raw = await pocketApi.getOpenLiveOne(id, true);
             const content = (raw?.content || raw?.data || raw || {}) as Record<string, any>;
             const openRoomId = String(
               content.roomId || content.chatroomId || content.chatRoomId || '',
@@ -213,19 +246,42 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
           hostName: chatroom.hostName,
           hostAvatar: chatroom.hostAvatar,
         }));
-        if (
-          chatroom.pkInfo?.active &&
-          chatroom.pkInfo.users.length &&
-          !pkStateRef.current.active &&
-          !pkStateRef.current.endedPkId
+        if (chatroom.pkInfo?.active && chatroom.pkInfo.users.length) {
+          const incomingPkId = chatroom.pkInfo.pkId;
+          const canHydrate =
+            !pkStateRef.current.active &&
+            (!incomingPkId || incomingPkId !== pkStateRef.current.endedPkId);
+          if (canHydrate) {
+            pkStateRef.current = {
+              active: true,
+              users: chatroom.pkInfo.users,
+              pkId: incomingPkId,
+              countdownMs: chatroom.pkInfo.countdownMs,
+              endedPkId: pkStateRef.current.endedPkId,
+              result: null,
+            };
+            setMultiMicUsers(chatroom.pkInfo.users);
+            setPkCountdownMs(chatroom.pkInfo.countdownMs);
+            setPkResult(null);
+            setPkState('start');
+          }
+        } else if (
+          chatroom.hasPkSnapshot &&
+          !chatroom.pkInfo?.active &&
+          pkStateRef.current.active
         ) {
           pkStateRef.current = {
-            active: true,
-            users: chatroom.pkInfo.users,
-            pkId: chatroom.pkInfo.pkId,
+            active: false,
+            users: [],
+            endedPkId: pkStateRef.current.pkId || pkStateRef.current.endedPkId,
+            endedAtMs: Date.now(),
+            countdownMs: undefined,
+            result: null,
           };
-          setMultiMicUsers(chatroom.pkInfo.users);
-          setPkState('start');
+          setMultiMicUsers([]);
+          setPkCountdownMs(undefined);
+          setPkResult(null);
+          setPkState(null);
         }
       }
 
@@ -277,7 +333,9 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
           const nextPk = reduceLivePkState(pkStateRef.current, pkEvent);
           pkStateRef.current = nextPk;
           setMultiMicUsers(nextPk.users);
-          setPkState(nextPk.active ? 'start' : null);
+          setPkCountdownMs(nextPk.countdownMs);
+          setPkResult(nextPk.result ?? null);
+          setPkState(nextPk.active ? 'start' : nextPk.result ? 'result' : null);
         },
         onMessages: (incoming) => {
           if (cancelled || seqRef.current !== seq) return;
@@ -287,7 +345,6 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
               return false;
             }
             if (!isLiveStreamTransition(item.messageType)) return true;
-            setLastLiveEvent(item.messageType);
             if (!transitionIdsRef.current.has(item.id)) {
               transitionIdsRef.current.add(item.id);
               if (transitionIdsRef.current.size > 100) {
@@ -462,7 +519,9 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     liveEnded: sameRoom && liveEnded,
     multiMicUsers: sameRoom ? multiMicUsers : [],
     pkState: sameRoom ? pkState : null,
-    lastLiveEvent: sameRoom ? lastLiveEvent : '',
+    pkCountdownMs: sameRoom ? pkCountdownMs : undefined,
+    pkResult: sameRoom ? pkResult : null,
+    dismissPkResult,
     liveInfo: sameRoom ? liveInfo : {},
   };
 }

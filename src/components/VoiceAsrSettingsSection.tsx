@@ -1064,7 +1064,16 @@ export function VoiceAsrSettingsSection({
                 </ScalePressable>
                 <ScalePressable
                   pressedScale={0.95}
-                  onPress={() => void onUpdateSetting('yaya_asr_cloud_api_key', apiKeyDraft.trim())}
+                  onPress={() => {
+                    const cleaned = apiKeyDraft
+                      .trim()
+                      .replace(/^Bearer\s+/i, '')
+                      .replace(/^["']|["']$/g, '')
+                      .replace(/[\r\n\t]+/g, '')
+                      .trim();
+                    setApiKeyDraft(cleaned);
+                    void onUpdateSetting('yaya_asr_cloud_api_key', cleaned);
+                  }}
                   style={[styles.saveKeyBtn, { backgroundColor: palette.tint }]}
                 >
                   <Text style={[styles.saveKeyText, { color: palette.onTint }]}>{t('保存')}</Text>

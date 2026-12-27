@@ -25,6 +25,7 @@ import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useI18n } from '../i18n';
 import {
   PUSH_CHANNEL_FLIP,
+  PUSH_CHANNEL_KEEPALIVE,
   PUSH_CHANNEL_LIVE,
   PUSH_CHANNEL_PM,
   PUSH_CHANNEL_ROOM,
@@ -1818,6 +1819,33 @@ export default function RealtimeNotifyScreen() {
                 value={bootAutostart}
                 onValueChange={(v) => void commitPatch({ yaya_realtime_push_boot_autostart: v })}
               />
+              <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+              <ScalePressable
+                style={[styles.checkRow, { opacity: !isNativeReady ? 0.55 : 1 }]}
+                disabled={!isNativeReady}
+                onPress={async () => {
+                  hapticSelection();
+                  if (!(await openPushNotificationSettings(PUSH_CHANNEL_KEEPALIVE))) {
+                    showToast(t('请在系统通知设置中找到「实时提醒保活服务」'));
+                  }
+                }}
+              >
+                <View style={styles.checkInfo}>
+                  <Text style={[styles.checkTitle, { color: palette.label }]}>
+                    {t('管理常驻通知')}
+                  </Text>
+                  <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>
+                    {Platform.OS === 'android' && Number(Platform.Version) < 26
+                      ? t('当前系统仅支持管理应用总通知，也可在通知栏点击「停止」关闭保活服务')
+                      : t('只关闭「实时提醒保活服务」通知类别，保留其他消息提醒')}
+                  </Text>
+                </View>
+                <MaterialCommunityIcons
+                  name="chevron-right"
+                  size={20}
+                  color={palette.labelSecondary}
+                />
+              </ScalePressable>
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <ToggleRow
                 title="隐藏后台卡片"

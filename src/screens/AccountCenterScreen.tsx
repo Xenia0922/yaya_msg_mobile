@@ -140,6 +140,7 @@ export default function AccountCenterScreen() {
   const initialArea48HydratedRef = useRef(false);
 
   const reqSeqRef = useRef(0);
+  const loadMoreSeqRef = useRef({ exp: 0, money: 0, support: 0 });
   const tokenEpochRef = useRef(0);
   const summaryLoadedTokenRef = useRef('');
   const loadedTabsRef = useRef<Set<CenterTab>>(new Set());
@@ -189,6 +190,9 @@ export default function AccountCenterScreen() {
     prevTokenRef.current = p48Token;
     accountCenterCache = null;
     reqSeqRef.current += 1;
+    loadMoreSeqRef.current.exp += 1;
+    loadMoreSeqRef.current.money += 1;
+    loadMoreSeqRef.current.support += 1;
     tokenEpochRef.current += 1;
     summaryLoadedTokenRef.current = '';
     loadedTabsRef.current.clear();
@@ -393,6 +397,15 @@ export default function AccountCenterScreen() {
         return;
       }
       const seq = ++reqSeqRef.current;
+      if (needTab && targetTab === 'exp') {
+        loadMoreSeqRef.current.exp += 1;
+        setExpLoadingMore(false);
+      } else if (needTab && targetTab === 'ledger') {
+        loadMoreSeqRef.current.money += 1;
+        loadMoreSeqRef.current.support += 1;
+        setMoneyLoadingMore(false);
+        setSupportLoadingMore(false);
+      }
       setTabError('');
       if (isPullRefresh) setRefreshing(true);
       else setLoading(true);
@@ -440,6 +453,18 @@ export default function AccountCenterScreen() {
     ],
   );
 
+  useEffect(
+    () =>
+      navigation.addListener('focus', () => {
+        if (!p48Token || summaryLoadedTokenRef.current !== p48Token) return;
+        loadedTabsRef.current.delete('exp');
+        loadedTabsRef.current.delete('ledger');
+        const shouldRefresh = tab === 'exp' || tab === 'ledger';
+        void loadTabData(tab, shouldRefresh);
+      }),
+    [navigation, loadTabData, p48Token, tab],
+  );
+
   useEffect(() => {
     if (!p48Token) return;
     const task = runWhenIdle(() => {
@@ -451,10 +476,18 @@ export default function AccountCenterScreen() {
   const handleLoadMoreExp = useCallback(async () => {
     if (!expNext || expLoadingMore) return;
     const seq = reqSeqRef.current;
+    const moreSeq = ++loadMoreSeqRef.current.exp;
+    const startEpoch = tokenEpochRef.current;
     setExpLoadingMore(true);
     try {
       const res = await pocketApi.getUserExpLog(expNext, PAGE_SIZE);
-      if (seq !== reqSeqRef.current) return;
+      if (
+        tokenEpochRef.current !== startEpoch ||
+        moreSeq !== loadMoreSeqRef.current.exp ||
+        seq !== reqSeqRef.current
+      ) {
+        return;
+      }
       const parsed = parseExpLogPayload(res, expNext, PAGE_SIZE);
       setExpNext(parsed.nextCursor);
       setExpLogs((prev) => {
@@ -462,41 +495,63 @@ export default function AccountCenterScreen() {
         return [...prev, ...parsed.entries.filter((e) => !seen.has(e.id))];
       });
     } catch (e: any) {
-      if (seq === reqSeqRef.current) {
+      if (
+        tokenEpochRef.current === startEpoch &&
+        moreSeq === loadMoreSeqRef.current.exp &&
+        seq === reqSeqRef.current
+      ) {
         showToast(e?.message || translate('加载更多失败'), 'error');
       }
     } finally {
-      if (seq === reqSeqRef.current) setExpLoadingMore(false);
+      if (tokenEpochRef.current === startEpoch && moreSeq === loadMoreSeqRef.current.exp) {
+        setExpLoadingMore(false);
+      }
     }
   }, [expLoadingMore, expNext, showToast]);
 
   const handleLoadMoreMoney = useCallback(async () => {
     if (!moneyNext || moneyLoadingMore) return;
     const seq = reqSeqRef.current;
+    const moreSeq = ++loadMoreSeqRef.current.money;
+    const startEpoch = tokenEpochRef.current;
     setMoneyLoadingMore(true);
     try {
       await loadMoneyLogs(moneyNext, true, seq);
     } catch (e: any) {
-      if (seq === reqSeqRef.current) {
+      if (
+        tokenEpochRef.current === startEpoch &&
+        moreSeq === loadMoreSeqRef.current.money &&
+        seq === reqSeqRef.current
+      ) {
         showToast(e?.message || translate('加载更多失败'), 'error');
       }
     } finally {
-      if (seq === reqSeqRef.current) setMoneyLoadingMore(false);
+      if (tokenEpochRef.current === startEpoch && moreSeq === loadMoreSeqRef.current.money) {
+        setMoneyLoadingMore(false);
+      }
     }
   }, [loadMoneyLogs, moneyLoadingMore, moneyNext, showToast]);
 
   const handleLoadMoreSupport = useCallback(async () => {
     if (!supportNext || supportLoadingMore) return;
     const seq = reqSeqRef.current;
+    const moreSeq = ++loadMoreSeqRef.current.support;
+    const startEpoch = tokenEpochRef.current;
     setSupportLoadingMore(true);
     try {
       await loadSupportLogs(supportNext, true, seq);
     } catch (e: any) {
-      if (seq === reqSeqRef.current) {
+      if (
+        tokenEpochRef.current === startEpoch &&
+        moreSeq === loadMoreSeqRef.current.support &&
+        seq === reqSeqRef.current
+      ) {
         showToast(e?.message || translate('加载更多失败'), 'error');
       }
     } finally {
-      if (seq === reqSeqRef.current) setSupportLoadingMore(false);
+      if (tokenEpochRef.current === startEpoch && moreSeq === loadMoreSeqRef.current.support) {
+        setSupportLoadingMore(false);
+      }
     }
   }, [loadSupportLogs, showToast, supportLoadingMore, supportNext]);
 

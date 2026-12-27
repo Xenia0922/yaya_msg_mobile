@@ -30,7 +30,7 @@ export function readExt(msg: any): Record<string, any> {
       if (!text || text[0] !== '{') continue;
       try {
         const parsed = JSON.parse(
-          text.replace(/("(?:userId|uid|id)"\s*:\s*)(\d{16,})(?=\s*[,}])/g, '$1"$2"'),
+          text.replace(/("(?:userId|uid|id|pkId|liveId)"\s*:\s*)(\d{16,})(?=\s*[,}])/g, '$1"$2"'),
         );
         if (parsed && typeof parsed === 'object') return parsed;
       } catch {}
@@ -101,10 +101,19 @@ export function isLiveEndMessage(messageType: string): boolean {
   return messageType === 'CLOSELIVE';
 }
 
+export interface LivePkResultSummary {
+  winnerName?: string;
+  topUserInfo?: Record<string, any>;
+  untilMs: number;
+}
+
 export interface LivePkEvent {
   messageType: string;
   pkId?: string;
   pkStatus?: number;
+  pkFailStatus?: number;
+  countdown?: number;
+  topUserInfo?: Record<string, any>;
   users: any[];
 }
 
@@ -113,6 +122,80 @@ export interface LivePkState {
   users: any[];
   pkId?: string;
   endedPkId?: string;
+  endedAtMs?: number;
+  countdownMs?: number;
+  result?: LivePkResultSummary | null;
+}
+
+function normalizePkCountdownMs(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  if (n < 86_400) return Date.now() + Math.round(n * 1000);
+  if (n < 1_000_000_000) return Date.now() + Math.round(n);
+  if (n < 100_000_000_000) return Math.round(n * 1000);
+  return Math.round(n);
+}
+
+function isOlderPkId(candidate: string, current: string): boolean {
+  if (!candidate || !current || candidate === current) return false;
+  if (/^\d+$/.test(candidate) && /^\d+$/.test(current)) {
+    const a = candidate.replace(/^0+/, '') || '0';
+    const b = current.replace(/^0+/, '') || '0';
+    if (a.length !== b.length) return a.length < b.length;
+    return a < b;
+  }
+  return false;
+}
+
+function hasNonEmptyText(v: unknown): boolean {
+  if (v === null || v === undefined) return false;
+  return String(v).trim().length > 0;
+}
+
+function mergePkUser(
+  prev: Record<string, any> | undefined,
+  next: Record<string, any>,
+): Record<string, any> {
+  if (!prev) return { ...next };
+  const merged: Record<string, any> = { ...prev };
+  for (const [k, v] of Object.entries(next)) {
+    if (v === undefined || v === null) continue;
+    if (
+      (k === 'nickname' ||
+        k === 'userName' ||
+        k === 'nickName' ||
+        k === 'name' ||
+        k === 'avatar' ||
+        k === 'userAvatar' ||
+        k === 'headImg' ||
+        k === 'headUrl') &&
+      !hasNonEmptyText(v)
+    ) {
+      continue;
+    }
+    if (k === 'teamNo' && Number(v) === 0 && Number(prev.teamNo) > 0) {
+      continue;
+    }
+    merged[k] = v;
+  }
+  return merged;
+}
+
+function pickPkWinnerName(users: any[]): string | undefined {
+  let bestName: string | undefined;
+  let bestScore = -1;
+  for (const u of users) {
+    if (!u) continue;
+    const score = Number(u.pkValue);
+    if (!Number.isFinite(score)) continue;
+    const name = firstString(u.nickname, u.userName, u.nickName, u.name);
+    if (score > bestScore && name) {
+      bestScore = score;
+      bestName = name;
+    }
+  }
+  return bestName;
 }
 
 export function extractMultiMicUsers(ext: Record<string, any> | null | undefined): any[] {
@@ -142,10 +225,17 @@ export function parseLivePkEvent(msg: any): LivePkEvent | null {
   if (!isPkEvent) return null;
   const pkIdRaw = ext.pkId !== undefined && ext.pkId !== null ? String(ext.pkId).trim() : '';
   const pkStatusRaw = Number(ext.pkStatus);
+  const pkFailRaw = Number(ext.pkFailStatus);
+  const countdown = normalizePkCountdownMs(ext.countdown ?? ext.pkCountdown ?? ext.endTime);
+  const topUserInfo =
+    ext.topUserInfo && typeof ext.topUserInfo === 'object' ? ext.topUserInfo : undefined;
   return {
     messageType,
     pkId: pkIdRaw && pkIdRaw !== '0' ? pkIdRaw : undefined,
     pkStatus: Number.isFinite(pkStatusRaw) ? pkStatusRaw : undefined,
+    pkFailStatus: Number.isFinite(pkFailRaw) ? pkFailRaw : undefined,
+    countdown,
+    topUserInfo,
     users: extractMultiMicUsers(ext),
   };
 }
@@ -156,8 +246,12 @@ export function reduceLivePkState(
     messageType?: string;
     pkId?: string | number;
     pkStatus?: number;
+    pkFailStatus?: number;
+    countdown?: number;
+    topUserInfo?: Record<string, any>;
     users?: any[];
     multiMicUserInfoList?: any[];
+    nowMs?: number;
   },
 ): LivePkState {
   const upper = String(event?.messageType || '').toUpperCase();
@@ -170,6 +264,12 @@ export function reduceLivePkState(
     : Array.isArray(event?.multiMicUserInfoList)
       ? event.multiMicUserInfoList
       : [];
+  const nextCountdown =
+    typeof event?.countdown === 'number' && Number.isFinite(event.countdown) && event.countdown > 0
+      ? event.countdown
+      : undefined;
+  const now =
+    typeof event?.nowMs === 'number' && Number.isFinite(event.nowMs) ? event.nowMs : Date.now();
 
   if (
     upper === 'MULTI_MIC_PK_FINISH' ||
@@ -178,38 +278,180 @@ export function reduceLivePkState(
     upper.startsWith('MICROPHONE_CONNECTION_FINISH') ||
     upper === 'MICROPHONE_CONNECTION_SETTLEMENT'
   ) {
+    // 仅拦截明确更旧的 pkId，防止错过结束包后被新 pkId 永久卡住。
+    if (
+      current.active &&
+      current.pkId &&
+      nextPkId &&
+      current.pkId !== nextPkId &&
+      isOlderPkId(nextPkId, current.pkId)
+    ) {
+      return current;
+    }
+    const endedPkId = nextPkId || current.pkId || current.endedPkId;
+    if (upper === 'MULTI_MIC_PK_FINISH' && event?.pkStatus === 3) {
+      const sameRound = !current.pkId || !nextPkId || current.pkId === nextPkId;
+      let finalUsers: any[] = nextUsers.length ? nextUsers : sameRound ? current.users : [];
+      if (
+        sameRound &&
+        current.active &&
+        nextUsers.length &&
+        nextUsers.every((u) => u?.userId) &&
+        current.users.every((u) => u?.userId)
+      ) {
+        const byId = new Map(current.users.map((u) => [String(u.userId), u]));
+        finalUsers = nextUsers.map((user) => mergePkUser(byId.get(String(user.userId)), user));
+      }
+      const winnerName = pickPkWinnerName(finalUsers);
+      const topUserInfo =
+        event?.topUserInfo && typeof event.topUserInfo === 'object' ? event.topUserInfo : undefined;
+      return {
+        active: false,
+        users: finalUsers,
+        endedPkId,
+        endedAtMs: now,
+        countdownMs: undefined,
+        result:
+          finalUsers.length || topUserInfo
+            ? {
+                ...(winnerName ? { winnerName } : {}),
+                ...(topUserInfo ? { topUserInfo } : {}),
+                untilMs: now + 45_000,
+              }
+            : null,
+      };
+    }
     return {
       active: false,
       users: [],
-      endedPkId: nextPkId || current.pkId || current.endedPkId,
+      endedPkId,
+      endedAtMs: now,
+      countdownMs: undefined,
+      result: null,
     };
   }
 
   if (upper === 'MULTI_MIC_PK_SUCCESS') {
-    const users = nextUsers.length ? nextUsers : current.users;
+    if (nextPkId && current.endedPkId && nextPkId === current.endedPkId) return current;
+    if (nextPkId && current.pkId && isOlderPkId(nextPkId, current.pkId)) return current;
+    const isNewRound = Boolean(nextPkId && current.pkId && nextPkId !== current.pkId);
+    const users = nextUsers.length ? nextUsers : isNewRound || !current.active ? [] : current.users;
     return {
       active: users.length > 0,
       users,
       pkId: nextPkId || current.pkId,
+      countdownMs: nextCountdown,
+      result: null,
+      endedPkId: current.endedPkId,
+      endedAtMs: undefined,
     };
   }
 
   if (upper === 'MULTI_MIC_PK_SCORE') {
     if (nextPkId && current.endedPkId && nextPkId === current.endedPkId) return current;
-    if (!current.active && current.endedPkId && !nextPkId) return current;
+    if (
+      current.result &&
+      now < current.result.untilMs &&
+      (!nextPkId ||
+        nextPkId === current.endedPkId ||
+        isOlderPkId(nextPkId, current.endedPkId || current.pkId || ''))
+    ) {
+      return current;
+    }
+    if (
+      !current.active &&
+      !nextPkId &&
+      (current.endedPkId || (current.endedAtMs && now - current.endedAtMs < 10_000))
+    ) {
+      return current;
+    }
+    const isDifferentPk = Boolean(
+      current.active && current.pkId && nextPkId && current.pkId !== nextPkId,
+    );
+    if (isDifferentPk && isOlderPkId(nextPkId, current.pkId!)) return current;
+    const replacingPk = isDifferentPk;
+
     if (event?.pkStatus === 2 || event?.pkStatus === 3) {
+      const endedPkId = nextPkId || current.pkId || current.endedPkId;
+      if (event.pkStatus === 3) {
+        let finalUsers: any[] = nextUsers.length ? nextUsers : !replacingPk ? current.users : [];
+        if (
+          !replacingPk &&
+          current.active &&
+          nextUsers.length &&
+          nextUsers.every((u) => u?.userId) &&
+          current.users.every((u) => u?.userId)
+        ) {
+          const byId = new Map(current.users.map((u) => [String(u.userId), u]));
+          finalUsers = nextUsers.map((user) => mergePkUser(byId.get(String(user.userId)), user));
+        }
+        const winnerName = pickPkWinnerName(finalUsers);
+        const topUserInfo =
+          event?.topUserInfo && typeof event.topUserInfo === 'object'
+            ? event.topUserInfo
+            : undefined;
+        return {
+          active: false,
+          users: finalUsers,
+          endedPkId,
+          endedAtMs: now,
+          countdownMs: undefined,
+          result:
+            finalUsers.length || topUserInfo
+              ? {
+                  ...(winnerName ? { winnerName } : {}),
+                  ...(topUserInfo ? { topUserInfo } : {}),
+                  untilMs: now + 45_000,
+                }
+              : null,
+        };
+      }
       return {
         active: false,
         users: [],
-        endedPkId: nextPkId || current.pkId || current.endedPkId,
+        endedPkId,
+        endedAtMs: now,
+        countdownMs: undefined,
+        result: null,
       };
     }
-    const users = nextUsers.length ? nextUsers : current.users;
+
+    let users = nextUsers.length ? nextUsers : replacingPk || !current.active ? [] : current.users;
+    if (
+      current.active &&
+      !replacingPk &&
+      nextUsers.length &&
+      nextUsers.every((u) => u?.userId) &&
+      current.users.every((u) => u?.userId)
+    ) {
+      const byId = new Map(current.users.map((u) => [String(u.userId), u]));
+      const isCompleteSnapshot =
+        nextUsers.length >= 2 &&
+        nextUsers.every(
+          (u) =>
+            u &&
+            hasNonEmptyText(u.nickname || u.userName || u.nickName || u.name) &&
+            Number(u.teamNo) > 0,
+        );
+      if (isCompleteSnapshot) {
+        users = nextUsers.map((user) => mergePkUser(byId.get(String(user.userId)), user));
+      } else {
+        for (const user of nextUsers) {
+          const key = String(user.userId);
+          byId.set(key, mergePkUser(byId.get(key), user));
+        }
+        users = Array.from(byId.values());
+      }
+    }
     if (!users.length) return current;
     return {
       active: true,
       users,
-      pkId: nextPkId || current.pkId,
+      pkId: nextPkId || (replacingPk ? undefined : current.pkId),
+      countdownMs: nextCountdown ?? (replacingPk ? undefined : current.countdownMs),
+      endedPkId: current.endedPkId,
+      endedAtMs: undefined,
+      result: null,
     };
   }
 
@@ -218,7 +460,12 @@ export function reduceLivePkState(
 
 export function isLiveStreamTransition(messageType: string): boolean {
   const upper = String(messageType || '').toUpperCase();
-  if (upper === 'MULTI_MIC_PK_SCORE' || upper === 'MICROPHONE_CONNECTION_SCORE') {
+  if (
+    /_(SCORE|REFUSE|TIMEOUT|CANCEL|REJECT|START_V2|APPLY|AGREE_V2|SETTLEMENT)(?:_|$)/.test(upper)
+  ) {
+    return false;
+  }
+  if (upper === 'MULTI_MIC_PK_START' || upper === 'MULTI_MIC_PK_AGREE') {
     return false;
   }
   return (

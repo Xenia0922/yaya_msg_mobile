@@ -71,6 +71,7 @@ import {
   isGiftEffectSupported,
   playGiftEffect,
 } from '../services/giftEffect';
+import { PkScoreOverlay } from '../components/PkScoreOverlay';
 import { LiveBarrageBoard } from '../components/LiveBarrageBoard';
 import { useLiveBarrage } from '../hooks/useLiveBarrage';
 import DanmakuSettingsSheet from '../components/DanmakuSettingsSheet';
@@ -327,6 +328,7 @@ export default function MediaScreen() {
   const liveBarrageId = playing?.isLive
     ? String(playing.item?.liveId || playing.item?.id || '')
     : '';
+  const showPkScores = usePlayerStore((s) => s.showPkScores);
   const liveBarrage = useLiveBarrage({
     liveId: liveBarrageId,
     enabled: !!liveBarrageId,
@@ -1651,24 +1653,6 @@ export default function MediaScreen() {
     setLiveSummary(null);
   }, [playing?.item?.liveId, playing?.url]);
 
-  const lastLiveEventRef = useRef('');
-  useEffect(() => {
-    const event = liveBarrage.lastLiveEvent;
-    if (!event || event === lastLiveEventRef.current) return;
-    lastLiveEventRef.current = event;
-    const evUpper = String(event).toUpperCase();
-    if (evUpper.includes('FINISH')) {
-      showToast(t('连麦已结束，正在刷新直播'));
-      void refreshLiveStreamRef.current();
-    } else if (
-      evUpper === 'MULTI_MIC_PK_SUCCESS' ||
-      evUpper.startsWith('MICROPHONE_CONNECTION_AGREE')
-    ) {
-      showToast(t('PK连麦已开始，正在切换画面'));
-      void refreshLiveStreamRef.current();
-    }
-  }, [liveBarrage.lastLiveEvent, showToast, t]);
-
   useEffect(() => {
     if (!liveBarrage.liveEnded || !playing?.isLive) return;
     const liveId = String(playing.item?.liveId || playing.item?.id || '');
@@ -2044,24 +2028,9 @@ export default function MediaScreen() {
     }
   };
 
-  const liveRetryFollowupRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refreshLiveStreamRef = useRef<(allowFollowup?: boolean) => Promise<void> | void>(
-    () => undefined,
-  );
-  useEffect(
-    () => () => {
-      if (liveRetryFollowupRef.current) clearTimeout(liveRetryFollowupRef.current);
-    },
-    [],
-  );
-
-  const refreshLiveStream = async (allowFollowup = true) => {
+  const refreshLiveStream = async () => {
     const current = playingRef.current;
     if (!current?.isLive) return;
-    if (liveRetryFollowupRef.current) {
-      clearTimeout(liveRetryFollowupRef.current);
-      liveRetryFollowupRef.current = null;
-    }
     const id = String(current.item?.liveId || current.item?.id || '');
     if (!id) {
       usePlayerStore.getState().requestKernelRebuild();
@@ -2093,16 +2062,7 @@ export default function MediaScreen() {
       return;
     }
     usePlayerStore.getState().requestKernelRebuild();
-    if (allowFollowup) {
-      liveRetryFollowupRef.current = setTimeout(() => {
-        liveRetryFollowupRef.current = null;
-        if (playingRef.current === current && !liveEnded) {
-          void refreshLiveStream(false);
-        }
-      }, 1800);
-    }
   };
-  refreshLiveStreamRef.current = refreshLiveStream;
 
   const openGiftPanel = async (source = playingRef.current || playing) => {
     if (!source?.item?.liveId) {
@@ -3022,21 +2982,36 @@ export default function MediaScreen() {
       {playing?.isLive &&
       !inSystemPip &&
       !cleanScreen &&
-      liveBarrage.pkState === 'start' &&
-      liveBarrage.multiMicUsers.length ? (
-        <View style={[styles.pkOverlay, { top: insets.top + 58 }]} pointerEvents="none">
-          <Text style={styles.pkOverlayTitle}>{t('PK成员')}</Text>
-          <Text style={styles.pkOverlayUsers} numberOfLines={2}>
-            {liveBarrage.multiMicUsers
-              .slice(0, 5)
-              .map(
-                (user: any) =>
-                  user?.userName || user?.nickname || user?.nickName || user?.name || '',
-              )
-              .filter(Boolean)
-              .join(' · ')}
-          </Text>
-        </View>
+      (liveBarrage.pkState === 'start' || (liveBarrage.pkState === 'result' && showPkScores)) &&
+      (liveBarrage.multiMicUsers.length || liveBarrage.pkResult?.topUserInfo) ? (
+        showPkScores ? (
+          <PkScoreOverlay
+            top={insets.top + 58}
+            users={liveBarrage.multiMicUsers}
+            hostId={String(
+              liveBarrage.liveInfo.hostId ||
+                extractReplayDownloadMeta(playing.item).hostUserId ||
+                '',
+            )}
+            countdownMs={liveBarrage.pkCountdownMs}
+            status={liveBarrage.pkState === 'result' ? 'result' : 'active'}
+            topUserInfo={liveBarrage.pkResult?.topUserInfo}
+            onDismissResult={liveBarrage.dismissPkResult}
+          />
+        ) : (
+          <View style={[styles.pkOverlay, { top: insets.top + 58 }]} pointerEvents="none">
+            <Text style={styles.pkOverlayTitle}>{t('PK成员')}</Text>
+            <Text style={styles.pkOverlayUsers} numberOfLines={3}>
+              {liveBarrage.multiMicUsers
+                .map(
+                  (user: any) =>
+                    user?.userName || user?.nickname || user?.nickName || user?.name || '',
+                )
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          </View>
+        )
       ) : null}
 
       {liveEnded && !cleanScreen ? (

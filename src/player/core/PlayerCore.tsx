@@ -56,6 +56,49 @@ export function PlayerCore({
     vodRecoveryHopsRef.current = 0;
     usePlayerStore.getState().clearError();
     setRetryNonce((n) => n + 1);
+    const current = usePlayerStore.getState();
+    if (
+      current.source?.kind !== 'live' ||
+      current.source?.audioOnly ||
+      current.useWebKernel ||
+      current.state !== 'loading'
+    ) {
+      return;
+    }
+    // 同地址切流后如果始终没有首帧，仅补一次重连（跳过纯音频与慢握手，已恢复或已切台时取消）。
+    let fired = false;
+    const timer = setTimeout(() => {
+      if (fired) return;
+      const latest = usePlayerStore.getState();
+      if (
+        latest.openToken !== current.openToken ||
+        latest.source?.url !== current.source?.url ||
+        latest.source?.audioOnly ||
+        latest.useWebKernel ||
+        latest.state !== 'loading' ||
+        liveRetry.current.timer
+      ) {
+        return;
+      }
+      fired = true;
+      setRetryNonce((n) => n + 1);
+    }, 10_000);
+    const unsubscribe = usePlayerStore.subscribe((next) => {
+      if (
+        next.state !== 'loading' ||
+        next.openToken !== current.openToken ||
+        next.source?.url !== current.source?.url ||
+        next.useWebKernel ||
+        Boolean(next.source?.audioOnly)
+      ) {
+        clearTimeout(timer);
+        unsubscribe();
+      }
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
   }, [rebuildNonce]);
 
   useEffect(() => {
@@ -347,7 +390,7 @@ export function PlayerCore({
       clearTimeout(liveRetry.current.timer);
       liveRetry.current.timer = null;
     }
-  }, [source?.url]);
+  }, [source?.url, rebuildNonce]);
 
   useEffect(() => {
     const url = source?.url || '';

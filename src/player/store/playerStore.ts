@@ -65,6 +65,8 @@ interface PlayerState {
   danmakuOn: boolean;
   hideEnter: boolean;
   hideEffects: boolean;
+  showPkScores: boolean;
+  togglePkScores: () => void;
   abLoopStart: number | null;
   abLoopEnd: number | null;
 
@@ -153,6 +155,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   danmakuOn: true,
   hideEnter: false,
   hideEffects: false,
+  showPkScores: false,
   abLoopStart: null,
   abLoopEnd: null,
 
@@ -296,13 +299,19 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   toggleEnter: () =>
     set((s) => {
       const hideEnter = !s.hideEnter;
-      persistPrefs(hideEnter, s.hideEffects);
+      persistPrefs(hideEnter, s.hideEffects, s.showPkScores);
       return { hideEnter };
+    }),
+  togglePkScores: () =>
+    set((s) => {
+      const showPkScores = !s.showPkScores;
+      persistPrefs(s.hideEnter, s.hideEffects, showPkScores);
+      return { showPkScores };
     }),
   toggleEffects: () =>
     set((s) => {
       const hideEffects = !s.hideEffects;
-      persistPrefs(s.hideEnter, hideEffects);
+      persistPrefs(s.hideEnter, hideEffects, s.showPkScores);
       return { hideEffects };
     }),
   setAbLoopStart: (abLoopStart) => set({ abLoopStart }),
@@ -331,8 +340,10 @@ export const usePlayerStore = create<PlayerState>((set) => ({
 const PREFS_KEY = 'yaya_player_prefs_v1';
 let prefsHydrated = false;
 
-function persistPrefs(hideEnter: boolean, hideEffects: boolean) {
-  AsyncStorage.setItem(PREFS_KEY, JSON.stringify({ hideEnter, hideEffects })).catch(() => {});
+function persistPrefs(hideEnter: boolean, hideEffects: boolean, showPkScores: boolean) {
+  AsyncStorage.setItem(PREFS_KEY, JSON.stringify({ hideEnter, hideEffects, showPkScores })).catch(
+    () => {},
+  );
 }
 
 export async function loadPlayerPrefs() {
@@ -344,6 +355,7 @@ export async function loadPlayerPrefs() {
     const p = JSON.parse(raw);
     usePlayerStore.setState({
       ...(typeof p?.hideEnter === 'boolean' ? { hideEnter: p.hideEnter } : null),
+      showPkScores: p?.showPkScores === true,
       ...(typeof p?.hideEffects === 'boolean' ? { hideEffects: p.hideEffects } : null),
     });
   } catch {}
