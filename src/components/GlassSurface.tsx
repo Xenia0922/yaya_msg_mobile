@@ -365,25 +365,43 @@ export function GlassSurface({
     !reduceTransparency &&
     incoming !== undefined &&
     incoming.elevation !== undefined;
-  const outerStyle: StyleProp<ViewStyle> =
-    hasExplicitBorder || stripAndroidElevation
-      ? (() => {
-          const { borderWidth: _bw, borderColor: _bc, elevation: _el, ...restStyles } = incoming!;
-          return (
-            stripAndroidElevation
-              ? { ...restStyles, elevation: 0 }
-              : incoming!.elevation !== undefined
-                ? { ...restStyles, elevation: incoming!.elevation }
-                : restStyles
-          ) as StyleProp<ViewStyle>;
-        })()
-      : style;
   const useOfficialIosGlass =
     Platform.OS === 'ios' && !effectiveFrostedOnly && NativeIosLiquidGlassView !== null;
   const officialTransparent = useOfficialIosGlass && isOfficialIosLiquidGlassSupported;
   const clipOuter =
     !officialTransparent ||
-    (role !== 'dock' && role !== 'header' && role !== 'bar' && role !== 'toast');
+    (role !== 'dock' &&
+      role !== 'header' &&
+      role !== 'bar' &&
+      role !== 'toast' &&
+      role !== 'modal');
+  const stripOfficialOverflow =
+    !clipOuter && incoming !== undefined && incoming.overflow === 'hidden';
+  const outerStyle: StyleProp<ViewStyle> =
+    hasExplicitBorder || stripAndroidElevation || stripOfficialOverflow
+      ? (() => {
+          const {
+            borderWidth: _bw,
+            borderColor: _bc,
+            elevation: _el,
+            overflow: _ov,
+            ...restStyles
+          } = incoming!;
+          return {
+            ...restStyles,
+            ...(stripOfficialOverflow
+              ? { overflow: 'visible' as const }
+              : incoming!.overflow !== undefined
+                ? { overflow: incoming!.overflow }
+                : null),
+            ...(stripAndroidElevation
+              ? { elevation: 0 }
+              : incoming!.elevation !== undefined
+                ? { elevation: incoming!.elevation }
+                : null),
+          } as StyleProp<ViewStyle>;
+        })()
+      : style;
   const outerBoxStyle: StyleProp<ViewStyle> = asBackground
     ? [
         StyleSheet.absoluteFill,

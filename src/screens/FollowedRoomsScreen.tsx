@@ -1246,7 +1246,7 @@ const RoomImageBubble = React.memo(function RoomImageBubble({
   const handleLoad = useCallback(
     (e: any) => {
       if (isSticker) return;
-      const src = e?.nativeEvent?.source || e?.source;
+      const src = e?.source || e?.nativeEvent?.source;
       const w = Number(src?.width || 0);
       const h = Number(src?.height || 0);
       if (w >= 16 && h >= 16) {

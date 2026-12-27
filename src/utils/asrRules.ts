@@ -2,7 +2,7 @@ export const ASR_CLOUD_CONSENT_VERSION = 1;
 export const ASR_CONSENT_MIN_SECONDS = 15;
 
 export type AsrMode = 'off' | 'local' | 'cloud';
-export type AsrScene = 'room' | 'flip' | 'pm' | 'live';
+export type AsrScene = 'room' | 'flip' | 'pm';
 export type AsrCloudProvider = 'siliconflow' | 'groq' | 'custom';
 export type AsrLanguage = 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko';
 
@@ -215,6 +215,7 @@ export function formatAsrModelShortLabel(modelId?: string): string {
     if (tail) return tail.length > 18 ? `${tail.slice(0, 17)}…` : tail;
   }
   const lower = clean.toLowerCase();
+  if (lower.includes('apple-speech')) return 'Apple 语音';
   if (lower.includes('qwen3')) return 'Qwen3';
   if (lower.includes('firered')) return 'FireRed';
   if (lower.includes('sensevoice')) return 'SenseVoice';

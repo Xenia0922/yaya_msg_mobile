@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import NetworkImage from './NetworkImage';
+import { isR2MusicCoverHost } from '../utils/coverToFile';
 import { radii } from '../theme';
 
 const PALETTE: [string, string][] = [
@@ -74,6 +75,10 @@ export default React.memo(function CoverArt({
   }, [uri]);
 
   const handleImageError = React.useCallback(() => {
+    if (uri && isR2MusicCoverHost(uri)) {
+      if (mounted.current) setErrored(true);
+      return;
+    }
     if (!retried.current) {
       retried.current = true;
       if (mounted.current) setErrored(true);
@@ -85,7 +90,7 @@ export default React.memo(function CoverArt({
     } else {
       if (mounted.current) setErrored(true);
     }
-  }, []);
+  }, [uri]);
 
   const computedRadius = fill
     ? round

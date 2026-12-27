@@ -64,11 +64,21 @@ final class YayaPlayerControl: NSObject {
 
   @objc(setSystemVolume:)
   func setSystemVolume(_ value: Double) {
+    let clamped = Float(min(max(value, 0.0), 1.0))
     DispatchQueue.main.async {
       let vv = self.ensureVolumeView()
+      vv.layoutIfNeeded()
       if let slider = vv.subviews.first(where: { $0 is UISlider }) as? UISlider {
-        slider.value = Float(min(max(value, 0.0), 1.0))
+        slider.value = clamped
         slider.sendActions(for: .touchUpInside)
+      } else {
+        DispatchQueue.main.async {
+          vv.layoutIfNeeded()
+          if let slider = vv.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            slider.value = clamped
+            slider.sendActions(for: .touchUpInside)
+          }
+        }
       }
     }
   }

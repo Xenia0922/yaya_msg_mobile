@@ -2769,28 +2769,12 @@ export const en: Record<string, string> = {
   '准备阶段即可听到工作人员语音指引（与官方一致）':
     'Hear staff voice instructions during prep (matches official app)',
   保存失败: 'Save failed',
-  '从现在开始转写正在播放的直播。关闭播放器后清除本次文字稿。':
-    'Transcribe the live stream from now on. Transcript clears when the player closes.',
-  当前播放内核不支持实时转写: 'This playback engine does not support live transcription',
   当前平台暂不支持无损切片导出: 'Lossless clip export is not supported on this platform',
-  结束转写: 'Stop transcription',
-  开始转写: 'Start transcription',
   请等待视频加载完成: 'Wait for the video to finish loading',
   请允许访问相册: 'Please allow photo library access',
-  实时转写: 'Live transcript',
-  实时转写已中断: 'Live transcription interrupted',
-  '使用当前语音识别设置处理音频。重新开始会替换本次文字稿。':
-    'Audio is processed with your current speech-to-text settings. Restarting replaces this transcript.',
-  未识别到语音: 'No speech detected',
   已保存: 'Saved',
   已取消: 'Cancelled',
-  '音频将分段发送至已配置的语音识别服务，可能产生费用。':
-    'Audio chunks will be sent to your configured speech-to-text service. Usage fees may apply.',
   正在导出: 'Exporting',
-  正在转写: 'Transcribing',
-  '转写方式已改变，请重新开始': 'Transcription mode changed. Please restart.',
-  转写录播: 'Transcribe replay',
-  转写完成: 'Transcription complete',
   '展开 PK 榜单': 'Expand PK leaderboard',
   '收起 PK 榜单': 'Collapse PK leaderboard',
   红: 'Red',
@@ -2811,9 +2795,6 @@ export const en: Record<string, string> = {
   '，暂无分数': ', no score yet',
   '当前系统仅支持管理应用总通知，也可在通知栏点击「停止」关闭保活服务':
     'This Android version only manages all app notifications; tap "Stop" in the notification shade to turn off keep-alive.',
-  '转写速度跟不上直播，已停止采集': 'Transcription fell behind live audio; capture stopped',
-  '直播源已切换，转写已结束': 'Live stream switched; transcription ended',
-  实时转写已结束: 'Live transcription ended',
   当前设备不支持分享: 'Sharing is not available on this device',
   开始时间不能超过视频时长: 'Start time cannot exceed video duration',
   片段名称: 'Clip name',
@@ -2840,6 +2821,11 @@ export const en: Record<string, string> = {
   拖动平移裁剪区间: 'Drag to slide clip range',
   窗口左移: 'Pan timeline left',
   窗口右移: 'Pan timeline right',
-  '分段识别当前录播的语音。关闭播放器后清除本次文字稿。':
-    'Transcribes the replay in chunks. Transcript clears when the player closes.',
+  系统识别: 'Apple Speech',
+  'Apple 系统语音识别': 'Apple Speech Recognition',
+  内置免费: 'Built-in',
+  '调用 iOS 系统内置语音识别引擎，无需下载额外模型。如提示服务不可用，请在 iOS「设置 → 通用 → 键盘」开启「启用听写」，或切换上方「云端 API」。':
+    'Uses built-in iOS Speech Recognition with no model download needed. If unavailable, enable Dictation in iOS Settings → General → Keyboard or switch to Cloud API.',
+  '对系统识别与云端接口生效，可避免短语音误判语种（如粤语/普通话）':
+    'Applies to Apple Speech and Cloud API to avoid language misdetection on short clips (e.g. Cantonese vs Mandarin)',
 };

@@ -110,6 +110,8 @@ import {
   matchesMediaDateFilter,
   matchesSelectedMember,
   pickPlayableUrls,
+  liveStreamScore,
+  streamScore,
   isSharePageUrl,
   resolveMediaPlayableUrls,
   resolveSharePlayableUrls,
@@ -1976,15 +1978,18 @@ export default function MediaScreen() {
           setAnnounceVisible(true);
 
           announceAutoShownRef.current = true;
-        } else {
+        }
+        if (!urls.filter(Boolean).length) {
           const detail2 = await pocketApi.getOpenLiveOne(item.liveId).catch(() => null);
           if (request !== playRequestRef.current) return;
           if (detail2) {
+            detail = detail2;
+            urls = [...pickPlayableUrls(detail2, forceLive), ...urls];
             const d2 = detail2 as any;
             const annText2 = String(
               d2?.content?.announcement || d2?.announcement || d2?.data?.announcement || '',
             ).trim();
-            if (annText2) {
+            if (annText2 && !annText) {
               setAnnouncement(annText2);
               if (item.liveId) {
                 LIVE_ANNOUNCEMENT_CACHE.set(String(item.liveId), {
@@ -1996,11 +2001,28 @@ export default function MediaScreen() {
               announceAutoShownRef.current = true;
             }
           }
-        }
-        if (!urls.filter(Boolean).length) {
-          detail = await pocketApi.getOpenLiveOne(item.liveId).catch(() => null);
-          if (request !== playRequestRef.current) return;
-          urls = [...pickPlayableUrls(detail, forceLive), ...urls];
+        } else if (!annText) {
+          // 公告兜底查询放到后台，绝不阻塞播放器首帧启动
+          const capturedLiveId = item.liveId;
+          void pocketApi
+            .getOpenLiveOne(capturedLiveId)
+            .then((detail2) => {
+              if (!detail2 || request !== playRequestRef.current) return;
+              const d2 = detail2 as any;
+              const annText2 = String(
+                d2?.content?.announcement || d2?.announcement || d2?.data?.announcement || '',
+              ).trim();
+              if (annText2) {
+                setAnnouncement(annText2);
+                LIVE_ANNOUNCEMENT_CACHE.set(String(capturedLiveId), {
+                  text: annText2,
+                  ts: Date.now(),
+                });
+                setAnnounceVisible(true);
+                announceAutoShownRef.current = true;
+              }
+            })
+            .catch(() => {});
         }
         const detailShareResolved = await resolveSharePlayableUrls(urls, forceLive);
         if (request !== playRequestRef.current) return;
@@ -2011,7 +2033,8 @@ export default function MediaScreen() {
         }
         urls = detailShareResolved.urls;
       }
-      urls = Array.from(new Set(urls.filter(Boolean)));
+      const scorer = forceLive ? liveStreamScore : streamScore;
+      urls = Array.from(new Set(urls.filter(Boolean))).sort((a, b) => scorer(b) - scorer(a));
       const baseUrl = urls[0] || '';
       if (!baseUrl) {
         setPlayerError(t('未解析到播放地址，可点击重试'));

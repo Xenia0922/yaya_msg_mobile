@@ -378,8 +378,9 @@ export async function resolveMediaPlayableUrls(
     }
     urls = detailShareResolved.urls;
   }
+  const scorer = preferLive ? liveStreamScore : streamScore;
   return {
-    urls: Array.from(new Set(urls.filter(Boolean))),
+    urls: Array.from(new Set(urls.filter(Boolean))).sort((a, b) => scorer(b) - scorer(a)),
     detail,
   };
 }

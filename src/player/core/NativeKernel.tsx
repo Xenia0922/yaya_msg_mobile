@@ -284,6 +284,8 @@ const NativeKernel = forwardRef<NativeKernelHandle, Props>(function NativeKernel
       rate={rate}
       volume={volume}
       progressUpdateInterval={rate > 1 ? Math.max(100, Math.round(250 / rate)) : 250}
+      automaticallyWaitsToMinimizeStalling={source.kind !== 'live'}
+      preferredForwardBufferDuration={source.kind === 'live' ? 1.5 : 4}
       ignoreSilentSwitch="ignore"
       playInBackground
       playWhenInactive

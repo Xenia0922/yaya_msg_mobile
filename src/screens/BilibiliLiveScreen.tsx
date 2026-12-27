@@ -197,7 +197,7 @@ export default function BilibiliLiveScreen() {
     if (kernelSyncSourceRef.current === modeKey) return;
     kernelSyncSourceRef.current = modeKey;
     const store = usePlayerStore.getState();
-    if (streamSource === 'bilibili') {
+    if (streamSource === 'bilibili' && Platform.OS !== 'ios') {
       store.setForceWebOnce(true);
       store.setUseWebKernel(true);
     } else {
@@ -323,7 +323,7 @@ export default function BilibiliLiveScreen() {
       cover: isPocket ? openLiveCover : '',
       isLive: true,
       position: 0,
-      ...(isPocket
+      ...(isPocket || Platform.OS === 'ios'
         ? {}
         : {
             web: {
@@ -749,8 +749,9 @@ export default function BilibiliLiveScreen() {
           setStatus('');
         } else {
           const store = usePlayerStore.getState();
-          store.setForceWebOnce(true);
-          store.setUseWebKernel(true);
+          const useWebForBili = Platform.OS !== 'ios';
+          store.setForceWebOnce(useWebForBili);
+          store.setUseWebKernel(useWebForBili);
           await loadBilibiliStream(room, watchSeq);
           if (watchSeq !== watchSeqRef.current) return;
           setStatus('');
@@ -862,8 +863,9 @@ export default function BilibiliLiveScreen() {
             return;
           }
           const store = usePlayerStore.getState();
-          store.setForceWebOnce(true);
-          store.setUseWebKernel(true);
+          const useWebForBili = Platform.OS !== 'ios';
+          store.setForceWebOnce(useWebForBili);
+          store.setUseWebKernel(useWebForBili);
           await loadBilibiliStream(activeRoom, watchSeq);
           if (watchSeq !== watchSeqRef.current) return;
           setPocketStreamUrlOverride('');

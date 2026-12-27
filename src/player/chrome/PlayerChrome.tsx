@@ -30,7 +30,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
-import { PlayerTools } from '../../components/PlayerTools';
 import { ReplayClipStudio } from '../../components/ReplayClipStudio';
 import { supportsClips } from '../../services/replayClip';
 import { AppleBottomSheet } from '../../components/AppleSheet';
@@ -607,7 +606,6 @@ export function PlayerChrome({
   const longPressHandledRef = useRef(false);
   const [clipOpen, setClipOpen] = useState(initialClipOpen);
   const [clipPreset, setClipPreset] = useState<[number, number] | null>(null);
-  const [transcriptOpen, setTranscriptOpen] = useState(false);
   useEffect(() => {
     if (initialClipOpen) setClipOpen(true);
   }, [initialClipOpen, source?.url]);
@@ -1291,7 +1289,6 @@ export function PlayerChrome({
     !source.audioOnly;
 
   const canClip = source.kind === 'vod' && !source.audioOnly && supportsClips;
-  const canTranscribe = !!pocket && (isLive || canClip);
   const trimLoop =
     onTrimAbLoop ??
     (canClip
@@ -2357,14 +2354,6 @@ export function PlayerChrome({
           presetRange={clipPreset}
         />
       ) : null}
-      {canTranscribe ? (
-        <PlayerTools
-          key={`asr:${source.liveId || ''}:${source.url}`}
-          source={source}
-          visible={transcriptOpen}
-          onClose={() => setTranscriptOpen(false)}
-        />
-      ) : null}
       <AppleBottomSheet
         visible={moreVisible}
         onClose={() => setMoreVisible(false)}
@@ -2419,21 +2408,6 @@ export function PlayerChrome({
                   ]}
                 >
                   {t('裁剪片段')}
-                </Text>
-              </ScalePressable>
-            ) : null}
-            {canTranscribe ? (
-              <ScalePressable
-                accessibilityRole="button"
-                style={styles.moreItem}
-                onPress={() => {
-                  setMoreVisible(false);
-                  setTranscriptOpen(true);
-                }}
-              >
-                <MaterialCommunityIcons name="subtitles-outline" size={28} color="#fff" />
-                <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
-                  {isLive ? t('实时转写') : t('转写录播')}
                 </Text>
               </ScalePressable>
             ) : null}

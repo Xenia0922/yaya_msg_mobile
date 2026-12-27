@@ -71,8 +71,18 @@ final class HlsDownloaderModule: RCTEventEmitter {
       options["AVURLAssetHTTPHeaderFieldsKey"] = hdrs
     }
     let asset = AVURLAsset(url: url, options: options)
-    guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
-      reject("E_EXPORT", "无法初始化 HLS 导出器", nil)
+    let passthrough = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
+    let chosenExporter: AVAssetExportSession?
+    if let p = passthrough, p.supportedFileTypes.contains(.mp4) {
+      chosenExporter = p
+    } else if let hq = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality),
+              hq.supportedFileTypes.contains(.mp4) {
+      chosenExporter = hq
+    } else {
+      chosenExporter = nil
+    }
+    guard let exporter = chosenExporter else {
+      reject("E_EXPORT", "无法初始化 HLS MP4 导出器", nil)
       return
     }
 

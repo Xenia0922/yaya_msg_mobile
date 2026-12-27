@@ -60,6 +60,7 @@ export default function VoiceAsrSettingsScreen() {
       <ScreenHeader floating title={t('语音转文字')} onBack={() => navigation.goBack()} />
       <ScrollView
         style={{ flex: 1 }}
+        contentInsetAdjustmentBehavior="never"
         contentContainerStyle={[
           styles.content,
           {

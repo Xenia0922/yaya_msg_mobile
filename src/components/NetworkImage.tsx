@@ -1,30 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Image, type ImageProps, Platform, StyleSheet, View } from 'react-native';
 import type { ImageContentFit } from 'expo-image';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { USER_AGENT } from '../constants';
-import { buildR2MusicRequestHeaders, subscribeR2MusicConfig } from '../services/musicRemoteConfig';
+import { fetchCoverToFile, isR2MusicCoverHost, peekCoverFile } from '../utils/coverToFile';
 import { buildImageFallbackCandidates } from '../utils/imageThumb';
 
 const POCKET_IMAGE_HEADERS = { 'User-Agent': USER_AGENT, Referer: 'https://h5.48.cn/' };
 const DEFAULT_IMAGE_HEADERS = { 'User-Agent': USER_AGENT };
-
-function isR2MusicImageUri(uri: string): boolean {
-  if (!uri) return false;
-  try {
-    const parsed = new URL(uri);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === 'music.gnz.hk' ||
-      host === 'gnz.hk' ||
-      host.endsWith('.r2.dev') ||
-      host.endsWith('.r2.cloudflarestorage.com')
-    );
-  } catch {
-    return false;
-  }
-}
 
 let cachedIosExpoImage: React.ComponentType<any> | null | undefined;
 function getIosExpoImage(): React.ComponentType<any> | null {
@@ -122,64 +105,6 @@ function areNetworkImagePropsEqual(prev: NetworkImageProps, next: NetworkImagePr
   return true;
 }
 
-let sharedR2Headers: Record<string, string> | undefined;
-let r2HeadersUnsub: (() => void) | null = null;
-const r2HeaderListeners = new Set<() => void>();
-
-function syncSharedR2Headers(): void {
-  const next = buildR2MusicRequestHeaders(USER_AGENT);
-  if (headersEquivalent(sharedR2Headers, next)) return;
-  sharedR2Headers = next;
-  for (const listener of r2HeaderListeners) {
-    listener();
-  }
-}
-
-function ensureSharedR2HeadersStarted(): void {
-  if (sharedR2Headers === undefined) {
-    sharedR2Headers = buildR2MusicRequestHeaders(USER_AGENT);
-  }
-  if (!r2HeadersUnsub) {
-    r2HeadersUnsub = subscribeR2MusicConfig(syncSharedR2Headers);
-  }
-}
-
-function subscribeSharedR2Headers(listener: () => void): () => void {
-  ensureSharedR2HeadersStarted();
-  r2HeaderListeners.add(listener);
-  return () => {
-    r2HeaderListeners.delete(listener);
-    if (r2HeaderListeners.size === 0 && r2HeadersUnsub) {
-      r2HeadersUnsub();
-      r2HeadersUnsub = null;
-      sharedR2Headers = undefined;
-    }
-  };
-}
-
-function getSharedR2HeadersSnapshot(): Record<string, string> | undefined {
-  if (sharedR2Headers === undefined) {
-    sharedR2Headers = buildR2MusicRequestHeaders(USER_AGENT);
-  }
-  return sharedR2Headers;
-}
-
-function subscribeNoop(): () => void {
-  return () => {};
-}
-
-function getUndefinedSnapshot(): undefined {
-  return undefined;
-}
-
-function useSharedR2Headers(enabled: boolean): Record<string, string> | undefined {
-  return useSyncExternalStore(
-    enabled ? subscribeSharedR2Headers : subscribeNoop,
-    enabled ? getSharedR2HeadersSnapshot : getUndefinedSnapshot,
-    enabled ? getSharedR2HeadersSnapshot : getUndefinedSnapshot,
-  );
-}
-
 function NetworkImageInner({
   fadeDuration,
   fallback = true,
@@ -200,7 +125,6 @@ function NetworkImageInner({
   ...rest
 }: NetworkImageProps) {
   const [errored, setErrored] = useState(false);
-
   const [candidateIdx, setCandidateIdx] = useState(0);
 
   const rawUri =
@@ -220,8 +144,41 @@ function NetworkImageInner({
   );
 
   const active = candidates[candidateIdx] || candidates[0];
-  const isR2Uri = Boolean(active && isR2MusicImageUri(active.uri));
-  const r2Headers = useSharedR2Headers(isR2Uri);
+  const activeUri = active?.uri || '';
+  const isR2Uri = Boolean(activeUri && isR2MusicCoverHost(activeUri));
+  const [r2Resolved, setR2Resolved] = useState<{ remote: string; local: string }>(() => {
+    if (!isR2Uri) return { remote: '', local: '' };
+    const hit = peekCoverFile(activeUri);
+    return { remote: activeUri, local: hit };
+  });
+
+  useEffect(() => {
+    if (!isR2Uri) return;
+    const hit = peekCoverFile(activeUri);
+    if (hit) {
+      setR2Resolved((prev) =>
+        prev.remote === activeUri && prev.local === hit ? prev : { remote: activeUri, local: hit },
+      );
+      return;
+    }
+    let alive = true;
+    void fetchCoverToFile(activeUri).then((local) => {
+      if (!alive) return;
+      if (local && local.startsWith('file://')) {
+        setR2Resolved({ remote: activeUri, local });
+      } else if (fallback) {
+        setErrored(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activeUri, fallback, isR2Uri]);
+
+  const effectiveR2Local = isR2Uri
+    ? peekCoverFile(activeUri) || (r2Resolved.remote === activeUri ? r2Resolved.local : '')
+    : '';
+
   const existingHeaders =
     rest.source && typeof rest.source === 'object' && 'headers' in rest.source
       ? ((rest.source as any).headers as Record<string, string> | undefined)
@@ -231,14 +188,18 @@ function NetworkImageInner({
 
   const source = useMemo(() => {
     if (!active) return extraSource ?? rest.source;
+    if (isR2Uri) {
+      if (!effectiveR2Local) return null;
+      const baseSource =
+        extraSource && typeof extraSource === 'object' ? (extraSource as Record<string, any>) : {};
+      const { headers: _unusedHeaders, ...otherFields } = baseSource;
+      return { ...otherFields, uri: effectiveR2Local };
+    }
     const baseSource =
       extraSource && typeof extraSource === 'object' ? (extraSource as Record<string, any>) : {};
     const { headers: _unusedHeaders, ...otherFields } = baseSource;
-    // R2 music hosts use dynamically configured headers (remote/build-time) and omit Referer
-    // unless explicitly configured so non-gnz Referer never triggers Cloudflare Hotlink 403.
-    const baseHeaders = isR2Uri
-      ? r2Headers || buildR2MusicRequestHeaders(USER_AGENT)
-      : active.headerMode === 'pocket'
+    const baseHeaders =
+      active.headerMode === 'pocket'
         ? POCKET_IMAGE_HEADERS
         : active.headerMode === 'ua'
           ? DEFAULT_IMAGE_HEADERS
@@ -248,18 +209,18 @@ function NetworkImageInner({
     return mergedHeaders
       ? { ...otherFields, uri: active.uri, headers: mergedHeaders }
       : { ...otherFields, uri: active.uri };
-  }, [active, existingHeaders, extraSource, isR2Uri, r2Headers, rest.source]);
+  }, [active, effectiveR2Local, existingHeaders, extraSource, isR2Uri, rest.source]);
 
   const handleError = useCallback(
     (e: any) => {
-      if (candidateIdx + 1 < candidates.length) {
+      if (!isR2Uri && candidateIdx + 1 < candidates.length) {
         setCandidateIdx((idx) => idx + 1);
         return;
       }
       if (onError) onError(e);
       if (fallback) setErrored(true);
     },
-    [candidateIdx, candidates.length, fallback, onError],
+    [candidateIdx, candidates.length, fallback, isR2Uri, onError],
   );
 
   useEffect(() => {
@@ -267,7 +228,8 @@ function NetworkImageInner({
     setCandidateIdx((prev) => (prev !== 0 ? 0 : prev));
   }, [rawUri, thumbnail, highResFallback]);
 
-  if (errored) {
+  if (errored || (isR2Uri && !effectiveR2Local)) {
+    if (!fallback) return null;
     return (
       <View style={[styles.fallbackBox, style as any]}>
         {fallbackIcon ? (
@@ -290,7 +252,7 @@ function NetworkImageInner({
         style={style as any}
         contentFit={contentFit}
         cachePolicy="memory-disk"
-        recyclingKey={active?.uri || rawUri}
+        recyclingKey={effectiveR2Local || active?.uri || rawUri}
         transition={transitionMs}
         blurRadius={blurRadius}
         tintColor={typeof tintColor === 'string' ? tintColor : undefined}

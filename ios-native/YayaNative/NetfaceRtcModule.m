@@ -420,6 +420,10 @@ RCT_EXPORT_MODULE(NetfaceRtc)
   } else {
     if (!_audioSessionActive) return;
     _audioSessionActive = NO;
+    [session setCategory:AVAudioSessionCategoryPlayback
+                    mode:AVAudioSessionModeDefault
+                 options:0
+                   error:nil];
     if (![session setActive:NO
                 withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
                       error:&err]) {

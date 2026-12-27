@@ -199,7 +199,9 @@ final class VideoSnapshotModule: NSObject {
       if newlyAttached || itemStatus == .readyToPlay {
         for _ in 0..<6 {
           Thread.sleep(forTimeInterval: 0.025)
-          if let buffer = self.copyOutputPixelBuffer(output, itemTime: itemCurrentTime),
+          let liveTime = item.currentTime()
+          let sampleTime = liveTime.isValid ? liveTime : itemCurrentTime
+          if let buffer = self.copyOutputPixelBuffer(output, itemTime: sampleTime),
              let image = self.imageFromPixelBuffer(buffer) {
             self.persistImage(image, filename: filename, saveToGallery: saveToGallery, resolve: resolve, reject: reject)
             return

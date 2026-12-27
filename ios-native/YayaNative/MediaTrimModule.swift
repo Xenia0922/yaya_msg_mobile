@@ -265,7 +265,7 @@ final class MediaTrimModule: NSObject {
         jobId: jobId,
         asset: asset,
         preset: preset,
-        allowQualityFallback: !audioOnly && preset == AVAssetExportPresetPassthrough && !srcURL.isFileURL,
+        allowQualityFallback: !audioOnly && preset == AVAssetExportPresetPassthrough,
         startMs: safeStartMs,
         endMs: clippedEnd,
         displayName: displayName,

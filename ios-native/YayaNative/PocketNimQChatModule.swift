@@ -1,5 +1,6 @@
 import Foundation
 import React
+import UIKit
 
 @objc(PocketNimQChat)
 final class PocketNimQChatModule: RCTEventEmitter {
@@ -40,6 +41,29 @@ final class PocketNimQChatModule: RCTEventEmitter {
   private var lastQChatState = "idle"
   private var lastNimState = "idle"
   private var transientErrorCount = 0
+  private var fgObserver: NSObjectProtocol?
+
+  override init() {
+    super.init()
+    fgObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.willEnterForegroundNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.stateLock.lock()
+      let activeClient = self.client
+      self.stateLock.unlock()
+      activeClient?.nudgeReconnect(resetBackoff: true)
+    }
+  }
+
+  deinit {
+    if let obs = fgObserver {
+      NotificationCenter.default.removeObserver(obs)
+      fgObserver = nil
+    }
+  }
 
   @objc
   override static func requiresMainQueueSetup() -> Bool {

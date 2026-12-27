@@ -12,6 +12,7 @@ Pod::Spec.new do |s|
   s.platforms    = { :ios => "15.1" }
   s.source       = { :path => "." }
   s.source_files = "YayaNative/**/*.{h,m,mm,swift}"
+  s.vendored_frameworks = "Frameworks/SherpaOnnxC.xcframework"
 
   s.dependency "React-Core"
   s.dependency "libpag"
@@ -24,6 +25,7 @@ Pod::Spec.new do |s|
     "CryptoKit",
     "EventKit",
     "UserNotifications",
+    "AudioToolbox",
     "AVFoundation",
     "AVKit",
     "CoreImage",

@@ -29,6 +29,7 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
   private var dataTask: URLSessionDataTask?
   private var rxBuffer = Data()
   private var flvHeaderConsumed = false
+  private var rawPassthroughMode = false
   private var aacProfile: Int = 1 // AAC-LC (AOT - 1)
   private var aacFreqIdx: Int = 4 // 44100 Hz
   private var aacChannels: Int = 2
@@ -183,9 +184,6 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
       return
     }
 
-    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-    try? AVAudioSession.sharedInstance().setActive(true)
-
     lock.lock()
     if status != "idle" {
       lock.unlock()
@@ -205,6 +203,8 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
     stopReason = "user"
     status = "connecting"
     isMp3Stream = false
+    flvHeaderConsumed = false
+    rawPassthroughMode = false
     aacProfile = 1
     aacFreqIdx = 4
     aacChannels = 2
@@ -303,8 +303,11 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
       return
     }
     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+      self.dataTask = nil
+      self.urlSession = nil
       lock.unlock()
       completionHandler(.cancel)
+      session.invalidateAndCancel()
       requestUrlRefresh()
       return
     }
@@ -326,6 +329,30 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
     if status != "recording" { status = "recording" }
     rxBuffer.append(data)
 
+    if rawPassthroughMode {
+      do {
+        try handle.write(contentsOf: rxBuffer)
+        bytesWritten += Int64(rxBuffer.count)
+        rxBuffer.removeAll(keepingCapacity: true)
+        lock.unlock()
+        emitState()
+      } catch {
+        stopping = true
+        stopReason = "disk_error"
+        status = "finalizing"
+        let task = self.dataTask
+        let sess = self.urlSession
+        self.dataTask = nil
+        self.urlSession = nil
+        lock.unlock()
+        task?.cancel()
+        sess?.invalidateAndCancel()
+        emitState(force: true)
+        finalizeRecording()
+      }
+      return
+    }
+
     if !flvHeaderConsumed {
       guard rxBuffer.count >= 13 else {
         lock.unlock()
@@ -342,15 +369,32 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
         flvHeaderConsumed = true
       } else {
         // Non-FLV raw audio fallback (e.g. direct AAC/MP3/M4A stream)
-        handle.write(rxBuffer)
-        bytesWritten += Int64(rxBuffer.count)
-        rxBuffer.removeAll(keepingCapacity: true)
-        lock.unlock()
-        emitState()
+        rawPassthroughMode = true
+        do {
+          try handle.write(contentsOf: rxBuffer)
+          bytesWritten += Int64(rxBuffer.count)
+          rxBuffer.removeAll(keepingCapacity: true)
+          lock.unlock()
+          emitState()
+        } catch {
+          stopping = true
+          stopReason = "disk_error"
+          status = "finalizing"
+          let task = self.dataTask
+          let sess = self.urlSession
+          self.dataTask = nil
+          self.urlSession = nil
+          lock.unlock()
+          task?.cancel()
+          sess?.invalidateAndCancel()
+          emitState(force: true)
+          finalizeRecording()
+        }
         return
       }
     }
 
+    var writeFailed = false
     while rxBuffer.count >= 15 {
       let tagType = rxBuffer[0]
       let dataSize = (Int(rxBuffer[1]) << 16) | (Int(rxBuffer[2]) << 8) | Int(rxBuffer[3])
@@ -376,18 +420,43 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
               freqIdx: aacFreqIdx,
               channels: aacChannels
             )
-            handle.write(adts)
-            handle.write(rawFrame)
-            bytesWritten += Int64(adts.count + rawFrame.count)
+            do {
+              try handle.write(contentsOf: adts)
+              try handle.write(contentsOf: rawFrame)
+              bytesWritten += Int64(adts.count + rawFrame.count)
+            } catch {
+              writeFailed = true
+              break
+            }
           }
         } else if soundFormat == 2 { // MP3
           isMp3Stream = true
           let rawFrame = rxBuffer.subdata(in: 12 ..< (11 + dataSize))
-          handle.write(rawFrame)
-          bytesWritten += Int64(rawFrame.count)
+          do {
+            try handle.write(contentsOf: rawFrame)
+            bytesWritten += Int64(rawFrame.count)
+          } catch {
+            writeFailed = true
+            break
+          }
         }
       }
       rxBuffer.removeSubrange(0 ..< totalTagLen)
+    }
+    if writeFailed {
+      stopping = true
+      stopReason = "disk_error"
+      status = "finalizing"
+      let task = self.dataTask
+      let sess = self.urlSession
+      self.dataTask = nil
+      self.urlSession = nil
+      lock.unlock()
+      task?.cancel()
+      sess?.invalidateAndCancel()
+      emitState(force: true)
+      finalizeRecording()
+      return
     }
     lock.unlock()
     emitState()
@@ -399,9 +468,12 @@ final class OnMicRecorderModule: RCTEventEmitter, URLSessionDataDelegate {
       lock.unlock()
       return
     }
+    self.dataTask = nil
+    self.urlSession = nil
     let isStopping = stopping || status == "idle"
     let hasBytes = bytesWritten > 1024
     lock.unlock()
+    session.invalidateAndCancel()
     if isStopping { return }
     if error != nil {
       requestUrlRefresh()

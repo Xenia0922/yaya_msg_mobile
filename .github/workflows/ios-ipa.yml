@@ -34,6 +34,15 @@ jobs:
       - name: Prebuild iOS Xcode project
         run: CI=1 npx expo prebuild --platform ios --clean --no-install
 
+      - name: Cache SherpaOnnxC iOS XCFramework
+        uses: actions/cache@v4
+        with:
+          path: ios-native/Frameworks/SherpaOnnxC.xcframework
+          key: sherpa-onnx-ios-v2.0.3-${{ hashFiles('scripts/download-ios-sherpa.sh') }}
+
+      - name: Fetch SherpaOnnxC iOS XCFramework
+        run: bash scripts/download-ios-sherpa.sh
+
       - name: Cache CocoaPods & React Native prebuilt downloads
         uses: actions/cache@v4
         with:
@@ -131,6 +140,10 @@ jobs:
             exit 1
           fi
           rm -f /tmp/app_strings.txt
+          if [ ! -f "$STAGED_APP/Frameworks/SherpaOnnxC.framework/SherpaOnnxC" ]; then
+            echo "ERROR: SherpaOnnxC.framework missing from staged app bundle!" >&2
+            exit 1
+          fi
           if [ ! -f "$STAGED_APP/MaterialCommunityIcons.ttf" ]; then
             echo "ERROR: MaterialCommunityIcons.ttf missing from staged app bundle!" >&2
             exit 1

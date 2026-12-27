@@ -666,14 +666,11 @@ export async function transcribeVoiceUrl(params: {
   const inflight = inflightRequests.get(requestKey);
   if (inflight) return inflight;
 
-  const isLiveScene = params.scene === 'live';
   const task = (async () => {
     const startedAt = Date.now();
-    if (!isLiveScene) {
-      useVoiceAsrStore.getState().setError(cleanUrl, '');
-      useVoiceAsrStore.getState().setProgress(cleanUrl, null);
-      useVoiceAsrStore.getState().setLoading(cleanUrl, true);
-    }
+    useVoiceAsrStore.getState().setError(cleanUrl, '');
+    useVoiceAsrStore.getState().setProgress(cleanUrl, null);
+    useVoiceAsrStore.getState().setLoading(cleanUrl, true);
     try {
       const settings = useSettingsStore.getState().settings;
       const perm = evaluateAsrPermission(settings, params.scene);
@@ -702,7 +699,7 @@ export async function transcribeVoiceUrl(params: {
               throw new Error('请先在「使用偏好 → 语音转文字」下载至少一个本地语音识别模型');
             }
             modelId = resolvedId;
-            if (!isLiveScene && resolvedId !== settings.yaya_asr_local_model) {
+            if (resolvedId !== settings.yaya_asr_local_model) {
               useSettingsStore.getState().setSettings({ yaya_asr_local_model: resolvedId });
               void saveSettings({ yaya_asr_local_model: resolvedId }).catch(() => {});
             }
@@ -737,18 +734,6 @@ export async function transcribeVoiceUrl(params: {
         elapsedMs = Date.now() - startedAt;
       }
 
-      if (params.scene === 'live') {
-        // 分段音频用完即删，临时路径和文字稿不进入房间语音缓存。
-        return {
-          url: cleanUrl,
-          text: finalText,
-          engine: perm.engine,
-          modelId: usedModelId,
-          elapsedMs,
-          segments,
-          updatedAt: Date.now(),
-        };
-      }
       if (!finalText) {
         throw new Error('未识别出有效文字（音频可能过短、静音或噪音较大）');
       }
@@ -759,15 +744,11 @@ export async function transcribeVoiceUrl(params: {
       return useVoiceAsrStore.getState().transcriptsByUrl[cleanUrl];
     } catch (err: any) {
       const msg = String(err?.message || err || '转文字失败');
-      if (!isLiveScene) {
-        useVoiceAsrStore.getState().setError(cleanUrl, msg);
-      }
+      useVoiceAsrStore.getState().setError(cleanUrl, msg);
       throw err;
     } finally {
-      if (!isLiveScene) {
-        useVoiceAsrStore.getState().setProgress(cleanUrl, null);
-        useVoiceAsrStore.getState().setLoading(cleanUrl, false);
-      }
+      useVoiceAsrStore.getState().setProgress(cleanUrl, null);
+      useVoiceAsrStore.getState().setLoading(cleanUrl, false);
       inflightRequests.delete(requestKey);
     }
   })();

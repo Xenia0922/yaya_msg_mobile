@@ -73,6 +73,10 @@ const requiredNativeFiles = [
   '../ios-native/YayaNative/YayaLiquidGlassViewManager.swift',
   '../ios-native/YayaNative/BiliLoginModule.swift',
   '../ios-native/YayaNative/LocalAsrModule.swift',
+  '../ios-native/YayaNative/YayaSherpaOnnxRunner.h',
+  '../ios-native/YayaNative/YayaSherpaOnnxRunner.m',
+  '../ios-native/YayaNative/YayaZipExtractor.h',
+  '../ios-native/YayaNative/YayaZipExtractor.m',
   '../ios-native/YayaNative/PublicDownloadsModule.swift',
   '../ios-native/YayaNative/HlsDownloaderModule.swift',
   '../ios-native/YayaNative/SecureVaultModule.swift',
@@ -288,7 +292,18 @@ assert.ok(
   swAsr.includes('AVAssetExportPresetAppleM4A'),
   'LocalAsrModule 必须支持 .amr 转 .m4a 兜底',
 );
-assert.ok(swAsr.includes('allowOnlineFallback'), 'LocalAsrModule 必须支持离线失败自动回退在线识别');
+assert.ok(
+  swAsr.includes('YayaSherpaOnnxRunner') && swAsr.includes('YayaZipExtractor'),
+  'LocalAsrModule 必须接入 SherpaOnnx 离线推理与流式 ZIP 解压',
+);
+assert.ok(
+  podspec.includes('SherpaOnnxC.xcframework'),
+  'YayaIosNative.podspec 必须链接 SherpaOnnxC.xcframework',
+);
+assert.ok(
+  existsSync(new URL('../scripts/download-ios-sherpa.sh', import.meta.url)),
+  '缺少 scripts/download-ios-sherpa.sh 下载脚本',
+);
 
 const swHaptics = readRel('../ios-native/YayaNative/YayaHapticsModule.swift');
 assert.ok(

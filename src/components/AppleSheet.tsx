@@ -21,11 +21,9 @@ import Reanimated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useI18n } from '../i18n';
-import { isOfficialIosLiquidGlassSupported } from '../native/IosLiquidGlassView';
 import { usePalette } from '../theme';
 import { APPLE_SPRING_SHEET, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { hapticSelection } from '../utils/haptics';
-import { GlassSurface } from './GlassSurface';
 import { IOS_MODAL_KB_DONE_ID, IosKeyboardDoneAccessory } from './IosKeyboardDoneAccessory';
 
 const SHEET_ENTER_OFFSET = 420;
@@ -70,13 +68,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
 }: AppleBottomSheetProps) {
   const palette = usePalette();
   const { t } = useI18n();
-  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
-  const flatSheetStyle = useMemo(
-    () => (sheetStyle ? (StyleSheet.flatten(sheetStyle) as ViewStyle | undefined) : undefined),
-    [sheetStyle],
-  );
-  const hasCustomBg = Boolean(flatSheetStyle && flatSheetStyle.backgroundColor !== undefined);
-  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency && !hasCustomBg;
+  const { reduceMotion } = useAccessibilityPrefs();
 
   const [mounted, setMounted] = useState(visible);
   const mountedRef = useRef(false);
@@ -350,34 +342,18 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
           accessibilityViewIsModal
           style={[
             styles.sheet,
-            useNativeGlass
-              ? {
-                  backgroundColor: 'transparent',
-                  borderTopWidth: 0,
-                  borderTopLeftRadius: radius,
-                  borderTopRightRadius: radius,
-                }
-              : {
-                  backgroundColor: palette.surfaceElevated,
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor:
-                    palette.name === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.72)',
-                  borderTopLeftRadius: radius,
-                  borderTopRightRadius: radius,
-                },
+            {
+              backgroundColor: palette.surfaceElevated,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor:
+                palette.name === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.72)',
+              borderTopLeftRadius: radius,
+              borderTopRightRadius: radius,
+            },
             sheetStyle,
             sheetAnimStyle,
           ]}
         >
-          {useNativeGlass ? (
-            <GlassSurface
-              asBackground
-              role="modal"
-              glassStyle="regular"
-              radius={radius}
-              tintColor={palette.name === 'dark' ? 'rgba(24,24,34,0.26)' : 'rgba(255,255,255,0.24)'}
-            />
-          ) : null}
           {showHandle ? (
             swipeToDismiss ? (
               <GestureDetector gesture={panGesture}>
@@ -424,15 +400,7 @@ export const AppleModalCard = React.memo(function AppleModalCard({
 }: AppleModalCardProps) {
   const palette = usePalette();
   const { t } = useI18n();
-  const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
-  const flatCardStyle = useMemo(
-    () => (cardStyle ? (StyleSheet.flatten(cardStyle) as ViewStyle | undefined) : undefined),
-    [cardStyle],
-  );
-  const hasCustomBg = Boolean(flatCardStyle && flatCardStyle.backgroundColor !== undefined);
-  const resolvedRadius =
-    typeof flatCardStyle?.borderRadius === 'number' ? flatCardStyle.borderRadius : 24;
-  const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency && !hasCustomBg;
+  const { reduceMotion } = useAccessibilityPrefs();
 
   const [mounted, setMounted] = useState(visible);
   const mountedRef = useRef(false);
@@ -585,22 +553,11 @@ export const AppleModalCard = React.memo(function AppleModalCard({
           collapsable={false}
           style={[
             styles.card,
-            useNativeGlass
-              ? { backgroundColor: 'transparent', overflow: 'hidden' }
-              : { backgroundColor: palette.surfaceElevated },
+            { backgroundColor: palette.surfaceElevated },
             cardStyle,
             cardAnimStyle,
           ]}
         >
-          {useNativeGlass ? (
-            <GlassSurface
-              asBackground
-              role="modal"
-              glassStyle="regular"
-              radius={resolvedRadius}
-              tintColor={palette.name === 'dark' ? 'rgba(24,24,34,0.26)' : 'rgba(255,255,255,0.24)'}
-            />
-          ) : null}
           {children}
         </Reanimated.View>
       </View>

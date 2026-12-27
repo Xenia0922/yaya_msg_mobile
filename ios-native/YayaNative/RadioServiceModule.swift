@@ -71,9 +71,11 @@ final class RadioServiceModule: RCTEventEmitter {
 
   private func ensureAudioSessionAndCommands() {
     let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.playback, mode: .default, options: [])
-    try? session.setActive(true)
-    isSessionActive = true
+    if !isSessionActive || session.category != .playback || session.mode != .default {
+      try? session.setCategory(.playback, mode: .default, options: [])
+      try? session.setActive(true)
+      isSessionActive = true
+    }
 
     if !observersRegistered {
       observersRegistered = true
@@ -88,11 +90,12 @@ final class RadioServiceModule: RCTEventEmitter {
         let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         let intType = typeVal.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
         if intType == .began {
+          self.isSessionActive = false
           self.emitControl("pause")
         } else if intType == .ended {
           let optVal = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
           let options = AVAudioSession.InterruptionOptions(rawValue: optVal)
-          if options.contains(.shouldResume) {
+          if options.contains(.shouldResume) && !self.nowPlayingInfo.isEmpty && self.lastIsPlaying {
             self.emitControl("play")
           }
         }
@@ -245,7 +248,17 @@ final class RadioServiceModule: RCTEventEmitter {
     }
 
     var req = URLRequest(url: url)
-    req.setValue("https://h5.48.cn/", forHTTPHeaderField: "Referer")
+    let hostLower = (url.host ?? "").lowercased()
+    if hostLower == "music.gnz.hk" || hostLower == "gnz.hk" ||
+      hostLower.hasSuffix(".r2.dev") || hostLower.hasSuffix(".r2.cloudflarestorage.com")
+    {
+      // R2 music covers are persisted once on disk by JS coverToFile.ts and passed as file://;
+      // never issue a redundant uncached network GET to R2 from native.
+      return
+    }
+    if hostLower.hasSuffix("48.cn") || hostLower.hasSuffix("snh48.com") {
+      req.setValue("https://h5.48.cn/", forHTTPHeaderField: "Referer")
+    }
     weak var weakTask: URLSessionDataTask?
     let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
       guard let self else { return }

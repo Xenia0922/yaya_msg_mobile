@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { usePlayerStore } from '../store/playerStore';
 import { logWarn } from '../../utils/runtimeLog';
@@ -274,6 +275,16 @@ export function PlayerCore({
 
       const uNow = String(source?.url || '').toLowerCase();
       const isLive = source?.kind === 'live' || isRtmpUrl(uNow) || uNow.includes('.flv');
+      if (Platform.OS === 'ios' && !useWebKernel && (isRtmpUrl(uNow) || uNow.includes('.flv'))) {
+        setError('iOS 暂不支持直接播放该 RTMP/FLV 协议流', {
+          code: 'GENERIC',
+          title: '播放协议不支持',
+          detail: 'iOS 端仅支持 HLS (.m3u8) 直播流',
+          terminal: true,
+          allowWebFallback: false,
+        });
+        return;
+      }
       if (isLive && liveRetry.current.count < 3) {
         liveRetry.current.count += 1;
         const n = liveRetry.current.count;
@@ -325,6 +336,10 @@ export function PlayerCore({
                 return;
               }
               if (outcome.action === 'healed_m3u8') {
+                if (Platform.OS === 'ios') {
+                  setError(msg, classifyVodError(msg, currentUrl));
+                  return;
+                }
                 const healedUri = `${FileSystem.cacheDirectory || ''}vod_healed_${capturedToken}_${Date.now()}.m3u8`;
                 await FileSystem.writeAsStringAsync(healedUri, outcome.manifestText, {
                   encoding: FileSystem.EncodingType.UTF8,

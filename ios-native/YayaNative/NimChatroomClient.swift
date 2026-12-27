@@ -399,11 +399,22 @@ final class NimChatroomClient {
       if chunk.isEmpty {
         throw NSError(domain: "NimChatroom", code: -5, userInfo: [NSLocalizedDescriptionKey: "聊天室连接已断开"])
       }
+      let maxFrameSize = 4 * 1024 * 1024
+      let maxBufferSize = 8 * 1024 * 1024
+      if chunk.count > maxBufferSize || buffer.count > maxBufferSize - chunk.count {
+        throw NSError(domain: "NimChatroom", code: -6, userInfo: [NSLocalizedDescriptionKey: "聊天室接收缓冲区溢出"])
+      }
       buffer.append(localDec.apply(chunk))
 
       while true {
         guard let length = NimProtocol.readVarint(buffer, offset: 0, length: buffer.count) else { break }
+        if length.value < 5 || length.value > maxFrameSize {
+          throw NSError(domain: "NimChatroom", code: -7, userInfo: [NSLocalizedDescriptionKey: "聊天室非法帧长度：\(length.value)"])
+        }
         let frameSize = length.size + length.value
+        if frameSize <= 0 || frameSize > maxBufferSize {
+          throw NSError(domain: "NimChatroom", code: -8, userInfo: [NSLocalizedDescriptionKey: "聊天室非法帧大小：\(frameSize)"])
+        }
         if buffer.count < frameSize { break }
         let raw = buffer.subdata(in: 0 ..< frameSize)
         buffer.removeSubrange(0 ..< frameSize)

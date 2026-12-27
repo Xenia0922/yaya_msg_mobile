@@ -129,7 +129,13 @@ import { startSignatureHealthCheck } from './src/services/signatureHealth';
 import { startNativeModuleCheck } from './src/services/nativeHealth';
 import { initRuntimeLog, logCrash, logInfo, logWarn } from './src/utils/runtimeLog';
 import { runWhenIdle } from './src/utils/idle';
-import { fetchCoverToFile, normalizeCoverUrl, peekCoverFile } from './src/utils/coverToFile';
+import {
+  fetchCoverToFile,
+  hydrateR2CoverIndex,
+  isR2MusicCoverHost,
+  normalizeCoverUrl,
+  peekCoverFile,
+} from './src/utils/coverToFile';
 import { lyricIndexAt } from './src/utils/lyrics';
 import { Palettes, usePalette } from './src/theme/colors';
 import { radiiAlias } from './src/theme/radii';
@@ -239,6 +245,7 @@ function installGlobalErrorHandler() {
 
 installGlobalErrorHandler();
 initRuntimeLog().catch(() => {});
+void hydrateR2CoverIndex();
 
 function currentLyricIndex(lines: Array<{ time: number; text: string }>, pos: number): number {
   return lyricIndexAt(lines, pos + 0.4);
@@ -286,13 +293,14 @@ function buildNativeQueueWindow(
   const toItem = (t: Track, idx: number, u: string): ExoTrackItem => {
     const rawCover = String(t?.coverUrl || t?.cover || t?.thumbPath || '');
     const normCover = normalizeCoverUrl(rawCover);
+    const cachedArt = peekCoverFile(normCover);
     return {
       url: u,
       trackId: String(t?.musicId || t?.id || ''),
       title: String(t?.title || '音乐'),
       artist: String(t?.artist || t?.groupLabel || ''),
       album: String(t?.album || ''),
-      art: peekCoverFile(normCover) || normCover,
+      art: cachedArt || (isR2MusicCoverHost(normCover) ? '' : normCover),
       queueIndex: idx,
       volume: getTrackVolume(u),
     };
@@ -455,10 +463,12 @@ async function pushSkipHints() {
       if (!t) return;
       const raw = coverRawOf(t);
       if (!raw) return;
+      const norm = normalizeCoverUrl(raw);
+      if (peekCoverFile(norm)) return;
       let art = '';
       try {
         art = await Promise.race([
-          fetchCoverToFile(normalizeCoverUrl(raw)),
+          fetchCoverToFile(norm),
           new Promise<string>((res) => setTimeout(() => res(''), 2500)),
         ]);
       } catch {
@@ -469,10 +479,9 @@ async function pushSkipHints() {
       if (s3.playbackState !== 'playing' || s3.url !== snapUrl) return;
       exoSetSkipHints(mk(nTrack, nUrl, ni, 'next'), mk(pTrack, pUrl, pi, 'prev'));
     };
-    await Promise.all([
-      nTrack ? refreshArt(nTrack, 'next') : Promise.resolve(),
-      pTrack ? refreshArt(pTrack, 'prev') : Promise.resolve(),
-    ]);
+    if (nTrack) {
+      await refreshArt(nTrack, 'next');
+    }
   } catch {}
 }
 
@@ -1197,10 +1206,34 @@ function MusicForegroundBridge({
   const playVolumeG = useMemo(() => getTrackVolume(playUrlG), [playUrlG]);
   const fallbackVideoRef = useRef<any>(null);
   const [fallbackReady, setFallbackReady] = useState(false);
+  const [fallbackRetryNonce, setFallbackRetryNonce] = useState(0);
+  const fallbackErroredRef = useRef(false);
+  const prevFallbackPausedRef = useRef(true);
   const consumedFallbackSeekRef = useRef(0);
   useEffect(() => {
     setFallbackReady(false);
+    fallbackErroredRef.current = false;
+    setFallbackRetryNonce(0);
   }, [playUrlG, nativeDisabled]);
+
+  const fallbackPaused = playbackStateG !== 'playing';
+  useEffect(() => {
+    const wasPaused = prevFallbackPausedRef.current;
+    prevFallbackPausedRef.current = fallbackPaused;
+    if (!nativeDisabled || !playUrlG) return;
+    if (!fallbackPaused && wasPaused) {
+      if (fallbackErroredRef.current) {
+        fallbackErroredRef.current = false;
+        setFallbackReady(false);
+        setFallbackRetryNonce((n) => n + 1);
+      } else {
+        try {
+          fallbackVideoRef.current?.resume?.();
+        } catch {}
+      }
+    }
+  }, [fallbackPaused, nativeDisabled, playUrlG]);
+
   useEffect(() => {
     if (!nativeDisabled || !fallbackReady) return;
     if (!seekPendingG || !seekNonceG || seekNonceG === consumedFallbackSeekRef.current) return;
@@ -1214,25 +1247,31 @@ function MusicForegroundBridge({
     } catch {}
   }, [nativeDisabled, fallbackReady, seekPendingG, seekTargetG, seekNonceG]);
 
-  if (!nativeDisabled || !playUrlG) return null;
+  const fallbackSource = useMemo(() => {
+    if (!playUrlG) return null;
+    return {
+      uri: playUrlG,
+      headers: getMusicHeadersForUrl(playUrlG),
+      bufferConfig: {
+        minBufferMs: 15000,
+        maxBufferMs: 60000,
+        bufferForPlaybackMs: 5000,
+        bufferForPlaybackAfterRebufferMs: 10000,
+        backBufferDurationMs: 30000,
+      },
+    };
+  }, [playUrlG]);
+
+  if (!nativeDisabled || !playUrlG || !fallbackSource) return null;
   return (
     <Video
+      key={`fallback-music-${playUrlG}-${fallbackRetryNonce}`}
       ref={fallbackVideoRef}
-      source={{
-        uri: playUrlG,
-        headers: getMusicHeadersForUrl(playUrlG),
-        bufferConfig: {
-          minBufferMs: 15000,
-          maxBufferMs: 60000,
-          bufferForPlaybackMs: 5000,
-          bufferForPlaybackAfterRebufferMs: 10000,
-          backBufferDurationMs: 30000,
-        },
-      }}
+      source={fallbackSource}
       style={{ width: 0, height: 0, position: 'absolute', opacity: 0 }}
       volume={playVolumeG}
       rate={speedG}
-      paused={playbackStateG !== 'playing'}
+      paused={fallbackPaused}
       repeat={playModeG === 'single'}
       ignoreSilentSwitch="ignore"
       playInBackground
@@ -1244,9 +1283,16 @@ function MusicForegroundBridge({
           }
         } catch {}
       }}
+      onBuffer={(e) => {
+        try {
+          useMusicPlayerStore.setState({ buffering: !!e?.isBuffering });
+        } catch {}
+      }}
       onLoad={(e) => {
         try {
+          fallbackErroredRef.current = false;
           setFallbackReady(true);
+          useMusicPlayerStore.setState({ buffering: false });
           const durRaw = Number((e as any).duration);
           const dur =
             Number.isFinite(durRaw) && durRaw > 0
@@ -1265,6 +1311,20 @@ function MusicForegroundBridge({
             } catch {}
             consumedFallbackSeekRef.current = st.seekNonce;
             useMusicPlayerStore.getState().consumeSeekTarget();
+          } else if (
+            st.position > 1 &&
+            (dur <= 0 || st.position < dur - 2) &&
+            fallbackVideoRef.current &&
+            typeof fallbackVideoRef.current.seek === 'function'
+          ) {
+            try {
+              fallbackVideoRef.current.seek(st.position);
+            } catch {}
+          }
+          if (st.playbackState === 'playing') {
+            try {
+              fallbackVideoRef.current?.resume?.();
+            } catch {}
           }
         } catch {}
       }}
@@ -1283,8 +1343,14 @@ function MusicForegroundBridge({
           if (playModeG !== 'single') MusicEngine.next();
         } catch {}
       }}
-      onError={() => {
+      onError={(err) => {
         try {
+          fallbackErroredRef.current = true;
+          useMusicPlayerStore.setState({ buffering: false });
+          logWarn(
+            `[music.fallback] playback error: ${String((err as any)?.error?.errorString || (err as any)?.error?.localizedDescription || JSON.stringify((err as any)?.error || err)).slice(0, 180)}`,
+            'music',
+          );
           const st = useMusicPlayerStore.getState();
           if (st.queue.length > 1 && st.playMode !== 'single') {
             MusicEngine.next();
