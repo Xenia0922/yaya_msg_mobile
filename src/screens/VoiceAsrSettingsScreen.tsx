@@ -4,7 +4,6 @@ import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
-import { LiveAiSettings } from '../components/LiveAiSettings';
 import { VoiceAsrSettingsSection } from '../components/VoiceAsrSettingsSection';
 import { RootStackParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore } from '../store';
@@ -76,7 +75,6 @@ export default function VoiceAsrSettingsScreen() {
           {t('本地离线插件与云端 API 识别设置')}
         </Text>
         <VoiceAsrSettingsSection onUpdateSetting={update} hideTitle />
-        <LiveAiSettings />
       </ScrollView>
     </View>
   );

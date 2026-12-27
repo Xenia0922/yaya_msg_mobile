@@ -73,3 +73,29 @@ export function validateTrimWindow(
   }
   return { ok: true, startMs: Math.round(startMs), endMs: Math.round(effectiveEnd) };
 }
+
+export function formatClipSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function nudgeTrimMs(
+  currentMs: number | null,
+  fallbackMs: number,
+  deltaMs: number,
+  durationMs?: number,
+): number {
+  const base =
+    currentMs != null && Number.isFinite(currentMs)
+      ? currentMs
+      : Number.isFinite(fallbackMs)
+        ? fallbackMs
+        : 0;
+  let next = Math.max(0, Math.round(base + deltaMs));
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+    next = Math.min(next, Math.round(durationMs));
+  }
+  return next;
+}

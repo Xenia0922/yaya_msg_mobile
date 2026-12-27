@@ -104,4 +104,5 @@ export interface PlayerScreenProps {
   chromeHidden?: boolean;
   liveTransitionKey?: number;
   onTrimAbLoop?: (startSec: number, endSec: number) => void;
+  initialClipOpen?: boolean;
 }

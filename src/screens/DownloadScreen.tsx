@@ -6,7 +6,6 @@ import {
   Platform,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -20,7 +19,6 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { showDialog } from '../components/AppDialog';
-import { AppleBottomSheet } from '../components/AppleSheet';
 import DanmakuListSheet, {
   type DanmakuListEntry,
   type DanmakuListSheetProps,
@@ -38,13 +36,10 @@ import { UserProfileSheet, type UserProfileTarget } from '../components/UserProf
 import { VoiceMessageBar } from '../components/VoiceMessageBar';
 import ZoomImageModal from '../components/ZoomImageModal';
 import { useDockInset } from '../hooks/useDockInset';
-import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
-import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
-import { isMediaTrimAvailable, trimMp4Clip, type MediaTrimResult } from '../native/MediaTrim';
+import { supportsClips } from '../services/replayClip';
 import { extractVideoThumbnail, peekVideoThumbnail } from '../native/VideoSnapshot';
-import { formatClockMs, parseClockToMs, validateTrimWindow } from '../utils/mediaTrim';
 import PlayerScreen from '../player';
 import { usePlayerStore } from '../player/store/playerStore';
 import {
@@ -90,7 +85,6 @@ import {
   removeRecentWatch,
 } from '../utils/resumePosition';
 import { isBatteryOptimizationIgnored, requestBatteryWhitelist } from '../utils/batteryWhitelist';
-import { hapticSelection } from '../utils/haptics';
 
 type CategoryKey = DownloadCategoryKey;
 
@@ -447,10 +441,7 @@ const DownloadTaskRow = React.memo(function DownloadTaskRow({
         </ScalePressable>
 
         <View style={styles.replayActions}>
-          {task.status === 'done' &&
-          Platform.OS === 'android' &&
-          isMediaTrimAvailable &&
-          (task.localUri || task.publicUri) ? (
+          {task.status === 'done' && supportsClips && (task.localUri || task.publicUri) ? (
             <ScalePressable
               accessibilityRole="button"
               accessibilityLabel={t('无损切片导出')}
@@ -758,11 +749,7 @@ const DownloadTaskRow = React.memo(function DownloadTaskRow({
       </ScalePressable>
 
       <View style={styles.taskActions}>
-        {task.status === 'done' &&
-        Platform.OS === 'android' &&
-        isMediaTrimAvailable &&
-        isVideo &&
-        (task.localUri || task.publicUri) ? (
+        {task.status === 'done' && supportsClips && isVideo && (task.localUri || task.publicUri) ? (
           <ScalePressable
             accessibilityRole="button"
             accessibilityLabel={t('无损切片导出')}
@@ -834,7 +821,6 @@ export default function DownloadScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<RouteProp<RootStackParamList, 'DownloadScreen'>>();
   const palette = usePalette();
-  const insets = useSafeAreaInsets();
   const { t } = useI18n();
   const { width: winW } = useWindowDimensions();
   const imageTileSize = Math.max(80, Math.floor((winW - 20 - 16) / 3));
@@ -910,86 +896,13 @@ export default function DownloadScreen() {
     uri: string;
     danmaku: DanmakuItem[];
     resumeAt: number;
+    openClip?: boolean;
   } | null>(null);
   const [showDanmakuList, setShowDanmakuList] = useState(false);
   const [showDanmakuSettings, setShowDanmakuSettings] = useState(false);
   const [danmakuProfile, setDanmakuProfile] = useState<UserProfileTarget | null>(null);
   const playingTaskRef = useRef(playingTask);
   playingTaskRef.current = playingTask;
-
-  const [trimTask, setTrimTask] = useState<DownloadItem | null>(null);
-  const lastTrimTaskRef = useRef<DownloadItem | null>(null);
-  if (trimTask) {
-    lastTrimTaskRef.current = trimTask;
-  }
-  const displayTrimTask = trimTask ?? lastTrimTaskRef.current;
-  const trimKbHeight = useKeyboardHeight(Boolean(trimTask));
-  const [trimStartText, setTrimStartText] = useState('00:00');
-  const [trimEndText, setTrimEndText] = useState('01:00');
-  const [trimBusy, setTrimBusy] = useState(false);
-  const [trimResult, setTrimResult] = useState<MediaTrimResult | null>(null);
-
-  const openTrimModal = useCallback(
-    (task: DownloadItem, presetStartMs?: number, presetEndMs?: number) => {
-      const durSec = Number(task.durationSec || 0);
-      const defaultEndMs = durSec > 1 ? Math.min(60_000, Math.round(durSec * 1000)) : 60_000;
-      const startMs =
-        typeof presetStartMs === 'number' && Number.isFinite(presetStartMs) && presetStartMs >= 0
-          ? Math.round(presetStartMs)
-          : 0;
-      const endMs =
-        typeof presetEndMs === 'number' &&
-        Number.isFinite(presetEndMs) &&
-        presetEndMs > startMs + 400
-          ? Math.round(presetEndMs)
-          : defaultEndMs;
-      setTrimTask(task);
-      setTrimStartText(formatClockMs(startMs));
-      setTrimEndText(formatClockMs(endMs));
-      setTrimBusy(false);
-      setTrimResult(null);
-    },
-    [],
-  );
-
-  const shiftTrimInput = useCallback(
-    (which: 'start' | 'end', deltaMs: number) => {
-      const getter = which === 'start' ? trimStartText : trimEndText;
-      const setter = which === 'start' ? setTrimStartText : setTrimEndText;
-      const cur = parseClockToMs(getter) ?? 0;
-      const next = Math.max(0, cur + deltaMs);
-      setter(formatClockMs(next));
-    },
-    [trimEndText, trimStartText],
-  );
-
-  const runTrimExport = useCallback(async () => {
-    if (!trimTask || trimBusy) return;
-    const srcUri = trimTask.localUri || trimTask.publicUri;
-    if (!srcUri) {
-      showToast(t('未找到本地视频文件'));
-      return;
-    }
-    const durMs =
-      Number(trimTask.durationSec || 0) > 0
-        ? Math.round(Number(trimTask.durationSec || 0) * 1000)
-        : undefined;
-    const v = validateTrimWindow(parseClockToMs(trimStartText), parseClockToMs(trimEndText), durMs);
-    if (!v.ok) {
-      showToast(t(v.reason));
-      return;
-    }
-    setTrimBusy(true);
-    try {
-      const res = await trimMp4Clip(srcUri, v.startMs, v.endMs, trimTask.name);
-      setTrimResult(res);
-      showToast(res.publicUri ? t('切片已导出至系统下载目录') : t('切片导出成功'));
-    } catch (e: any) {
-      showToast(t('切片失败：{msg}', { msg: String(e?.message || e || '') }));
-    } finally {
-      setTrimBusy(false);
-    }
-  }, [trimTask, trimBusy, trimStartText, trimEndText, showToast, t]);
 
   const listBottomInset = useDockInset(24, false, 'DownloadScreen');
 
@@ -1190,7 +1103,7 @@ export default function DownloadScreen() {
   });
 
   const openInAppPlayer = useCallback(
-    async (task: DownloadItem) => {
+    async (task: DownloadItem, opts?: { openClip?: boolean }) => {
       const playableUri = await resolveDownloadItemUri(task);
       if (!playableUri) {
         showToast(t('本地文件不存在，请重新下载'));
@@ -1213,6 +1126,7 @@ export default function DownloadScreen() {
         uri: playableUri,
         danmaku: initialDanmaku,
         resumeAt,
+        openClip: Boolean(opts?.openClip),
       });
 
       const resolvedLiveId = task.liveId || extractLiveIdFromReplayUrl(task.url);
@@ -1694,6 +1608,13 @@ export default function DownloadScreen() {
     [handleExportTranscript],
   );
 
+  const handleOpenTaskTrim = useCallback(
+    (task: DownloadItem) => {
+      void openInAppPlayer(task, { openClip: true });
+    },
+    [openInAppPlayer],
+  );
+
   const renderDownloadItem = useCallback(
     ({ item: task }: { item: DownloadItem }) => (
       <DownloadTaskRow
@@ -1708,7 +1629,7 @@ export default function DownloadScreen() {
         onRemove={remove}
         onOpenPlayer={handleOpenTaskPlayer}
         onOpenExternal={handleOpenTaskExternal}
-        onOpenTrim={openTrimModal}
+        onOpenTrim={handleOpenTaskTrim}
         onExport={handleExportTask}
         onShareImage={handleShareTaskImage}
         onExportTranscript={handleExportTaskTranscript}
@@ -1720,11 +1641,11 @@ export default function DownloadScreen() {
       handleExportTaskTranscript,
       handleOpenTaskExternal,
       handleOpenTaskPlayer,
+      handleOpenTaskTrim,
       handlePauseTask,
       handleRetryTask,
       handleShareTaskImage,
       imageTileSize,
-      openTrimModal,
       palette,
       remove,
       t,
@@ -1780,16 +1701,7 @@ export default function DownloadScreen() {
             resume: true,
           }}
           resumeAt={playingTask.resumeAt}
-          onTrimAbLoop={
-            isMediaTrimAvailable &&
-            (playingTask.item.type === 'replay' || playingTask.item.type === 'video')
-              ? (startSec, endSec) => {
-                  const target = playingTask.item;
-                  closePlayer();
-                  openTrimModal(target, Math.round(startSec * 1000), Math.round(endSec * 1000));
-                }
-              : undefined
-          }
+          initialClipOpen={playingTask.openClip}
           extraActions={[
             ...(isReplay
               ? [
@@ -2041,152 +1953,6 @@ export default function DownloadScreen() {
             : undefined
         }
       />
-
-      <AppleBottomSheet
-        visible={Boolean(trimTask)}
-        swipeToDismiss={!trimBusy}
-        radius={24}
-        backdropColor="rgba(0,0,0,0.52)"
-        onClose={() => {
-          if (!trimBusy) setTrimTask(null);
-        }}
-        sheetStyle={[
-          styles.trimSheet,
-          {
-            paddingBottom: trimKbHeight > 0 ? trimKbHeight + 12 : Math.max(insets.bottom, 18),
-          },
-        ]}
-      >
-        <View style={styles.trimHeader}>
-          <Text style={[styles.trimTitle, { color: palette.label }]}>{t('无损切片导出')}</Text>
-          <ScalePressable
-            onPress={() => {
-              if (!trimBusy) {
-                hapticSelection();
-                setTrimTask(null);
-              }
-            }}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            pressedScale={0.9}
-            style={[styles.trimCloseBtn, { backgroundColor: palette.fill2 }]}
-            accessibilityRole="button"
-            accessibilityLabel={t('关闭')}
-          >
-            <MaterialCommunityIcons name="close" size={18} color={palette.labelSecondary} />
-          </ScalePressable>
-        </View>
-        {displayTrimTask ? (
-          <Text style={[styles.trimSub, { color: palette.labelSecondary }]} numberOfLines={2}>
-            {stripMediaExtension(displayTrimTask.name)}
-          </Text>
-        ) : null}
-        <View style={styles.trimFieldRow}>
-          <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
-            {t('开始时间')}
-          </Text>
-          <View style={styles.trimInputGroup}>
-            <ScalePressable
-              onPress={() => {
-                hapticSelection();
-                shiftTrimInput('start', -10_000);
-              }}
-              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-            >
-              <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
-            </ScalePressable>
-            <TextInput
-              style={[styles.trimInput, { color: palette.label, backgroundColor: palette.fill2 }]}
-              value={trimStartText}
-              onChangeText={setTrimStartText}
-              placeholder="00:00"
-              placeholderTextColor={palette.labelTertiary}
-            />
-            <ScalePressable
-              onPress={() => {
-                hapticSelection();
-                shiftTrimInput('start', 10_000);
-              }}
-              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-            >
-              <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
-            </ScalePressable>
-          </View>
-        </View>
-        <View style={styles.trimFieldRow}>
-          <Text style={[styles.trimFieldLabel, { color: palette.labelSecondary }]}>
-            {t('结束时间')}
-          </Text>
-          <View style={styles.trimInputGroup}>
-            <ScalePressable
-              onPress={() => {
-                hapticSelection();
-                shiftTrimInput('end', -10_000);
-              }}
-              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-            >
-              <Text style={[styles.trimStepText, { color: palette.label }]}>-10s</Text>
-            </ScalePressable>
-            <TextInput
-              style={[styles.trimInput, { color: palette.label, backgroundColor: palette.fill2 }]}
-              value={trimEndText}
-              onChangeText={setTrimEndText}
-              placeholder="01:00"
-              placeholderTextColor={palette.labelTertiary}
-            />
-            <ScalePressable
-              onPress={() => {
-                hapticSelection();
-                shiftTrimInput('end', 10_000);
-              }}
-              style={[styles.trimStepBtn, { backgroundColor: palette.fill2 }]}
-            >
-              <Text style={[styles.trimStepText, { color: palette.label }]}>+10s</Text>
-            </ScalePressable>
-          </View>
-        </View>
-        <Text style={[styles.trimHint, { color: palette.labelTertiary }]}>
-          {t('直接重封装原流音视频轨，不重编码；实际起点会自动对齐最近关键帧')}
-        </Text>
-        {trimResult ? (
-          <View style={[styles.trimResultBox, { backgroundColor: palette.tintSoft }]}>
-            <Text style={[styles.trimResultText, { color: palette.tint }]} numberOfLines={2}>
-              {trimResult.fileName} · {formatBytes(trimResult.sizeBytes)}
-            </Text>
-            <ScalePressable
-              style={[styles.trimShareBtn, { backgroundColor: palette.tint }]}
-              pressedScale={0.95}
-              onPress={() => {
-                hapticSelection();
-                void Sharing.shareAsync(trimResult.cacheUri, { mimeType: 'video/mp4' }).catch(
-                  () => {},
-                );
-              }}
-            >
-              <Text style={[styles.trimShareText, { color: palette.onTint }]}>{t('分享切片')}</Text>
-            </ScalePressable>
-          </View>
-        ) : null}
-        <ScalePressable
-          style={[
-            styles.trimExportBtn,
-            { backgroundColor: palette.tint, opacity: trimBusy ? 0.65 : 1 },
-          ]}
-          pressedScale={0.97}
-          disabled={trimBusy}
-          onPress={() => {
-            hapticSelection();
-            void runTrimExport();
-          }}
-        >
-          {trimBusy ? (
-            <ActivityIndicator size="small" color={palette.onTint} />
-          ) : (
-            <Text style={[styles.trimExportText, { color: palette.onTint }]}>
-              {t('开始无损导出')}
-            </Text>
-          )}
-        </ScalePressable>
-      </AppleBottomSheet>
     </View>
   );
 }
@@ -2410,124 +2176,5 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-
-  trimSheet: {
-    paddingHorizontal: 16,
-    paddingTop: 2,
-  },
-  trimCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  trimHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  trimTitle: {
-    fontSize: 16,
-    fontFamily: fontFamily.system,
-    fontWeight: '700',
-  },
-  trimSub: {
-    fontSize: 13,
-    fontFamily: fontFamily.system,
-    marginBottom: 14,
-  },
-  trimFieldRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-    gap: 10,
-  },
-  trimFieldLabel: {
-    fontSize: 13,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
-    minWidth: 64,
-  },
-  trimInputGroup: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  trimStepBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderCurve: 'continuous',
-  },
-  trimStepText: {
-    fontSize: 12,
-    fontFamily: fontFamily.system,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  trimInput: {
-    flex: 1,
-    height: 38,
-    borderRadius: 10,
-    borderCurve: 'continuous',
-    paddingHorizontal: 10,
-    textAlign: 'center',
-    fontSize: 14,
-    fontFamily: fontFamily.system,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  trimHint: {
-    fontSize: 11.5,
-    fontFamily: fontFamily.system,
-    lineHeight: 16,
-    marginBottom: 12,
-  },
-  trimResultBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderCurve: 'continuous',
-    marginBottom: 12,
-  },
-  trimResultText: {
-    flex: 1,
-    fontSize: 12,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
-  },
-  trimShareBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderCurve: 'continuous',
-  },
-  trimShareText: {
-    fontSize: 12,
-    fontFamily: fontFamily.system,
-    fontWeight: '700',
-  },
-  trimExportBtn: {
-    height: 44,
-    borderRadius: 14,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  trimExportText: {
-    fontSize: 14,
-    fontFamily: fontFamily.system,
-    fontWeight: '700',
   },
 });

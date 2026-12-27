@@ -17,6 +17,7 @@ export async function prepareClip(
   audioOnly: boolean,
   signal: AbortSignal,
   progress?: (fraction: number) => void,
+  onStage?: (stage: 'downloading' | 'muxing') => void,
 ): Promise<MediaTrimResult> {
   const range = validateTrimWindow(startMs, endMs);
   if (!range.ok) throw new Error(t(range.reason));
@@ -45,12 +46,14 @@ export async function prepareClip(
       sub = new NativeEventEmitter(hls).addListener('HlsDownloadProgress', (e) => {
         if (e.id === id && Number.isFinite(e.progress)) progress?.(e.progress * 0.92);
       });
+      onStage?.('downloading');
       const result = await hls.downloadRange(id, uri, temp, headers, range.startMs, range.endMs);
       uri = temp = result.uri;
       offset = result.offsetMs;
       check();
     }
     if (!mediaTrim?.prepareClip) throw new Error(t('当前平台暂不支持无损切片导出'));
+    onStage?.('muxing');
     const clip: MediaTrimResult = await mediaTrim.prepareClip(
       uri,
       Math.max(0, range.startMs - offset),

@@ -65,6 +65,7 @@ export function PlayerScreen({
   chromeHidden = false,
   liveTransitionKey = 0,
   onTrimAbLoop,
+  initialClipOpen = false,
 }: Props) {
   const dbgState = usePlayerStore((s) => s.state);
   const autoRetryLeft = useRef(2);
@@ -435,6 +436,7 @@ export function PlayerScreen({
             barrageInput={barrageInput}
             getCaptureViewTag={getCaptureViewTag}
             onTrimAbLoop={onTrimAbLoop}
+            initialClipOpen={initialClipOpen}
             dockedVideoBottom={
               portraitLandscapeBox
                 ? portraitLandscapeBox.top + portraitLandscapeBox.height

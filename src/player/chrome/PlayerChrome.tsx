@@ -30,7 +30,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { NetworkImage } from '../../components/NetworkImage';
-import { PlayerTools, type PlayerTool } from '../../components/PlayerTools';
+import { PlayerTools } from '../../components/PlayerTools';
+import { ReplayClipStudio } from '../../components/ReplayClipStudio';
 import { supportsClips } from '../../services/replayClip';
 import { AppleBottomSheet } from '../../components/AppleSheet';
 import { GlassSurface } from '../../components/GlassSurface';
@@ -101,6 +102,7 @@ interface Props {
   getCaptureViewTag?: () => number;
 
   onTrimAbLoop?: (startSec: number, endSec: number) => void;
+  initialClipOpen?: boolean;
 
   dockedVideoBottom?: number;
 
@@ -569,6 +571,7 @@ export function PlayerChrome({
   barrageInput,
   getCaptureViewTag,
   onTrimAbLoop,
+  initialClipOpen = false,
   dockedVideoBottom,
   topControlsSlot,
 }: Props) {
@@ -602,7 +605,12 @@ export function PlayerChrome({
   const [speedBoostRate, setSpeedBoostRate] = useState<number | null>(null);
   const speedBoostPrevRateRef = useRef<number | null>(null);
   const longPressHandledRef = useRef(false);
-  const [tool, setTool] = useState<PlayerTool | null>(null);
+  const [clipOpen, setClipOpen] = useState(initialClipOpen);
+  const [clipPreset, setClipPreset] = useState<[number, number] | null>(null);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  useEffect(() => {
+    if (initialClipOpen) setClipOpen(true);
+  }, [initialClipOpen, source?.url]);
   const [moreVisible, setMoreVisible] = useState(false);
   const [rateSheetVisible, setRateSheetVisible] = useState(false);
   const [danmakuSearchVisible, setDanmakuSearchVisible] = useState(false);
@@ -1268,8 +1276,15 @@ export function PlayerChrome({
     !source.audioOnly;
 
   const canClip = source.kind === 'vod' && !source.audioOnly && supportsClips;
-  const canSummarize = !!pocket && (isLive || canClip);
-  const trimLoop = onTrimAbLoop ?? (canClip ? () => setTool('clip') : undefined);
+  const canTranscribe = !!pocket && (isLive || canClip);
+  const trimLoop =
+    onTrimAbLoop ??
+    (canClip
+      ? (startSec: number, endSec: number) => {
+          setClipPreset([startSec, endSec]);
+          setClipOpen(true);
+        }
+      : undefined);
   const runCleanSnapshot = () => {
     if (!canCleanSnapshot || snapshotBusyRef.current) return;
     snapshotBusyRef.current = true;
@@ -1797,6 +1812,7 @@ export function PlayerChrome({
       danmakuOn &&
       danmakuEnabled &&
       !cardMode &&
+      !clipOpen &&
       (replayItems ? replayItems.length > 0 : Boolean(pocket.comments?.length))
         ? (() => {
             const pocketCommentBottom =
@@ -1850,7 +1866,7 @@ export function PlayerChrome({
             );
           })()
         : null}
-      {!cardMode ? (
+      {!cardMode && !clipOpen ? (
         <View style={StyleSheet.absoluteFill} pointerEvents={controlsVisible ? 'box-none' : 'none'}>
           <Reanimated.View pointerEvents="none" style={controlsAnimStyle}>
             <LinearGradient
@@ -2032,6 +2048,19 @@ export function PlayerChrome({
                     ) : null}
                   </ScalePressable>
                 ) : null}
+                {!isLive && canClip && !narrowChrome ? (
+                  <ScalePressable
+                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
+                    onPress={() => {
+                      setClipPreset(null);
+                      setClipOpen(true);
+                    }}
+                    accessibilityLabel={t('裁剪片段')}
+                  >
+                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
+                    <MaterialCommunityIcons name="content-cut" size={20} color="#fff" />
+                  </ScalePressable>
+                ) : null}
                 {canCleanSnapshot ? (
                   <ScalePressable
                     style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
@@ -2193,6 +2222,23 @@ export function PlayerChrome({
                     ) : null}
                   </ScalePressable>
                 ) : null}
+                {!isLive && canClip && !narrowChrome ? (
+                  <ScalePressable
+                    style={[styles.ctrlBtn, compactCtrlBtn]}
+                    onPress={() => {
+                      setClipPreset(null);
+                      setClipOpen(true);
+                    }}
+                    activeOpacity={0.75}
+                    accessibilityLabel={t('裁剪片段')}
+                  >
+                    <MaterialCommunityIcons
+                      name="content-cut"
+                      size={19}
+                      color="rgba(255,255,255,0.92)"
+                    />
+                  </ScalePressable>
+                ) : null}
                 {canCleanSnapshot ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
@@ -2283,13 +2329,25 @@ export function PlayerChrome({
         </View>
       </AppleBottomSheet>
 
-      {canClip || canSummarize ? (
-        <PlayerTools
-          key={`${source.liveId || ''}:${source.url}`}
+      {canClip ? (
+        <ReplayClipStudio
+          key={`clip:${source.liveId || ''}:${source.url}`}
+          visible={clipOpen}
+          onClose={() => {
+            setClipOpen(false);
+            setClipPreset(null);
+          }}
           source={source}
           name={meta?.title || 'clip'}
-          tool={tool}
-          open={setTool}
+          presetRange={clipPreset}
+        />
+      ) : null}
+      {canTranscribe ? (
+        <PlayerTools
+          key={`asr:${source.liveId || ''}:${source.url}`}
+          source={source}
+          visible={transcriptOpen}
+          onClose={() => setTranscriptOpen(false)}
         />
       ) : null}
       <AppleBottomSheet
@@ -2330,7 +2388,8 @@ export function PlayerChrome({
                 style={styles.moreItem}
                 onPress={() => {
                   setMoreVisible(false);
-                  setTool('clip');
+                  setClipPreset(null);
+                  setClipOpen(true);
                 }}
               >
                 <MaterialCommunityIcons
@@ -2348,17 +2407,19 @@ export function PlayerChrome({
                 </Text>
               </ScalePressable>
             ) : null}
-            {canSummarize ? (
+            {canTranscribe ? (
               <ScalePressable
                 accessibilityRole="button"
                 style={styles.moreItem}
                 onPress={() => {
                   setMoreVisible(false);
-                  setTool('notes');
+                  setTranscriptOpen(true);
                 }}
               >
-                <MaterialCommunityIcons name="text-box-search-outline" size={28} color="#fff" />
-                <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>{t('AI 总结')}</Text>
+                <MaterialCommunityIcons name="subtitles-outline" size={28} color="#fff" />
+                <Text style={[styles.moreLabel, styles.pocketMoreLabel]}>
+                  {isLive ? t('实时转写') : t('转写录播')}
+                </Text>
               </ScalePressable>
             ) : null}
             {pocket && features.danmaku ? (
