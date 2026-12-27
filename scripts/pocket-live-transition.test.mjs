@@ -22,46 +22,66 @@ function load(path, imports = {}) {
   return module.exports;
 }
 
-const {pkScores} = load('../src/utils/pkScores.ts');
-const sides = pkScores([
-  {userId: 1, teamNo: 2, pkValue: '22', score: 100},
-  {userId: 2, teamNo: 2, pkValue: 4},
-  {userId: 2, teamNo: 2, pkValue: 5},
-  {userId: 3, teamNo: 1, pkValue: 0},
-], '1');
+const { pkScores } = load('../src/utils/pkScores.ts');
+const sides = pkScores(
+  [
+    { userId: 1, teamNo: 2, pkValue: '22', score: 100 },
+    { userId: 2, teamNo: 2, pkValue: 4 },
+    { userId: 2, teamNo: 2, pkValue: 5 },
+    { userId: 3, teamNo: 1, pkValue: 0 },
+  ],
+  '1',
+);
 assert.equal(sides.red.total, 27);
 assert.equal(sides.blue.total, 0);
 assert.equal(sides.red.rows.length, 2);
-assert.equal(pkScores([{userId:1, teamNo:1, score: 42}], '').red.total,null);
+assert.equal(pkScores([{ userId: 1, teamNo: 1, score: 42 }], '').red.total, null);
 
 // 口袋允许 2~6 位成员，分队顺序不等于画面顺序。
-for (let size=2;size<=6;size++){
- const users=Array.from({length:size},(_,i)=>({userId:String(100+i),nickname:'成员'+i,teamNo:i%2+1,pkValue:10+i}));
- const scores=pkScores(users,'101');
- assert.equal(scores.grouped,true);
- assert.equal(scores.red.rows.length,Math.floor(size/2));
- assert.equal(scores.blue.rows.length,Math.ceil(size/2));
- assert.equal(scores.red.total+scores.blue.total,users.reduce((sum,u)=>sum+u.pkValue,0));
- assert.equal(pkScores(users,'100').red.total,scores.blue.total);
- assert.equal(pkScores(users,'').grouped,false);
+for (let size = 2; size <= 6; size++) {
+  const users = Array.from({ length: size }, (_, i) => ({
+    userId: String(100 + i),
+    nickname: '成员' + i,
+    teamNo: (i % 2) + 1,
+    pkValue: 10 + i,
+  }));
+  const scores = pkScores(users, '101');
+  assert.equal(scores.grouped, true);
+  assert.equal(scores.red.rows.length, Math.floor(size / 2));
+  assert.equal(scores.blue.rows.length, Math.ceil(size / 2));
+  assert.equal(
+    scores.red.total + scores.blue.total,
+    users.reduce((sum, u) => sum + u.pkValue, 0),
+  );
+  assert.equal(pkScores(users, '100').red.total, scores.blue.total);
+  assert.equal(pkScores(users, '').grouped, false);
 }
-const unassigned=pkScores([{nickname:'甲',userId:1,pkValue:9},{userId:2,nickname:'乙',teamNo:2,pkValue:30}],'1');
-assert.equal(unassigned.grouped,false);
-assert.equal(unassigned.members.length,2);
-assert.equal(unassigned.members[0].value,30);
-assert.equal(unassigned.ranked[0].rank,1);
-assert.equal(unassigned.ranked[1].rank,2);
-assert.equal(unassigned.leaderValue,30);
-assert.equal(unassigned.hostRank,2);
+const unassigned = pkScores(
+  [
+    { nickname: '甲', userId: 1, pkValue: 9 },
+    { userId: 2, nickname: '乙', teamNo: 2, pkValue: 30 },
+  ],
+  '1',
+);
+assert.equal(unassigned.grouped, false);
+assert.equal(unassigned.members.length, 2);
+assert.equal(unassigned.members[0].value, 30);
+assert.equal(unassigned.ranked[0].rank, 1);
+assert.equal(unassigned.ranked[1].rank, 2);
+assert.equal(unassigned.leaderValue, 30);
+assert.equal(unassigned.hostRank, 2);
 
 // 降序排列、null 排在 0 之后、并列竞争排名、头像与房主标识
-const rankedTest = pkScores([
-  { userId: 'a', nickname: '甲', teamNo: 1, pkValue: null, userAvatar: '/avatar/a.jpg' },
-  { userId: 'b', nickname: '乙', teamNo: 2, pkValue: 0 },
-  { userId: 'c', nickname: '丙', teamNo: 1, pkValue: 500, avatar: '/avatar/c.jpg' },
-  { userId: 'd', nickname: '丁', teamNo: 2, pkValue: 500 },
-  { userId: 'e', nickname: '戊', teamNo: 1, pkValue: 120 },
-], 'e');
+const rankedTest = pkScores(
+  [
+    { userId: 'a', nickname: '甲', teamNo: 1, pkValue: null, userAvatar: '/avatar/a.jpg' },
+    { userId: 'b', nickname: '乙', teamNo: 2, pkValue: 0 },
+    { userId: 'c', nickname: '丙', teamNo: 1, pkValue: 500, avatar: '/avatar/c.jpg' },
+    { userId: 'd', nickname: '丁', teamNo: 2, pkValue: 500 },
+    { userId: 'e', nickname: '戊', teamNo: 1, pkValue: 120 },
+  ],
+  'e',
+);
 assert.equal(rankedTest.ranked.map((m) => m.id).join(','), 'c,d,e,b,a');
 assert.equal(rankedTest.ranked.map((m) => m.rank).join(','), '1,1,3,4,5');
 assert.equal(rankedTest.ranked[0].tied, true);
@@ -126,7 +146,8 @@ assert.equal(
   null,
 );
 const bigIdsExt = readExt({
-  remoteExtension: '{"messageType":"MULTI_MIC_PK_SCORE","pkId":1234567890123456789,"liveId":9876543210987654321}',
+  remoteExtension:
+    '{"messageType":"MULTI_MIC_PK_SCORE","pkId":1234567890123456789,"liveId":9876543210987654321}',
 });
 assert.equal(bigIdsExt.pkId, '1234567890123456789', 'readExt 必须保真 16+ 位 pkId');
 assert.equal(bigIdsExt.liveId, '9876543210987654321', 'readExt 必须保真 16+ 位 liveId');
@@ -298,14 +319,32 @@ pkState = reduceLivePkState(pkState, pkScoreEv);
 assert.equal(pkState.active, true);
 assert.equal(pkState.users.map((u) => u.nickname).join(','), '成员甲,成员丙');
 
-const roster = Array.from({length:6}, (_,i)=>({userId:String(i+1),nickname:'成员'+i,teamNo:i%2+1,pkValue:10}));
-const full = reduceLivePkState({active:false,users:[]},{messageType:'MULTI_MIC_PK_SUCCESS',pkId:'2001',users:roster});
-const delta = reduceLivePkState(full,{messageType:'MULTI_MIC_PK_SCORE',pkId:'2001',users:[{userId:6,pkValue:123}]});
-assert.equal(delta.users.length,6);
-assert.equal(pkScores(delta.users,'1').blue.total,143);
-assert.equal(delta.users[5].nickname,'成员5');
-assert.equal(reduceLivePkState(delta,{messageType:'MULTI_MIC_PK_FINISH',pkId:'2000'}).active,true);
-assert.equal(reduceLivePkState(delta,{messageType:'MULTI_MIC_PK_SCORE',pkId:'2000',users:roster}),delta);
+const roster = Array.from({ length: 6 }, (_, i) => ({
+  userId: String(i + 1),
+  nickname: '成员' + i,
+  teamNo: (i % 2) + 1,
+  pkValue: 10,
+}));
+const full = reduceLivePkState(
+  { active: false, users: [] },
+  { messageType: 'MULTI_MIC_PK_SUCCESS', pkId: '2001', users: roster },
+);
+const delta = reduceLivePkState(full, {
+  messageType: 'MULTI_MIC_PK_SCORE',
+  pkId: '2001',
+  users: [{ userId: 6, pkValue: 123 }],
+});
+assert.equal(delta.users.length, 6);
+assert.equal(pkScores(delta.users, '1').blue.total, 143);
+assert.equal(delta.users[5].nickname, '成员5');
+assert.equal(
+  reduceLivePkState(delta, { messageType: 'MULTI_MIC_PK_FINISH', pkId: '2000' }).active,
+  true,
+);
+assert.equal(
+  reduceLivePkState(delta, { messageType: 'MULTI_MIC_PK_SCORE', pkId: '2000', users: roster }),
+  delta,
+);
 
 // 5) MULTI_MIC_PK_FINISH (pkStatus === 3) 进入 45s 结算态并锁定延迟 SCORE；非 3 或结算立即清空
 const tNow = 1_700_000_000_000;
@@ -316,7 +355,10 @@ const pkFinishEv = parseLivePkEvent({
     pkId: '1001',
     pkStatus: 3,
     topUserInfo: { userName: 'MVP用户' },
-    multiMicUserInfoList: [{ nickname: '成员甲', pkValue: 100 }, { nickname: '成员丙', pkValue: 50 }],
+    multiMicUserInfoList: [
+      { nickname: '成员甲', pkValue: 100 },
+      { nickname: '成员丙', pkValue: 50 },
+    ],
   },
 });
 pkState = reduceLivePkState(pkState, { ...pkFinishEv, nowMs: tNow });
@@ -349,7 +391,11 @@ assert.equal(afterMissedFinish.active, true);
 assert.equal(afterMissedFinish.pkId, '2002');
 assert.equal(afterMissedFinish.users.length, 2);
 assert.equal(
-  reduceLivePkState(afterMissedFinish, { messageType: 'MULTI_MIC_PK_FINISH', pkId: '2003', pkStatus: 1 }).active,
+  reduceLivePkState(afterMissedFinish, {
+    messageType: 'MULTI_MIC_PK_FINISH',
+    pkId: '2003',
+    pkStatus: 1,
+  }).active,
   false,
 );
 
