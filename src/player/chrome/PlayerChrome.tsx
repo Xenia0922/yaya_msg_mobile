@@ -1048,7 +1048,7 @@ export function PlayerChrome({
   // 并压缩其余 ctrlBtn，避免挤压/遮挡 pocket 行。
   const narrowChrome = screenW < 360;
   const showInlineDownload = downloadAvailable && !narrowChrome;
-  const compactCtrlBtn = narrowChrome ? styles.ctrlBtnCompact : null;
+  const compactCtrlBtn = screenW < 400 ? styles.ctrlBtnCompact : null;
   const [dlRecord, setDlRecord] = useState<DownloadItem | null>(() =>
     downloadUrl ? peekDownloadByUrl(downloadUrl) : null,
   );
@@ -2021,123 +2021,191 @@ export function PlayerChrome({
             ) : null}
 
             {pocket ? (
-              <View style={styles.pocketBottomRow}>
-                {isLive && barrageInput ? (
-                  <View style={styles.pocketInputWrap}>{barrageInput}</View>
-                ) : (
-                  <>
-                    <ScalePressable
-                      style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                      onPress={togglePlay}
-                      accessibilityLabel={playing ? t('暂停') : t('播放')}
-                    >
-                      <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                      <MaterialCommunityIcons
-                        name={playing ? 'pause' : 'play'}
-                        size={23}
-                        color="#fff"
-                      />
-                    </ScalePressable>
-                    <View style={{ flex: 1 }} />
-                  </>
-                )}
-                {!isLive && downloadAvailable ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={() => void runDownload()}
-                    accessibilityLabel={t('下载录播')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons
-                      name={dlDone ? 'check-circle-outline' : 'download'}
-                      size={22}
-                      color={dlDone ? '#34C759' : dlActive ? TINT : '#fff'}
-                    />
-                    {dlActive ? (
-                      <View style={styles.dlPctBadge}>
-                        <Text style={styles.dlPctText}>{dlPercent}%</Text>
-                      </View>
+              (() => {
+                const hasLiveBarrageInput = Boolean(isLive && barrageInput);
+                const showPocketDownload = !isLive && downloadAvailable;
+                const showPocketClip = !isLive && canClip && !narrowChrome;
+                const showPocketSearch = !isLive && Boolean(replayItems && replayItems.length > 0);
+                const showPocketFullscreen =
+                  !isLive && (!inline || fullscreen) && (detectedLandscape || fullscreen);
+                const giftAction = isLive
+                  ? extraActions.find((action) => action.key === 'gift')
+                  : undefined;
+                const showPocketGift = Boolean(giftAction);
+                const showPocketClean = !isLive;
+                const pocketBtnCount =
+                  (hasLiveBarrageInput ? 0 : 1) +
+                  (showPocketDownload ? 1 : 0) +
+                  (showPocketClip ? 1 : 0) +
+                  (canCleanSnapshot ? 1 : 0) +
+                  (showPocketSearch ? 1 : 0) +
+                  (showPocketFullscreen ? 1 : 0) +
+                  1 +
+                  (showPocketGift || showPocketClean ? 1 : 0);
+                const pocketAvailW = Math.max(
+                  240,
+                  screenW - Math.max(16, insets.left) - Math.max(16, insets.right),
+                );
+                const pocketUseSpacer =
+                  !hasLiveBarrageInput &&
+                  pocketBtnCount * 42 + (pocketBtnCount + 1) * 10 <= pocketAvailW;
+                const pocketCircleSize = hasLiveBarrageInput
+                  ? screenW < 380
+                    ? 40
+                    : 42
+                  : pocketUseSpacer
+                    ? 42
+                    : Math.max(
+                        34,
+                        Math.min(
+                          42,
+                          Math.floor(
+                            (pocketAvailW - Math.max(0, pocketBtnCount - 1) * 6) /
+                              Math.max(1, pocketBtnCount),
+                          ),
+                        ),
+                      );
+                const pocketCircleRadius = pocketCircleSize / 2;
+                const pocketCircleDyn =
+                  pocketCircleSize !== 42
+                    ? {
+                        width: pocketCircleSize,
+                        height: pocketCircleSize,
+                        borderRadius: pocketCircleRadius,
+                      }
+                    : null;
+                const pocketRowDyn = hasLiveBarrageInput
+                  ? screenW < 380
+                    ? { gap: 8 }
+                    : null
+                  : pocketUseSpacer
+                    ? null
+                    : { justifyContent: 'space-between' as const, gap: 0 };
+                const pocketBtnStyle = [
+                  styles.pocketCircle,
+                  pocketCircleDyn,
+                  useClearGlass && styles.clearGlassSurface,
+                ];
+                return (
+                  <View style={[styles.pocketBottomRow, pocketRowDyn]}>
+                    {hasLiveBarrageInput ? (
+                      <View style={styles.pocketInputWrap}>{barrageInput}</View>
+                    ) : (
+                      <>
+                        <ScalePressable
+                          style={pocketBtnStyle}
+                          onPress={togglePlay}
+                          accessibilityLabel={playing ? t('暂停') : t('播放')}
+                        >
+                          <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                          <MaterialCommunityIcons
+                            name={playing ? 'pause' : 'play'}
+                            size={23}
+                            color="#fff"
+                          />
+                        </ScalePressable>
+                        {pocketUseSpacer ? <View style={{ flex: 1 }} /> : null}
+                      </>
+                    )}
+                    {showPocketDownload ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={() => void runDownload()}
+                        accessibilityLabel={t('下载录播')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons
+                          name={dlDone ? 'check-circle-outline' : 'download'}
+                          size={22}
+                          color={dlDone ? '#34C759' : dlActive ? TINT : '#fff'}
+                        />
+                        {dlActive ? (
+                          <View style={styles.dlPctBadge}>
+                            <Text style={styles.dlPctText}>{dlPercent}%</Text>
+                          </View>
+                        ) : null}
+                      </ScalePressable>
                     ) : null}
-                  </ScalePressable>
-                ) : null}
-                {!isLive && canClip && !narrowChrome ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={() => {
-                      setClipPreset(null);
-                      setClipOpen(true);
-                    }}
-                    accessibilityLabel={t('裁剪片段')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons name="content-cut" size={20} color="#fff" />
-                  </ScalePressable>
-                ) : null}
-                {canCleanSnapshot ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={runCleanSnapshot}
-                    accessibilityLabel={t('纯净截图')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons name="camera-outline" size={22} color="#fff" />
-                  </ScalePressable>
-                ) : null}
-                {!isLive && replayItems && replayItems.length > 0 ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={() => setDanmakuSearchVisible(true)}
-                    accessibilityLabel={t('搜弹幕空降')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons name="magnify" size={22} color="#fff" />
-                  </ScalePressable>
-                ) : null}
-                {!isLive && (!inline || fullscreen) && (detectedLandscape || fullscreen) ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={toggleFullscreen}
-                    accessibilityLabel={t(fullscreen ? '退出全屏' : '横屏')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons
-                      name={fullscreen ? 'fullscreen-exit' : 'fullscreen'}
-                      size={22}
-                      color={fullscreen ? TINT : '#fff'}
-                    />
-                  </ScalePressable>
-                ) : null}
-                <ScalePressable
-                  style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                  onPress={() => setMoreVisible(true)}
-                  accessibilityLabel={t('更多')}
-                >
-                  <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                  <MaterialCommunityIcons name="dots-vertical" size={24} color="#fff" />
-                </ScalePressable>
-                {isLive && extraActions.find((action) => action.key === 'gift') ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={() => extraActions.find((action) => action.key === 'gift')?.onPress()}
-                    accessibilityLabel={t('礼物')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons name="gift-outline" size={24} color="#fff" />
-                  </ScalePressable>
-                ) : !isLive ? (
-                  <ScalePressable
-                    style={[styles.pocketCircle, useClearGlass && styles.clearGlassSurface]}
-                    onPress={() => {
-                      clearGiftEffectQueue();
-                      usePlayerStore.getState().setCleanScreen(true);
-                    }}
-                    accessibilityLabel={t('清屏播放')}
-                  >
-                    <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
-                    <MaterialCommunityIcons name="eye-off-outline" size={23} color="#fff" />
-                  </ScalePressable>
-                ) : null}
-              </View>
+                    {showPocketClip ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={() => {
+                          setClipPreset(null);
+                          setClipOpen(true);
+                        }}
+                        accessibilityLabel={t('裁剪片段')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons name="content-cut" size={20} color="#fff" />
+                      </ScalePressable>
+                    ) : null}
+                    {canCleanSnapshot ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={runCleanSnapshot}
+                        accessibilityLabel={t('纯净截图')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons name="camera-outline" size={22} color="#fff" />
+                      </ScalePressable>
+                    ) : null}
+                    {showPocketSearch ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={() => setDanmakuSearchVisible(true)}
+                        accessibilityLabel={t('搜弹幕空降')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons name="magnify" size={22} color="#fff" />
+                      </ScalePressable>
+                    ) : null}
+                    {showPocketFullscreen ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={toggleFullscreen}
+                        accessibilityLabel={t(fullscreen ? '退出全屏' : '横屏')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons
+                          name={fullscreen ? 'fullscreen-exit' : 'fullscreen'}
+                          size={22}
+                          color={fullscreen ? TINT : '#fff'}
+                        />
+                      </ScalePressable>
+                    ) : null}
+                    <ScalePressable
+                      style={pocketBtnStyle}
+                      onPress={() => setMoreVisible(true)}
+                      accessibilityLabel={t('更多')}
+                    >
+                      <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                      <MaterialCommunityIcons name="dots-vertical" size={24} color="#fff" />
+                    </ScalePressable>
+                    {giftAction ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={() => giftAction.onPress()}
+                        accessibilityLabel={t('礼物')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons name="gift-outline" size={24} color="#fff" />
+                      </ScalePressable>
+                    ) : showPocketClean ? (
+                      <ScalePressable
+                        style={pocketBtnStyle}
+                        onPress={() => {
+                          clearGiftEffectQueue();
+                          usePlayerStore.getState().setCleanScreen(true);
+                        }}
+                        accessibilityLabel={t('清屏播放')}
+                      >
+                        <ClearGlassBackdrop enabled={useClearGlass} radius={pocketCircleRadius} />
+                        <MaterialCommunityIcons name="eye-off-outline" size={23} color="#fff" />
+                      </ScalePressable>
+                    ) : null}
+                  </View>
+                );
+              })()
             ) : (
               <View style={styles.ctrlRow}>
                 <ScalePressable style={styles.playBtn} onPress={togglePlay} activeOpacity={0.85}>
