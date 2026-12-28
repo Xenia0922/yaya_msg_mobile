@@ -83,7 +83,7 @@ assert.equal(
   '原始 QChat 分页被粉丝刷满截断且未覆盖到旧缓存时间点时必须判为断层',
 );
 assert.deepEqual(
-  filteredGap.messages.map((m) => m.msgId),
+  Array.from(filteredGap.messages, (m) => m.msgId),
   ['idol-9', 'idol-8'],
 );
 
