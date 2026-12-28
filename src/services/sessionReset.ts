@@ -16,6 +16,7 @@ import { resetSharedPocketData } from './pocketSharedData';
 import { clearQChatDeletedMessageIds } from './qchatRoomCache';
 import { resetRealtimePushFlipSnapshot, syncRealtimePushService } from './realtimePush';
 import { clearRoomBubblesCache } from './roomBubbles';
+import { saveSettings } from './settings';
 
 export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean }): void {
   if (opts?.stopMusic) {
@@ -75,4 +76,10 @@ export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean
   try {
     resetNimSession(reason);
   } catch {}
+}
+
+export async function logoutPocketAccount(reason = '退出登录'): Promise<void> {
+  useSettingsStore.getState().setSettings({ p48Token: '', p48DeviceId: '' });
+  resetAccountSession(reason, { stopMusic: false });
+  await saveSettings({ p48Token: '', p48DeviceId: '' });
 }

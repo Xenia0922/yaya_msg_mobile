@@ -686,4 +686,18 @@ assert.ok(
   'PocketNimChatroomModule.swift 必须拒绝被切换覆盖的 connect、兼容 reconnecting 并原子摘除旧连接',
 );
 
+// 13. iOS 防 2/5 踢线互顶回归校验
+assert.ok(
+  swCommonlink.includes('kickBackoffUntilMs') && swCommonlink.includes('forceAfterKick'),
+  'NimCommonlinkSession.swift 必须包含 kickBackoffUntilMs 与 forceAfterKick 防互顶保护',
+);
+const swHandleSync = swQChatClient.match(
+  /private func handleSyncNimPacket[\s\S]*?private func handleNimPacket/,
+);
+assert.ok(swHandleSync, 'NimQChatClient.swift 必须包含 handleSyncNimPacket');
+assert.ok(
+  !swHandleSync[0].includes('session?.requestFastRetry()'),
+  'NimQChatClient.swift 在收到 2/5 踢线时严禁调用 session?.requestFastRetry()',
+);
+
 console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');

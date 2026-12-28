@@ -1193,4 +1193,45 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
   assert.match(mainActivityKt, /enterPipSafely failed:/);
 }
 
+// 13. Anti-kick-loop, HTTP 401 background disconnect, and explicit account logout contracts
+{
+  const qchatClientKt2 = fs.readFileSync(new URL('NimQChatClient.kt', nimKtDir), 'utf8');
+  assert.match(qchatClientKt2, /fun onNimKicked\(/);
+  assert.match(qchatClientKt2, /session\?\.applyKickBackoff\(backoffMs\)/);
+  const handleSyncMatch = qchatClientKt2.match(
+    /private fun handleSyncNimPacket[\s\S]*?fun nudgeReconnect/,
+  );
+  assert.ok(handleSyncMatch, 'handleSyncNimPacket must exist in NimQChatClient.kt');
+  assert.doesNotMatch(
+    handleSyncMatch[0],
+    /session\?\.requestFastRetry\(\)/,
+    'NimQChatClient.kt must never call session?.requestFastRetry() on 2/5 kick',
+  );
+
+  const sessionKt2 = fs.readFileSync(new URL('NimCommonlinkSession.kt', nimKtDir), 'utf8');
+  assert.match(sessionKt2, /kickBackoffUntilMs/);
+  assert.match(sessionKt2, /forceAfterKick/);
+
+  const qchatHubKt2 = fs.readFileSync(new URL('NimQChatHub.kt', nimKtDir), 'utf8');
+  assert.match(qchatHubKt2, /override fun onNimKicked\(/);
+
+  assert.match(pollerKt, /401000\.\.401999/);
+  assert.match(pollerKt, /internal fun probePocketTokenExpired\(/);
+
+  const pushSvcKt2 = fs.readFileSync(new URL('PushKeepAliveService.kt', pushKtDir), 'utf8');
+  assert.match(pushSvcKt2, /private fun detachNimQChatForAuthExpiry\(/);
+  assert.match(pushSvcKt2, /private fun scheduleNimKickAuthProbe\(/);
+  assert.match(pushSvcKt2, /override fun onNimKicked\(/);
+  assert.match(pushSvcKt2, /private fun isAuthExpiredFor\(/);
+
+  const sessionResetSrc = fs.readFileSync('src/services/sessionReset.ts', 'utf8');
+  const loginScreenSrc = fs.readFileSync('src/screens/LoginScreen.tsx', 'utf8');
+  const settingsScreenSrc = fs.readFileSync('src/screens/SettingsScreen.tsx', 'utf8');
+  assert.match(sessionResetSrc, /export async function logoutPocketAccount\b/);
+  assert.match(loginScreenSrc, /logoutPocketAccount/);
+  assert.match(loginScreenSrc, /退出登录/);
+  assert.match(settingsScreenSrc, /logoutPocketAccount/);
+  assert.match(settingsScreenSrc, /退出当前账号/);
+}
+
 console.log('✅ realtime-push.test.mjs passed');

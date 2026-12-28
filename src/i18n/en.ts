@@ -2846,4 +2846,10 @@ export const en: Record<string, string> = {
     'Uses built-in iOS Speech Recognition with no model download needed. If unavailable, enable Dictation in iOS Settings → General → Keyboard or switch to Cloud API.',
   '对系统识别与云端接口生效，可避免短语音误判语种（如粤语/普通话）':
     'Applies to Apple Speech and Cloud API to avoid language misdetection on short clips (e.g. Cantonese vs Mandarin)',
+  退出登录: 'Log Out',
+  退出当前账号: 'Log Out of Current Account',
+  清除登录凭据并断开后台连接: 'Clear credentials and disconnect background services',
+  '将清除当前登录凭据并断开实时推送与云信连接，已保存的快速切号记录会保留。确定退出？':
+    'This clears your current login credentials and disconnects real-time push and NIM. Saved quick-switch accounts will be kept. Log out?',
+  已退出当前账号: 'Logged out of current account',
 };

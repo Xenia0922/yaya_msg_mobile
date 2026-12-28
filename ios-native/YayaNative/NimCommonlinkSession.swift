@@ -223,6 +223,7 @@ final class NimCommonlinkSession {
   private var reconnectAttempt = 0
   private var fastRetryRequested = false
   private var kickBackoffMs: Int64 = 0
+  private var kickBackoffUntilMs: Int64 = 0
   private var sleepingInBackoff = false
   private var wakeRequested = false
   private var resetBackoffOnWake = false
@@ -273,10 +274,17 @@ final class NimCommonlinkSession {
     return max(10_000, heartbeatIntervalMs)
   }
 
-  func nudgeReconnect(resetBackoff: Bool = false) {
+  func nudgeReconnect(resetBackoff: Bool = false, forceAfterKick: Bool = false) {
     lock.lock()
     defer { lock.unlock() }
     guard !stopped && !loggedIn else { return }
+    let nowMs = NimProtocol.nowMs()
+    if forceAfterKick {
+      kickBackoffUntilMs = 0
+      kickBackoffMs = 0
+    } else if nowMs < kickBackoffUntilMs {
+      return
+    }
     if resetBackoff {
       resetBackoffOnWake = true
     }
@@ -288,7 +296,9 @@ final class NimCommonlinkSession {
   func applyKickBackoff(_ delayMs: Int64) {
     lock.lock()
     let clamped = max(delayMs, Int64(1_000))
+    fastRetryRequested = false
     kickBackoffMs = max(kickBackoffMs, clamped)
+    kickBackoffUntilMs = max(kickBackoffUntilMs, NimProtocol.nowMs() + clamped)
     lock.unlock()
   }
 
@@ -464,6 +474,7 @@ final class NimCommonlinkSession {
           lock.lock()
           let wasLoggedIn = attemptHadSession
           let fastNow = fastRetryRequested
+          let kickPending = kickBackoffMs > 0
           loggedIn = false
           attemptHadSession = false
           lock.unlock()
@@ -473,7 +484,7 @@ final class NimCommonlinkSession {
             hadSession = true
             break
           }
-          if fastNow {
+          if fastNow || kickPending {
             break
           }
         }
@@ -504,6 +515,9 @@ final class NimCommonlinkSession {
       if !fastRetry { reconnectAttempt += 1 }
       var slept: Int64 = 0
       lock.lock()
+      if pendingKickDelay > 0 {
+        kickBackoffUntilMs = max(kickBackoffUntilMs, NimProtocol.nowMs() + delayMs)
+      }
       wakeRequested = false
       sleepingInBackoff = true
       lock.unlock()
@@ -524,6 +538,9 @@ final class NimCommonlinkSession {
       }
       lock.lock()
       sleepingInBackoff = false
+      if NimProtocol.nowMs() >= kickBackoffUntilMs {
+        kickBackoffUntilMs = 0
+      }
       lock.unlock()
     }
     post { [weak self] in self?.onStatus("disconnected", nil) }
@@ -683,6 +700,7 @@ final class NimCommonlinkSession {
             becameLoggedIn = true
             sessionConnectedAtMs = NimProtocol.nowMs()
             reconnectAttempt = 0
+            kickBackoffUntilMs = 0
           }
           lock.unlock()
           if shouldFire {

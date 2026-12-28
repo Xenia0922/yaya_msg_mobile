@@ -323,7 +323,9 @@ class PushKeepAliveService : Service() {
         NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
       }
       val needsNim = needsGlobalFeed && cfg.includeGuestIdols
-      if (needsNim && !NimQChatHub.isQChatConnected()) {
+      if (inst.isAuthExpiredFor(cfg)) {
+        inst.scheduleOneShotFlipAndPmCheck(manualTrigger = true)
+      } else if (needsNim && !NimQChatHub.isQChatConnected()) {
         NimQChatHub.nudgeReconnect(resetBackoff = true)
       }
       PushNotifyModule.emitStatusChanged()
@@ -332,6 +334,7 @@ class PushKeepAliveService : Service() {
 
   @Volatile private var currentConfig: PushConfig = PushConfig()
   @Volatile private var authExpiredToken: String = ""
+  @Volatile private var lastNimKickProbeAt: Long = 0L
   @Volatile private var currentPollIntervalSec: Int = 0
   @Volatile private var nimAttached: Boolean = false
   @Volatile private var globalFeedAttached: Boolean = false
@@ -399,6 +402,11 @@ class PushKeepAliveService : Service() {
       PushNotifyModule.emitStatusChanged()
     }
 
+    override fun onNimKicked(clientType: Int, detail: String?) {
+      Log.w(TAG, "NIM kicked (clientType=$clientType): ${detail.orEmpty()}")
+      scheduleNimKickAuthProbe()
+    }
+
     override fun onMessage(message: NimQChatMessage) {
       handleRoomMessage(message)
     }
@@ -407,7 +415,7 @@ class PushKeepAliveService : Service() {
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
       NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
-      if (nimAttached) {
+      if (nimAttached && !isAuthExpiredFor(currentConfig)) {
         NimQChatHub.nudgeReconnect(resetBackoff = true)
       }
     }
@@ -423,7 +431,7 @@ class PushKeepAliveService : Service() {
       if (globalFeedAttached) {
         NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
       }
-      if (nimAttached) {
+      if (nimAttached && !isAuthExpiredFor(currentConfig)) {
         NimQChatHub.nudgeReconnect(resetBackoff = true)
       }
       scheduleOneShotFlipAndPmCheck(manualTrigger = false)
@@ -617,6 +625,57 @@ class PushKeepAliveService : Service() {
     }
   }
 
+  private fun isAuthExpiredFor(config: PushConfig): Boolean {
+    return authExpiredToken.isNotEmpty() &&
+      config.pocketToken.isNotBlank() &&
+      authExpiredToken == config.pocketToken
+  }
+
+  private fun detachNimQChatForAuthExpiry() {
+    if (nimAttached) {
+      nimAttached = false
+      resetQChatCatchUpState()
+      NimQChatHub.detachBackground(qchatListener)
+    }
+  }
+
+  private fun handleAuthExpired(expiredToken: String) {
+    detachNimQChatForAuthExpiry()
+    if (expiredToken.isNotBlank() && authExpiredToken != expiredToken) {
+      authExpiredToken = expiredToken
+      fireAuthExpiredWarning()
+    }
+    updateKeepAliveNotification(currentConfig)
+    PushNotifyModule.emitStatusChanged()
+  }
+
+  private fun scheduleNimKickAuthProbe() {
+    val now = System.currentTimeMillis()
+    if (now - lastNimKickProbeAt < 5_000L) return
+    lastNimKickProbeAt = now
+    val exec = pollExecutor ?: return
+    try {
+      exec.execute {
+        try {
+          val cfg = PushConfigStore.load(this)
+          currentConfig = cfg
+          if (!cfg.enabled || cfg.pocketToken.isBlank()) return@execute
+          if (isAuthExpiredFor(cfg)) {
+            detachNimQChatForAuthExpiry()
+            return@execute
+          }
+          if (FlipReplyPoller.probePocketTokenExpired(cfg)) {
+            handleAuthExpired(cfg.pocketToken)
+          }
+        } catch (t: Throwable) {
+          Log.w(TAG, "nim kick auth probe failed: ${t.message}", t)
+        }
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "nim kick auth probe dispatch failed: ${t.message}", t)
+    }
+  }
+
   private fun applyConfig(config: PushConfig) {
     if (authExpiredToken.isNotEmpty() && authExpiredToken != config.pocketToken) {
       authExpiredToken = ""
@@ -638,6 +697,7 @@ class PushKeepAliveService : Service() {
 
     val needsNim =
       config.enabled &&
+        !isAuthExpiredFor(config) &&
         config.roomNotifyEnabled &&
         config.includeGuestIdols &&
         config.watchedRooms.isNotEmpty() &&
@@ -819,15 +879,15 @@ class PushKeepAliveService : Service() {
       }
 
       if (anyAuthExpired) {
-        if (authExpiredToken != cfg.pocketToken) {
-          authExpiredToken = cfg.pocketToken
-          fireAuthExpiredWarning()
-        }
+        handleAuthExpired(cfg.pocketToken)
       } else if (
         (anyFlipPmFreshOk || (!cfg.flipNotifyEnabled && !cfg.pmNotifyEnabled && liveFreshOk)) &&
           authExpiredToken.isNotEmpty()
       ) {
         authExpiredToken = ""
+        if (cfg.roomNotifyEnabled && cfg.includeGuestIdols && !nimAttached) {
+          applyConfig(cfg)
+        }
       }
 
       val refreshed = PushConfigStore.load(this)
@@ -842,12 +902,8 @@ class PushKeepAliveService : Service() {
   }
 
   private fun buildStatusSubtitle(config: PushConfig): String {
-    if (
-      authExpiredToken.isNotEmpty() &&
-        authExpiredToken == config.pocketToken &&
-        (config.flipNotifyEnabled || config.pmNotifyEnabled)
-    ) {
-      return "口袋登录已过期，请打开应用重新同步"
+    if (isAuthExpiredFor(config)) {
+      return "账号已在其他设备登录，实时推送已暂停"
     }
     val parts = mutableListOf<String>()
     if (config.flipNotifyEnabled) {
@@ -1031,7 +1087,9 @@ class PushKeepAliveService : Service() {
           cfg.nimAccount.isNotBlank() &&
           cfg.nimToken.isNotBlank()
 
-      if (needsNim && !NimQChatHub.isQChatConnected()) {
+      if (isAuthExpiredFor(cfg)) {
+        detachNimQChatForAuthExpiry()
+      } else if (needsNim && !NimQChatHub.isQChatConnected()) {
         val qState = NimQChatHub.lastQChatState
         val needReattach =
           !nimAttached ||
@@ -1964,10 +2022,10 @@ class PushKeepAliveService : Service() {
       launchIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-    val body = "口袋登录凭据已过期，翻牌与私信提醒已暂停检查。请打开牙牙消息刷新登录状态。"
+    val body = "口袋登录凭据已失效，实时推送与后台连接已暂停。请打开牙牙消息重新登录以恢复。"
     val notification = NotificationCompat.Builder(this, PushOemHelper.CHANNEL_FLIP_REPLY)
       .setSmallIcon(R.mipmap.ic_launcher)
-      .setContentTitle("翻牌与私信提醒需要重新同步登录")
+      .setContentTitle("账号已在其他设备登录")
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setPriority(NotificationCompat.PRIORITY_HIGH)

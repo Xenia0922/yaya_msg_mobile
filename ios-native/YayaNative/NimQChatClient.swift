@@ -132,7 +132,7 @@ final class NimQChatClient {
     }
   }
 
-  func nudgeReconnect(resetBackoff: Bool = false) {
+  func nudgeReconnect(resetBackoff: Bool = false, forceAfterKick: Bool = false) {
     var nim: NimCommonlinkSession?
     var qchat: NimCommonlinkSession?
     var shouldRestartBoot = false
@@ -173,9 +173,9 @@ final class NimQChatClient {
     }
     if let nim {
       if !nim.connected {
-        nim.nudgeReconnect(resetBackoff: resetBackoff)
+        nim.nudgeReconnect(resetBackoff: resetBackoff, forceAfterKick: forceAfterKick)
       } else if let qchat {
-        qchat.nudgeReconnect(resetBackoff: resetBackoff)
+        qchat.nudgeReconnect(resetBackoff: resetBackoff, forceAfterKick: forceAfterKick)
       } else if shouldRestartLink {
         startQChat()
       }
@@ -884,13 +884,13 @@ final class NimQChatClient {
       stateLock.unlock()
       return
     }
-    if nowMs - lastKickSwitchAtMs > 120_000 {
+    if nowMs - lastKickSwitchAtMs > 300_000 {
       kickedClientTypes.removeAll()
       nimKickStreak = 0
     }
     lastKickSwitchAtMs = nowMs
-    kickedClientTypes.insert(nimClientType)
     let currentType = nimClientType
+    kickedClientTypes.insert(currentType)
     let rejectedSnapshot = rejectedClientTypes
     let kickedSnapshot = kickedClientTypes
     let untried = Self.clientTypeCandidates.first {
@@ -898,17 +898,12 @@ final class NimQChatClient {
     }
     if let untried {
       nimClientType = untried
-      session?.requestFastRetry()
-      shouldForceClose = true
-    } else {
-      nimKickStreak += 1
-      let shift = min(nimKickStreak - 1, 3)
-      let rawBackoffMs = min(Int64(300_000), Int64(30_000) * (Int64(1) << Int64(shift)))
-      let qchatAlive = (qchatSession?.connected == true) && (session !== qchatSession)
-      let backoffMs = qchatAlive ? rawBackoffMs : min(rawBackoffMs, Int64(15_000))
-      session?.applyKickBackoff(backoffMs)
-      shouldForceClose = true
     }
+    nimKickStreak += 1
+    let shift = min(nimKickStreak - 1, 3)
+    let backoffMs = min(Int64(600_000), Int64(60_000) * (Int64(1) << Int64(shift)))
+    session?.applyKickBackoff(backoffMs)
+    shouldForceClose = true
     stateLock.unlock()
     if shouldForceClose {
       session?.forceClose()

@@ -121,15 +121,63 @@ object FlipReplyPoller {
   }
 
   internal fun isAuthExpiredError(httpCode: Int, jsonStatus: Int, message: String): Boolean {
-    if (httpCode == 401 || jsonStatus == 401) return true
+    if (httpCode == 401 || jsonStatus == 401 || jsonStatus in 401000..401999) return true
     val lower = message.lowercase(Locale.US)
-    if (!lower.contains("token")) return false
+    val hasAuthSubject =
+      lower.contains("token") ||
+        message.contains("登录") ||
+        message.contains("鉴权")
+    if (!hasAuthSubject) return false
     return message.contains("失效") ||
       message.contains("过期") ||
       message.contains("无效") ||
+      message.contains("重新登录") ||
       lower.contains("parse") ||
       lower.contains("invalid") ||
-      lower.contains("expired")
+      lower.contains("expired") ||
+      lower.contains("unauthorized")
+  }
+
+  internal fun probePocketTokenExpired(config: PushConfig, timeoutMs: Int = 6_000): Boolean {
+    val token = config.pocketToken.trim()
+    if (token.isEmpty()) return false
+    var conn: HttpURLConnection? = null
+    return try {
+      val safeTimeout = timeoutMs.coerceIn(1_000, 15_000)
+      conn = (URL(LIST_URL).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = safeTimeout
+        readTimeout = safeTimeout
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json;charset=utf-8")
+        setRequestProperty("User-Agent", UA_ANDROID)
+        setRequestProperty("Accept-Language", "zh-Hans-CN;q=1")
+        setRequestProperty("Accept", "*/*")
+        setRequestProperty("appInfo", buildAppInfoHeader(config.pocketDeviceId))
+        setRequestProperty("token", token)
+        setRequestProperty("pa", generatePa())
+      }
+      val bodyBytes = """{"status":0,"beginLimit":0,"limit":1,"memberId":""}""".toByteArray(Charsets.UTF_8)
+      conn.outputStream.use { it.write(bodyBytes) }
+
+      val httpCode = conn.responseCode
+      if (httpCode == 401) return true
+      val stream = if (httpCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+      val responseText = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+      val root = JSONObject(responseText)
+      val jsonStatus = root.optInt("status", httpCode)
+      val message = root.optString("message", "").trim()
+      val success = root.optBoolean("success", jsonStatus == 200)
+      if (!success || jsonStatus != 200) {
+        isAuthExpiredError(httpCode, jsonStatus, message)
+      } else {
+        false
+      }
+    } catch (_: Throwable) {
+      false
+    } finally {
+      try { conn?.disconnect() } catch (_: Throwable) {}
+    }
   }
 
   private fun parseStatusInt(item: JSONObject): Int {

@@ -24,7 +24,7 @@ import {
   switchSavedAccount,
   type SavedAccount,
 } from '../services/accountVault';
-import { resetAccountSession } from '../services/sessionReset';
+import { logoutPocketAccount, resetAccountSession } from '../services/sessionReset';
 import pocketApi, { isPocketAuthError } from '../api/pocket48';
 import bilibiliApi from '../api/bilibili';
 import { errorMessage, normalizeUrl, pickText } from '../utils/data';
@@ -470,6 +470,35 @@ export default function LoginScreen() {
     } catch (error: any) {
       setStatus(t('保存失败：{msg}', { msg: error?.message || String(error) }));
     }
+  };
+
+  const handleLogout = () => {
+    showDialog(
+      t('退出当前账号'),
+      t('将清除当前登录凭据并断开实时推送与云信连接，已保存的快速切号记录会保留。确定退出？'),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('退出登录'),
+          style: 'destructive',
+          onPress: async () => {
+            setLoading(true);
+            try {
+              await logoutPocketAccount('退出登录');
+              setManualToken('');
+              setStatus('');
+              setAccountInfo({ current: null, users: [] });
+              setProfileName('');
+              setProfileAvatar('');
+              setRenameCountText('');
+              showToast(t('已退出当前账号'));
+            } finally {
+              setLoading(false);
+            }
+          },
+        },
+      ],
+    );
   };
 
   const handleSendSms = async (answer?: string) => {
@@ -1045,13 +1074,24 @@ export default function LoginScreen() {
         <GlassSurface radius={22} role="card" style={styles.card}>
           <View style={styles.cardHead}>
             <AccountSectionTitle icon="account-switch-outline" title={t('口袋账号')} compact />
-            <Button
-              title={t('刷新')}
-              variant="tinted"
-              size="sm"
-              onPress={handleCheckToken}
-              disabled={loading}
-            />
+            <View style={styles.cardHeadActions}>
+              {settings.p48Token ? (
+                <Button
+                  title={t('退出登录')}
+                  variant="destructive"
+                  size="sm"
+                  onPress={handleLogout}
+                  disabled={loading}
+                />
+              ) : null}
+              <Button
+                title={t('刷新')}
+                variant="tinted"
+                size="sm"
+                onPress={handleCheckToken}
+                disabled={loading}
+              />
+            </View>
           </View>
           <Text style={[styles.accountSummary, { color: palette.labelSecondary }]}>
             {t('当前：{info}', {
@@ -2035,6 +2075,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
     marginBottom: 12,
+  },
+  cardHeadActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   field: {
     height: 44,

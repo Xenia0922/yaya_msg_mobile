@@ -63,6 +63,7 @@ import {
 } from '../native/PushNotify';
 import { resolveWatchedPushRooms } from '../services/realtimePush';
 import { useRoomGroupsStore } from '../services/roomGroups';
+import { logoutPocketAccount } from '../services/sessionReset';
 import { runManualUpdateCheck } from '../utils/appUpdateAction';
 import { hapticSelection, hapticSuccess } from '../utils/haptics';
 
@@ -402,6 +403,23 @@ export default function SettingsScreen() {
   );
 
   const customAppName = sanitizeCustomAppName(settings.customAppName);
+  const handleLogout = useCallback(() => {
+    showDialog(
+      t('退出当前账号'),
+      t('将清除当前登录凭据并断开实时推送与云信连接，已保存的快速切号记录会保留。确定退出？'),
+      [
+        { text: t('取消'), style: 'cancel' },
+        {
+          text: t('退出登录'),
+          style: 'destructive',
+          onPress: async () => {
+            await logoutPocketAccount('退出登录');
+            showToast(t('已退出当前账号'));
+          },
+        },
+      ],
+    );
+  }, [showToast, t]);
   const submitAppName = (raw: string) => {
     const next = sanitizeCustomAppName(raw);
     setAppNameVisible(false);
@@ -701,6 +719,19 @@ export default function SettingsScreen() {
               subtitle={t('成员与聚聚 · 关注 · 回关 · 互关')}
               onPress={() => navigation.navigate('SocialRelationsScreen')}
             />
+            {settings.p48Token ? (
+              <>
+                <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+                <Row
+                  icon="logout"
+                  title={t('退出当前账号')}
+                  subtitle={t('清除登录凭据并断开后台连接')}
+                  danger
+                  withChevron={false}
+                  onPress={handleLogout}
+                />
+              </>
+            ) : null}
           </Section>
 
           <Section title={t('外观与显示')} icon="palette-outline">

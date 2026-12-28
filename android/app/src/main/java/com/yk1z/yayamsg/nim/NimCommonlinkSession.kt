@@ -61,9 +61,13 @@ class NimCommonlinkSession(
   @Volatile private var sleepingInBackoff = false
   @Volatile private var fastRetryRequested = false
   @Volatile private var kickBackoffMs: Long = 0L
+  @Volatile private var kickBackoffUntilMs: Long = 0L
 
   fun applyKickBackoff(delayMs: Long) {
-    kickBackoffMs = maxOf(kickBackoffMs, delayMs.coerceAtLeast(1_000L))
+    val clamped = delayMs.coerceAtLeast(1_000L)
+    fastRetryRequested = false
+    kickBackoffMs = maxOf(kickBackoffMs, clamped)
+    kickBackoffUntilMs = maxOf(kickBackoffUntilMs, System.currentTimeMillis() + clamped)
   }
 
   fun requestFastRetry() {
@@ -97,8 +101,14 @@ class NimCommonlinkSession(
     }
   }
 
-  fun nudgeReconnect(resetBackoff: Boolean = false) {
+  fun nudgeReconnect(resetBackoff: Boolean = false, forceAfterKick: Boolean = false) {
     if (destroyed.get() || stopped || loggedIn) return
+    if (forceAfterKick) {
+      kickBackoffUntilMs = 0L
+      kickBackoffMs = 0L
+    } else if (System.currentTimeMillis() < kickBackoffUntilMs) {
+      return
+    }
     if (resetBackoff) {
       resetBackoffOnWake = true
     }
@@ -262,7 +272,7 @@ class NimCommonlinkSession(
             hadSession = true
             break
           }
-          if (fastRetryRequested) {
+          if (fastRetryRequested || kickBackoffMs > 0L) {
             break
           }
           Log.w("NimCommonlink", "[$tag] candidate ${target.first}:${target.second} failed: ${t.message}")
@@ -288,6 +298,9 @@ class NimCommonlinkSession(
       }
       val baseDelay = if (fastRetry) 400L else min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
       val delay = if (pendingKickDelay > 0L) maxOf(baseDelay, pendingKickDelay) else baseDelay
+      if (pendingKickDelay > 0L) {
+        kickBackoffUntilMs = maxOf(kickBackoffUntilMs, System.currentTimeMillis() + delay)
+      }
       if (!fastRetry) reconnectAttempt += 1
       sleepingInBackoff = true
       try {
@@ -301,6 +314,9 @@ class NimCommonlinkSession(
         continue
       } finally {
         sleepingInBackoff = false
+        if (System.currentTimeMillis() >= kickBackoffUntilMs) {
+          kickBackoffUntilMs = 0L
+        }
       }
     }
     post { onStatus("disconnected", null) }
@@ -464,6 +480,7 @@ class NimCommonlinkSession(
                 attemptHadSession = true
                 becameLoggedIn = true
                 sessionConnectedAt = System.currentTimeMillis()
+                kickBackoffUntilMs = 0L
 
                 post { onConnected() }
               }
