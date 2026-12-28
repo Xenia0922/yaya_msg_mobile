@@ -18,8 +18,6 @@ interface GlassToggleProps {
   accessibilityLabel?: string;
 }
 
-const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
-
 const TRACK_W = 50;
 const TRACK_H = 30;
 const THUMB_SIZE = 24;
@@ -89,7 +87,7 @@ export function GlassToggle({
   }
 
   return (
-    <AnimatedPressable
+    <Pressable
       onPress={() => {
         hapticSelection();
         onValueChange(!value);
@@ -103,16 +101,18 @@ export function GlassToggle({
         pressSV.value = reduceMotion ? 0 : withSpring(0, TOGGLE_SPRING);
       }}
       disabled={disabled}
-      hitSlop={8}
+      hitSlop={10}
+      pressRetentionOffset={20}
       accessibilityRole="switch"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ checked: value, disabled }}
-      style={[styles.track, trackAnimStyle]}
     >
-      <Reanimated.View style={[styles.thumb, thumbAnimStyle]}>
-        <View style={styles.thumbInner} />
+      <Reanimated.View pointerEvents="none" style={[styles.track, trackAnimStyle]}>
+        <Reanimated.View style={[styles.thumb, thumbAnimStyle]}>
+          <View style={styles.thumbInner} />
+        </Reanimated.View>
       </Reanimated.View>
-    </AnimatedPressable>
+    </Pressable>
   );
 }
 

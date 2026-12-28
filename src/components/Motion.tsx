@@ -152,6 +152,7 @@ export function ScalePressable({
 
   return (
     <Pressable
+      pressRetentionOffset={16}
       {...(props as PressableProps)}
       disabled={disabled}
       onPress={

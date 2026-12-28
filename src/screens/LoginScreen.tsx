@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, TextInput, StyleSheet, Linking, Platform } from 'react-native';
+import { View, Text, TextInput, StyleSheet, Linking, Platform, Keyboard } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useNavigation } from '@react-navigation/native';
@@ -502,6 +502,7 @@ export default function LoginScreen() {
   };
 
   const handleSendSms = async (answer?: string) => {
+    Keyboard.dismiss();
     if (!phone.trim() && !verify) {
       setStatus(t('请输入手机号'));
       return;
@@ -544,6 +545,7 @@ export default function LoginScreen() {
   };
 
   const handleLogin = async () => {
+    Keyboard.dismiss();
     if (!phone.trim() || !code.trim()) {
       setStatus(t('请输入手机号和短信验证码'));
       return;
@@ -590,6 +592,7 @@ export default function LoginScreen() {
   };
 
   const handlePasswordLogin = async () => {
+    Keyboard.dismiss();
     const mobile = phone.trim();
     if (!/^\d{6,20}$/.test(mobile) || !password) {
       setStatus(t('请输入手机号和密码'));
@@ -613,6 +616,7 @@ export default function LoginScreen() {
   };
 
   const handleRegister = async () => {
+    Keyboard.dismiss();
     if (!registration || registrationBusyRef.current) return;
     let { encrypted } = registration;
     if (registration.phase === 'new') {
@@ -691,6 +695,7 @@ export default function LoginScreen() {
   };
 
   const handleSaveManualToken = async () => {
+    Keyboard.dismiss();
     const parsed = parsePocketTokenBundle(manualToken);
     if (!parsed.token) {
       setStatus(t('请先粘贴token'));
@@ -1067,7 +1072,7 @@ export default function LoginScreen() {
           styles.content,
           { paddingTop: headerOffset, paddingBottom: bottomInset },
         ]}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         bottomOffset={24}
       >

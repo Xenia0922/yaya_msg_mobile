@@ -483,6 +483,7 @@ export function GlassSurface({
     }
     return (
       <Pressable
+        pressRetentionOffset={16}
         style={outerBoxStyle}
         onPress={onPress}
         onLongPress={onLongPress}
@@ -495,7 +496,11 @@ export function GlassSurface({
   }
 
   return (
-    <View pointerEvents={asBackground ? 'none' : 'auto'} style={outerBoxStyle} {...rest}>
+    <View
+      pointerEvents={rest.pointerEvents ?? (asBackground ? 'none' : 'auto')}
+      style={outerBoxStyle}
+      {...rest}
+    >
       {inner}
     </View>
   );

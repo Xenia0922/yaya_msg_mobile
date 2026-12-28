@@ -14,11 +14,10 @@ import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { shouldRenderToast, toastDurationMs, useUiStore } from '../store';
 import { usePalette } from '../theme';
-import { APPLE_DURATION, APPLE_SPRING_SNAPPY, APPLE_SPRING_STANDARD } from '../theme/motion';
+import { APPLE_DURATION, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { typography } from '../theme/typography';
 import { hapticSelection } from '../utils/haptics';
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const EXIT_DURATION_MS = APPLE_DURATION.toastExit;
 const DISMISS_DISTANCE = 24;
 const DISMISS_VELOCITY_Y = -350;
@@ -51,7 +50,6 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
   const scale = useSharedValue(0.91);
   const op = useSharedValue(0);
   const iconScale = useSharedValue(0.72);
-  const actionPress = useSharedValue(0);
   const toastIdSV = useSharedValue(toastId);
   const reduceMotionSV = useSharedValue(reduceMotion);
   const panActiveSV = useSharedValue(false);
@@ -257,11 +255,6 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
     transform: [{ scale: iconScale.value }],
   }));
 
-  const actionAnimStyle = useAnimatedStyle(() => ({
-    opacity: 1 - 0.22 * actionPress.value,
-    transform: [{ scale: reduceMotionSV.value ? 1 : 1 - 0.05 * actionPress.value }],
-  }));
-
   const resolvedTone = useMemo<ToastTone>(
     () => explicitTone ?? inferToastTone(message),
     [explicitTone, message],
@@ -396,18 +389,11 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
         {message}
       </Text>
       {showAction && toastAction ? (
-        <AnimatedPressable
+        <Pressable
           accessibilityRole="button"
           accessibilityLabel={toastAction.label}
-          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-          onPressIn={() => {
-            actionPress.value = reduceMotion
-              ? 1
-              : withTiming(1, { duration: 60, easing: Easing.out(Easing.quad) });
-          }}
-          onPressOut={() => {
-            actionPress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
-          }}
+          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+          pressRetentionOffset={16}
           onPress={() => {
             hapticSelection();
             const fn = toastAction.onPress;
@@ -415,12 +401,16 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
             hideToast(toastId);
             fn();
           }}
-          style={[styles.actionBtn, { backgroundColor: toneSoft }, actionAnimStyle]}
+          style={({ pressed }) => [
+            styles.actionBtn,
+            { backgroundColor: toneSoft },
+            pressed ? { opacity: 0.72 } : null,
+          ]}
         >
           <Text style={[typography.footnote, styles.actionText, { color: toneColor }]}>
             {toastAction.label}
           </Text>
-        </AnimatedPressable>
+        </Pressable>
       ) : null}
     </Pressable>
   );

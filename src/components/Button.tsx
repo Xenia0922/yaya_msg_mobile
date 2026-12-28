@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,21 +9,10 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import Reanimated, {
-  Easing as REasing,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-  withTiming,
-} from 'react-native-reanimated';
 import { GlassSurface } from './GlassSurface';
 import { SquircleView } from './SquircleView';
-import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
-import { APPLE_SPRING_SNAPPY } from '../theme/motion';
 import { hapticLight, hapticSelection } from '../utils/haptics';
-
-const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
 
 export type ButtonVariant = 'filled' | 'tinted' | 'plain' | 'destructive';
 export type ButtonSize = 'sm' | 'md' | 'lg';
@@ -124,40 +113,14 @@ export function Button({
   fullWidth,
 }: ButtonProps) {
   const palette = usePalette();
-  const { reduceMotion } = useAccessibilityPrefs();
-  const pressProgress = useSharedValue(0);
   const s = SIZE_MAP[size];
   const dim = !!disabled || !!loading;
   const { outerLayout, innerVisual, stretchInner } = splitButtonStyle(style);
   const shouldStretch = Boolean(fullWidth || stretchInner);
-  const hitSlop = size === 'sm' ? { top: 4, bottom: 4, left: 4, right: 4 } : undefined;
-
-  useEffect(() => {
-    if (dim) {
-      pressProgress.value = 0;
-    }
-  }, [dim, pressProgress]);
-
-  const pressAnimStyle = useAnimatedStyle(() => ({
-    opacity: 1 - (reduceMotion ? 0.16 : 0.1) * pressProgress.value,
-    transform: [{ scale: reduceMotion ? 1 : 1 - 0.035 * pressProgress.value }],
-  }));
-
-  const plainPressAnimStyle = useAnimatedStyle(() => ({
-    opacity: dim ? 0.45 : 1 - (reduceMotion ? 0.16 : 0.1) * pressProgress.value,
-    transform: [{ scale: reduceMotion ? 1 : 1 - 0.035 * pressProgress.value }],
-  }));
-
-  const handlePressIn = () => {
-    if (dim) return;
-    pressProgress.value = reduceMotion
-      ? 1
-      : withTiming(1, { duration: 65, easing: REasing.out(REasing.quad) });
-  };
-
-  const handlePressOut = () => {
-    pressProgress.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
-  };
+  const hitSlop =
+    size === 'sm'
+      ? { top: 6, bottom: 6, left: 6, right: 6 }
+      : { top: 4, bottom: 4, left: 4, right: 4 };
 
   const handlePress = () => {
     if (variant === 'filled' || variant === 'destructive') {
@@ -180,7 +143,7 @@ export function Button({
           : palette.label;
 
   const inner = (
-    <View style={styles.row}>
+    <View pointerEvents="none" style={styles.row}>
       {loading ? (
         <ActivityIndicator size="small" color={labelColor} style={{ marginRight: 6 }} />
       ) : icon ? (
@@ -220,18 +183,22 @@ export function Button({
 
   if (variant === 'tinted') {
     return (
-      <AnimatedPressable
+      <Pressable
         onPress={handlePress}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
         disabled={dim}
         hitSlop={hitSlop}
-        style={[fullWidth ? styles.full : null, outerLayout, pressAnimStyle]}
+        pressRetentionOffset={20}
+        style={({ pressed }) => [
+          fullWidth ? styles.full : null,
+          outerLayout,
+          pressed && !dim ? styles.pressed : null,
+        ]}
         accessibilityRole="button"
         accessibilityLabel={title}
         accessibilityState={{ disabled: dim, busy: !!loading }}
       >
         <GlassSurface
+          pointerEvents="none"
           role="chip"
           frostedOnly
           radius={s.radius}
@@ -241,44 +208,52 @@ export function Button({
         >
           {inner}
         </GlassSurface>
-      </AnimatedPressable>
+      </Pressable>
     );
   }
 
   if (variant === 'filled' || variant === 'destructive') {
     return (
-      <AnimatedPressable
+      <Pressable
         onPress={handlePress}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
         disabled={dim}
         hitSlop={hitSlop}
-        style={[fullWidth ? styles.full : null, outerLayout, pressAnimStyle]}
+        pressRetentionOffset={20}
+        style={({ pressed }) => [
+          fullWidth ? styles.full : null,
+          outerLayout,
+          pressed && !dim ? styles.pressed : null,
+        ]}
         accessibilityRole="button"
         accessibilityLabel={title}
         accessibilityState={{ disabled: dim, busy: !!loading }}
       >
-        <SquircleView radius={s.radius} style={surfaceBox}>
+        <SquircleView pointerEvents="none" radius={s.radius} style={surfaceBox}>
           {inner}
         </SquircleView>
-      </AnimatedPressable>
+      </Pressable>
     );
   }
 
   return (
-    <AnimatedPressable
+    <Pressable
       onPress={handlePress}
-      onPressIn={handlePressIn}
-      onPressOut={handlePressOut}
       disabled={dim}
       hitSlop={hitSlop}
-      style={[styles.box, baseBox, fullWidth ? styles.full : null, plainPressAnimStyle, style]}
+      pressRetentionOffset={20}
+      style={({ pressed }) => [
+        styles.box,
+        baseBox,
+        fullWidth ? styles.full : null,
+        dim ? styles.dim : pressed ? styles.pressed : null,
+        style,
+      ]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={{ disabled: dim, busy: !!loading }}
     >
       {inner}
-    </AnimatedPressable>
+    </Pressable>
   );
 }
 
@@ -286,6 +261,7 @@ const styles = StyleSheet.create({
   box: { alignItems: 'center', justifyContent: 'center' },
   full: { alignSelf: 'stretch' },
   dim: { opacity: 0.45 },
+  pressed: { opacity: 0.76 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   label: {
     fontFamily: fontFamily.system,

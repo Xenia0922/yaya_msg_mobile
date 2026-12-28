@@ -10,12 +10,11 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
-import { APPLE_SPRING_SNAPPY, APPLE_SPRING_STANDARD } from '../theme/motion';
+import { APPLE_SPRING_STANDARD } from '../theme/motion';
 import { useI18n } from '../i18n';
 import { hapticError, hapticLight, hapticSelection } from '../utils/haptics';
 import { SquircleView } from './SquircleView';
 
-const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
 const EXIT_DURATION_MS = 140;
 const ENTER_SCALE = 1.07;
 const EXIT_SCALE = 0.95;
@@ -59,7 +58,6 @@ function DialogActionButton({
   isRow,
   dividerStyle,
   pressedBg,
-  reduceMotion,
   onPress,
 }: {
   label: string;
@@ -71,37 +69,23 @@ function DialogActionButton({
   reduceMotion: boolean;
   onPress: () => void;
 }) {
-  const pressSV = useSharedValue(0);
-  const animStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: reduceMotion ? 1 : 1 - 0.03 * pressSV.value }],
-  }));
-  const pressedOverlayStyle = useAnimatedStyle(() => ({
-    opacity: pressSV.value,
-  }));
-
   return (
-    <AnimatedPressable
+    <Pressable
       onPress={onPress}
-      onPressIn={() => {
-        pressSV.value = reduceMotion
-          ? 1
-          : withTiming(1, { duration: 60, easing: Easing.out(Easing.quad) });
-      }}
-      onPressOut={() => {
-        pressSV.value = reduceMotion ? 0 : withSpring(0, APPLE_SPRING_SNAPPY);
-      }}
-      style={[styles.btn, isRow && styles.btnRow, dividerStyle, animStyle]}
+      pressRetentionOffset={20}
+      style={({ pressed }) => [
+        styles.btn,
+        isRow && styles.btnRow,
+        dividerStyle,
+        pressed ? { backgroundColor: pressedBg } : null,
+      ]}
       accessibilityRole="button"
       accessibilityLabel={label}
     >
-      <Reanimated.View
-        pointerEvents="none"
-        style={[StyleSheet.absoluteFill, { backgroundColor: pressedBg }, pressedOverlayStyle]}
-      />
       <Text style={[styles.btnText, { color }, strong && styles.btnTextStrong]} numberOfLines={1}>
         {label}
       </Text>
-    </AnimatedPressable>
+    </Pressable>
   );
 }
 
