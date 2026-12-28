@@ -170,7 +170,8 @@ assert.equal(matchesGlobalFeedTab(enrichedRealtime, 'TEAM K'), true);
 assert.equal(matchesGlobalFeedMsgType(enrichedRealtime.msgType, 'video'), true);
 
 // 5. globalRoomFeed: immediate refresh notify, metadata preservation, >300 pagination & cap termination
-let fetchHistoryHandler = async () => [];
+/** @type {(key: string, limit: number, anchor: number) => Promise<any[]>} */
+let fetchHistoryHandler = async (_key, _limit, _anchor) => [];
 const stored = new Map();
 const globalFeedMod = { exports: {} };
 vm.runInNewContext(transpile('src/services/globalRoomFeed.ts'), {
@@ -201,7 +202,8 @@ vm.runInNewContext(transpile('src/services/globalRoomFeed.ts'), {
       return {
         chatroomConnectChannelAuto: async () => {},
         chatroomDisconnectChannel: () => {},
-        chatroomFetchChannelHistory: (...args) => fetchHistoryHandler(...args),
+        chatroomFetchChannelHistory: (key, limit, anchor) =>
+          fetchHistoryHandler(key, limit, anchor),
         isPocketNimChatroomAvailable: () => true,
         onChatroomChannelMessage: () => () => {},
         onChatroomChannelStatus: () => () => {},
