@@ -2,7 +2,7 @@ import pocketApi from '../../api/pocket48';
 import { ALLOW_CUSTOM_SENDER_PROFILE } from '../../constants/identityFeatures';
 import { getSetting } from '../settings';
 import { useSettingsStore } from '../../store';
-import { logInfo } from '../../utils/runtimeLog';
+import { logInfo, logWarn } from '../../utils/runtimeLog';
 import { credentialsToProfile, normalizeCredentials } from './runtime';
 import { NimCredentials, NimSelfProfile } from './types';
 
@@ -12,6 +12,9 @@ let inflightToken = '';
 let generation = 0;
 
 let cachedToken = '';
+let lastLoadErrText = '';
+let lastLoadErrLoggedAt = 0;
+const LOAD_ERR_LOG_COOLDOWN_MS = 30_000;
 
 let selfProfileCache: NimSelfProfile | null = null;
 let selfProfileCacheToken = '';
@@ -35,12 +38,14 @@ const normalizePocketTokenFn: (raw: unknown) => string = (() => {
 
 function isAuthFailureError(err: unknown): boolean {
   const rec = (err && typeof err === 'object' ? err : null) as Record<string, any> | null;
-  if (rec?.status === 401 || rec?.apiStatus === 401) return true;
+  const status = Number(rec?.apiStatus ?? rec?.status ?? NaN);
+  if (status === 401 || (status >= 401000 && status <= 401999)) return true;
   const text = String(rec?.message ?? err ?? '');
   if (!text) return false;
   if (/token/i.test(text) && /(解析|parse|invalid|expired|失效|过期|无效)/i.test(text)) {
     return true;
   }
+  if (/(非法授权|未授权|unauthorized)|\b4010\d{2}\b/i.test(text)) return true;
   return /登录.*(失效|过期|无效)|login.*(expired|invalid|required)|401|未登录|请先登录/i.test(text);
 }
 
@@ -66,6 +71,23 @@ function invalidateChangedAccount(tokenNow: string): void {
     logInfo('[nim] 检测到口袋 token 变化，云信凭证缓存作废并重取', 'nim');
     clearNimCredentials();
   }
+}
+
+function recordLoadCredentialError(err: unknown): void {
+  const detail = String(
+    err instanceof Error ? err.message : (err as Record<string, unknown>)?.message || err || '',
+  ).trim();
+  if (!detail) return;
+  const now = Date.now();
+  if (detail === lastLoadErrText && now - lastLoadErrLoggedAt < LOAD_ERR_LOG_COOLDOWN_MS) {
+    return;
+  }
+  lastLoadErrText = detail;
+  lastLoadErrLoggedAt = now;
+  const tag = isAuthFailureError(err) ? '口袋登录凭证可能已失效' : '网络或接口异常';
+  try {
+    logWarn(`[nim] 拉取云信登录凭证失败（${tag}）：${detail}`, 'nim');
+  } catch {}
 }
 
 export async function loadNimCredentials(force = false): Promise<NimCredentials | null> {
@@ -96,9 +118,16 @@ export async function loadNimCredentials(force = false): Promise<NimCredentials 
       if (creds) {
         cached = creds;
         cachedToken = tokenNow;
+        lastLoadErrText = '';
+        lastLoadErrLoggedAt = 0;
+      } else {
+        recordLoadCredentialError('接口返回中缺少 accid 或 token');
       }
       return creds;
-    } catch {
+    } catch (err) {
+      if (requestGeneration === generation && tokenNow === currentPocketToken()) {
+        recordLoadCredentialError(err);
+      }
       return null;
     } finally {
       if (inflight === requestRef.current) {
@@ -257,6 +286,8 @@ export function clearNimCredentials(): void {
   generation += 1;
   cached = null;
   cachedToken = '';
+  lastLoadErrText = '';
+  lastLoadErrLoggedAt = 0;
   selfProfileCache = null;
   selfProfileCacheToken = '';
   selfProfileCacheExpiresAt = 0;

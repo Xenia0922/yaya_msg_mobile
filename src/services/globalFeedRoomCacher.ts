@@ -134,6 +134,8 @@ async function syncSingleFollowedRoom(
   let sorted: RoomMessage[] = [];
   let freshNextTime = 0;
   let usedQChat = false;
+  let sourceTruncated = false;
+  let rawWindowOldestMs = 0;
 
   if (isValidQChatIdPair(cleanSid, channelId)) {
     try {
@@ -157,7 +159,9 @@ async function syncSingleFollowedRoom(
       let matchedRoom: Member | undefined;
       let fallbackByMid: Member | undefined;
       for (const m of members) {
-        const ids = [m.id, m.userId, m.memberId].map((v) => String(v || '').trim()).filter(Boolean);
+        const ids = [m.id, m.userId, m.memberId, m.accId, m.account]
+          .map((v) => String(v || '').trim())
+          .filter((v) => v && v !== '0');
         for (const id of ids) allMemberIds.add(id);
         if (
           !matchedRoom &&
@@ -171,20 +175,32 @@ async function syncSingleFollowedRoom(
       }
       if (!matchedRoom) matchedRoom = fallbackByMid;
       if (matchedRoom) {
-        const matchedIds = [matchedRoom.id, matchedRoom.userId, matchedRoom.memberId]
+        const matchedIds = [
+          matchedRoom.id,
+          matchedRoom.userId,
+          matchedRoom.memberId,
+          matchedRoom.accId,
+          matchedRoom.account,
+        ]
           .map((v) => String(v || '').trim())
-          .filter(Boolean);
+          .filter((v) => v && v !== '0');
         for (const id of matchedIds) ownerIds.add(id);
       }
       const fallbackRoom = matchedRoom || ({} as Member);
       const memberOnly = visible.filter((m) =>
         isQChatMemberMessage(m as RoomMessageWire, ownerIds, allMemberIds, fallbackRoom),
       );
-      if (!memberOnly.length) return;
-      sorted = tagChannel(sortMessagesNewestFirst(memberOnly), channelId);
-      const oldest = rawList[rawList.length - 1];
-      const oldestTs = Number(oldest?.time || 0) || getMessageTime(sorted[sorted.length - 1]);
-      freshNextTime = rawList.length >= 40 && oldestTs > 0 ? oldestTs : 0;
+      if (!memberOnly.length) {
+        // 40 条原始 QChat 消息全是粉丝发言时，回退口袋官方只看房主接口，避免漏缓存成员消息
+        usedQChat = false;
+      } else {
+        sorted = tagChannel(sortMessagesNewestFirst(memberOnly), channelId);
+        const oldest = rawList[rawList.length - 1];
+        const oldestTs = Number(oldest?.time || 0) || getMessageTime(sorted[sorted.length - 1]);
+        rawWindowOldestMs = oldestTs;
+        freshNextTime = rawList.length >= 40 && oldestTs > 0 ? oldestTs : 0;
+        sourceTruncated = freshNextTime > 0;
+      }
     } catch {
       // QChat 不可用时回退 HTTP
       usedQChat = false;
@@ -216,6 +232,8 @@ async function syncSingleFollowedRoom(
 
     sorted = tagChannel(sortMessagesNewestFirst(visible), channelId);
     freshNextTime = getNextTime(res, sorted);
+    sourceTruncated = freshNextTime > 0 && list.length >= 20;
+    rawWindowOldestMs = 0;
   }
 
   if (queueGeneration !== startGen || readCurrentToken() !== token) return;
@@ -227,6 +245,8 @@ async function syncSingleFollowedRoom(
       {
         isTopRefresh: true,
         pageLimit: usedQChat ? 40 : 20,
+        sourceTruncated,
+        incomingWindowOldestMs: usedQChat && rawWindowOldestMs > 0 ? rawWindowOldestMs : undefined,
         maxPerRoom: 400,
       },
     );

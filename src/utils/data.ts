@@ -114,7 +114,14 @@ const DELETED_MESSAGE_TYPES = new Set([
   'RECALL_MSG',
 ]);
 
-const CONTROL_ONLY_MESSAGE_TYPES = new Set(['TEAM_VOICE', 'VOICE_OPERATE']);
+const CONTROL_ONLY_MESSAGE_TYPES = new Set([
+  'TEAM_VOICE',
+  'VOICE_OPERATE',
+  'ESSENCE_OPERATE',
+  'TOP_OPERATE',
+  'PIN_OPERATE',
+  'ROOM_OPERATE',
+]);
 
 const TOP_LEVEL_CONTROL_WRAPPER_TYPES = new Set([
   '',
@@ -331,7 +338,7 @@ export function isHiddenControlMessage(item: any): boolean {
   const ext = parseMaybeJson(item?.extInfo ?? item?.ext);
   const att = parseMaybeJson(item?.attachment);
   const types = extractMessageTypes(item, body, ext, att);
-  return types.some((tp) => CONTROL_ONLY_MESSAGE_TYPES.has(tp));
+  return types.some((tp) => CONTROL_ONLY_MESSAGE_TYPES.has(tp) || /^[A-Z0-9_]+_OPERATE$/.test(tp));
 }
 
 export function extractDeletedMessageIds(item: any): string[] {

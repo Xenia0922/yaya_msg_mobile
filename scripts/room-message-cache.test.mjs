@@ -66,6 +66,47 @@ assert.equal(gapRes.hasGap, true);
 assert.equal(gapRes.messages.length, 20);
 assert.equal(gapRes.messages[0].msgId, 'new-0');
 
+// 3b. QChat 过滤粉丝后仅剩少量成员消息但原始分页已截断（sourceTruncated=true）且窗口下界晚于旧缓存 -> 必须判 hasGap=true，避免吞中间消息
+const filteredSparseNew = [
+  { msgId: 'idol-9', msgTime: 9000 },
+  { msgId: 'idol-8', msgTime: 8000 },
+];
+const filteredGap = mergeIncrementalRoomMessages(oldCached, filteredSparseNew, {
+  isTopRefresh: true,
+  pageLimit: 40,
+  sourceTruncated: true,
+  incomingWindowOldestMs: 6000,
+});
+assert.equal(
+  filteredGap.hasGap,
+  true,
+  '原始 QChat 分页被粉丝刷满截断且未覆盖到旧缓存时间点时必须判为断层',
+);
+assert.deepEqual(
+  filteredGap.messages.map((m) => m.msgId),
+  ['idol-9', 'idol-8'],
+);
+
+// 3c. 若原始窗口下界已覆盖到旧缓存（incomingWindowOldestMs <= newestCached），即使无重叠也不应误丢旧缓存
+const coveredNoGap = mergeIncrementalRoomMessages(oldCached, filteredSparseNew, {
+  isTopRefresh: true,
+  pageLimit: 40,
+  sourceTruncated: true,
+  incomingWindowOldestMs: 950,
+});
+assert.equal(coveredNoGap.hasGap, false, '原始窗口已覆盖旧缓存最新时间点，不应误判断层');
+assert.equal(coveredNoGap.messages.length, 4);
+
+// 3d. 若未截断（sourceTruncated=false，已拉到房间最早历史），即使无重叠也不应判为断层
+const untruncatedNoGap = mergeIncrementalRoomMessages(oldCached, filteredSparseNew, {
+  isTopRefresh: true,
+  pageLimit: 40,
+  sourceTruncated: false,
+  incomingWindowOldestMs: 6000,
+});
+assert.equal(untruncatedNoGap.hasGap, false);
+assert.equal(untruncatedNoGap.messages.length, 4);
+
 // 4. LRU 容量淘汰与保护键
 const entries = [
   {

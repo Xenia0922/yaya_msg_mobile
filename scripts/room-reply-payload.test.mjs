@@ -150,7 +150,14 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     '../../i18n': { t: (/** @type {any} */ s) => s },
   });
   const roomDomain = loadTs('../src/screens/followedRooms/roomDomain.ts', {
-    '../../i18n': { t: (/** @type {any} */ s) => s },
+    '../../i18n': {
+      t: (/** @type {any} */ s, /** @type {any} */ vars) =>
+        vars
+          ? String(s).replace(/\{(\w+)\}/g, (_m, k) =>
+              vars[k] !== undefined ? String(vars[k]) : `{${k}}`,
+            )
+          : s,
+    },
     '../../utils/data': dataMod,
     './messageUtils': messageUtils,
   });
@@ -194,7 +201,7 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
   assert.equal(dataMod.messageText(extInfoDel), '');
   assert.equal(dataMod.extractDeletedMessageIds(extInfoDel).includes('orig-3'), true);
 
-  // (c) TEAM_VOICE / VOICE_OPERATE hidden control but not DELETE
+  // (c) TEAM_VOICE / VOICE_OPERATE / ESSENCE_OPERATE hidden control but not DELETE
   const teamVoice = {
     msgType: 'TEAM_VOICE',
     bodys: { messageType: 'TEAM_VOICE', operateType: 'openVoice' },
@@ -203,12 +210,56 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     msgType: 'VOICE_OPERATE',
     bodys: { messageType: 'VOICE_OPERATE' },
   };
+  const essenceOp = {
+    msgType: 'ESSENCE_OPERATE',
+    fromAccount: '20260917212816_z5shnflm',
+    bodys: { messageType: 'ESSENCE_OPERATE' },
+  };
+  const topOp = {
+    msgType: 'TOP_OPERATE',
+    bodys: { messageType: 'TOP_OPERATE' },
+  };
   assert.equal(dataMod.isDeletedMessage(teamVoice), false);
   assert.equal(dataMod.isHiddenControlMessage(teamVoice), true);
   assert.equal(dataMod.messageText(teamVoice), '');
   assert.equal(dataMod.isDeletedMessage(voiceOp), false);
   assert.equal(dataMod.isHiddenControlMessage(voiceOp), true);
   assert.equal(dataMod.messageText(voiceOp), '');
+  assert.equal(dataMod.isDeletedMessage(essenceOp), false);
+  assert.equal(dataMod.isHiddenControlMessage(essenceOp), true);
+  assert.equal(dataMod.messageText(essenceOp), '');
+  assert.equal(dataMod.messagePreviewText(essenceOp), '');
+  assert.equal(dataMod.isHiddenControlMessage(topOp), true);
+  assert.equal(dataMod.messageText(topOp), '');
+
+  // (c2) resolveMemberDisplayName skips synthetic placeholder names & isIdolMessage matches accId
+  assert.equal(
+    roomDomain.resolveMemberDisplayName(
+      '用户 20260917212816_z5shnflm',
+      '20260917212816_z5shnflm',
+      'GNZ48-周文迪',
+    ),
+    'GNZ48-周文迪',
+    '缺昵称合成的占位名应回退到成员真实名称',
+  );
+  assert.equal(
+    roomDomain.resolveMemberDisplayName('未知用户', '100', 'GNZ48-周文迪'),
+    'GNZ48-周文迪',
+  );
+  assert.equal(
+    roomDomain.resolveMemberDisplayName('周文迪小号', '100', 'GNZ48-周文迪'),
+    '周文迪小号',
+    '真实昵称应原样保留',
+  );
+  assert.equal(
+    roomDomain.isIdolMessage(
+      { fromAccount: '20260917212816_z5shnflm', bodys: { text: '早安' } },
+      { id: '999', ownerName: 'GNZ48-周文迪', accId: '20260917212816_z5shnflm' },
+      true,
+    ),
+    true,
+    '仅带云信 fromAccount 的成员消息应通过 accId 识别为房主',
+  );
 
   // (d) Normal user TEXT literal 'DELETE' must NOT be treated as DELETE control
   const userTextObj = { msgType: 'TEXT', bodys: { text: 'DELETE', messageType: 'TEXT' } };

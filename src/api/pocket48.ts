@@ -57,11 +57,21 @@ function responseMessage(data: unknown, fallback: string): string {
 }
 
 export function isPocketAuthError(value: unknown): boolean {
-  const text = String(value || '');
+  const rec = value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  const status = Number(rec?.apiStatus ?? rec?.status ?? NaN);
+  if (status === 401 || (status >= 401000 && status <= 401999)) return true;
+  const text =
+    value instanceof Error
+      ? value.message
+      : rec && typeof rec.message === 'string'
+        ? rec.message
+        : String(value || '');
   if (!text) return false;
   if (/token/i.test(text) && /(解析|parse|invalid|expired|失效|过期|无效)/i.test(text)) {
     return true;
   }
+  if (/(非法授权|未授权|unauthorized)/i.test(text)) return true;
+  if (/\b4010\d{2}\b|\(401\)/.test(text)) return true;
   return /登录.*(失效|过期|无效)|login.*(expired|invalid|required)/i.test(text);
 }
 
@@ -71,14 +81,22 @@ function assertPocketOk<T = ApiEnvelope>(
   checkAuthError = true,
 ): T {
   const detail = responseMessage(data, fallback);
-  if (checkAuthError && isPocketAuthError(detail)) {
-    throw new Error(detail);
+  const status = (data as ApiEnvelope | null | undefined)?.status ?? (data as ApiEnvelope)?.code;
+  const formatted =
+    status !== undefined && status !== 200 && status !== 0 ? `${detail} (${status})` : detail;
+  if (checkAuthError && (isPocketAuthError(detail) || isPocketAuthError(formatted))) {
+    const err = new Error(formatted) as Error & {
+      apiStatus?: number;
+      rawMessage?: string;
+    };
+    if (typeof status === 'number') err.apiStatus = status;
+    err.rawMessage = detail;
+    throw err;
   }
   if (responseOk(data)) return data as T;
   if (/\bpa\b|签名|signature/i.test(detail)) {
     invalidatePaCache();
   }
-  const status = (data as ApiEnvelope | null | undefined)?.status ?? (data as ApiEnvelope)?.code;
   const err = new Error(status !== undefined ? `${detail} (${status})` : detail) as Error & {
     apiStatus?: number;
     rawMessage?: string;

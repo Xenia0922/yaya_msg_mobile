@@ -100,6 +100,20 @@ export function senderProfile(item: RoomMessageWire, _room: Member): SenderProfi
   return res;
 }
 
+export function resolveMemberDisplayName(
+  msgName: string | null | undefined,
+  senderId: string | null | undefined,
+  fallbackName: string,
+): string {
+  const trimmed = String(msgName || '').trim();
+  const id = String(senderId || '').trim();
+  const synthetic = id ? t('用户 {id}', { id }) : '';
+  if (trimmed && trimmed !== t('未知用户') && (!synthetic || trimmed !== synthetic)) {
+    return trimmed;
+  }
+  return fallbackName;
+}
+
 export function isIdolMessage(
   item: RoomMessageWire,
   room: Member,
@@ -111,7 +125,9 @@ export function isIdolMessage(
   const ext = extraInfo(item);
 
   const profile = sender || senderProfile(item, room);
-  const ownerIds = [room.id, room.userId, room.memberId].map(String).filter(Boolean);
+  const ownerIds = [room.id, room.userId, room.memberId, room.accId, room.account]
+    .map((v) => String(v ?? '').trim())
+    .filter((v) => v && v !== '0');
   if (profile.id && ownerIds.includes(String(profile.id))) return true;
 
   if (profile.id) return false;
@@ -167,7 +183,7 @@ export function matchFollowedMember<T extends MemberSummary>(
   const target = String(id || '').trim();
   if (!target) return undefined;
   return members.find((item) => {
-    const ids = [item?.id, item?.userId, item?.memberId, item?.account].map((v) =>
+    const ids = [item?.id, item?.userId, item?.memberId, item?.account, item?.accId].map((v) =>
       String(v ?? '').trim(),
     );
     return ids.includes(target);
@@ -177,9 +193,9 @@ export function matchFollowedMember<T extends MemberSummary>(
 export function buildMemberIdSet(members: MemberSummary[]): Set<string> {
   const set = new Set<string>();
   (members || []).forEach((m) => {
-    [m?.id, m?.userId, m?.memberId].forEach((v) => {
+    [m?.id, m?.userId, m?.memberId, m?.account, m?.accId].forEach((v) => {
       const s = String(v ?? '').trim();
-      if (s) set.add(s);
+      if (s && s !== '0') set.add(s);
     });
   });
   return set;
