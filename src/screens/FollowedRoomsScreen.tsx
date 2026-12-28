@@ -97,6 +97,7 @@ import {
 import {
   shortName,
   senderProfile,
+  resolveMemberDisplayName,
   isIdolMessage,
   currentUserIdFrom,
   messageRole,
@@ -216,7 +217,7 @@ import {
 import { UserDecorRow, AvatarWithFrame, TeamLogoImage } from '../components/UserDecor';
 import { t, useI18n } from '../i18n';
 import { logInfo, logWarn } from '../utils/runtimeLog';
-import pocketApi from '../api/pocket48';
+import pocketApi, { isPocketAuthError } from '../api/pocket48';
 import PlayerScreen from '../player';
 import Clipboard from '@react-native-clipboard/clipboard';
 import DanmakuSettingsSheet from '../components/DanmakuSettingsSheet';
@@ -1512,9 +1513,9 @@ function resolveRoomMessageRole(
 }
 
 function isQChatMemberMessage(msg: RoomMessageWire, room: Member, memberIds: Set<string>): boolean {
-  const ownerIds = [room.id, room.userId, room.memberId]
+  const ownerIds = [room.id, room.userId, room.memberId, room.accId, room.account]
     .map((v) => String(v || '').trim())
-    .filter(Boolean);
+    .filter((v) => v && v !== '0');
   const profile = senderProfile(msg, room);
   const senderId = String(profile.id || '').trim();
   if (senderId && ownerIds.includes(senderId)) return true;
@@ -1638,13 +1639,13 @@ const RoomChatRow = React.memo(function RoomChatRow({
   const profile = senderMember
     ? {
         id: senderMember.id,
-        name: (msgProfile.name || '').trim() || senderMember.ownerName,
+        name: resolveMemberDisplayName(msgProfile.name, senderId, senderMember.ownerName),
         avatar: msgProfile.avatar || senderMember.avatar,
       }
     : isRoomOwner
       ? {
           id: room.id,
-          name: (msgProfile.name || '').trim() || shortName(room),
+          name: resolveMemberDisplayName(msgProfile.name, senderId, shortName(room)),
           avatar: msgProfile.avatar || room.avatar,
         }
       : msgProfile;
@@ -2526,9 +2527,9 @@ export default function FollowedRoomsScreen() {
   const memberLookupMap = useMemo(() => {
     const map = new Map<string, Member>();
     for (const item of members) {
-      for (const rawId of [item?.id, item?.userId, item?.memberId, item?.account]) {
+      for (const rawId of [item?.id, item?.userId, item?.memberId, item?.account, item?.accId]) {
         const key = String(rawId ?? '').trim();
-        if (key && !map.has(key)) map.set(key, item);
+        if (key && key !== '0' && !map.has(key)) map.set(key, item);
       }
     }
     return map;
@@ -2747,7 +2748,7 @@ export default function FollowedRoomsScreen() {
   const [roomLoadedOnce, setRoomLoadedOnce] = useState(false);
 
   const [followedError, setFollowedError] = useState('');
-  const [, setRoomMsgError] = useState('');
+  const [roomMsgError, setRoomMsgError] = useState('');
   const [roomGate, setRoomGate] = useState<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
   const roomGateRef = useRef<Exclude<RoomGateInfo, { kind: 'open' }> | null>(null);
   roomGateRef.current = roomGate;
@@ -5596,6 +5597,8 @@ export default function FollowedRoomsScreen() {
     smallMissingRetriedRef.current.clear();
     roomMessagesCache.current = {};
     deletedRoomMsgIdsRef.current.clear();
+    setFollowedError('');
+    setRoomMsgError('');
     setRoomGate(null);
     setRoomGateAnswer('');
     setRoomGateError('');
@@ -5909,6 +5912,7 @@ export default function FollowedRoomsScreen() {
       let pagesRead = 0;
       let totalRawCount = 0;
       let lastNextTime = 0;
+      let lastOldestRawTime = 0;
       let lastExcludeMsgId: string | undefined;
       let lastHasMore = false;
 
@@ -5957,6 +5961,7 @@ export default function FollowedRoomsScreen() {
             ? Math.max(1, oldestTime - 1)
             : 0;
         lastNextTime = nextCursorTime;
+        if (oldestTime > 0) lastOldestRawTime = oldestTime;
         lastExcludeMsgId = nextExcludeMsgId;
         lastHasMore = rawList.length >= limit && oldestTime > 0;
 
@@ -5986,6 +5991,7 @@ export default function FollowedRoomsScreen() {
         list: sorted,
         rawCount: totalRawCount,
         nextTime: lastNextTime,
+        oldestRawTime: lastOldestRawTime,
         excludeMsgId: lastExcludeMsgId,
         hasMore: lastHasMore,
       };
@@ -6454,7 +6460,12 @@ export default function FollowedRoomsScreen() {
         const useQChatDirect =
           canUseQChat && !(nextMode === 'small' && smallRoomQuestionEnabledRef.current);
         let usedQChatSource = false;
-        let qchatMeta: { nextTime: number; excludeMsgId?: string; hasMore: boolean } | null = null;
+        let qchatMeta: {
+          nextTime: number;
+          excludeMsgId?: string;
+          hasMore: boolean;
+          oldestRawTime: number;
+        } | null = null;
         let list: unknown[] = [];
         let res: unknown = null;
 
@@ -6470,8 +6481,8 @@ export default function FollowedRoomsScreen() {
                   endTime: 0,
                   limit: 100,
                 });
-                if (qc.rawCount > 0) {
-                  triedQChatInOpen = true;
+                triedQChatInOpen = true;
+                if (includeFans ? qc.rawCount > 0 : qc.list.length > 0) {
                   return { source: 'qchat' as const, qc };
                 }
               } catch {
@@ -6500,6 +6511,7 @@ export default function FollowedRoomsScreen() {
             nextTime: fetched.qc.nextTime,
             excludeMsgId: fetched.qc.excludeMsgId,
             hasMore: fetched.qc.hasMore,
+            oldestRawTime: fetched.qc.oldestRawTime,
           };
           list = fetched.qc.list;
           sorted = fetched.qc.list;
@@ -6636,6 +6648,11 @@ export default function FollowedRoomsScreen() {
               deletedIds: deletedRoomMsgIdsRef.current,
               isTopRefresh: true,
               pageLimit: 20,
+              sourceTruncated: usedQChatSource
+                ? Boolean(qchatMeta?.hasMore)
+                : freshNextTime > 0 && list.length >= 20,
+              incomingWindowOldestMs:
+                usedQChatSource && qchatMeta?.oldestRawTime ? qchatMeta.oldestRawTime : undefined,
               maxPerRoom: 400,
             },
           );
@@ -6666,6 +6683,7 @@ export default function FollowedRoomsScreen() {
 
         setRoomLoadedOnce(true);
         setRoomMsgError('');
+        setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
         setRoomGate(null);
         setRoomGateAnswer('');
         setRoomGateError('');
@@ -6766,6 +6784,7 @@ export default function FollowedRoomsScreen() {
             };
             setRoomLoadedOnce(true);
             setRoomMsgError('');
+            setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
             setRoomGate(null);
             setRoomGateAnswer('');
             setRoomGateError('');
@@ -7528,7 +7547,19 @@ export default function FollowedRoomsScreen() {
     try {
       const curMsgsForChannel =
         roomMessagesChannelRef.current === channelId ? roomMessagesRef.current : [];
-      const curNewest = curMsgsForChannel.length ? getMessageTime(curMsgsForChannel[0]) : 0;
+      const isInRefreshScope = (m: RoomMessage) =>
+        !isHiddenControlMessage(m) &&
+        (showFanMessages ||
+          isQChatMemberMessage(m, selectedRoom, memberIdSetRef.current) ||
+          resolveRoomMessageRole(
+            m,
+            selectedRoom,
+            false,
+            currentUserIdRef.current,
+            memberIdSetRef.current,
+          ) === 'idol');
+      const curScopeMsgs = curMsgsForChannel.filter(isInRefreshScope);
+      const curNewest = curScopeMsgs.length ? getMessageTime(curScopeMsgs[0]) : 0;
       const incBeginTime = curNewest > 1000 ? curNewest - 1000 : 0;
       let sorted: RoomMessage[] = [];
       let usedQChatRefresh = false;
@@ -7542,8 +7573,17 @@ export default function FollowedRoomsScreen() {
             endTime: 0,
             limit: Math.max(ROOM_REFRESH_LIMIT, 40),
           });
-          sorted = qc.list;
-          usedQChatRefresh = true;
+          // 只看成员模式下若 4 页原始 QChat 全被粉丝消息占满且未触达 incBeginTime，回退口袋官方房主接口避免漏消息
+          const fanFloodTruncated =
+            !showFanMessages &&
+            qc.list.length === 0 &&
+            qc.hasMore &&
+            incBeginTime > 0 &&
+            qc.oldestRawTime > incBeginTime;
+          if (!fanFloodTruncated) {
+            sorted = qc.list;
+            usedQChatRefresh = true;
+          }
         } catch {
           // QChat 不可用时回退 HTTP
         }
@@ -7568,6 +7608,8 @@ export default function FollowedRoomsScreen() {
           'messages',
           'list',
         ]);
+        setRoomMsgError('');
+        setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
         if (!list || list.length === 0) return;
         const { visible, deletedIdsFound } = filterVisibleRoomMessages(
           list.filter(Boolean) as RoomMessage[],
@@ -7575,11 +7617,17 @@ export default function FollowedRoomsScreen() {
         );
         if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
         sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
+      } else {
+        setRoomMsgError('');
+        setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
       }
       if (!sorted.length) return;
 
       const prevMsgs = roomMessagesRef.current;
-      const prevNewest = prevMsgs.length ? getMessageTime(prevMsgs[0]) : 0;
+      const prevScopeMsgs = prevMsgs.filter(isInRefreshScope);
+      const prevOldest = prevScopeMsgs.length
+        ? getMessageTime(prevScopeMsgs[prevScopeMsgs.length - 1])
+        : 0;
 
       const prevKeys = new Set<string>();
       for (const m of prevMsgs) {
@@ -7587,7 +7635,9 @@ export default function FollowedRoomsScreen() {
         for (const id of collectRoomMessageIds(m)) prevKeys.add(id);
       }
       const hasFresh = sorted.some((m) => {
-        if (getMessageTime(m) < prevNewest) return false;
+        if (prevScopeMsgs.length >= ROOM_REFRESH_LIMIT && prevOldest > 0) {
+          if (getMessageTime(m) < prevOldest) return false;
+        }
         if (prevKeys.has(messageKey(m))) return false;
         return !collectRoomMessageIds(m).some((id) => prevKeys.has(id));
       });
@@ -7646,6 +7696,7 @@ export default function FollowedRoomsScreen() {
             seq === roomSeqRef.current &&
             activeChannelRef.current === channelId
           ) {
+            setRoomMsgError('');
             setRoomMessages((prev) => {
               if (activeChannelRef.current !== channelId) return prev;
               const merged = mergeMessages(prev, qc.list);
@@ -7672,6 +7723,8 @@ export default function FollowedRoomsScreen() {
           seq,
           includeFans: showFanMessages,
         });
+      } else if (isPocketAuthError(err)) {
+        setRoomMsgError(errorMessage(err));
       }
     } finally {
       refreshingRef.current = false;
@@ -8307,41 +8360,103 @@ export default function FollowedRoomsScreen() {
   }, [activeGroupId, roomFilter, selectedRoom, searchOpen, memberBrowseOpen]);
 
   const roomsGroupHeader = useMemo(() => {
-    if (!token || visibleFollowedRooms.length === 0) return null;
-    if (roomGroups.length === 0) {
-      return (
-        <View style={styles.groupStripWrap}>
+    const authBanner =
+      token && followedError && isPocketAuthError(followedError) ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            marginHorizontal: 14,
+            marginBottom: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 14,
+            borderCurve: 'continuous',
+            backgroundColor: palette.dangerSoft,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: palette.danger,
+          }}
+        >
+          <MaterialCommunityIcons name="alert-circle-outline" size={16} color={palette.danger} />
+          <Text
+            numberOfLines={2}
+            style={{
+              fontSize: 12,
+              fontFamily: fontFamily.system,
+              fontWeight: '600',
+              color: palette.label,
+              flex: 1,
+            }}
+          >
+            {t('口袋登录已失效，请重新登录以恢复消息')}
+          </Text>
           <ScalePressable
-            pressedScale={0.94}
+            activeOpacity={0.75}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
             onPress={() => {
               hapticSelection();
-              setGroupsModalState({ visible: true });
+              navigation.navigate('LoginScreen');
             }}
-            accessibilityRole="button"
-            accessibilityLabel={t('创建分组')}
-            hitSlop={6}
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              backgroundColor: palette.danger,
+            }}
           >
-            <GlassSurface
-              role="chip"
-              radius={17}
-              frostedOnly
+            <Text
               style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 5,
-                height: 34,
-                paddingHorizontal: 12,
-                borderColor:
-                  palette.name === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(18,22,36,0.07)',
+                fontSize: 11,
+                fontFamily: fontFamily.system,
+                fontWeight: '700',
+                color: palette.onTint,
               }}
             >
-              <MaterialCommunityIcons name="folder-plus-outline" size={16} color={palette.tint} />
-              <Text style={{ fontSize: 12, fontWeight: '600', color: palette.tint }}>
-                {t('分组')}
-              </Text>
-            </GlassSurface>
+              {t('重新登录')}
+            </Text>
           </ScalePressable>
         </View>
+      ) : null;
+    if (!token || visibleFollowedRooms.length === 0) return authBanner;
+    if (roomGroups.length === 0) {
+      return (
+        <>
+          {authBanner}
+          <View style={styles.groupStripWrap}>
+            <ScalePressable
+              pressedScale={0.94}
+              onPress={() => {
+                hapticSelection();
+                setGroupsModalState({ visible: true });
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t('创建分组')}
+              hitSlop={6}
+            >
+              <GlassSurface
+                role="chip"
+                radius={17}
+                frostedOnly
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  height: 34,
+                  paddingHorizontal: 12,
+                  borderColor:
+                    palette.name === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(18,22,36,0.07)',
+                }}
+              >
+                <MaterialCommunityIcons name="folder-plus-outline" size={16} color={palette.tint} />
+                <Text style={{ fontSize: 12, fontWeight: '600', color: palette.tint }}>
+                  {t('分组')}
+                </Text>
+              </GlassSurface>
+            </ScalePressable>
+          </View>
+        </>
       );
     }
     const groupOptions = [
@@ -8358,53 +8473,62 @@ export default function FollowedRoomsScreen() {
       }),
     ];
     return (
-      <View style={styles.groupStripWrap}>
-        <View style={styles.groupStripSegWrap}>
-          <GlassSegmentedScroll
-            role="chip"
-            frostedOnly
-            height={34}
-            labelFontSize={12}
-            cellPaddingHorizontal={11}
-            options={groupOptions}
-            value={activeGroupId || '__all__'}
-            onChange={(k) => startTransition(() => setActiveGroupId(k === '__all__' ? null : k))}
-          />
-        </View>
-        <ScalePressable
-          pressedScale={0.92}
-          onPress={() => {
-            hapticSelection();
-            setGroupsModalState({ visible: true });
-          }}
-          accessibilityRole="button"
-          accessibilityLabel={t('管理分组')}
-          hitSlop={6}
-        >
-          <GlassSurface
-            role="chip"
-            radius={17}
-            frostedOnly
-            style={[
-              styles.groupManageBtn,
-              {
-                borderColor:
-                  palette.name === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(18,22,36,0.07)',
-              },
-            ]}
+      <>
+        {authBanner}
+        <View style={styles.groupStripWrap}>
+          <View style={styles.groupStripSegWrap}>
+            <GlassSegmentedScroll
+              role="chip"
+              frostedOnly
+              height={34}
+              labelFontSize={12}
+              cellPaddingHorizontal={11}
+              options={groupOptions}
+              value={activeGroupId || '__all__'}
+              onChange={(k) => startTransition(() => setActiveGroupId(k === '__all__' ? null : k))}
+            />
+          </View>
+          <ScalePressable
+            pressedScale={0.92}
+            onPress={() => {
+              hapticSelection();
+              setGroupsModalState({ visible: true });
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('管理分组')}
+            hitSlop={6}
           >
-            <MaterialCommunityIcons name="folder-cog-outline" size={17} color={palette.tint} />
-          </GlassSurface>
-        </ScalePressable>
-      </View>
+            <GlassSurface
+              role="chip"
+              radius={17}
+              frostedOnly
+              style={[
+                styles.groupManageBtn,
+                {
+                  borderColor:
+                    palette.name === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(18,22,36,0.07)',
+                },
+              ]}
+            >
+              <MaterialCommunityIcons name="folder-cog-outline" size={17} color={palette.tint} />
+            </GlassSurface>
+          </ScalePressable>
+        </View>
+      </>
     );
   }, [
     token,
+    followedError,
     visibleFollowedRooms,
     liveMemberMap,
     activeGroupId,
     roomGroups,
+    navigation,
+    palette.danger,
+    palette.dangerSoft,
+    palette.label,
     palette.name,
+    palette.onTint,
     palette.tint,
     t,
   ]);
@@ -10414,9 +10538,20 @@ export default function FollowedRoomsScreen() {
         />
       ) : followedError ? (
         <ErrorState
-          title={t('加载失败')}
+          title={
+            isPocketAuthError(followedError)
+              ? t('口袋登录已失效，请重新登录以恢复消息')
+              : t('加载失败')
+          }
           hint={followedError}
-          onAction={() => loadFollowed(true)}
+          actionLabel={isPocketAuthError(followedError) ? t('重新登录') : undefined}
+          onAction={() => {
+            if (isPocketAuthError(followedError)) {
+              navigation.navigate('LoginScreen');
+            } else {
+              void loadFollowed(true);
+            }
+          }}
         />
       ) : followed.length > 0 && activeGroupId ? (
         <EmptyState
@@ -12255,6 +12390,73 @@ export default function FollowedRoomsScreen() {
                   t={t}
                   showToast={showToast}
                 />
+
+                {token &&
+                ((roomMsgError && isPocketAuthError(roomMsgError)) ||
+                  (followedError && isPocketAuthError(followedError))) ? (
+                  <View
+                    style={{
+                      alignSelf: 'center',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      marginBottom: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 6,
+                      borderRadius: 16,
+                      borderCurve: 'continuous',
+                      backgroundColor:
+                        resolvedTheme === 'dark' ? 'rgba(42,20,24,0.92)' : 'rgba(255,244,244,0.95)',
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: palette.danger,
+                      maxWidth: '92%',
+                    }}
+                  >
+                    <MaterialCommunityIcons
+                      name="alert-circle-outline"
+                      size={15}
+                      color={palette.danger}
+                    />
+                    <Text
+                      numberOfLines={2}
+                      style={{
+                        fontSize: 12,
+                        fontFamily: fontFamily.system,
+                        fontWeight: '600',
+                        color: palette.label,
+                        flexShrink: 1,
+                      }}
+                    >
+                      {t('口袋登录已失效，请重新登录以恢复消息')}
+                    </Text>
+                    <ScalePressable
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                      onPress={() => {
+                        hapticSelection();
+                        navigation.navigate('LoginScreen');
+                      }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 12,
+                        borderCurve: 'continuous',
+                        backgroundColor: palette.danger,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontFamily: fontFamily.system,
+                          fontWeight: '700',
+                          color: palette.onTint,
+                        }}
+                      >
+                        {t('重新登录')}
+                      </Text>
+                    </ScalePressable>
+                  </View>
+                ) : null}
 
                 <RoomChatListPane
                   key={`${String(selectedRoom.id || '')}:${roomMode}:${showFanMessages ? 'all' : 'idol'}`}

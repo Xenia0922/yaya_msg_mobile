@@ -2852,4 +2852,7 @@ export const en: Record<string, string> = {
   '将清除当前登录凭据并断开实时推送与云信连接，已保存的快速切号记录会保留。确定退出？':
     'This clears your current login credentials and disconnects real-time push and NIM. Saved quick-switch accounts will be kept. Log out?',
   已退出当前账号: 'Logged out of current account',
+  '口袋登录已失效，请重新登录以恢复消息':
+    'Pocket48 login expired. Sign in again to restore messages.',
+  重新登录: 'Sign In Again',
 };

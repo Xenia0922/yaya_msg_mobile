@@ -1630,6 +1630,10 @@ class PushKeepAliveService : Service() {
       recordQChatChannelCursor(msg.serverId, msg.channelId, msg.time)
     }
 
+    if (isHiddenControlMsgType(msgTypeStr)) {
+      return
+    }
+
     // Reject self messages completely.
     if (
       (config.selfAccountId.isNotBlank() && msg.fromAccount == config.selfAccountId) ||
@@ -1718,6 +1722,21 @@ class PushKeepAliveService : Service() {
       6 -> "FILE"
       else -> "TEXT"
     }
+  }
+
+  private fun isHiddenControlMsgType(msgTypeStr: String): Boolean {
+    val upper = msgTypeStr.trim().uppercase(Locale.US)
+    if (upper.isEmpty()) return false
+    if (upper.endsWith("_OPERATE")) return true
+    return upper == "TEAM_VOICE" ||
+      upper == "DELETE" ||
+      upper == "DELETE_MSG" ||
+      upper == "MSG_DELETE" ||
+      upper == "DELETE_MESSAGE" ||
+      upper == "TEAM_DELETE" ||
+      upper == "REVOKE" ||
+      upper == "RECALL" ||
+      upper == "RECALL_MSG"
   }
 
   private fun tryHandlePublicFlipFastPath(

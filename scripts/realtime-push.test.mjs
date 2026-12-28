@@ -1223,6 +1223,14 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
   assert.match(pushSvcKt2, /private fun scheduleNimKickAuthProbe\(/);
   assert.match(pushSvcKt2, /override fun onNimKicked\(/);
   assert.match(pushSvcKt2, /private fun isAuthExpiredFor\(/);
+  assert.match(pushSvcKt2, /private fun isHiddenControlMsgType\(/);
+  assert.match(pushSvcKt2, /if \(isHiddenControlMsgType\(msgTypeStr\)\)/);
+
+  const pocketApiSrc = fs.readFileSync('src/api/pocket48.ts', 'utf8');
+  assert.match(pocketApiSrc, /非法授权\|未授权\|unauthorized/);
+  const roomsScreenSrc = fs.readFileSync('src/screens/FollowedRoomsScreen.tsx', 'utf8');
+  assert.match(roomsScreenSrc, /口袋登录已失效，请重新登录以恢复消息/);
+  assert.match(roomsScreenSrc, /const \[roomMsgError, setRoomMsgError\] = useState\(''\)/);
 
   const sessionResetSrc = fs.readFileSync('src/services/sessionReset.ts', 'utf8');
   const loginScreenSrc = fs.readFileSync('src/screens/LoginScreen.tsx', 'utf8');

@@ -267,7 +267,7 @@ export function isFanOrNonOwnerPreview(
 ): boolean {
   if (!msg || !member || isHiddenControlMessage(msg)) return true;
   const ownerIds = new Set(
-    [member.id, member.userId, member.memberId]
+    [member.id, member.userId, member.memberId, member.accId, member.account]
       .map((v) => String(v ?? '').trim())
       .filter((s) => s && s !== '0'),
   );

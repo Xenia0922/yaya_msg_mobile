@@ -167,6 +167,8 @@ export interface MergeRoomMessagesOptions {
   deletedIds?: Iterable<string>;
   isTopRefresh?: boolean;
   pageLimit?: number;
+  sourceTruncated?: boolean;
+  incomingWindowOldestMs?: number;
   maxPerRoom?: number;
 }
 
@@ -175,7 +177,14 @@ export function mergeIncrementalRoomMessages<T extends RoomMessageWire>(
   incoming: T[],
   opts: MergeRoomMessagesOptions = {},
 ): { messages: T[]; hasGap: boolean } {
-  const { deletedIds = [], isTopRefresh = false, pageLimit = 20, maxPerRoom = 500 } = opts;
+  const {
+    deletedIds = [],
+    isTopRefresh = false,
+    pageLimit = 20,
+    sourceTruncated,
+    incomingWindowOldestMs,
+    maxPerRoom = 500,
+  } = opts;
 
   const delSet = new Set<string>(deletedIds);
   const cleanCached: T[] = [];
@@ -210,7 +219,9 @@ export function mergeIncrementalRoomMessages<T extends RoomMessageWire>(
   }
 
   let hasGap = false;
-  if (isTopRefresh && cleanCached.length > 0 && filteredIncoming.length >= pageLimit) {
+  const mayHaveGap =
+    typeof sourceTruncated === 'boolean' ? sourceTruncated : filteredIncoming.length >= pageLimit;
+  if (isTopRefresh && cleanCached.length > 0 && mayHaveGap) {
     const incomingIds = new Set<string>();
     for (const m of filteredIncoming) {
       const k = roomMessageStableKey(m);
@@ -222,8 +233,10 @@ export function mergeIncrementalRoomMessages<T extends RoomMessageWire>(
       const oldestIncoming = Math.min(
         ...filteredIncoming.map((m) => extractRoomMessageTimeMs(m) || Infinity),
       );
+      const normalizedWindowOldest = toEpochMs(incomingWindowOldestMs);
+      const windowFloor = normalizedWindowOldest > 0 ? normalizedWindowOldest : oldestIncoming;
       const newestCached = extractRoomMessageTimeMs(cleanCached[0]);
-      if (Number.isFinite(oldestIncoming) && newestCached > 0 && oldestIncoming > newestCached) {
+      if (Number.isFinite(windowFloor) && newestCached > 0 && windowFloor > newestCached) {
         hasGap = true;
       }
     }

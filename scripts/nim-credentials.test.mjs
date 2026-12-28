@@ -19,13 +19,14 @@ const compiled = ts.transpileModule(source, {
 
 let token = 'MOCK_ACCOUNT_A';
 const requests = [];
+const warnLogs = [];
 const checkTokensSeen = [];
 const moduleObject = { exports: {} };
 const imports = {
   '../../api/pocket48': {
     __esModule: true,
     default: {
-      getNimLoginInfo: () => new Promise((resolve) => requests.push(resolve)),
+      getNimLoginInfo: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
       loginCheckToken: async (tok) => {
         checkTokensSeen.push(tok);
         return {
@@ -46,7 +47,12 @@ const imports = {
   },
   '../settings': { getSetting: async () => null },
   '../../store': { useSettingsStore: { getState: () => ({ settings: { p48Token: token } }) } },
-  '../../utils/runtimeLog': { logInfo() {} },
+  '../../utils/runtimeLog': {
+    logInfo() {},
+    logWarn(msg) {
+      warnLogs.push(String(msg));
+    },
+  },
   './runtime': { normalizeCredentials: (value) => value, credentialsToProfile: (value) => value },
 };
 vm.runInNewContext(compiled, {
@@ -65,21 +71,21 @@ const old = api.loadNimCredentials();
 token = 'MOCK_ACCOUNT_B';
 const next = api.loadNimCredentials();
 assert.equal(requests.length, 2, '切号后必须发起新请求');
-requests[1]({ accid: 'MOCK_USER_B', token: 'MOCK_CREDENTIAL_B' });
+requests[1].resolve({ accid: 'MOCK_USER_B', token: 'MOCK_CREDENTIAL_B' });
 assert.equal((await next)?.accid, 'MOCK_USER_B');
-requests[0]({ accid: 'MOCK_USER_A', token: 'MOCK_CREDENTIAL_A' });
+requests[0].resolve({ accid: 'MOCK_USER_A', token: 'MOCK_CREDENTIAL_A' });
 assert.equal(await old, null, '旧请求应作废');
 assert.equal(api.peekNimCredentials()?.accid, 'MOCK_USER_B', '旧请求不能覆盖新缓存');
 
 api.clearNimCredentials();
 const beforeLogout = api.loadNimCredentials();
 api.clearNimCredentials();
-requests[2]({ accid: 'MOCK_USER_B', token: 'MOCK_CREDENTIAL_B' });
+requests[2].resolve({ accid: 'MOCK_USER_B', token: 'MOCK_CREDENTIAL_B' });
 assert.equal(await beforeLogout, null, '登出后的在途请求应作废');
 assert.equal(api.peekNimCredentials(), null);
 token = 'MOCK_ACCOUNT_C';
 const profileRequest = api.loadSelfProfile();
-requests[3]({
+requests[3].resolve({
   accid: 'MOCK_USER_C',
   token: 'MOCK_CREDENTIAL_C',
   userId: 'UID_MOCK_ACCOUNT_C',
@@ -93,7 +99,7 @@ assert.equal(profileC?.nickName, 'NICK_MOCK_ACCOUNT_C', '自身资料应带上�
 // 连切 1 -> 2 -> 3 号时，selfProfileCache 绝不能跨账号命中
 token = 'MOCK_ACCOUNT_D';
 const profileDReq = api.loadSelfProfile();
-requests[4]({
+requests[4].resolve({
   accid: 'MOCK_USER_D',
   token: 'MOCK_CREDENTIAL_D',
   userId: 'UID_MOCK_ACCOUNT_D',
@@ -104,4 +110,20 @@ const profileD = await profileDReq;
 assert.equal(profileD?.accid, 'MOCK_USER_D');
 assert.equal(profileD?.nickName, 'NICK_MOCK_ACCOUNT_D');
 assert.deepEqual(checkTokensSeen, ['MOCK_ACCOUNT_C', 'MOCK_ACCOUNT_D']);
+
+// 401004 非法授权失败时应记录带底层原因的告警，并在冷却窗口内去重
+api.clearNimCredentials();
+token = 'MOCK_EXPIRED_TOKEN';
+const expiredReq1 = api.loadNimCredentials();
+const authErr = Object.assign(new Error('非法授权 (401004)'), { apiStatus: 401004 });
+requests[5].reject(authErr);
+assert.equal(await expiredReq1, null);
+assert.equal(warnLogs.length, 1, '首次拉取凭证失败应输出底层告警日志');
+assert.match(warnLogs[0], /口袋登录凭证可能已失效/);
+assert.match(warnLogs[0], /401004/);
+const expiredReq2 = api.loadNimCredentials();
+requests[6].reject(authErr);
+assert.equal(await expiredReq2, null);
+assert.equal(warnLogs.length, 1, '相同错误在冷却窗口内不应重复刷屏');
+
 console.log('  ✓ 云信凭证切号与登出时的在途请求隔离正确');
