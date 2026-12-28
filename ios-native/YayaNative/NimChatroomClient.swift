@@ -198,7 +198,7 @@ final class NimChatroomClient {
     callback: @escaping (Bool, [NimChatroomMessage], String?) -> Void
   ) {
     let safeLimit = Int32(max(1, min(100, limit)))
-    let safeTime = anchorTime > 0 ? anchorTime : NimProtocol.nowMs()
+    let safeTime = anchorTime > 0 ? anchorTime : NimProtocol.nowMs() + 60_000
     var body = NimProtocol.littleEndianInt64(safeTime)
     body.append(NimProtocol.littleEndianInt32(safeLimit))
     body.append(0)

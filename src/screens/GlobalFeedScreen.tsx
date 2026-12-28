@@ -45,21 +45,24 @@ import {
   retainGlobalRoomFeed,
   subscribeGlobalRoomFeed,
   subscribeGlobalRoomFeedRealtime,
-  type GlobalFeedItem,
   type GlobalFeedSnapshot,
 } from '../services/globalRoomFeed';
 import { enqueueGlobalFeedRoomCache } from '../services/globalFeedRoomCacher';
 import { collectMemberCandidateIds, useRoomGroupsStore } from '../services/roomGroups';
+import {
+  buildGlobalFeedTabs,
+  enrichGlobalFeedItem,
+  matchesGlobalFeedMsgType,
+  matchesGlobalFeedTab,
+  resolveGlobalFeedGroupTag,
+  type EnrichedGlobalFeedItem,
+  type GlobalFeedMsgTypeFilterKey,
+} from '../utils/globalFeedFilter';
 import { resolveTeamBadgeColors } from '../utils/members';
 
-const FALLBACK_GROUPS = ['SNH48', 'GNZ48', 'BEJ48', 'CKG48', 'CGT48'];
+type MsgTypeFilterKey = GlobalFeedMsgTypeFilterKey;
 
-type MsgTypeFilterKey = 'all' | 'text' | 'image' | 'voice' | 'flip' | 'live';
-
-type EnrichedFeedItem = GlobalFeedItem & {
-  displayName: string;
-  roomKind?: 'big' | 'small';
-};
+type EnrichedFeedItem = EnrichedGlobalFeedItem;
 
 type FeedListRow =
   | { kind: 'section'; key: string; label: string; count: number }
@@ -134,32 +137,6 @@ function getDateSectionMeta(
   const da = String(day).padStart(2, '0');
   const label = y === now.getFullYear() ? `${mo}-${da}` : `${y}-${mo}-${da}`;
   return { key: `${y}-${mo}-${da}`, label };
-}
-
-function resolveGroupTag(item: GlobalFeedItem): string {
-  if (item.groupName) return item.groupName.toUpperCase();
-  const prefix = item.starName.split('-')[0]?.trim().toUpperCase() || '';
-  if (/^(SNH48|GNZ48|BEJ48|CKG48|CGT48|SHY48)$/.test(prefix)) return prefix;
-  return '';
-}
-
-function matchesMsgTypeFilter(msgType: number, filter: MsgTypeFilterKey): boolean {
-  switch (filter) {
-    case 'all':
-      return true;
-    case 'text':
-      return msgType === 0 || msgType === 5 || msgType === 7;
-    case 'image':
-      return msgType === 1;
-    case 'voice':
-      return msgType === 2;
-    case 'flip':
-      return msgType === 4;
-    case 'live':
-      return msgType === 6;
-    default:
-      return true;
-  }
 }
 
 function resolveMsgTypeBadge(
@@ -261,8 +238,9 @@ export default function GlobalFeedScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [followedSet, setFollowedSet] = useState<Set<string>>(() => new Set());
-  const [groupTabs, setGroupTabs] = useState<string[]>(FALLBACK_GROUPS);
+  const [serverTabs, setServerTabs] = useState<string[]>([]);
   const [unseenCount, setUnseenCount] = useState(0);
+  const groupTabs = useMemo(() => buildGlobalFeedTabs(serverTabs, members), [members, serverTabs]);
   const roomGroups = useRoomGroupsStore((s) => s.groups);
   const roomGroupsLoaded = useRoomGroupsStore((s) => s.loaded);
   const scrollOffsetRef = useRef(savedFeedUiState.active ? savedFeedUiState.scrollOffset : 0);
@@ -426,12 +404,16 @@ export default function GlobalFeedScreen() {
       }
 
       if (!isScrolledDownRef.current) return;
+      const enriched = enrichGlobalFeedItem(item, rt, formatFeedRealName, inferFeedMsgType);
       const cur = filterStateRef.current;
-      if (cur.scope === 'followed' && (!item.memberId || !cur.followedSet.has(item.memberId))) {
+      if (
+        cur.scope === 'followed' &&
+        (!enriched.memberId || !cur.followedSet.has(enriched.memberId))
+      ) {
         return;
       }
       if (cur.selectedRoomGroupMemberSet) {
-        const mid = item.memberId ? String(item.memberId) : '';
+        const mid = enriched.memberId ? String(enriched.memberId) : '';
         const m = mid ? cur.memberById.get(mid) : undefined;
         const matched =
           (mid && cur.selectedRoomGroupMemberSet.has(mid)) ||
@@ -441,26 +423,16 @@ export default function GlobalFeedScreen() {
             ));
         if (!matched) return;
       }
-      if (cur.selectedTab !== 'ALL') {
-        const grp = resolveGroupTag(item);
-        const tabUpper = cur.selectedTab.toUpperCase();
-        const teamUpper = String(item.team || '').toUpperCase();
-        const starUpper = item.starName.toUpperCase();
-        if (
-          grp !== tabUpper &&
-          !teamUpper.includes(tabUpper) &&
-          !starUpper.startsWith(`${tabUpper}-`)
-        ) {
-          return;
-        }
+      if (cur.selectedTab !== 'ALL' && !matchesGlobalFeedTab(enriched, cur.selectedTab)) {
+        return;
       }
-      const effectiveMsgType = inferFeedMsgType(item.msgType, item.msg);
-      if (!matchesMsgTypeFilter(effectiveMsgType, cur.msgTypeFilter)) {
+      if (!matchesGlobalFeedMsgType(enriched.msgType, cur.msgTypeFilter)) {
         return;
       }
       const kw = cur.keyword.trim().toLowerCase();
       if (kw) {
-        const hay = `${item.starName} ${item.team || ''} ${item.msg}`.toLowerCase();
+        const hay =
+          `${enriched.displayName} ${enriched.starName} ${enriched.team || ''} ${enriched.msg}`.toLowerCase();
         if (!hay.includes(kw)) return;
       }
       setUnseenCount((prev) => prev + 1);
@@ -558,7 +530,7 @@ export default function GlobalFeedScreen() {
           .map((item: any) => String(item?.tabName || '').trim())
           .filter((n: string) => Boolean(n) && n !== '全部' && n !== '推荐');
         if (names.length) {
-          setGroupTabs(Array.from(new Set(names)));
+          setServerTabs(Array.from(new Set(names)));
         }
       })
       .catch(() => {});
@@ -568,42 +540,10 @@ export default function GlobalFeedScreen() {
   }, []);
 
   const enrichedItems = useMemo<EnrichedFeedItem[]>(() => {
-    return snapshot.items.map((item) => {
-      const m =
-        (item.memberId ? memberById.get(String(item.memberId)) : undefined) ||
-        (item.channelId ? memberByChannelId.get(String(item.channelId)) : undefined) ||
-        (item.serverId ? memberByServerId.get(String(item.serverId)) : undefined);
-      const cid = String(item.channelId || '').trim();
-      const isSmall = Boolean(
-        m && cid && String(m.yklzId || '') === cid && String(m.channelId || '') !== cid,
-      );
-      const isBig = Boolean(m && cid && String(m.channelId || '') === cid);
-      const displayName =
-        formatFeedRealName(m?.ownerName) ||
-        formatFeedRealName(item.memberName) ||
-        formatFeedRealName(item.starName) ||
-        item.starName ||
-        '';
-      const resolvedMsgType = inferFeedMsgType(item.msgType, item.msg);
-      if (!m) {
-        return {
-          ...item,
-          msgType: resolvedMsgType,
-          displayName,
-        };
-      }
-      return {
-        ...item,
-        msgType: resolvedMsgType,
-        memberId: item.memberId || (m.id ? String(m.id) : undefined),
-        displayName,
-        roomKind: isSmall ? 'small' : isBig ? 'big' : undefined,
-        avatar: item.avatar || m.avatar,
-        team: item.team || m.team,
-        groupName: item.groupName || m.groupName,
-        teamColor: item.teamColor || m.teamColor || m.groupColor,
-      };
-    });
+    const lookup = { memberById, memberByChannelId, memberByServerId };
+    return snapshot.items.map((item) =>
+      enrichGlobalFeedItem(item, lookup, formatFeedRealName, inferFeedMsgType),
+    );
   }, [memberByChannelId, memberById, memberByServerId, snapshot.items]);
 
   const filteredItems = useMemo(() => {
@@ -623,20 +563,10 @@ export default function GlobalFeedScreen() {
             ));
         if (!matched) return false;
       }
-      if (selectedTab !== 'ALL') {
-        const grp = resolveGroupTag(item);
-        const tabUpper = selectedTab.toUpperCase();
-        const teamUpper = String(item.team || '').toUpperCase();
-        const starUpper = item.starName.toUpperCase();
-        if (
-          grp !== tabUpper &&
-          !teamUpper.includes(tabUpper) &&
-          !starUpper.startsWith(`${tabUpper}-`)
-        ) {
-          return false;
-        }
+      if (selectedTab !== 'ALL' && !matchesGlobalFeedTab(item, selectedTab)) {
+        return false;
       }
-      if (!matchesMsgTypeFilter(item.msgType, msgTypeFilter)) {
+      if (!matchesGlobalFeedMsgType(item.msgType, msgTypeFilter)) {
         return false;
       }
       if (kw) {
@@ -740,11 +670,11 @@ export default function GlobalFeedScreen() {
       snapshot.hasMoreHistory &&
       !snapshot.loadingMore &&
       snapshot.status === 'connected' &&
-      filteredItems.length > 0
+      snapshot.items.length > 0
     ) {
       void loadMoreGlobalRoomFeedHistory();
     }
-  }, [filteredItems.length, snapshot.hasMoreHistory, snapshot.loadingMore, snapshot.status]);
+  }, [snapshot.hasMoreHistory, snapshot.items.length, snapshot.loadingMore, snapshot.status]);
 
   const handleOpenRoom = useCallback(
     (item: EnrichedFeedItem) => {
@@ -833,6 +763,7 @@ export default function GlobalFeedScreen() {
       { key: 'all' as const, label: t('全部'), icon: 'format-list-bulleted' },
       { key: 'text' as const, label: t('文字'), icon: 'chat-processing-outline' },
       { key: 'image' as const, label: t('图片'), icon: 'image-outline' },
+      { key: 'video' as const, label: t('视频'), icon: 'video-outline' },
       { key: 'voice' as const, label: t('语音'), icon: 'microphone-outline' },
       { key: 'flip' as const, label: t('翻牌'), icon: 'comment-question-outline' },
       { key: 'live' as const, label: t('直播'), icon: 'broadcast' },
@@ -875,7 +806,7 @@ export default function GlobalFeedScreen() {
       const avatarUri = toSourceUrl(item.avatar);
       const teamColors = resolveTeamBadgeColors(item.teamColor, isDark);
       const isFollowed = Boolean(item.memberId && followedSet.has(item.memberId));
-      const shortTeam = item.team || resolveGroupTag(item);
+      const shortTeam = item.team || resolveGlobalFeedGroupTag(item);
       const typeBadge = resolveMsgTypeBadge(item.msgType, t, isDark);
       const hasValidTime = item.time > 0;
       const clockText = formatFeedTime(item.time);
@@ -1362,8 +1293,22 @@ export default function GlobalFeedScreen() {
               hint={
                 snapshot.error ? snapshot.error : t('保持页面开启即可实时接收全团成员房间最新发言')
               }
-              actionLabel={t('重新同步')}
-              onAction={() => void handleRefresh()}
+              actionLabel={
+                snapshot.items.length > 0 &&
+                snapshot.hasMoreHistory &&
+                snapshot.status === 'connected'
+                  ? snapshot.loadingMore
+                    ? t('加载中…')
+                    : t('加载更早消息')
+                  : t('重新同步')
+              }
+              onAction={
+                snapshot.items.length > 0 &&
+                snapshot.hasMoreHistory &&
+                snapshot.status === 'connected'
+                  ? handleLoadMore
+                  : () => void handleRefresh()
+              }
               style={styles.emptyWrap}
             />
           }
@@ -1371,7 +1316,7 @@ export default function GlobalFeedScreen() {
           contentContainerStyle={[styles.listContent, { paddingTop: headerOffset + 6 }]}
           onScroll={handleListScroll}
           scrollEventThrottle={100}
-          onEndReached={handleLoadMore}
+          onEndReached={filteredItems.length > 0 ? handleLoadMore : undefined}
           onEndReachedThreshold={0.35}
           refreshControl={
             <AppRefreshControl
@@ -1383,7 +1328,7 @@ export default function GlobalFeedScreen() {
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={8}
-          removeClippedSubviews={Platform.OS !== 'android'}
+          removeClippedSubviews={false}
         />
       </View>
     </View>

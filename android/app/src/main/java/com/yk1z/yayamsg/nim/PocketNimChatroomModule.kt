@@ -333,7 +333,8 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
       promise.reject("E_STATE", "聊天室通道尚未连接")
       return
     }
-    val safeAnchor = if (anchorTime > 0.0) anchorTime.toLong() else System.currentTimeMillis()
+    val safeAnchor =
+      if (anchorTime > 0.0) anchorTime.toLong() else System.currentTimeMillis() + 60_000L
     ioExecutor.execute {
       try {
         val callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit = { ok, list, err ->
