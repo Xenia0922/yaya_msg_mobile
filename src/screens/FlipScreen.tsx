@@ -5,6 +5,7 @@ import { CenterSpinner } from '../components/Loaders';
 
 import {
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -35,11 +36,12 @@ import { useVoicePlayerStore } from '../store/voicePlayerStore';
 import pocketApi from '../api/pocket48';
 import { Member } from '../types';
 import { errorMessage, normalizeUrl, pickText, unwrapList } from '../utils/data';
-import { logInfo } from '../utils/runtimeLog';
 import { formatTimestamp, toMs } from '../utils/format';
 import { computeFlipDeadlineMs } from '../utils/flipDeadline';
 import {
   loadFlipDrafts,
+  priceFor,
+  restoreFlipSelection,
   saveFlipDrafts,
   getFlipDraft,
   upsertFlipDraft,
@@ -329,32 +331,6 @@ function parseAnswer(
   return { text, url, duration };
 }
 
-function logFlipAnswer(item: any) {
-  try {
-    const a = parseAnswer(item);
-    if (a.url) {
-      const raw = pickText(item, ['answerContent', 'answer', 'answerText', 'replyContent']);
-      logInfo(
-        '[flip.audio] type=' +
-          String(item?.answerType) +
-          ' dur=' +
-          a.duration +
-          ' url=' +
-          a.url.slice(0, 200) +
-          ' raw=' +
-          String(raw).slice(0, 600),
-        'flip',
-      );
-    }
-  } catch {}
-}
-function priceFor(config: FlipPriceConfig | undefined, privacyType: PrivacyType): number {
-  if (!config) return 0;
-  if (privacyType === '2') return config.privateCost;
-  if (privacyType === '3') return config.anonymityCost;
-  return config.normalCost;
-}
-
 function formatCardDateTime(ts: number | string | null | undefined, refYear?: number): string {
   const ms = toMs(ts);
   if (!ms) return '';
@@ -408,6 +384,8 @@ export default function FlipScreen() {
   const flipsRef = useRef<any[]>([]);
   flipsRef.current = flips;
   const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const submissionRef = useRef<symbol | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const hasMoreRef = useRef<boolean>(hasMore);
@@ -479,6 +457,8 @@ export default function FlipScreen() {
   const prevTokenRef = useRef(p48Token);
   const loadedTokenRef = useRef('');
   const draftsRef = useRef<Record<string, FlipDraftEntry>>({});
+  const draftsLoadingRef = useRef<Promise<void> | null>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [draftRestoredMemberId, setDraftRestoredMemberId] = useState('');
   const insets = useSafeAreaInsets();
   const headerOffset = getScreenHeaderOffset(insets.top);
@@ -797,6 +777,11 @@ export default function FlipScreen() {
       prevTokenRef.current = p48Token;
       loadedTokenRef.current = '';
       priceRequestRef.current += 1;
+      submissionRef.current = null;
+      setSending(false);
+      setContent('');
+      draftsRef.current = {};
+      setDraftRestoredMemberId('');
       // 保留各账号按 tokenHash 隔离的本地翻牌持久化缓存，仅重置当前页面内存状态，避免切号后丢失缓存。
       // 使换号前仍在途的请求失效，旧请求不得再清 loading 锁
       loadingSeqRef.current += 1;
@@ -915,45 +900,53 @@ export default function FlipScreen() {
       return;
     }
     let alive = true;
-    void loadFlipDrafts(trimmed).then((map) => {
+    draftsLoadingRef.current = loadFlipDrafts(trimmed).then((map) => {
       if (alive && String(tokenRef.current || '').trim() === trimmed) {
         draftsRef.current = map;
+        draftsLoadingRef.current = null;
       }
     });
     return () => {
       alive = false;
+      draftsLoadingRef.current = null;
     };
   }, [p48Token]);
 
+  // 编辑时立即更新成员草稿，只有写盘延迟。切换成员、离开页面或退到后台时立即保存。
+  const flushDraft = useCallback(() => {
+    if (draftTimerRef.current === null) return;
+    clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = null;
+    void saveFlipDrafts(p48Token, draftsRef.current);
+  }, [p48Token]);
+
   useEffect(() => {
-    const trimmed = String(p48Token || '').trim();
-    if (mode !== 'send' || !trimmed || !selectedMember?.id) return;
+    if (mode !== 'send' || !selectedMember?.id || !p48Token) return;
+    const offBlur = navigation.addListener('blur', flushDraft);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') flushDraft();
+    });
+    return () => {
+      offBlur();
+      sub.remove();
+      flushDraft();
+    };
+  }, [mode, selectedMember?.id, p48Token, flushDraft, navigation]);
+
+  useEffect(() => {
+    if (mode !== 'send' || !selectedMember?.id || !p48Token || draftsLoadingRef.current) return;
     const memberId = String(selectedMember.id);
-    const timer = setTimeout(() => {
-      const next = upsertFlipDraft(draftsRef.current, {
-        memberId,
-        content,
-        answerType,
-        privacyType,
-        cost,
-      });
-      draftsRef.current = next;
-      void saveFlipDrafts(trimmed, next);
-      if (!content.trim() && draftRestoredMemberId === memberId) {
-        setDraftRestoredMemberId('');
-      }
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [
-    mode,
-    p48Token,
-    selectedMember?.id,
-    content,
-    answerType,
-    privacyType,
-    cost,
-    draftRestoredMemberId,
-  ]);
+    draftsRef.current = upsertFlipDraft(draftsRef.current, {
+      memberId,
+      content,
+      answerType,
+      privacyType,
+      cost,
+    });
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(flushDraft, 450);
+    if (!content.trim()) setDraftRestoredMemberId('');
+  }, [mode, p48Token, selectedMember?.id, content, answerType, privacyType, cost, flushDraft]);
 
   useEffect(() => {
     void cancelAllLocalReminders().catch(() => {});
@@ -992,23 +985,17 @@ export default function FlipScreen() {
     };
   }, [mode, p48Token]);
 
-  useEffect(() => {
-    if (!selectedPrice) {
-      setCost('');
-      return;
-    }
-    setCost(String(minCost || ''));
-  }, [minCost, selectedPrice]);
-
   const selectMemberForPrice = async (member: Member) => {
     hapticSelection();
     const requestId = ++priceRequestRef.current;
+    if (draftsLoadingRef.current) await draftsLoadingRef.current;
+    if (!mountedRef.current || requestId !== priceRequestRef.current) return;
     const draft = getFlipDraft(draftsRef.current, member.id);
     setSelectedMember(member);
     setPrices([]);
-    setAnswerType(null);
+    setAnswerType(draft?.answerType ?? null);
     setPrivacyType(draft?.privacyType || '1');
-    setCost('');
+    setCost(draft?.cost ?? '');
     setContent(draft?.content || '');
     setDraftRestoredMemberId(draft ? String(member.id) : '');
     setStatus('');
@@ -1022,7 +1009,13 @@ export default function FlipScreen() {
       if (requestId !== priceRequestRef.current) return;
       const list = normalizePriceList(res);
       setPrices(list);
-      setAnswerType(list[0]?.answerType ?? null);
+      const restored = restoreFlipSelection(draft, list);
+      setAnswerType(restored.answerType);
+      setCost(restored.cost);
+      if (draft && !restored.answerType && list.length) {
+        flashStatus(t('请选择文字、语音或视频翻牌'));
+        return;
+      }
       flashStatus(
         list.length
           ? t('已加载 {count} 种回复形式', { count: list.length })
@@ -1037,6 +1030,7 @@ export default function FlipScreen() {
   };
 
   const sendFlip = async () => {
+    if (submissionRef.current) return;
     hapticSelection();
     const finalCost = toNumber(cost);
     if (!selectedMember) {
@@ -1068,7 +1062,10 @@ export default function FlipScreen() {
 
     const targetMember = selectedMember;
     const submitToken = String(tokenRef.current || '').trim();
-    setLoading(true);
+    const submission = Symbol();
+    const priceRequest = priceRequestRef.current;
+    submissionRef.current = submission;
+    setSending(true);
     setStatusError(false);
     setStatus(t('正在发送翻牌...'));
     try {
@@ -1079,16 +1076,24 @@ export default function FlipScreen() {
         cost: finalCost,
         answerType,
       });
+      if (
+        !mountedRef.current ||
+        submissionRef.current !== submission ||
+        String(tokenRef.current || '').trim() !== submitToken
+      )
+        return;
       notifyRealtimePushFlipSubmitted();
-      setContent('');
-      setDraftRestoredMemberId('');
-      if (submitToken) {
+      if (priceRequestRef.current === priceRequest) {
+        setContent((current) => (current === content ? '' : current));
+        setDraftRestoredMemberId('');
+        flashStatus(t('发送成功，已提交到口袋翻牌'));
+      }
+      if (submitToken && getFlipDraft(draftsRef.current, targetMember.id)?.content === content) {
         const nextDrafts = removeFlipDraft(draftsRef.current, targetMember.id);
         draftsRef.current = nextDrafts;
         void saveFlipDrafts(submitToken, nextDrafts);
       }
-      flashStatus(t('发送成功，已提交到口袋翻牌'));
-      if (submitToken && String(tokenRef.current || '').trim() === submitToken) {
+      if (submitToken) {
         void recordFlipRecentTarget(submitToken, targetMember).then((next) => {
           if (mountedRef.current && String(tokenRef.current || '').trim() === submitToken) {
             setLocalRecentTargets(next);
@@ -1113,10 +1118,19 @@ export default function FlipScreen() {
           .catch(() => {});
       }
     } catch (error) {
-      setStatusError(true);
-      setStatus(t('发送翻牌失败：{err}', { err: errorMessage(error) }));
+      if (
+        mountedRef.current &&
+        submissionRef.current === submission &&
+        priceRequestRef.current === priceRequest
+      ) {
+        setStatusError(true);
+        setStatus(t('发送翻牌失败：{err}', { err: errorMessage(error) }));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && submissionRef.current === submission) {
+        submissionRef.current = null;
+        setSending(false);
+      }
     }
   };
 
@@ -2438,7 +2452,6 @@ export default function FlipScreen() {
                 }}
                 onFallbackPlay={() => {
                   useVoicePlayerStore.getState().stop();
-                  logFlipAnswer(flip);
                   setPlayingAnswerKey((prev) => {
                     const next = prev === answerKey ? '' : answerKey;
                     openedInlineUrlRef.current = next ? answerUrl : '';
@@ -2552,7 +2565,6 @@ export default function FlipScreen() {
                         const willPlay = playingAnswerKey !== answerKey;
                         if (willPlay) {
                           useVoicePlayerStore.getState().stop();
-                          logFlipAnswer(flip);
                           openedInlineUrlRef.current = answerUrl;
                           setPlayingVideoAspect(null);
                           setPlayingAnswerKey(answerKey);
@@ -2894,7 +2906,10 @@ export default function FlipScreen() {
                       selected={active}
                       onPress={() => {
                         hapticSelection();
-                        setAnswerType(item.answerType);
+                        if (!active) {
+                          setAnswerType(item.answerType);
+                          setCost(String(priceFor(item, privacyType) || ''));
+                        }
                       }}
                       style={styles.optionPill}
                     />
@@ -2927,7 +2942,7 @@ export default function FlipScreen() {
                 {PRIVACY_OPTIONS.map((item) => {
                   const itemCost = priceFor(selectedPrice, item.value);
                   const active = privacyType === item.value;
-                  const disabled = !!selectedPrice && itemCost <= 0;
+                  const disabled = !selectedPrice || itemCost <= 0;
                   return (
                     <Pill
                       key={item.value}
@@ -2938,7 +2953,10 @@ export default function FlipScreen() {
                           ? undefined
                           : () => {
                               hapticSelection();
-                              setPrivacyType(item.value);
+                              if (!active) {
+                                setPrivacyType(item.value);
+                                setCost(String(itemCost));
+                              }
                             }
                       }
                       style={[styles.optionPill, disabled && styles.optionDisabled]}
@@ -2957,7 +2975,7 @@ export default function FlipScreen() {
                 { backgroundColor: 'transparent', borderColor: palette.innerStroke },
               ]}
             >
-              <View style={styles.groupRowTop}>
+              <View style={[styles.groupRowTop, styles.draftHeading]}>
                 <View style={[styles.groupIcon, { backgroundColor: palette.tintSoft }]}>
                   <MaterialCommunityIcons name="pencil-outline" size={18} color={palette.tint} />
                 </View>
@@ -2972,6 +2990,8 @@ export default function FlipScreen() {
                       </Text>
                     </View>
                     <ScalePressable
+                      accessibilityRole="button"
+                      style={styles.draftClearButton}
                       onPress={() => {
                         hapticSelection();
                         setContent('');
@@ -3053,8 +3073,8 @@ export default function FlipScreen() {
                 variant="filled"
                 size="lg"
                 onPress={sendFlip}
-                disabled={loading}
-                loading={loading}
+                disabled={sending || loading}
+                loading={sending}
                 fullWidth
               />
               {status ? (
@@ -3885,7 +3905,16 @@ const styles = StyleSheet.create({
     marginBottom: 2,
     paddingHorizontal: 16,
   },
+  draftHeading: { flexWrap: 'wrap' },
+  draftClearButton: {
+    minHeight: Platform.OS === 'android' ? 48 : 44,
+    minWidth: Platform.OS === 'android' ? 48 : 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   draftRowRight: {
+    flexWrap: 'wrap',
+    maxWidth: '100%',
     marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',

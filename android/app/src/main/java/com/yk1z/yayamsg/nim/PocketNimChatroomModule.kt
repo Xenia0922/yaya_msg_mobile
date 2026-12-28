@@ -33,7 +33,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     val sendLock = Any()
   }
 
-  private inner class SlotListener(private val slot: ChannelSlot) : NimChatroomClient.Listener {
+  private inner class SlotListener(private val slot: ChannelSlot, private val roomId: String) : NimChatroomClient.Listener {
     @Volatile var owner: NimChatroomClient? = null
 
     override fun onStatus(state: String, detail: String?) {
@@ -73,21 +73,21 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
           p?.reject("E_CONNECT", detail ?: "聊天室已断开")
         }
       }
-      emitSlotStatus(slot, state, detail)
+      emitSlotStatus(slot, state, detail, roomId)
     }
 
     override fun onMessage(message: NimChatroomMessage) {
       val currentOwner = owner ?: return
       val isCurrent = synchronized(channelsLock) { currentOwner === slot.client }
       if (!isCurrent) return
-      emitMessageForSlot(slot, message)
+      emitMessageForSlot(slot, message, roomId)
     }
 
     override fun onOnlineCount(count: Int) {
       val currentOwner = owner ?: return
       val isCurrent = synchronized(channelsLock) { currentOwner === slot.client && slot.key == DEFAULT_CHANNEL }
       if (!isCurrent) return
-      emit("PocketNimChatroom:online", Arguments.createMap().apply { putInt("count", count) })
+      emit("PocketNimChatroom:online", Arguments.createMap().apply { putString("roomId", roomId); putInt("count", count) })
     }
 
     override fun onSendResult(idClient: String, ok: Boolean, detail: String?) {
@@ -148,9 +148,10 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     }
   }
 
-  private fun emitMessageForSlot(slot: ChannelSlot, message: NimChatroomMessage) {
+  private fun emitMessageForSlot(slot: ChannelSlot, message: NimChatroomMessage, roomId: String) {
     if (slot.key == DEFAULT_CHANNEL) {
       val payload: WritableMap = Arguments.createMap().apply {
+        putString("roomId", roomId)
         putString("uuid", message.uuid)
         putInt("msgType", message.msgType)
         putString("text", message.text)
@@ -164,7 +165,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     } else {
       val payload: WritableMap = Arguments.createMap().apply {
         putString("channelKey", slot.key)
-        putString("roomId", slot.roomId)
+        putString("roomId", roomId)
         putString("uuid", message.uuid)
         putInt("msgType", message.msgType)
         putString("text", message.text)
@@ -179,24 +180,26 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     }
   }
 
-  private fun emitSlotStatus(slot: ChannelSlot, state: String, detail: String?) {
+  private fun emitSlotStatus(slot: ChannelSlot, state: String, detail: String?, roomId: String) {
     synchronized(channelsLock) {
+      if (slot.roomId != roomId) return
       slot.lastStatus = state
       slot.lastStatusDetail = detail
     }
-    emitSlotStatusEvent(slot, state, detail)
+    emitSlotStatusEvent(slot, state, detail, roomId)
   }
 
-  private fun emitSlotStatusEvent(slot: ChannelSlot, state: String, detail: String?) {
+  private fun emitSlotStatusEvent(slot: ChannelSlot, state: String, detail: String?, roomId: String = slot.roomId) {
     if (slot.key == DEFAULT_CHANNEL) {
       emit("PocketNimChatroom:status", Arguments.createMap().apply {
+        putString("roomId", roomId)
         putString("state", state)
         putString("detail", detail ?: "")
       })
     } else {
       emit("PocketNimChatroom:channelStatus", Arguments.createMap().apply {
         putString("channelKey", slot.key)
-        putString("roomId", slot.roomId)
+        putString("roomId", roomId)
         putString("state", state)
         putString("detail", detail ?: "")
       })
@@ -382,7 +385,6 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     var created: NimChatroomClient? = null
     var createdHubListener: NimChatroomClient.Listener? = null
     try {
-      disconnectSlot(slot, emitDisconnected = false)
       if (appKey.isBlank() || account.isBlank() || token.isBlank() || !roomId.matches(Regex("^\\d{1,32}$"))) {
         promise.reject("E_PARAM", "缺少有效的 appKey/account/token/roomId")
         return
@@ -415,13 +417,13 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
                 p?.reject("E_CONNECT", detail ?: "聊天室已断开")
               }
             }
-            emitSlotStatus(slot, state, detail)
+            emitSlotStatus(slot, state, detail, roomId)
           }
 
           override fun onMessage(message: NimChatroomMessage) {
             val activeHub = synchronized(channelsLock) { slot.hubListener === this && slot.usesGlobalFeedHub }
             if (!activeHub) return
-            emitMessageForSlot(slot, message)
+            emitMessageForSlot(slot, message, roomId)
           }
 
           override fun onOnlineCount(count: Int) {
@@ -429,7 +431,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
               slot.hubListener === this && slot.usesGlobalFeedHub && slot.key == DEFAULT_CHANNEL
             }
             if (!activeHub) return
-            emit("PocketNimChatroom:online", Arguments.createMap().apply { putInt("count", count) })
+            emit("PocketNimChatroom:online", Arguments.createMap().apply { putString("roomId", roomId); putInt("count", count) })
           }
 
           override fun onSendResult(idClient: String, ok: Boolean, detail: String?) {
@@ -447,18 +449,56 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
           }
         }
         createdHubListener = hubListener
+        val oldClient: NimChatroomClient?
+        val oldPendingClient: NimChatroomClient?
+        val oldHubListener: NimChatroomClient.Listener?
+        val oldUsesHub: Boolean
+        val oldConnect: Promise?
+        val oldSwitch: Promise?
+        val timeout: Runnable?
         synchronized(channelsLock) {
+          oldClient = slot.client
+          oldPendingClient = slot.pendingClient
+          oldHubListener = slot.hubListener
+          oldUsesHub = slot.usesGlobalFeedHub
+          oldConnect = slot.connectPromise
+          oldSwitch = slot.switchPromise
+          timeout = slot.switchTimeout
+          slot.pendingClient = null
+          slot.pendingRoomId = ""
+          slot.switchPromise = null
+          slot.switchTimeout = null
           slot.usesGlobalFeedHub = true
           slot.hubListener = hubListener
           slot.client = null
           slot.roomId = roomId
-          slot.connectPromise?.reject("E_CANCELLED", "已重连")
           slot.connectPromise = promise
+          slot.lastStatus = "connecting"
+          slot.lastStatusDetail = null
         }
-        NimGlobalFeedHub.attachForeground(appKey, account, token, hubListener)
+        timeout?.let { mainHandler.removeCallbacks(it) }
+        if (oldUsesHub && oldHubListener != null) {
+          NimGlobalFeedHub.detachForeground(oldHubListener)
+        }
+        stopClientAsync(oldPendingClient)
+        stopClientAsync(oldClient)
+        oldConnect?.reject("E_CANCELLED", "已重连")
+        oldSwitch?.reject("E_CANCELLED", "已断开")
+        val pendingSends = synchronized(slot.sendLock) {
+          val list = slot.sendPromises.values.toList()
+          slot.sendPromises.clear()
+          list
+        }
+        for (p in pendingSends) p.reject("E_CANCELLED", "已断开")
+        val stillActiveHub = synchronized(channelsLock) {
+          slot.hubListener === hubListener && slot.usesGlobalFeedHub
+        }
+        if (stillActiveHub) {
+          NimGlobalFeedHub.attachForeground(appKey, account, token, hubListener)
+        }
         return
       }
-      val listener = SlotListener(slot)
+      val listener = SlotListener(slot, roomId)
       val next = NimChatroomClient(
         appKey,
         account,
@@ -470,14 +510,47 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
       )
       created = next
       listener.owner = next
+      val oldClient: NimChatroomClient?
+      val oldPendingClient: NimChatroomClient?
+      val oldHubListener: NimChatroomClient.Listener?
+      val oldUsesHub: Boolean
+      val oldConnect: Promise?
+      val oldSwitch: Promise?
+      val timeout: Runnable?
       synchronized(channelsLock) {
+        oldClient = slot.client
+        oldPendingClient = slot.pendingClient
+        oldHubListener = slot.hubListener
+        oldUsesHub = slot.usesGlobalFeedHub
+        oldConnect = slot.connectPromise
+        oldSwitch = slot.switchPromise
+        timeout = slot.switchTimeout
+        slot.pendingClient = null
+        slot.pendingRoomId = ""
+        slot.switchPromise = null
+        slot.switchTimeout = null
         slot.usesGlobalFeedHub = false
         slot.hubListener = null
         slot.client = next
         slot.roomId = roomId
-        slot.connectPromise?.reject("E_CANCELLED", "已重连")
         slot.connectPromise = promise
+        slot.lastStatus = "connecting"
+        slot.lastStatusDetail = null
       }
+      timeout?.let { mainHandler.removeCallbacks(it) }
+      if (oldUsesHub && oldHubListener != null) {
+        NimGlobalFeedHub.detachForeground(oldHubListener)
+      }
+      stopClientAsync(oldPendingClient)
+      stopClientAsync(oldClient)
+      oldConnect?.reject("E_CANCELLED", "已重连")
+      oldSwitch?.reject("E_CANCELLED", "已断开")
+      val pendingSends = synchronized(slot.sendLock) {
+        val list = slot.sendPromises.values.toList()
+        slot.sendPromises.clear()
+        list
+      }
+      for (p in pendingSends) p.reject("E_CANCELLED", "已断开")
       next.start()
     } catch (t: Throwable) {
       val failed = created
@@ -530,7 +603,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
       return
     }
     val slot = getOrCreateSlot(key)
-    val listener = SlotListener(slot)
+    val listener = SlotListener(slot, nextRoomId)
     val nextClient = NimChatroomClient(
       appKey,
       account,
@@ -685,6 +758,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
   }
 
   private fun disconnectSlot(slot: ChannelSlot, emitDisconnected: Boolean) {
+    val oldRoomId: String
     val oldClient: NimChatroomClient?
     val pendingClient: NimChatroomClient?
     val oldHubListener: NimChatroomClient.Listener?
@@ -694,6 +768,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     val timeout: Runnable?
     var shouldEmitDisconnected = false
     synchronized(channelsLock) {
+      oldRoomId = slot.roomId
       oldClient = slot.client
       pendingClient = slot.pendingClient
       oldHubListener = slot.hubListener
@@ -731,7 +806,7 @@ class PocketNimChatroomModule(private val reactContext: ReactApplicationContext)
     }
     for (promise in pendingSends) promise.reject("E_CANCELLED", "已断开")
     if (shouldEmitDisconnected) {
-      emitSlotStatusEvent(slot, "disconnected", null)
+      emitSlotStatusEvent(slot, "disconnected", null, oldRoomId)
     }
   }
 

@@ -10,6 +10,28 @@ import {
   normalizePrivateMediaUrl,
 } from './mediaUrl';
 
+export type FlipPriceRow = { answerType: number; privateCost: number };
+
+export function normalizePrivateFlipPrices(rows: WireRecord[]): FlipPriceRow[] {
+  const prices: FlipPriceRow[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const answerType = Number(row.answerType ?? row.questionType ?? row.type);
+    if (![1, 2, 3].includes(answerType)) continue;
+    const cost = Number(row.privateCost ?? row.secretCost ?? row.price ?? row.cost);
+    const privateCost = Number.isFinite(cost) && cost > 0 ? cost : 0;
+    const existingIdx = prices.findIndex((p) => p.answerType === answerType);
+    if (existingIdx >= 0) {
+      if (prices[existingIdx].privateCost <= 0 && privateCost > 0) {
+        prices[existingIdx] = { answerType, privateCost };
+      }
+      continue;
+    }
+    prices.push({ answerType, privateCost });
+  }
+  return prices;
+}
+
 export type PrivateMediaInfo = {
   url: string;
   type: 'audio' | 'video' | 'image';

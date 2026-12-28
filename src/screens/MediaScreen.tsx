@@ -11,6 +11,7 @@ import {
   AppState,
   DeviceEventEmitter,
   FlatList,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -332,6 +333,7 @@ export default function MediaScreen() {
     : '';
   const showPkScores = usePlayerStore((s) => s.showPkScores);
   const liveBarrage = useLiveBarrage({
+    showPkScores,
     liveId: liveBarrageId,
     enabled: !!liveBarrageId,
     module: 'live',
@@ -416,9 +418,10 @@ export default function MediaScreen() {
     const save = (force = false) => {
       const st = usePlayerStore.getState();
       const stUrl = String((st as any)?.source?.url || '');
-      const sameSource = !stUrl || activeUrls.has(stUrl);
-      const pos = sameSource ? st.position : lastKnownPos;
-      if (sameSource && st.position > 0) lastKnownPos = st.position;
+      const sameSource = !!stUrl && activeUrls.has(stUrl);
+      if (!sameSource && !force) return;
+      const pos = sameSource ? (st.clipPreview?.position ?? st.position) : lastKnownPos;
+      if (sameSource && pos > 0) lastKnownPos = pos;
       const dur =
         (sameSource ? st.duration : 0) ||
         lastKnownDur ||
@@ -447,17 +450,18 @@ export default function MediaScreen() {
         });
       }
     };
+    const unsubscribe = usePlayerStore.subscribe((next, prev) => {
+      if (next.source === prev.source || !prev.source || !activeUrls.has(prev.source.url)) return;
+      lastKnownPos = prev.clipPreview?.position ?? prev.position;
+      if (prev.duration > 0) lastKnownDur = prev.duration;
+    });
     const timer = setInterval(() => {
-      const st = usePlayerStore.getState();
-      if (st.state === 'playing') {
-        if (st.position > 0) lastKnownPos = st.position;
-        if (st.duration > 0) lastKnownDur = st.duration;
-        void save();
-      }
+      if (usePlayerStore.getState().state === 'playing') save();
     }, 10000);
     return () => {
+      unsubscribe();
       clearInterval(timer);
-      void save(true);
+      save(true);
     };
   }, [playing, resumeKey, t]);
 
@@ -743,6 +747,7 @@ export default function MediaScreen() {
     [t],
   );
   const handleGroupChange = useCallback((k: string) => {
+    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
     const nextGroup = Number(k);
     setGroupId(nextGroup);
     if (selectedMemberRef.current) setSelectedMember(null);
@@ -1089,6 +1094,18 @@ export default function MediaScreen() {
 
   const showSearchRef = useRef(showSearch);
   showSearchRef.current = showSearch;
+  const prevShowSearchRef = useRef(showSearch);
+  useEffect(() => {
+    if (prevShowSearchRef.current && !showSearch) {
+      Keyboard.dismiss();
+    }
+    prevShowSearchRef.current = showSearch;
+  }, [showSearch]);
+  useEffect(() => {
+    return navigation.addListener('blur', () => {
+      if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
+    });
+  }, [navigation]);
   const closePlayerRef = useRef<() => void>(() => {});
   useFocusedBackHandler(() => {
     if (playingRef.current) {
@@ -1100,6 +1117,7 @@ export default function MediaScreen() {
       return true;
     }
     if (showSearchRef.current) {
+      Keyboard.dismiss();
       setShowSearch(false);
       setSearch('');
       return true;
@@ -1804,6 +1822,7 @@ export default function MediaScreen() {
   }, [playing?.item?.liveId, playing?.isLive]);
 
   const switchTab = (next: 'live' | 'vod' | 'fav') => {
+    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
     startTransition(() => {
       setTab(next);
       if (next === 'fav') {
@@ -1821,12 +1840,14 @@ export default function MediaScreen() {
   useEffect(() => {
     const mode = route.params?.mode;
     if (mode === 'live' || mode === 'vod') {
+      if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
       setTab((prev) => (prev === mode ? prev : mode));
       setHasMore(loadedOnceRef.current[mode] ? hasMoreByTabRef.current[mode] : true);
     }
   }, [route.params?.mode]);
 
   const refreshList = () => {
+    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
     if (tab === 'fav') {
       const favState = useVodFavoritesStore.getState();
       if (!favState.hydrated || favState.accountKey !== favAccountKey) {
@@ -1850,12 +1871,21 @@ export default function MediaScreen() {
   refreshListRef.current = refreshList;
   const handleRefreshList = useCallback(() => refreshListRef.current(), []);
   const handleToggleFavorites = useCallback(() => {
+    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
     startTransition(() => {
       setTab((prev) => (prev === 'fav' ? lastBrowseTabRef.current : 'fav'));
     });
   }, []);
-  const handleOpenCalendar = useCallback(() => startTransition(() => setShowCalendar(true)), []);
-  const handleToggleSearch = useCallback(() => startTransition(() => setShowSearch((v) => !v)), []);
+  const handleOpenCalendar = useCallback(() => {
+    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
+    startTransition(() => setShowCalendar(true));
+  }, []);
+  const handleToggleSearch = useCallback(() => {
+    if (showSearchRef.current) {
+      Keyboard.dismiss();
+    }
+    startTransition(() => setShowSearch((v) => !v));
+  }, []);
   const headerRight = useMemo(
     () => (
       <>
@@ -1912,6 +1942,7 @@ export default function MediaScreen() {
   loadMoreRef.current = loadMore;
 
   const startPlay = async (item: VODItem, forceLive = tab === 'live') => {
+    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
     const request = ++playRequestRef.current;
     setError('');
     setPlayerError('');
@@ -3027,13 +3058,14 @@ export default function MediaScreen() {
       )}
 
       {playing?.isLive &&
+      !liveEnded &&
       !inSystemPip &&
       !cleanScreen &&
-      (liveBarrage.pkState === 'start' || (liveBarrage.pkState === 'result' && showPkScores)) &&
+      (liveBarrage.pkState === 'start' || (liveBarrage.pkState !== null && showPkScores)) &&
       (liveBarrage.multiMicUsers.length || liveBarrage.pkResult?.topUserInfo) ? (
         showPkScores ? (
           <PkScoreOverlay
-            top={insets.top + 58}
+            top={insets.top + 58 + (announceVisible && announcement ? 36 : 0)}
             users={liveBarrage.multiMicUsers}
             hostId={String(
               liveBarrage.liveInfo.hostId ||
@@ -3041,12 +3073,18 @@ export default function MediaScreen() {
                 '',
             )}
             countdownMs={liveBarrage.pkCountdownMs}
-            status={liveBarrage.pkState === 'result' ? 'result' : 'active'}
+            status={liveBarrage.pkState === 'start' ? 'active' : (liveBarrage.pkState ?? 'active')}
             topUserInfo={liveBarrage.pkResult?.topUserInfo}
             onDismissResult={liveBarrage.dismissPkResult}
           />
         ) : (
-          <View style={[styles.pkOverlay, { top: insets.top + 58 }]} pointerEvents="none">
+          <View
+            style={[
+              styles.pkOverlay,
+              { top: insets.top + 58 + (announceVisible && announcement ? 36 : 0) },
+            ]}
+            pointerEvents="none"
+          >
             <Text style={styles.pkOverlayTitle}>{t('PK成员')}</Text>
             <Text style={styles.pkOverlayUsers} numberOfLines={3}>
               {liveBarrage.multiMicUsers
@@ -3460,6 +3498,8 @@ export default function MediaScreen() {
                 <SearchBar
                   value={search}
                   onChangeText={setSearch}
+                  autoFocus
+                  onSubmitEditing={() => Keyboard.dismiss()}
                   placeholder={
                     selectedMember
                       ? t('搜索该成员的标题 / 日期...')
@@ -3501,6 +3541,7 @@ export default function MediaScreen() {
                         { backgroundColor: palette.tintSoft, borderColor: palette.tint },
                       ]}
                       onPress={() => {
+                        if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
                         hapticSelection();
                         setShowCalendar(true);
                       }}
@@ -3555,6 +3596,7 @@ export default function MediaScreen() {
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
                 style={styles.memberHits}
                 contentContainerStyle={styles.memberHitsContent}
               >
@@ -3567,6 +3609,7 @@ export default function MediaScreen() {
                       { backgroundColor: palette.fill2, borderColor: palette.hairline },
                     ]}
                     onPress={() => {
+                      if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
                       hapticSelection();
                       setSelectedMember(m);
                       setSearch('');
@@ -3712,6 +3755,7 @@ export default function MediaScreen() {
                     title={t('当前筛选暂无收藏')}
                     actionLabel={t('清除筛选')}
                     onAction={() => {
+                      if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
                       setGroupId(0);
                       setFavMediaType('all');
                       setSelectedMember(null);
@@ -3752,6 +3796,7 @@ export default function MediaScreen() {
                   }
                   actionLabel={t('清除筛选')}
                   onAction={() => {
+                    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
                     setDateFilter(null);
                     setSearch('');
                   }}

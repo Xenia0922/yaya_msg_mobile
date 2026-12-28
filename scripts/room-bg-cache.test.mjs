@@ -284,6 +284,7 @@ const pocketApi = loadTs('../src/api/pocket48.ts', {
   '../utils/pocketToken': pocketToken,
   '../utils/roomGate': roomGate,
   './pocketHeaders': pocketHeaders,
+  '../services/pocketNim/codec': { visibleMicUsers: (u) => u },
 }).pocketApi;
 
 // Case A: small room has own channelName, empty bgImg; server/big room provides bg

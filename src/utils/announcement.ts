@@ -49,6 +49,49 @@ export interface AnnouncementSeenState {
 }
 
 const VERSION_RE = /^\d+(\.\d+){0,3}$/;
+const NOTICE_DEVICE_ID_RE = /^[A-Za-z0-9._-]{8,64}$/;
+const NOTICE_ID_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
+
+export const NOTICE_DEVICE_ID_KEY = '@yaya_notice_device_id';
+
+export function isValidNoticeDeviceId(raw: unknown): raw is string {
+  return typeof raw === 'string' && NOTICE_DEVICE_ID_RE.test(raw.trim());
+}
+
+/** 生成匿名安装级随机标识（仅用于公告心跳同设备去重，不含任何硬件或账号信息）。 */
+export function generateNoticeDeviceId(): string {
+  const bytes = new Uint8Array(16);
+  const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (arr: Uint8Array) => void } })
+    .crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let body = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    body += NOTICE_ID_ALPHABET[bytes[i] % NOTICE_ID_ALPHABET.length];
+  }
+  return `y_${body}`;
+}
+
+export async function readNoticeDeviceId(storage: {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+}): Promise<string> {
+  try {
+    const stored = await storage.getItem(NOTICE_DEVICE_ID_KEY);
+    if (isValidNoticeDeviceId(stored)) return stored.trim();
+    const fresh = generateNoticeDeviceId();
+    await storage.setItem(NOTICE_DEVICE_ID_KEY, fresh).catch(() => {});
+    return fresh;
+  } catch {
+    // 读取失败时保留原有标识，当前公告请求可不带标识，下次再读。
+    return '';
+  }
+}
 
 function parseNumericVersion(raw: string): number[] | null {
   const cleaned = String(raw || '')

@@ -1,4 +1,4 @@
-import React, { useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Keyboard,
   StyleSheet,
@@ -43,7 +43,19 @@ export function SearchBar({
   const useNativeGlass = isOfficialIosLiquidGlassSupported && !reduceTransparency;
   const { t } = useI18n();
   const inputRef = useRef<TextInput>(null);
+  const focusedRef = useRef(false);
   const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    const ref = inputRef;
+    return () => {
+      if (focusedRef.current) {
+        focusedRef.current = false;
+        ref.current?.blur();
+        Keyboard.dismiss();
+      }
+    };
+  }, []);
   return (
     <GlassSurface
       radius={22}
@@ -70,15 +82,25 @@ export function SearchBar({
         ref={inputRef}
         value={value}
         onChangeText={onChangeText}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onFocus={() => {
+          focusedRef.current = true;
+          setFocused(true);
+        }}
+        onBlur={() => {
+          focusedRef.current = false;
+          setFocused(false);
+        }}
         placeholder={placeholder}
         placeholderTextColor={palette.labelTertiary}
         style={[styles.input, { color: palette.label }]}
         autoFocus={autoFocus}
         autoCorrect={autoCorrect}
         returnKeyType={returnKeyType}
-        onSubmitEditing={onSubmitEditing}
+        onSubmitEditing={() => {
+          inputRef.current?.blur();
+          Keyboard.dismiss();
+          onSubmitEditing?.();
+        }}
         accessibilityRole="search"
         accessibilityLabel={placeholder}
       />

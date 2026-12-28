@@ -15,6 +15,7 @@ const mod = { exports: {} };
 vm.runInNewContext(code, { module: mod, exports: mod.exports });
 
 const {
+  NOTICE_DEVICE_ID_KEY,
   compareVersions,
   buildAnnouncementSeenKey,
   resolveMaxShows,
@@ -22,6 +23,9 @@ const {
   parseAnnouncementSeenStorage,
   evaluateAnnouncement,
   normalizeAnnouncementModal,
+  isValidNoticeDeviceId,
+  generateNoticeDeviceId,
+  readNoticeDeviceId,
 } = mod.exports;
 
 // 1. compareVersions
@@ -274,4 +278,42 @@ assert.equal(
   assert.equal(crlfModal.content, '第一行\n第二行\n第三行\n第四行');
 }
 
+// 9. anonymous notice device id generation & validation
+{
+  assert.equal(NOTICE_DEVICE_ID_KEY, '@yaya_notice_device_id');
+  const id1 = generateNoticeDeviceId();
+  const id2 = generateNoticeDeviceId();
+  assert.equal(isValidNoticeDeviceId(id1), true);
+  assert.equal(isValidNoticeDeviceId(id2), true);
+  assert.notEqual(id1, id2);
+  assert.equal(isValidNoticeDeviceId('short'), false);
+  assert.equal(isValidNoticeDeviceId('bad id with spaces'), false);
+  assert.equal(isValidNoticeDeviceId(null), false);
+}
+
+let writes = 0;
+let stored = null;
+const storage = {
+  async getItem() {
+    return stored;
+  },
+  async setItem(key, value) {
+    assert.equal(key, NOTICE_DEVICE_ID_KEY);
+    writes++;
+    stored = value;
+  },
+};
+const first = await readNoticeDeviceId(storage);
+assert.ok(isValidNoticeDeviceId(first));
+assert.equal(
+  await readNoticeDeviceId({
+    ...storage,
+    async getItem() {
+      throw new Error();
+    },
+  }),
+  '',
+);
+assert.equal(await readNoticeDeviceId(storage), first);
+assert.equal(writes, 1);
 console.log('announcement.test.mjs: ALL TESTS PASSED');

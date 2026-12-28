@@ -4,10 +4,11 @@ export function formatClockMs(ms: number): string {
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  const fraction = String(Math.floor(ms % 1000))
+    .padStart(3, '0')
+    .replace(/0+$/, '');
+  const clock = [m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  return (h > 0 ? h + ':' : '') + clock + (fraction ? '.' + fraction : '');
 }
 
 export function parseClockToMs(input: string): number | null {
@@ -43,6 +44,43 @@ export function parseClockToMs(input: string): number | null {
   const [h, m, s] = nums;
   if (m >= 60 || s >= 60) return null;
   return Math.round((h * 3600 + m * 60 + s) * 1000);
+}
+
+export function loopRestartAt(
+  start: number | null,
+  end: number | null,
+  position: number,
+  duration?: number,
+) {
+  if (
+    start == null ||
+    end == null ||
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    !Number.isFinite(position) ||
+    start < 0 ||
+    end < start + 0.5
+  ) {
+    return null;
+  }
+  const effectiveEnd =
+    typeof duration === 'number' &&
+    Number.isFinite(duration) &&
+    duration > 0 &&
+    end <= duration + 0.5
+      ? Math.min(end, duration)
+      : end;
+  return position >= effectiveEnd ? start : null;
+}
+
+export function validateTrimInput(start: string, end: string, durationMs: number) {
+  const startMs = parseClockToMs(start);
+  const endMs = parseClockToMs(end);
+  const range = validateTrimWindow(startMs, endMs, durationMs);
+  if (range.ok && endMs !== range.endMs) {
+    return { ok: false as const, reason: '结束时间不能超过视频时长' };
+  }
+  return range;
 }
 
 export function validateTrimWindow(
@@ -98,4 +136,20 @@ export function nudgeTrimMs(
     next = Math.min(next, Math.round(durationMs));
   }
   return next;
+}
+
+const CLIP_ZOOM_CANDIDATES_MS = [300_000, 60_000, 20_000] as const;
+
+export function getClipZoomLevels(durationMs: number): number[] {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return [0];
+  const maxPartial = durationMs * 0.8;
+  return [0, ...CLIP_ZOOM_CANDIDATES_MS.filter((ms) => ms < maxPartial)];
+}
+
+export function formatZoomLabel(windowMs: number): string {
+  if (!Number.isFinite(windowMs) || windowMs <= 0) return '全片';
+  const sec = Math.round(windowMs / 1000);
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}m`;
+  if (sec >= 60) return `${Math.floor(sec / 60)}m${sec % 60}s`;
+  return `${Math.max(1, sec)}s`;
 }

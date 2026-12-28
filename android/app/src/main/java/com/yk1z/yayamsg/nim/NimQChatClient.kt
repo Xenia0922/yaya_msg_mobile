@@ -73,9 +73,9 @@ class NimQChatClient(
   @Volatile private var stopped = true
   @Volatile private var destroyed = false
   @Volatile private var heartbeatIntervalMs: Long = 15_000L
-  @Volatile private var nimClientType: Int = 1
-  @Volatile private var lastKickSwitchAt: Long = 0L
-  @Volatile private var nimKickStreak: Int = 0
+  private var nimClientType: Int = 1
+  private var lastKickSwitchAt: Long = 0L
+  private var nimKickStreak: Int = 0
   private val rejectedClientTypes = mutableSetOf<Int>()
   private val kickedClientTypes = mutableSetOf<Int>()
   @Volatile private var resetBootBackoff = false
@@ -92,29 +92,33 @@ class NimQChatClient(
     }
   }
 
+  private fun currentClientType(): Int = synchronized(stateLock) { nimClientType }
+
   private fun handleLoginError(code: Int): Boolean {
-    if (code == 417) {
-      synchronized(stateLock) {
-        val nextType = listOf(2, 1, 4, 16).firstOrNull {
-          it != nimClientType && it !in rejectedClientTypes && it !in kickedClientTypes
+    if (code != 417 && code != 403 && code != 415) return false
+    val now = System.currentTimeMillis()
+    synchronized(stateLock) {
+      val currentType = nimClientType
+      if (code == 417) {
+        if (now - lastKickSwitchAt > 120_000L) {
+          kickedClientTypes.clear()
+          nimKickStreak = 0
         }
-        if (nextType != null) {
-          Log.w("NimCommonlink", "[NIM/QChat] 登录返回 417（同端冲突，clientType=$nimClientType），自动切换 clientType=$nextType 重试")
-          nimClientType = nextType
-          return true
-        }
+        lastKickSwitchAt = now
+        kickedClientTypes.add(currentType)
+      } else {
+        rejectedClientTypes.add(currentType)
       }
+      val nextType = CLIENT_TYPE_CANDIDATES.firstOrNull {
+        it != currentType && it !in rejectedClientTypes && it !in kickedClientTypes
+      } ?: return false
+      Log.w(
+        "NimCommonlink",
+        "[NIM/QChat] 登录返回 $code（clientType=$currentType），自动切换 clientType=$nextType 重试",
+      )
+      nimClientType = nextType
+      return true
     }
-    if (code == 403 && nimClientType != 1) {
-      synchronized(stateLock) {
-        rejectedClientTypes.add(nimClientType)
-        val fallbackType = listOf(2, 1).firstOrNull { it != nimClientType && it !in rejectedClientTypes } ?: 1
-        Log.w("NimCommonlink", "[NIM/QChat] 登录返回 403（clientType=$nimClientType），永久标记拒绝并回退 clientType=$fallbackType 重试")
-        nimClientType = fallbackType
-        return true
-      }
-    }
-    return false
   }
 
   private fun handleSyncNimPacket(packet: NimProtocol.Packet, session: NimCommonlinkSession?) {
@@ -128,14 +132,15 @@ class NimQChatClient(
         nimKickStreak = 0
       }
       lastKickSwitchAt = now
-      kickedClientTypes.add(nimClientType)
-      val untried = listOf(2, 1).firstOrNull {
-        it != nimClientType && it !in rejectedClientTypes && it !in kickedClientTypes
+      val currentType = nimClientType
+      kickedClientTypes.add(currentType)
+      val untried = CLIENT_TYPE_CANDIDATES.firstOrNull {
+        it != currentType && it !in rejectedClientTypes && it !in kickedClientTypes
       }
       if (untried != null) {
         Log.w(
           "NimCommonlink",
-          "[NIM/QChat] 收到 2/5 被同端踢下线（clientType=$nimClientType），切换未冲突槽位 clientType=$untried",
+          "[NIM/QChat] 收到 2/5 被同端踢下线（clientType=$currentType），切换未冲突槽位 clientType=$untried",
         )
         nimClientType = untried
         session?.requestFastRetry()
@@ -681,6 +686,34 @@ class NimQChatClient(
       .filter { it.serverId.isNotEmpty() && it.channelId.isNotEmpty() }
   }
 
+  private fun applyServerJoin(session: NimCommonlinkSession, serverId: Long): Int {
+    val body = NimProtocol.concat(
+      NimProtocol.littleEndianInt64(serverId),
+      NimProtocol.encodeBytes("申请加入服务器"),
+      NimProtocol.encodeProperties(emptyMap()),
+    )
+    val response = session.request(
+      QCHAT_LOGIN_SERVICE_ID,
+      QCHAT_APPLY_SERVER_JOIN_COMMAND_ID,
+      body,
+      10_000,
+    )
+    Log.i("NimCommonlink", "[QChat] 24/39 applyServerJoin sid=$serverId code=${response.resultCode}")
+    return response.resultCode
+  }
+
+  private fun formatSendError(code: Int): String {
+    return when (code) {
+      403 -> "房间消息发送失败（403：无发言权限，可能未加入该成员圈组或在该房间被禁言/拉黑）"
+      404 -> "房间消息发送失败（404：房间或频道不存在）"
+      408 -> "房间消息发送失败（408：发送超时，请重试）"
+      414 -> "房间消息发送失败（414：消息参数异常）"
+      415 -> "房间消息发送失败（415：网络连接异常）"
+      416 -> "房间消息发送失败（416：发言过于频繁，请稍后再试）"
+      else -> "房间消息发送失败（$code）"
+    }
+  }
+
   private fun sendMessage(serverId: String, channelId: String, text: String, extJson: String, attachment: String?): String {
     val session = synchronized(stateLock) { qchatSession } ?: throw IllegalStateException("成员房间尚未连接")
     if (stopped || destroyed || !session.connected) throw IllegalStateException("成员房间尚未连接")
@@ -704,9 +737,23 @@ class NimQChatClient(
     )
     if (content.isNotEmpty()) properties[10] = content
     if (!attachment.isNullOrBlank()) properties[11] = attachment
-    val response = session.request(QCHAT_LOGIN_SERVICE_ID, 10, NimProtocol.encodeProperties(properties), 12_000)
+    val encoded = NimProtocol.encodeProperties(properties)
+    var response = session.request(QCHAT_LOGIN_SERVICE_ID, 10, encoded, 12_000)
+    if (response.resultCode == 403) {
+      val sidLong = serverId.trim().toLongOrNull()
+      if (sidLong != null && sidLong > 0L) {
+        val joinCode = try {
+          applyServerJoin(session, sidLong)
+        } catch (_: Throwable) {
+          -1
+        }
+        if (joinCode == 200 || joinCode == 0) {
+          response = session.request(QCHAT_LOGIN_SERVICE_ID, 10, encoded, 12_000)
+        }
+      }
+    }
     if (response.resultCode != 200) {
-      throw IllegalStateException("房间消息发送失败（${response.resultCode}）")
+      throw IllegalStateException(formatSendError(response.resultCode))
     }
     return msgIdClient
   }
@@ -782,7 +829,7 @@ class NimQChatClient(
     2, 2, 1,
     NimProtocol.encodeProperties(
       mapOf(
-        3 to nimClientType,
+        3 to currentClientType(),
         4 to NimProtocol.APP_VERSION_FIELD,
         6 to NimProtocol.ANDROID_SDK_VERSION,
         8 to 1,
@@ -806,7 +853,7 @@ class NimQChatClient(
         2 to account,
         3 to 0,
         4 to token,
-        6 to nimClientType,
+        6 to currentClientType(),
         8 to deviceId,
         9 to NimProtocol.ANDROID_SDK_VERSION,
         10 to 1,
@@ -898,10 +945,12 @@ class NimQChatClient(
     private const val QCHAT_LOGIN_COMMAND_ID = 2
     private const val QCHAT_MSG_COMMAND_ID = 11
     private const val QCHAT_HISTORY_COMMAND_ID = 16
+    private const val QCHAT_APPLY_SERVER_JOIN_COMMAND_ID = 39
     private const val QCHAT_SUBSCRIBE_SERVICE_ID = 25
     private const val QCHAT_RTC_ONLINE_MEMBERS_COMMAND_ID = 4
     private const val QCHAT_SUBSCRIBE_ALL_COMMAND_ID = 7
     private const val QCHAT_SUBSCRIBE_BATCH_SIZE = 10
+    private val CLIENT_TYPE_CANDIDATES = listOf(2, 1, 16, 4, 32)
     private val POSITIVE_ID_RE = Regex("^[1-9]\\d{0,18}$")
   }
 }

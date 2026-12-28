@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { usePlayerStore } from '../store/playerStore';
+import { loopRestartAt } from '../../utils/mediaTrim';
 import { logWarn } from '../../utils/runtimeLog';
 import { NativeKernel, NativeKernelHandle } from './NativeKernel';
 import { ExoKernel } from './ExoKernel';
@@ -47,6 +48,10 @@ export function PlayerCore({
   const setActiveKernel = usePlayerStore((s) => s.setActiveKernel);
   const setUseWebKernel = usePlayerStore((s) => s.setUseWebKernel);
 
+  const loopResumeRef = useRef<{ pending: boolean; openToken: number }>({
+    pending: false,
+    openToken: 0,
+  });
   const seekNonce = usePlayerStore((s) => s.seekNonce);
   const rebuildNonce = usePlayerStore((s) => s.rebuildNonce);
 
@@ -104,11 +109,19 @@ export function PlayerCore({
   useEffect(() => {
     vodRecoveryAttemptedRef.current.clear();
     vodRecoveryHopsRef.current = 0;
+    loopResumeRef.current = { pending: false, openToken };
   }, [openToken]);
 
   useEffect(() => {
     if (!seekNonce) return;
-    const seekTarget = usePlayerStore.getState().seekTarget;
+    const current = usePlayerStore.getState();
+    if (current.openToken !== openToken || current.seekNonce !== seekNonce) return;
+    const seekTarget = current.seekTarget;
+    const resume =
+      loopResumeRef.current.pending &&
+      loopResumeRef.current.openToken === openToken &&
+      current.state === 'playing';
+    loopResumeRef.current = { pending: false, openToken };
     const su = String(source?.url || '').toLowerCase();
     const liveShape = source?.kind === 'live' || isRtmpUrl(su) || su.includes('.flv');
     if (liveShape) {
@@ -127,17 +140,19 @@ export function PlayerCore({
     if (!useWebKernel && activeKernel === 'native' && nativeRef.current) {
       try {
         nativeRef.current.seek(target);
+        if (resume) nativeRef.current.resume();
       } catch (err) {
         logWarn(`[PlayerCore] native seek err ${String(err)}`, 'player.core');
       }
     } else if (useWebKernel && webRef.current) {
       try {
         webRef.current.seek(target);
+        if (resume) webRef.current.setPaused(false);
       } catch (err) {
         logWarn(`[PlayerCore] web seek err ${String(err)}`, 'player.core');
       }
     }
-  }, [seekNonce, useWebKernel, activeKernel, source?.kind, source?.url]);
+  }, [openToken, seekNonce, useWebKernel, activeKernel, source?.kind, source?.url]);
 
   const rate = usePlayerStore((s) => s.rate);
   useEffect(() => {
@@ -167,21 +182,21 @@ export function PlayerCore({
 
   const handleLoad = useCallback(
     (duration: number, naturalSize?: { width: number; height: number }) => {
+      const st = usePlayerStore.getState();
+      if (st.openToken !== openToken || st.source?.url !== source?.url) return;
       setDuration(duration);
-      if (usePlayerStore.getState().state === 'loading') {
+      if (st.state === 'loading') {
         setState('playing');
       }
       if (naturalSize && naturalSize.width > 0 && naturalSize.height > 0) {
-        usePlayerStore
-          .getState()
-          .setVideoMeta(
-            { w: naturalSize.width, h: naturalSize.height },
-            naturalSize.width > naturalSize.height,
-          );
+        st.setVideoMeta(
+          { w: naturalSize.width, h: naturalSize.height },
+          naturalSize.width > naturalSize.height,
+        );
         onVideoSize?.(naturalSize.width, naturalSize.height);
       }
     },
-    [setDuration, setState, onVideoSize],
+    [openToken, source?.url, setDuration, setState, onVideoSize],
   );
 
   const abSeekAtRef = useRef(0);
@@ -190,6 +205,7 @@ export function PlayerCore({
   const forceNextPosEmitRef = useRef(true);
 
   useEffect(() => {
+    abSeekAtRef.current = 0;
     lastPosEmitAtRef.current = 0;
     lastPosEmitValRef.current = -1;
     forceNextPosEmitRef.current = true;
@@ -204,18 +220,14 @@ export function PlayerCore({
   const handleProgress = useCallback(
     (t: number) => {
       const st = usePlayerStore.getState();
-      if (
-        source?.kind !== 'live' &&
-        st.abLoopStart != null &&
-        st.abLoopEnd != null &&
-        st.abLoopEnd > st.abLoopStart + 0.5 &&
-        t >= st.abLoopEnd
-      ) {
+      if (st.openToken !== openToken || st.source?.url !== source?.url) return;
+      const restart = loopRestartAt(st.abLoopStart, st.abLoopEnd, t, st.duration);
+      if (st.source?.kind === 'vod' && st.state === 'playing' && restart != null) {
         const now = Date.now();
         if (now - abSeekAtRef.current > 400) {
           abSeekAtRef.current = now;
           forceNextPosEmitRef.current = true;
-          st.setSeekTarget(st.abLoopStart);
+          st.setSeekTarget(restart);
           return;
         }
       }
@@ -244,7 +256,7 @@ export function PlayerCore({
         }
       }
     },
-    [state, setPosition, source?.kind, source?.url],
+    [openToken, state, setPosition, source?.url],
   );
 
   const switchToWeb = useCallback(() => {
@@ -255,6 +267,8 @@ export function PlayerCore({
 
   const kernelError = useCallback(
     (msg: string) => {
+      const stNow = usePlayerStore.getState();
+      if (stNow.openToken !== openToken || stNow.source?.url !== source?.url) return;
       try {
         logWarn(`[player] kernel fail ${msg}`, 'player.kernelError');
       } catch {}
@@ -270,7 +284,7 @@ export function PlayerCore({
         return;
       }
 
-      const switched = usePlayerStore.getState().nextCandidate();
+      const switched = stNow.nextCandidate();
       if (switched) return;
 
       const uNow = String(source?.url || '').toLowerCase();
@@ -295,8 +309,18 @@ export function PlayerCore({
         setError('');
         setState('loading');
         if (liveRetry.current.timer) clearTimeout(liveRetry.current.timer);
+        const capturedToken = openToken;
+        const capturedUrl = source?.url;
         liveRetry.current.timer = setTimeout(() => {
           liveRetry.current.timer = null;
+          const latest = usePlayerStore.getState();
+          if (
+            !mountedRef.current ||
+            latest.openToken !== capturedToken ||
+            latest.source?.url !== capturedUrl
+          ) {
+            return;
+          }
           setRetryNonce((v) => v + 1);
         }, delay);
         return;
@@ -306,7 +330,7 @@ export function PlayerCore({
         if (!vodRecoveryAttemptedRef.current.has(attemptKey) && vodRecoveryHopsRef.current < 2) {
           vodRecoveryAttemptedRef.current.add(attemptKey);
           vodRecoveryHopsRef.current += 1;
-          const capturedToken = usePlayerStore.getState().openToken;
+          const capturedToken = openToken;
           const currentUrl = source.url;
           const currentHeaders = source.headers;
           usePlayerStore.getState().clearError();
@@ -318,7 +342,12 @@ export function PlayerCore({
                 headers: currentHeaders,
                 errorDetail: msg,
               });
-              if (!mountedRef.current || usePlayerStore.getState().openToken !== capturedToken) {
+              const latestAfterProbe = usePlayerStore.getState();
+              if (
+                !mountedRef.current ||
+                latestAfterProbe.openToken !== capturedToken ||
+                latestAfterProbe.source?.url !== currentUrl
+              ) {
                 return;
               }
               if (outcome.action === 'switch_url') {
@@ -328,7 +357,7 @@ export function PlayerCore({
                     'player.vodRecovery',
                   );
                 } catch {}
-                usePlayerStore.getState().applyRecoveredSource({
+                latestAfterProbe.applyRecoveredSource({
                   url: outcome.url,
                   headers: outcome.headers,
                 });
@@ -344,7 +373,12 @@ export function PlayerCore({
                 await FileSystem.writeAsStringAsync(healedUri, outcome.manifestText, {
                   encoding: FileSystem.EncodingType.UTF8,
                 });
-                if (!mountedRef.current || usePlayerStore.getState().openToken !== capturedToken) {
+                const latestAfterWrite = usePlayerStore.getState();
+                if (
+                  !mountedRef.current ||
+                  latestAfterWrite.openToken !== capturedToken ||
+                  latestAfterWrite.source?.url !== currentUrl
+                ) {
                   return;
                 }
                 try {
@@ -353,7 +387,7 @@ export function PlayerCore({
                     'player.vodRecovery',
                   );
                 } catch {}
-                usePlayerStore.getState().applyRecoveredSource({
+                latestAfterWrite.applyRecoveredSource({
                   url: healedUri,
                   headers: outcome.headers,
                 });
@@ -362,7 +396,12 @@ export function PlayerCore({
               }
               setError(outcome.diagnosis.detail || msg, outcome.diagnosis);
             } catch {
-              if (mountedRef.current && usePlayerStore.getState().openToken === capturedToken) {
+              const latestOnErr = usePlayerStore.getState();
+              if (
+                mountedRef.current &&
+                latestOnErr.openToken === capturedToken &&
+                latestOnErr.source?.url === currentUrl
+              ) {
                 setError(msg, classifyVodError(msg, currentUrl));
               }
             }
@@ -404,7 +443,7 @@ export function PlayerCore({
       clearTimeout(liveRetry.current.timer);
       liveRetry.current.timer = null;
     }
-  }, [source?.url, rebuildNonce]);
+  }, [openToken, source?.url, rebuildNonce]);
 
   useEffect(() => {
     const url = source?.url || '';
@@ -440,23 +479,37 @@ export function PlayerCore({
   const webResumeAt = resumeSnapshotRef.current.web;
   const nativeResumeAt = resumeSnapshotRef.current.native;
 
-  const handleEnded = useCallback(() => setState('paused'), [setState]);
+  const handleEnded = useCallback(() => {
+    const st = usePlayerStore.getState();
+    if (st.openToken !== openToken || st.source?.url !== source?.url) return;
+    const restart = loopRestartAt(st.abLoopStart, st.abLoopEnd, st.duration, st.duration);
+    if (st.source?.kind === 'vod' && st.state === 'playing' && restart != null) {
+      loopResumeRef.current = { pending: true, openToken };
+      st.setSeekTarget(restart);
+      return;
+    }
+    setState('paused');
+  }, [openToken, setState, source?.url]);
   const handlePlaybackPause = useCallback(() => {
-    if (usePlayerStore.getState().state === 'playing') setState('paused');
-  }, [setState]);
+    const st = usePlayerStore.getState();
+    if (st.openToken !== openToken || st.source?.url !== source?.url) return;
+    if (st.state === 'playing') setState('paused');
+  }, [openToken, source?.url, setState]);
   const handleNativeFirstFrame = useCallback(() => {
     const st = usePlayerStore.getState();
+    if (st.openToken !== openToken || st.source?.url !== source?.url) return;
     const url = st.source?.url;
     if (url) st.markFirstFrame(url);
     if (st.state === 'loading') setState('playing');
-  }, [setState]);
+  }, [openToken, source?.url, setState]);
   const handleWebFirstFrame = useCallback(() => {
     const st = usePlayerStore.getState();
+    if (st.openToken !== openToken || st.source?.url !== source?.url) return;
     const url = st.source?.url;
     if (url) st.markFirstFrame(url);
     if (st.state === 'loading') setState('playing');
     if (st.rate > 0) webRef.current?.setRate(st.rate);
-  }, [setState]);
+  }, [openToken, source?.url, setState]);
   const handleBufferChange = useCallback((buffering: boolean) => {
     try {
       logWarn(`[vod] buffer ${buffering ? 'start' : 'end'}`, 'player.native');
@@ -513,10 +566,7 @@ export function PlayerCore({
   if (lastLogged.current !== `${kernel}|${source.url}`) {
     lastLogged.current = `${kernel}|${source.url}`;
     try {
-      logWarn(
-        `[player] open kernel=${kernel} state=${state} kind=${source.kind} url=${String(source.url).slice(0, 90)}`,
-        'player.core',
-      );
+      logWarn(`[player] open kernel=${kernel} state=${state} kind=${source.kind}`, 'player.core');
     } catch {}
   }
 

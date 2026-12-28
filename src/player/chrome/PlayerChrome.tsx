@@ -586,6 +586,7 @@ export function PlayerChrome({
   const fullscreen = usePlayerStore((s) => s.fullscreen);
   const detectedLandscape = usePlayerStore((s) => s.detectedLandscape);
   const source = usePlayerStore((s) => s.source);
+  const openToken = usePlayerStore((s) => s.openToken);
   const useWebKernel = usePlayerStore((s) => s.useWebKernel);
   const danmakuOn = usePlayerStore((s) => s.danmakuOn);
   const danmakuEnabled = useDanmakuSettings((s) => s.enabled);
@@ -2411,7 +2412,7 @@ export function PlayerChrome({
 
       {canClip ? (
         <ReplayClipStudio
-          key={`clip:${source.liveId || ''}:${source.url}`}
+          key={`clip:${openToken}`}
           visible={clipOpen}
           onClose={() => {
             setClipOpen(false);
@@ -2505,7 +2506,11 @@ export function PlayerChrome({
                 accessibilityRole="switch"
                 accessibilityState={{ checked: showPkScores }}
                 accessibilityLabel={t('PK贡献值')}
-                onPress={() => usePlayerStore.getState().togglePkScores()}
+                onPress={() => {
+                  usePlayerStore.getState().togglePkScores();
+                  setMoreVisible(false);
+                  if (!showPkScores) showToast(t('已开启，收到连麦或 PK 分数后显示'));
+                }}
               >
                 <MaterialCommunityIcons
                   name={showPkScores ? 'toggle-switch' : 'toggle-switch-off-outline'}

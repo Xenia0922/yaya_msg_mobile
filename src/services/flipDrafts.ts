@@ -10,6 +10,30 @@ export interface FlipDraftEntry {
   updatedAt: number;
 }
 
+type FlipTier = {
+  answerType: number;
+  normalCost: number;
+  privateCost: number;
+  anonymityCost: number;
+};
+
+export function priceFor(
+  config: FlipTier | undefined,
+  privacyType: FlipDraftEntry['privacyType'],
+): number {
+  if (!config) return 0;
+  if (privacyType === '2') return config.privateCost;
+  if (privacyType === '3') return config.anonymityCost;
+  return config.normalCost;
+}
+
+export function restoreFlipSelection(draft: FlipDraftEntry | null, tiers: FlipTier[]) {
+  const tier = draft ? tiers.find((item) => item.answerType === draft.answerType) : tiers[0];
+  const minimum = priceFor(tier, draft?.privacyType ?? '1');
+  if (!tier || (draft && minimum <= 0)) return { answerType: null, cost: '' };
+  return { answerType: tier.answerType, cost: draft ? draft.cost : String(minimum || '') };
+}
+
 export const FLIP_DRAFT_MAX_ENTRIES = 50;
 const STORAGE_PREFIX = 'yaya_flip_drafts_v1:';
 
@@ -22,7 +46,12 @@ export function pruneFlipDrafts(
   map: Record<string, FlipDraftEntry>,
   maxEntries = FLIP_DRAFT_MAX_ENTRIES,
 ): Record<string, FlipDraftEntry> {
-  const entries = Object.entries(map || {}).filter(([, v]) => v && v.content.trim().length > 0);
+  const entries = Object.entries(map || {}).filter(
+    ([, v]) =>
+      typeof v?.content === 'string' &&
+      v.content.trim().length > 0 &&
+      ['1', '2', '3'].includes(v.privacyType),
+  );
   entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
   const out: Record<string, FlipDraftEntry> = {};
   for (let i = 0; i < Math.min(entries.length, maxEntries); i += 1) {

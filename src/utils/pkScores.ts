@@ -16,6 +16,7 @@ export type PkScoreSide = {
 
 export type PkScoresResult = {
   grouped: boolean;
+  canDetermineOutcome: boolean;
   members: PkScoreMember[];
   ranked: PkScoreMember[];
   red: PkScoreSide;
@@ -58,7 +59,12 @@ export function pkScores(users: Record<string, unknown>[], hostId: string): PkSc
     const id = String(u.userId || u.liveId || name).trim();
     if (!id) continue;
     const n = Number(u.pkValue);
-    const value = String(u.pkValue ?? '').trim() && Number.isSafeInteger(n) ? Math.max(0, n) : null;
+    const value =
+      (typeof u.pkValue === 'number' || (typeof u.pkValue === 'string' && u.pkValue.trim())) &&
+      Number.isSafeInteger(n) &&
+      n >= 0
+        ? n
+        : null;
     const prev = byId.get(id);
     if (prev) {
       byId.set(id, {
@@ -66,7 +72,7 @@ export function pkScores(users: Record<string, unknown>[], hostId: string): PkSc
         name: name || prev.name,
         avatar: avatar || prev.avatar,
         team: team || prev.team,
-        value: value !== null ? value : prev.value,
+        value: u.pkValue === undefined ? prev.value : value,
         isHost: prev.isHost || Boolean(cleanHostId && id === cleanHostId),
       });
     } else {
@@ -92,11 +98,11 @@ export function pkScores(users: Record<string, unknown>[], hostId: string): PkSc
   for (let i = 0; i < ranked.length; i += 1) {
     const prevSame = i > 0 && ranked[i - 1].rank === ranked[i].rank;
     const nextSame = i + 1 < ranked.length && ranked[i + 1].rank === ranked[i].rank;
-    ranked[i].tied = prevSame || nextSame;
+    ranked[i].tied = ranked[i].value !== null && (prevSame || nextSame);
   }
 
   const leaderValue = ranked.length && ranked[0].value !== null ? ranked[0].value : 0;
-  const hostRank = ranked.find((m) => m.isHost)?.rank ?? null;
+  const hostRank = ranked.find((m) => m.isHost && m.value !== null)?.rank ?? null;
   const redTeam = cleanHostId ? byId.get(cleanHostId)?.team : undefined;
 
   function side(isRed: boolean): PkScoreSide {
@@ -119,5 +125,19 @@ export function pkScores(users: Record<string, unknown>[], hostId: string): PkSc
     red.rows.length <= capacity &&
     blue.rows.length <= capacity;
 
-  return { grouped, members: ranked, ranked, red, blue, leaderValue, hostRank };
+  const canDetermineOutcome =
+    ranked.length >= 2 &&
+    ranked.every((m) => m.value !== null) &&
+    (grouped || ranked.every((m) => m.team === 0));
+
+  return {
+    grouped,
+    canDetermineOutcome,
+    members: ranked,
+    ranked,
+    red,
+    blue,
+    leaderValue,
+    hostRank,
+  };
 }

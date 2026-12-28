@@ -7,8 +7,11 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const source = readFileSync(new URL('../src/screens/FlipScreen.tsx', import.meta.url), 'utf8');
 const start = source.indexOf('function parseMedia(');
-const end = source.indexOf('function logFlipAnswer(', start);
-assert.ok(start >= 0 && end > start);
+const file = ts.createSourceFile('FlipScreen.tsx', source, ts.ScriptTarget.Latest);
+const end = file.statements.find(
+  (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'parseAnswer',
+)?.end;
+assert.ok(start >= 0 && end !== undefined && end > start);
 const code = ts.transpileModule(`${source.slice(start, end)}\nexports.parseAnswer = parseAnswer;`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText;

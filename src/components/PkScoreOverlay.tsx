@@ -1,5 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { AppState, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AppState,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Animated, {
   cancelAnimation,
@@ -11,6 +20,7 @@ import Animated, {
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useI18n } from '../i18n';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { APPLE_DURATION } from '../theme/motion';
@@ -22,7 +32,7 @@ export interface PkScoreOverlayProps {
   hostId: string;
   top: number;
   countdownMs?: number;
-  status?: 'active' | 'result';
+  status?: 'active' | 'result' | 'mic';
   topUserInfo?: Record<string, unknown> | null;
   onDismissResult?: () => void;
 }
@@ -159,8 +169,19 @@ export function PkScoreOverlay({
 }: PkScoreOverlayProps) {
   const { t } = useI18n();
   const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
-  const [expanded, setExpanded] = useState(false);
+  const { width, height, fontScale } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
+  const maxHeight = Math.max(112, height - top - bottom - 68);
+  const compact = Math.min(width - 24, 400) / Math.max(1, fontScale) < 300;
+  const [expanded, setExpanded] = useState(status === 'mic' && users.length <= 2);
+  const prevStatusRef = useRef(status);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (prevStatusRef.current === status) return;
+    prevStatusRef.current = status;
+    setExpanded(status === 'mic' && users.length <= 2);
+  }, [status, users.length]);
 
   const hasUsers = Array.isArray(users) && users.length > 0;
   const hasTimer =
@@ -200,7 +221,10 @@ export function PkScoreOverlay({
     };
   }, [countdownMs, hasTimer]);
 
-  const { red, blue, grouped, ranked, leaderValue, hostRank } = pkScores(users, hostId);
+  const { red, blue, grouped, canDetermineOutcome, ranked, leaderValue, hostRank } = pkScores(
+    users,
+    hostId,
+  );
   const isResult = status === 'result';
 
   const mvpName = String(
@@ -220,17 +244,31 @@ export function PkScoreOverlay({
     hasTimer && countdownMs ? Math.max(0, Math.ceil((countdownMs - nowMs) / 1000)) : null;
   const surfaceBg = reduceTransparency ? '#15151C' : 'rgba(13,13,20,0.80)';
 
-  const renderTugBar = (height = 3) => (
-    <View style={[styles.track, { height, borderRadius: height / 2 }]}>
-      <Animated.View
-        layout={reduceMotion ? undefined : LinearTransition.duration(220)}
-        style={[styles.trackRedFill, { width: `${Math.max(0, Math.min(100, ratio * 100))}%` }]}
-      />
-    </View>
-  );
+  if (!isResult && leader?.value == null) {
+    return (
+      <View pointerEvents="none" style={[styles.outer, { top }]}>
+        <View style={[styles.pillCard, { backgroundColor: surfaceBg }]}>
+          <View style={styles.pillPressable}>
+            <Text style={styles.pkBadgeText}>{status === 'mic' ? t('连麦') : 'PK'}</Text>
+            <Text style={styles.leaderName}>{t('暂无公开分数')}</Text>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  const renderTugBar = (height = 3) =>
+    red.total === null || blue.total === null ? null : (
+      <View style={[styles.track, { height, borderRadius: height / 2 }]}>
+        <Animated.View
+          layout={reduceMotion ? undefined : LinearTransition.duration(220)}
+          style={[styles.trackRedFill, { width: `${Math.max(0, Math.min(100, ratio * 100))}%` }]}
+        />
+      </View>
+    );
 
   if (isResult) {
-    let outcomeLabel = '';
+    let outcomeLabel = t('PK 已结束');
     let outcomeColor = GOLD;
     if (grouped && red.total != null && blue.total != null) {
       if (red.total > blue.total) {
@@ -243,12 +281,8 @@ export function PkScoreOverlay({
         outcomeLabel = t('平局');
         outcomeColor = GOLD;
       }
-    } else if (leader) {
+    } else if (canDetermineOutcome && leader) {
       outcomeLabel = leader.tied ? t('并列') : `#1 ${leader.name} ${t('胜出')}`;
-      outcomeColor = GOLD;
-    } else {
-      outcomeLabel = t('并列');
-      outcomeColor = GOLD;
     }
 
     return (
@@ -256,12 +290,16 @@ export function PkScoreOverlay({
         <Animated.View
           entering={reduceMotion ? undefined : FadeIn.duration(APPLE_DURATION.enter)}
           exiting={reduceMotion ? undefined : FadeOut.duration(140)}
-          style={[styles.resultCard, { backgroundColor: surfaceBg }]}
+          style={[styles.resultCard, { backgroundColor: surfaceBg, maxHeight }]}
           accessible={false}
         >
           <View style={styles.resultHeader}>
             <View style={styles.resultTitleGroup}>
-              <MaterialCommunityIcons name="trophy" size={16} color={outcomeColor} />
+              <MaterialCommunityIcons
+                name={canDetermineOutcome ? 'trophy' : 'flag-checkered'}
+                size={16}
+                color={outcomeColor}
+              />
               <Text style={[styles.resultOutcome, { color: outcomeColor }]} numberOfLines={1}>
                 {outcomeLabel}
               </Text>
@@ -278,44 +316,53 @@ export function PkScoreOverlay({
               </Pressable>
             ) : null}
           </View>
-          {grouped ? (
-            <View style={styles.resultTotals}>
-              <Text style={[styles.sideScore, { color: RED_TEXT }]}>
-                {t('红')} {formatPoints(red.total)}
-              </Text>
-              <View style={styles.resultBarWrap}>{renderTugBar(3)}</View>
-              <Text style={[styles.sideScore, { color: BLUE_TEXT }]}>
-                {t('蓝')} {formatPoints(blue.total)}
-              </Text>
-            </View>
-          ) : leader ? (
-            <View style={styles.resultWinnerRow}>
-              <PkAvatar
-                uri={safeAvatarUri(leader.avatar)}
-                name={leader.name}
-                ringColor={GOLD}
-                size={22}
-              />
-              <Text style={styles.resultWinnerName} numberOfLines={1}>
-                {leader.name}
-              </Text>
-              <Text style={styles.scoreText}>{formatPoints(leader.value)}</Text>
-            </View>
-          ) : null}
-          {mvpName ? (
-            <View style={styles.mvpRow}>
-              <Text style={styles.mvpLabel}>{t('最佳贡献')}</Text>
-              <PkAvatar
-                uri={mvpAvatar}
-                name={mvpName}
-                ringColor="rgba(255,214,102,0.7)"
-                size={18}
-              />
-              <Text style={styles.mvpName} numberOfLines={1}>
-                {mvpName}
-              </Text>
-            </View>
-          ) : null}
+          <ScrollView bounces={false} contentContainerStyle={styles.resultContent}>
+            {grouped ? (
+              <View style={[styles.resultTotals, compact && styles.stack]}>
+                <Text style={[styles.sideScore, { color: RED_TEXT }]}>
+                  {t('红')} {formatPoints(red.total)}
+                </Text>
+                {!compact ? <View style={styles.resultBarWrap}>{renderTugBar(3)}</View> : null}
+                <Text style={[styles.sideScore, { color: BLUE_TEXT }]}>
+                  {t('蓝')} {formatPoints(blue.total)}
+                </Text>
+              </View>
+            ) : null}
+            {!grouped || !canDetermineOutcome
+              ? ranked
+                  .filter((member) =>
+                    canDetermineOutcome ? member.rank === 1 : member.value !== null,
+                  )
+                  .map((member) => (
+                    <View key={member.id} style={styles.resultWinnerRow}>
+                      <PkAvatar
+                        uri={safeAvatarUri(member.avatar)}
+                        name={member.name}
+                        ringColor={canDetermineOutcome ? GOLD : SILVER}
+                        size={22}
+                      />
+                      <Text style={styles.resultWinnerName} numberOfLines={1}>
+                        {member.name}
+                      </Text>
+                      <Text style={styles.scoreText}>{formatPoints(member.value)}</Text>
+                    </View>
+                  ))
+              : null}
+            {mvpName ? (
+              <View style={styles.mvpRow}>
+                <Text style={styles.mvpLabel}>{t('最佳贡献')}</Text>
+                <PkAvatar
+                  uri={mvpAvatar}
+                  name={mvpName}
+                  ringColor="rgba(255,214,102,0.7)"
+                  size={18}
+                />
+                <Text style={styles.mvpName} numberOfLines={1}>
+                  {mvpName}
+                </Text>
+              </View>
+            ) : null}
+          </ScrollView>
         </Animated.View>
       </View>
     );
@@ -323,16 +370,24 @@ export function PkScoreOverlay({
 
   const rowA11yLabel = (m: PkScoreMember) => {
     const isRed = grouped && m.team === redTeamId;
-    const rankPart = t('第 {rank} 名', { rank: m.rank });
-    const tiePart = m.tied ? t('，并列') : '';
+    const rankPart = m.value === null ? '' : t('第 {rank} 名', { rank: m.rank });
+    const tiePart = m.value !== null && m.tied ? t('，并列') : '';
     const sidePart = grouped ? (isRed ? t('，红方') : t('，蓝方')) : '';
     const hostPart = m.isHost ? t('，主播') : '';
     const scorePart =
       m.value !== null ? t('，{score} 分', { score: formatPoints(m.value) }) : t('，暂无分数');
-    return `${rankPart}${tiePart}，${m.name}${sidePart}${hostPart}${scorePart}`;
+    return `${[rankPart + tiePart, m.name].filter(Boolean).join('，')}${sidePart}${hostPart}${scorePart}`;
   };
 
   if (!expanded) {
+    const summary = [
+      grouped && t('红') + ' ' + formatPoints(red.total),
+      grouped && t('蓝') + ' ' + formatPoints(blue.total),
+      leader && rowA11yLabel(leader),
+      hostRank !== null && !leader?.isHost && t('主') + ' ' + t('第 {rank} 名', { rank: hostRank }),
+    ]
+      .filter(Boolean)
+      .join('，');
     return (
       <View pointerEvents="box-none" style={[styles.outer, { top }]}>
         <Animated.View
@@ -343,7 +398,8 @@ export function PkScoreOverlay({
           <Pressable
             onPress={() => setExpanded(true)}
             accessibilityRole="button"
-            accessibilityLabel={t('展开 PK 榜单')}
+            accessibilityLabel={status === 'mic' ? t('展开连麦榜单') : t('展开 PK 榜单')}
+            accessibilityValue={{ text: summary }}
             accessibilityState={{ expanded: false }}
             style={styles.pillPressable}
           >
@@ -359,9 +415,9 @@ export function PkScoreOverlay({
                   </Text>
                 </View>
               ) : null}
-              <View style={styles.pillBottomRow}>
+              <View style={[styles.pillBottomRow, compact && styles.wrap]}>
                 {leader ? (
-                  <View style={styles.leaderChip}>
+                  <View style={[styles.leaderChip, compact && styles.fullLine]}>
                     <MaterialCommunityIcons name="crown" size={12} color={GOLD} />
                     <Text style={styles.leaderRank}>#{leader.rank}</Text>
                     <Text style={styles.leaderName} numberOfLines={1}>
@@ -396,11 +452,11 @@ export function PkScoreOverlay({
       <Animated.View
         entering={reduceMotion ? undefined : FadeIn.duration(APPLE_DURATION.enter)}
         exiting={reduceMotion ? undefined : FadeOut.duration(140)}
-        style={[styles.expandedCard, { backgroundColor: surfaceBg }]}
+        style={[styles.expandedCard, { backgroundColor: surfaceBg, maxHeight }]}
       >
         <View style={styles.expandedHeader}>
           <View style={styles.expandedTitleRow}>
-            <Text style={styles.pkBadgeText}>PK</Text>
+            <Text style={styles.pkBadgeText}>{status === 'mic' ? t('连麦') : 'PK'}</Text>
             {remainSec !== null ? (
               <CountdownBadge remainSec={remainSec} reduceMotion={reduceMotion} />
             ) : null}
@@ -420,7 +476,7 @@ export function PkScoreOverlay({
             onPress={() => setExpanded(false)}
             hitSlop={8}
             accessibilityRole="button"
-            accessibilityLabel={t('收起 PK 榜单')}
+            accessibilityLabel={status === 'mic' ? t('收起连麦榜单') : t('收起 PK 榜单')}
             accessibilityState={{ expanded: true }}
             style={styles.iconBtn}
           >
@@ -430,7 +486,7 @@ export function PkScoreOverlay({
 
         {grouped ? <View style={styles.expandedTrackWrap}>{renderTugBar(3)}</View> : null}
 
-        <View style={styles.list}>
+        <ScrollView bounces={false} contentContainerStyle={styles.list}>
           {ranked.slice(0, 6).map((m) => {
             const isRed = grouped && m.team === redTeamId;
             const ringColor = grouped
@@ -468,7 +524,7 @@ export function PkScoreOverlay({
                 ) : null}
                 <View style={styles.rankNumWrap}>
                   <Text style={[styles.rankNum, { color: rColor }]}>
-                    {m.tied ? `=${m.rank}` : String(m.rank)}
+                    {m.value === null ? '—' : m.tied ? `=${m.rank}` : String(m.rank)}
                   </Text>
                 </View>
                 <PkAvatar uri={safeAvatarUri(m.avatar)} name={m.name} ringColor={ringColor} />
@@ -489,22 +545,24 @@ export function PkScoreOverlay({
                     </Text>
                   </View>
                 ) : null}
-                <View style={styles.nameWrap}>
-                  <Text style={styles.nameText} numberOfLines={1}>
-                    {m.name}
-                  </Text>
-                  {m.isHost ? (
-                    <View style={styles.hostBadge}>
-                      <Text style={styles.hostBadgeText}>{t('主')}</Text>
-                    </View>
-                  ) : null}
-                  {m.tied ? <Text style={styles.tiedLabel}>{t('并列')}</Text> : null}
+                <View style={[styles.memberDetails, compact && styles.stack]}>
+                  <View style={styles.nameWrap}>
+                    <Text style={styles.nameText} numberOfLines={1}>
+                      {m.name}
+                    </Text>
+                    {m.isHost ? (
+                      <View style={styles.hostBadge}>
+                        <Text style={styles.hostBadgeText}>{t('主')}</Text>
+                      </View>
+                    ) : null}
+                    {m.tied ? <Text style={styles.tiedLabel}>{t('并列')}</Text> : null}
+                  </View>
+                  <Text style={styles.scoreText}>{formatPoints(m.value)}</Text>
                 </View>
-                <Text style={styles.scoreText}>{formatPoints(m.value)}</Text>
               </Animated.View>
             );
           })}
-        </View>
+        </ScrollView>
       </Animated.View>
     </View>
   );
@@ -559,6 +617,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
+  wrap: { flexWrap: 'wrap' },
+  fullLine: { flexBasis: '100%' },
   leaderChip: {
     flex: 1,
     flexDirection: 'row',
@@ -702,7 +762,7 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
   rankNumWrap: {
-    width: 20,
+    minWidth: 20,
     alignItems: 'center',
   },
   rankNum: {
@@ -737,8 +797,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     lineHeight: 12,
   },
+  memberDetails: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   nameWrap: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -773,6 +836,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
+  resultContent: { gap: 6 },
+  stack: { flexDirection: 'column', alignItems: 'flex-start', gap: 3 },
   resultCard: {
     width: '100%',
     maxWidth: 400,

@@ -16,6 +16,7 @@ import {
   Image,
   Keyboard,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -118,6 +119,8 @@ import {
   messageTypeOf,
   privateMessageMedia,
   privateMessageText,
+  normalizePrivateFlipPrices,
+  type FlipPriceRow,
   type PrivateFlipCard,
   type PrivateMediaInfo,
 } from '../utils/privateMessageParser';
@@ -127,14 +130,6 @@ import type {
   PrivateMessageWire,
   WireRecord,
 } from '../types';
-
-type FlipPriceRow = {
-  answerType?: number;
-  privateCost?: number | string;
-  questionType?: number;
-  price?: number;
-  [key: string]: unknown;
-};
 
 function normalizeFlipList(res: any): any[] {
   return unwrapList(res, [
@@ -497,7 +492,6 @@ const DM_LIST_PROPS = {
 };
 
 const PrivateComposerBar = React.memo(function PrivateComposerBar({
-  resetKey,
   isMember,
   loading,
   prices,
@@ -511,7 +505,6 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
   onPickImage,
   onSendText,
 }: {
-  resetKey: string;
   isMember: boolean;
   loading: boolean;
   prices: FlipPriceRow[];
@@ -529,18 +522,21 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
   const { t } = useI18n();
   const [draft, setDraft] = useState('');
 
-  useEffect(() => {
-    setDraft('');
-  }, [resetKey]);
+  const submitting = useRef(false);
 
   const trimmed = draft.trim();
   const memberSendDisabled = loading || !trimmed || activeFlipCost <= 0;
   const dmSendDisabled = loading || !trimmed;
 
   const submit = async () => {
-    if (!trimmed) return;
-    const ok = await onSendText(draft);
-    if (ok) setDraft('');
+    if (submitting.current || (isMember ? memberSendDisabled : dmSendDisabled)) return;
+    submitting.current = true;
+    try {
+      const ok = await onSendText(draft);
+      if (ok) setDraft((current) => (current === draft ? '' : current));
+    } finally {
+      submitting.current = false;
+    }
   };
 
   if (isMember) {
@@ -560,7 +556,13 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
         ]}
       >
         <View style={styles.flipTierBar}>
-          <View style={styles.flipTierGroup}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            style={styles.flipTierScroll}
+            contentContainerStyle={styles.flipTierGroup}
+          >
             {prices.length > 0 ? (
               prices.map((p) => {
                 const costVal = Number(p.privateCost);
@@ -569,7 +571,9 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                 return (
                   <ScalePressable
                     key={p.answerType}
-                    disabled={!open}
+                    disabled={!open || loading}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active, disabled: !open || loading }}
                     pressedScale={0.94}
                     style={[
                       styles.flipTierChip,
@@ -587,6 +591,7 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                     }}
                   >
                     <Text
+                      numberOfLines={1}
                       style={[
                         styles.flipTierText,
                         { color: active ? palette.onTint : palette.labelSecondary },
@@ -598,11 +603,14 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                 );
               })
             ) : (
-              <Text style={[styles.flipEmptyText, { color: palette.labelSecondary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.flipEmptyText, { color: palette.labelSecondary }]}
+              >
                 {t('该成员暂未开放私密翻牌')}
               </Text>
             )}
-          </View>
+          </ScrollView>
           <ScalePressable
             pressedScale={0.94}
             onPress={() => {
@@ -611,7 +619,11 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
             }}
             style={[styles.flipRechargePill, { backgroundColor: palette.tintSoft }]}
           >
-            <Text style={[styles.flipRechargeText, { color: palette.tint }]}>
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              style={[styles.flipRechargeText, { color: palette.tint }]}
+            >
               {money ? `${t('余额 {money}', { money })} · ` : ''}
               {t('充值')}
             </Text>
@@ -1150,7 +1162,7 @@ export default function PrivateMessagesScreen() {
     },
     [token],
   );
-  const [prices, setPrices] = useState<FlipPriceRow[]>([]);
+  const [pricing, setPricing] = useState<{ memberId: string; rows: FlipPriceRow[] } | null>(null);
   const [money, setMoney] = useState('');
   const [flipType, setFlipType] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -1257,6 +1269,8 @@ export default function PrivateMessagesScreen() {
       ) || null
     );
   }, [members, selTargetId]);
+  const memberId = member ? String(member.id) : '';
+  const prices = pricing?.memberId === memberId ? pricing.rows : [];
   const hasFlipMessages = useMemo(
     () =>
       msgs.some(
@@ -1329,7 +1343,7 @@ export default function PrivateMessagesScreen() {
     setFlipCoverage(EMPTY_FLIP_COVERAGE);
     setActionMsg(null);
     setActionSheetFlipLoading(false);
-    setPrices([]);
+    setPricing(null);
     setMoney('');
     if (token) {
       void loadConvsRef.current(true);
@@ -1518,8 +1532,8 @@ export default function PrivateMessagesScreen() {
   }, [hasFlipMessages, loadMemberFlips, member, msgs, selTargetId, token]);
 
   useEffect(() => {
-    if (!member) {
-      setPrices([]);
+    if (!memberId) {
+      setPricing(null);
       setMoney('');
       return;
     }
@@ -1527,7 +1541,7 @@ export default function PrivateMessagesScreen() {
     (async () => {
       try {
         const [pr, mr] = await Promise.all([
-          pocketApi.getFlipPrices(String(member.id)),
+          pocketApi.getFlipPrices(memberId),
           pocketApi.getUserMoney().catch(() => null),
         ]);
         if (!a) return;
@@ -1538,8 +1552,8 @@ export default function PrivateMessagesScreen() {
           'customs',
           'list',
         ]);
-        const normalizedPrices = (list || []).slice(0, 3);
-        setPrices(normalizedPrices);
+        const normalizedPrices = normalizePrivateFlipPrices(list);
+        setPricing({ memberId, rows: normalizedPrices });
         const firstOpen = normalizedPrices.find(
           (row: FlipPriceRow) => Number(row?.privateCost) > 0,
         );
@@ -1557,13 +1571,13 @@ export default function PrivateMessagesScreen() {
           ]) || '',
         );
       } catch {
-        if (a) setPrices([]);
+        if (a) setPricing(null);
       }
     })();
     return () => {
       a = false;
     };
-  }, [member]);
+  }, [memberId, token]);
 
   const loadConvs = async (initial = true, refreshing = false) => {
     if (!initial && convLoadingRef.current) return;
@@ -2057,7 +2071,7 @@ export default function PrivateMessagesScreen() {
 
   const doSend = async (rawText: string): Promise<boolean> => {
     const txt = String(rawText || '').trim();
-    if (!txt || !sel) return false;
+    if (!txt || !sel || loading || convClosingRef.current) return false;
     const selectedConv = sel;
     const requestId = convRequestIdRef.current;
     setLoading(true);
@@ -2085,12 +2099,17 @@ export default function PrivateMessagesScreen() {
         ) {
           void recordFlipRecentTarget(submitToken, member);
         }
-        showToast(t('翻牌已提交'));
         if (requestId !== convRequestIdRef.current) return true;
+        showToast(t('翻牌已提交'));
         void pocketApi
           .getUserMoney()
           .then((mr) => {
-            if (requestId !== convRequestIdRef.current) return;
+            if (
+              !mountedRef.current ||
+              String(tokenRef.current || '').trim() !== submitToken ||
+              selTargetIdRef.current !== convTargetId(selectedConv)
+            )
+              return;
             const nextMoney = pickText(mr, [
               'content.moneyTotal',
               'content.total',
@@ -2105,7 +2124,13 @@ export default function PrivateMessagesScreen() {
           })
           .catch(() => {});
         await openConv(selectedConv, { silent: true });
-        void loadMemberFlips(convTargetId(selectedConv), { force: true });
+        if (
+          mountedRef.current &&
+          String(tokenRef.current || '').trim() === submitToken &&
+          selTargetIdRef.current === convTargetId(selectedConv)
+        ) {
+          void loadMemberFlips(convTargetId(selectedConv), { force: true });
+        }
       } else {
         await pocketApi.sendPrivateMessageReply(convTargetId(selectedConv), txt);
         if (requestId !== convRequestIdRef.current) return true;
@@ -3507,7 +3532,7 @@ export default function PrivateMessagesScreen() {
               </View>
 
               <PrivateComposerBar
-                resetKey={dmTargetId}
+                key={dmTargetId}
                 isMember={Boolean(member)}
                 loading={loading}
                 prices={prices}
@@ -4444,24 +4469,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
   },
-  flipTierGroup: { flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  flipTierScroll: { flex: 1, minWidth: 0 },
+  flipTierGroup: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   flipTierChip: {
-    paddingHorizontal: 10,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 14,
     borderCurve: 'continuous',
   },
   flipTierText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontFamily: fontFamily.system,
     fontWeight: '700',
     includeFontPadding: false,
   },
   flipEmptyText: { fontSize: 12, fontFamily: fontFamily.system },
   flipRechargePill: {
-    paddingHorizontal: 10,
+    maxWidth: '48%',
+    minHeight: 44,
+    justifyContent: 'center',
+    flexShrink: 0,
+    paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 14,
     borderCurve: 'continuous',

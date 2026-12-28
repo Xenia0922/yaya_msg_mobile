@@ -180,6 +180,8 @@ export async function webImLoginProbe(
 }
 
 export class LiveChatroom {
+  // iOS 和 Android 的 live 原生通道均为单例。
+  private static nativeOwner: LiveChatroom | null = null;
   private readonly options: LiveChatroomOptions;
   private instance: any = null;
   private disposed = false;
@@ -234,13 +236,18 @@ export class LiveChatroom {
       });
   }
 
+  private get ownsNative(): boolean {
+    return !this.disposed && LiveChatroom.nativeOwner === this;
+  }
+
   private async connectNative(): Promise<void> {
     const { credentials, roomId } = this.options;
     this.useNative = true;
+    LiveChatroom.nativeOwner = this;
     this.setStatus('connecting');
     this.nativeUnsubs.push(
       onChatroomStatus((status) => {
-        if (this.disposed) return;
+        if (!this.ownsNative) return;
         if (status.state === 'connected') {
           this.clearTimer();
           this.setStatus('connected');
@@ -255,18 +262,18 @@ export class LiveChatroom {
           this.clearTimer();
           this.setStatus('error', status.detail);
         }
-      }),
+      }, roomId),
     );
     this.nativeUnsubs.push(
       onChatroomOnline((count) => {
-        if (!this.disposed) this.options.onOnlineCount?.(count);
-      }),
+        if (this.ownsNative) this.options.onOnlineCount?.(count);
+      }, roomId),
     );
     let msgBatch: NonNullable<ReturnType<typeof parseChatroomMessage>>[] = [];
     let msgBatchTimer: ReturnType<typeof setTimeout> | null = null;
     const flushMessages = () => {
       msgBatchTimer = null;
-      if (this.disposed || !msgBatch.length) {
+      if (!this.ownsNative || !msgBatch.length) {
         msgBatch = [];
         return;
       }
@@ -275,7 +282,7 @@ export class LiveChatroom {
       this.options.onMessages(next);
     };
     const offNativeMessage = onChatroomMessage((message) => {
-      if (this.disposed) return;
+      if (!this.ownsNative) return;
 
       const shaped = {
         type: message.msgType === 0 ? 'text' : 'custom',
@@ -298,7 +305,7 @@ export class LiveChatroom {
           msgBatchTimer = setTimeout(flushMessages, 48);
         }
       }
-    });
+    }, roomId);
     this.nativeUnsubs.push(() => {
       if (msgBatchTimer) {
         clearTimeout(msgBatchTimer);
@@ -310,9 +317,10 @@ export class LiveChatroom {
     // 原生通道连接看门狗：10 秒内未能连上主动断开并报超时，交给上层自动重连
     this.clearTimer();
     this.connectTimer = setTimeout(() => {
-      if (this.disposed || this.status === 'connected') return;
+      if (!this.ownsNative || this.status === 'connected') return;
       // eslint-disable-next-line no-console
       console.log('[nim] native chatroom connect timeout (10s), disconnecting');
+      LiveChatroom.nativeOwner = null;
       try {
         chatroomDisconnect();
       } catch {}
@@ -323,13 +331,7 @@ export class LiveChatroom {
       console.log('[nim] native chatroom connecting');
       await chatroomConnect(NIM_APP_KEY, credentials.accid, credentials.token, roomId);
 
-      if (this.disposed) {
-        this.clearTimer();
-        try {
-          chatroomDisconnect();
-        } catch {}
-        return;
-      }
+      if (!this.ownsNative) return;
       this.clearTimer();
       if (this.status !== 'connected') {
         this.setStatus('connected');
@@ -337,11 +339,11 @@ export class LiveChatroom {
       // eslint-disable-next-line no-console
       console.log('[nim] native chatroom CONNECTED');
     } catch (error: any) {
-      if (this.disposed) return;
+      if (!this.ownsNative) return;
       this.clearTimer();
       const detail = String(error?.message || error);
       // eslint-disable-next-line no-console
-      console.log('[nim] native chatroom FAILED:', detail);
+      console.log('[nim] native chatroom FAILED');
       this.setStatus('error', friendlyAuthError(detail));
     }
   }
@@ -483,6 +485,9 @@ export class LiveChatroom {
     if (!content) return;
     if (this.useNative) {
       const self = (await loadSelfProfile()) || credentialsToProfile(this.options.credentials);
+      if (!this.ownsNative || this.status !== 'connected') {
+        throw new Error('弹幕通道尚未连接');
+      }
       const ext = buildLiveBarrageExt({
         roomId: this.options.roomId,
         sourceId: this.options.liveId || this.options.roomId,
@@ -529,6 +534,7 @@ export class LiveChatroom {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.clearTimer();
     if (this.useNative) {
@@ -538,9 +544,12 @@ export class LiveChatroom {
         } catch {}
       });
       this.nativeUnsubs = [];
-      try {
-        chatroomDisconnect();
-      } catch {}
+      if (LiveChatroom.nativeOwner === this) {
+        LiveChatroom.nativeOwner = null;
+        try {
+          chatroomDisconnect();
+        } catch {}
+      }
     }
     this.destroyInstance();
     this.setStatus('closed');

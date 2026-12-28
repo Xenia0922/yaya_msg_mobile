@@ -60,6 +60,7 @@ const flipReminderMod = runModule(compileTs('src/services/flipReminder.ts'), {
 });
 
 const {
+  restoreFlipSelection,
   upsertFlipDraft,
   removeFlipDraft,
   getFlipDraft,
@@ -80,6 +81,26 @@ drafts = upsertFlipDraft(drafts, {
   updatedAt: 1000,
 });
 assert.equal(getFlipDraft(drafts, '1001')?.content, '今天公演开心吗');
+
+const draft = getFlipDraft(drafts, '1001');
+const tiers = [
+  { answerType: 1, normalCost: 10, privateCost: 0, anonymityCost: 15 },
+  { answerType: 2, normalCost: 40, privateCost: 55, anonymityCost: 65 },
+];
+assert.equal(restoreFlipSelection(draft, tiers).answerType, 2);
+assert.equal(restoreFlipSelection(draft, tiers).cost, '60');
+assert.equal(restoreFlipSelection({ ...draft, cost: '20' }, tiers).cost, '20');
+assert.equal(
+  restoreFlipSelection({ ...draft, answerType: 1, privacyType: '2' }, tiers).answerType,
+  null,
+);
+assert.equal(restoreFlipSelection({ ...draft, answerType: 3 }, tiers).answerType, null);
+assert.equal(restoreFlipSelection(null, tiers).cost, '10');
+assert.equal(restoreFlipSelection(null, []).answerType, null);
+assert.equal(
+  getFlipDraft(pruneFlipDrafts({ ...drafts, bad: { content: null } }), '1001').content,
+  draft.content,
+);
 
 // Whitespace content removes draft
 drafts = upsertFlipDraft(drafts, {

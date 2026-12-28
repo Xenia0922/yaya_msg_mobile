@@ -96,6 +96,33 @@ assert.equal(rankedTest.ranked[4].value, null);
 assert.equal(rankedTest.leaderValue, 500);
 assert.equal(rankedTest.grouped, true);
 
+// 队伍或分数不完整时不能根据个人最高分判胜，只有最佳贡献者也不代表平局。
+assert.equal(rankedTest.canDetermineOutcome, false);
+assert.equal(unassigned.canDetermineOutcome, false);
+assert.equal(sides.canDetermineOutcome, true);
+assert.equal(pkScores([], '').canDetermineOutcome, false);
+assert.equal(pkScores([{ userId: 1, pkValue: 8 }], '').canDetermineOutcome, false);
+const individual = [
+  { userId: 1, pkValue: 0 },
+  { userId: 2, pkValue: 0 },
+];
+assert.equal(pkScores(individual, '').canDetermineOutcome, true);
+for (const pkValue of [null, undefined, -1, false, '', 'invalid']) {
+  const missing = pkScores([individual[0], { userId: 2, pkValue }], '');
+  assert.equal(missing.canDetermineOutcome, false);
+  assert.equal(missing.ranked[1].value, null);
+}
+assert.equal(
+  pkScores(
+    [
+      { ...individual[0], teamNo: 1 },
+      { ...individual[1], teamNo: 2 },
+    ],
+    '',
+  ).canDetermineOutcome,
+  false,
+);
+
 const types = load('../src/services/pocketNim/types.ts');
 const htmlMod = load('../src/utils/html.ts');
 const membersMod = load('../src/utils/members.ts');
@@ -106,6 +133,8 @@ const {
   isLiveStreamTransition,
   parseLiveUpdate,
   parseLivePkEvent,
+  visibleMicUsers,
+  hydrateLivePk,
   reduceLivePkState,
 } = load('../src/services/pocketNim/codec.ts', {
   './types': types,
@@ -269,6 +298,59 @@ assert.equal(
 
 // ── PK vs 连麦状态机：仅 PK 正式开始后显示 PK 成员，连麦或 PK 结束后立即隐藏 ──
 let pkState = { active: false, users: [] };
+const mic = parseLivePkEvent({
+  custom: JSON.stringify({
+    messageType: 'MICROPHONE_CONNECTION_SCORE',
+    multiMicUserInfoList: [],
+    userInfoList: Array.from({ length: 6 }, (_, i) => ({
+      userId: String(i + 1),
+      nickname: '成员' + i,
+      score: i,
+      scoreSwitch: i === 2 ? 0 : 1,
+      teamNo: (i % 2) + 1,
+      pkValue: 999,
+    })),
+  }),
+});
+assert.equal(mic?.users.length, 6);
+const visible = visibleMicUsers(mic.users);
+assert.equal(visible.length, 6);
+assert.equal(visible[0].pkValue, 0);
+assert.equal(visible[2].pkValue, null);
+const liveRows = visibleMicUsers(
+  [
+    { userId: '1', score: 74, scoreSwitch: 1 },
+    { userId: '2', score: 42, scoreSwitch: 0 },
+  ],
+  visible,
+);
+assert.equal(liveRows[0].nickname, visible[0].nickname);
+const refreshed = visibleMicUsers(
+  [
+    { userId: 2, score: 42, scoreSwitch: 1 },
+    { userId: 1, score: 9, scoreSwitch: 1, nickname: 'updated' },
+  ],
+  liveRows,
+  true,
+);
+assert.equal(refreshed[0].pkValue, null);
+assert.equal(refreshed[1].pkValue, 74);
+assert.equal(refreshed[1].nickname, 'updated');
+assert.equal(visibleMicUsers([{ userId: 1, scoreSwitch: 0 }], liveRows, true).length, 0);
+assert.equal(visibleMicUsers([], liveRows, true).length, 0);
+assert.equal(pkScores(visible, '1').grouped, false);
+const partial = pkScores([...visible, { userId: '7', pkValue: null }].slice(1), '3');
+assert.equal(partial.hostRank, null);
+assert.ok(partial.ranked.filter((m) => m.value === null).every((m) => !m.tied));
+assert.equal(pkScores(visible, '1').hostRank, 5);
+assert.equal(visibleMicUsers([{ userId: '1', score: 10, scoreSwitch: 0 }]).length, 0);
+assert.ok(
+  visibleMicUsers([
+    { userId: '1', score: 100, scoreSwitch: 0 },
+    { userId: '2', score: 2 },
+  ]).every((u) => u.pkValue === null),
+);
+assert.equal(isLiveStreamTransition(mic.messageType), false);
 // 1) 普通连麦不激活 PK 成员浮层
 pkState = reduceLivePkState(pkState, {
   messageType: 'MICROPHONE_CONNECTION_AGREE_V2',
@@ -434,6 +516,93 @@ const snapshotDrop = reduceLivePkState(
 assert.equal(snapshotDrop.users.length, 2, '完整快照应移除已离场成员');
 assert.equal(snapshotDrop.users[0].avatar, '/a.jpg', '快照缺头像时应保留原头像');
 
+// 详情可能仅带名单。按本局成员 ID 补齐实时字段，离场、换局及明确撤回的分数不复用。
+const currentRound = {
+  active: true,
+  pkId: '3001',
+  countdownMs: tNow + 12000,
+  users: [
+    { userId: '1', nickname: '甲', teamNo: 1, pkValue: 22 },
+    { userId: '2', nickname: '乙', teamNo: 2, pkValue: 33 },
+    { userId: '3', nickname: '丙', teamNo: 1, pkValue: 44 },
+  ],
+};
+// 明确撤回与省略分数字段不同，实时更新和两种结算都不得复用撤回的旧分。
+for (const [messageType, pkStatus] of [
+  ['MULTI_MIC_PK_SCORE', 1],
+  ['MULTI_MIC_PK_SCORE', 3],
+  ['MULTI_MIC_PK_FINISH', 3],
+]) {
+  const withdrawn = reduceLivePkState(currentRound, {
+    messageType,
+    pkStatus,
+    pkId: currentRound.pkId,
+    users: [{ userId: '1', pkValue: null }, { userId: '2' }],
+  });
+  assert.equal(withdrawn.users[0].pkValue, null);
+  assert.equal(withdrawn.users[1].pkValue, 33);
+  assert.equal(pkScores(withdrawn.users, '1').canDetermineOutcome, false);
+  if (pkStatus === 3) {
+    assert.ok(withdrawn.result);
+    assert.equal(withdrawn.result.winnerName, undefined);
+  }
+}
+const repeatedMember = pkScores([individual[0], individual[1], { userId: 1, pkValue: null }], '1');
+assert.equal(repeatedMember.hostRank, null);
+assert.equal(repeatedMember.canDetermineOutcome, false);
+assert.equal(visibleMicUsers([{ userId: '1', scoreSwitch: 1, score: false }]).length, 0);
+
+const rosterOnly = {
+  pkId: '3001',
+  users: [
+    { userId: 2, teamNo: 0 },
+    { userId: 1, pkValue: 0 },
+  ],
+};
+const sameRound = hydrateLivePk(currentRound, rosterOnly);
+assert.equal(sameRound.users.length, 2);
+assert.equal(sameRound.users[0].pkValue, 33);
+assert.equal(sameRound.users[0].teamNo, 2);
+assert.equal(sameRound.users[1].pkValue, 0);
+assert.equal(sameRound.countdownMs, currentRound.countdownMs);
+assert.equal(
+  hydrateLivePk(currentRound, { users: [{ userId: 1, pkValue: null }] }).users[0].pkValue,
+  null,
+);
+assert.equal(hydrateLivePk(currentRound, { ...rosterOnly, pkId: '3000' }), currentRound);
+const changedRound = hydrateLivePk(currentRound, { ...rosterOnly, pkId: '3002' });
+assert.equal(changedRound.users[0].pkValue, undefined);
+assert.equal(changedRound.countdownMs, undefined);
+const endedRound = reduceLivePkState(currentRound, {
+  messageType: 'MULTI_MIC_PK_FINISH',
+  pkId: '3001',
+});
+assert.equal(hydrateLivePk(endedRound, rosterOnly), endedRound);
+assert.equal(hydrateLivePk(endedRound, { ...rosterOnly, pkId: '2999' }), endedRound);
+assert.equal(
+  hydrateLivePk(endedRound, { users: rosterOnly.users }),
+  endedRound,
+  'pkId 缺失且存在 endedPkId（已结束局）时不得复活旧局 PK',
+);
+const activeNextRound = {
+  active: true,
+  pkId: '3002',
+  endedPkId: '3001',
+  users: [{ userId: '1', nickname: '甲', teamNo: 1, pkValue: 55 }],
+};
+assert.equal(
+  hydrateLivePk(activeNextRound, { users: [{ userId: 1, teamNo: 0 }] }).users[0].pkValue,
+  55,
+  '新一局已处于 active 时允许用缺 pkId 的快照合并本局成员',
+);
+assert.equal(hydrateLivePk(currentRound, { users: rosterOnly.users }).users[0].pkValue, 33);
+for (const messageType of ['MULTI_MIC_PK_SUCCESS', 'MULTI_MIC_PK_SCORE', 'MULTI_MIC_PK_FINISH']) {
+  assert.equal(
+    reduceLivePkState(endedRound, { ...rosterOnly, messageType, pkId: '2999' }),
+    endedRound,
+  );
+}
+
 // 5d) 空 users 的新回合 SUCCESS 不得沿用上一回合名单
 const newEmptySuccess = reduceLivePkState(full, {
   messageType: 'MULTI_MIC_PK_SUCCESS',
@@ -491,6 +660,7 @@ assert.ok(
   `useLiveBarrage.ts 必须在声明、effect 与 return 中共用 buildLiveBarrageRoomKey（当前仅 ${keyCalls.length} 处）`,
 );
 const { buildLiveBarrageRoomKey } = load('../src/hooks/useLiveBarrage.ts', {
+  'react-native': { AppState: {} },
   react: {
     useCallback: (f) => f,
     useEffect: () => {},
@@ -521,5 +691,34 @@ assert.equal(buildLiveBarrageRoomKey('live', '12345', undefined, true), 'live:12
 assert.equal(buildLiveBarrageRoomKey('live', '12345', '', true), 'live:12345:');
 assert.equal(buildLiveBarrageRoomKey('public', '9999', '88888', true), 'public:9999:88888');
 assert.equal(buildLiveBarrageRoomKey('live', '12345', '', false), '');
+
+// 9) PK 详情快照清洗、滞后快照保护窗口、清空旧连麦、展开态自动收起回归
+const pocket48Src = readFileSync(new URL('../src/api/pocket48.ts', import.meta.url), 'utf8');
+assert.ok(
+  /const pkUsers =\s*Array\.isArray\(rawPk\?\.pkUserInfoList\) && rawPk\.pkUserInfoList\.length\s*\?\s*rawPk\.pkUserInfoList\s*:\s*visibleMicUsers\(micUsers\);/.test(
+    pocket48Src,
+  ),
+  'pocket48.ts 不得把未经 scoreSwitch 清洗的 multiMicUserInfoList 直接塞入 pkInfo.users',
+);
+assert.ok(
+  barrageSource.includes('PK_SNAPSHOT_GRACE_MS') &&
+    barrageSource.includes('lastPkEventAtRef') &&
+    !/endedPkId:\s*pkStateRef\.current\.pkId/.test(barrageSource),
+  'useLiveBarrage.ts 滞后快照应有保护窗口且不得把当前 pkId 写入 endedPkId 锁死整局',
+);
+assert.ok(
+  barrageSource.includes("type === 'MULTI_MIC_PK_FINISH'") &&
+    barrageSource.includes('nextPk.active ||'),
+  'useLiveBarrage.ts 应在 PK 激活或 MULTI_MIC_PK_FINISH 时同步清空旧连麦',
+);
+const pkOverlaySrc = readFileSync(
+  new URL('../src/components/PkScoreOverlay.tsx', import.meta.url),
+  'utf8',
+);
+assert.ok(
+  pkOverlaySrc.includes('prevStatusRef') &&
+    pkOverlaySrc.includes("setExpanded(status === 'mic' && users.length <= 2)"),
+  'PkScoreOverlay.tsx 应在 status 切换时更新展开态',
+);
 
 console.log('连麦切换消息识别与头像缓存测试通过');

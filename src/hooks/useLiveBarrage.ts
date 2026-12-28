@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import pocketApi from '../api/pocket48';
 import { LiveChatroom, type ChatroomStatus } from '../services/pocketNim/chatroom';
@@ -6,10 +7,12 @@ import { getNimSessionEpoch, subscribeNimSession } from '../services/pocketNim/s
 import { BarrageItem } from '../services/pocketNim/types';
 import { useSettingsStore } from '../store';
 import {
+  hydrateLivePk,
   isLiveEndMessage,
   isLiveStreamTransition,
   type LivePkState,
   reduceLivePkState,
+  visibleMicUsers,
 } from '../services/pocketNim/codec';
 
 const MAX_ITEMS = 300;
@@ -19,6 +22,7 @@ const RECONNECT_BACKOFF_MS = [3000, 5000, 8000, 12000, 15000] as const;
 const MAX_AUTO_RETRIES = 12;
 const RECENT_LOCAL_MAX = 6;
 const RECENT_LOCAL_WINDOW_MS = 15_000;
+const PK_SNAPSHOT_GRACE_MS = 15_000;
 let localMsgSeq = 0;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -66,6 +70,7 @@ export interface UseLiveBarrageOptions {
   roomId?: string;
 
   enabled?: boolean;
+  showPkScores?: boolean;
 
   module?: 'live' | 'public';
 }
@@ -85,7 +90,7 @@ export interface UseLiveBarrageResult {
 
   multiMicUsers: any[];
 
-  pkState: 'start' | 'result' | null;
+  pkState: 'start' | 'result' | 'mic' | null;
 
   pkCountdownMs?: number;
 
@@ -110,6 +115,16 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
   const [retryToken, setRetryToken] = useState(0);
   const [streamRevision, setStreamRevision] = useState(0);
   const [liveEnded, setLiveEnded] = useState(false);
+  const [foreground, setForeground] = useState(() => AppState.currentState === 'active');
+  useEffect(() => {
+    if (!enabled || !liveId || liveEnded) return;
+    setForeground(AppState.currentState === 'active');
+    const sub = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    return () => sub.remove();
+  }, [enabled, liveId, liveEnded]);
+  const [micUsers, setMicUsers] = useState<any[]>([]);
+  const scoreVersion = useRef(0);
+  const micVersion = useRef(0);
   const [multiMicUsers, setMultiMicUsers] = useState<any[]>([]);
   const [pkState, setPkState] = useState<'start' | 'result' | null>(null);
   const [pkCountdownMs, setPkCountdownMs] = useState<number | undefined>(undefined);
@@ -123,6 +138,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
   }>({});
   const transitionIdsRef = useRef(new Set<string>());
   const pkStateRef = useRef<LivePkState>({ active: false, users: [] });
+  const lastPkEventAtRef = useRef(0);
 
   const [sessionEpoch, setSessionEpoch] = useState(getNimSessionEpoch);
   useEffect(() => subscribeNimSession(setSessionEpoch), []);
@@ -176,6 +192,51 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     return () => clearTimeout(timer);
   }, [dismissPkResult, pkResult?.untilMs, pkState]);
 
+  const applySnapshot = useCallback(
+    (
+      chatroom: NonNullable<Awaited<ReturnType<typeof pocketApi.getLiveChatroom>>>,
+      updateMic = true,
+    ) => {
+      const roster = chatroom.micUsers;
+      const hasPkUsers = Boolean(chatroom.pkInfo?.active && chatroom.pkInfo.users.length);
+      if (updateMic && roster && !hasPkUsers) {
+        const keepLiveScores = micVersion.current > 0;
+        setMicUsers((previous) => visibleMicUsers(roster, previous, keepLiveScores));
+      }
+      if (hasPkUsers && chatroom.pkInfo) {
+        const next = hydrateLivePk(pkStateRef.current, chatroom.pkInfo);
+        if (next !== pkStateRef.current) {
+          if (next.active) {
+            micVersion.current = 0;
+            setMicUsers((prev) => (prev.length ? [] : prev));
+          }
+          pkStateRef.current = next;
+          setMultiMicUsers(next.users);
+          setPkCountdownMs(next.countdownMs);
+          setPkResult(null);
+          setPkState('start');
+        }
+      } else if (chatroom.hasPkSnapshot && !chatroom.pkInfo?.active && pkStateRef.current.active) {
+        if (Date.now() - lastPkEventAtRef.current < PK_SNAPSHOT_GRACE_MS) {
+          return;
+        }
+        pkStateRef.current = {
+          active: false,
+          users: [],
+          endedPkId: pkStateRef.current.endedPkId,
+          endedAtMs: Date.now(),
+          countdownMs: undefined,
+          result: null,
+        };
+        setMultiMicUsers([]);
+        setPkCountdownMs(undefined);
+        setPkResult(null);
+        setPkState(null);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     const id = String(liveId || '').trim();
     const fixedRoomId = String(explicitRoomId || '').trim();
@@ -186,6 +247,9 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       permanentErrorRef.current = false;
       recentLocalRef.current = [];
       transitionIdsRef.current.clear();
+      micVersion.current = 0;
+      lastPkEventAtRef.current = 0;
+      setMicUsers([]);
       pkStateRef.current = { active: false, users: [] };
       setItems([]);
       setLiveInfo({});
@@ -196,7 +260,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       setPkResult(null);
       setError('');
     }
-    if (!enabled || !id) {
+    if (!enabled || !id || liveEnded) {
       seqRef.current += 1;
       setStatus('idle');
       return undefined;
@@ -233,6 +297,8 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
         }
         return pocketApi.getLiveChatroom(id);
       };
+      const version = scoreVersion.current;
+      const mic = micVersion.current;
       const [credentials, chatroom] = await Promise.all([
         withTimeout(loadNimCredentials(), RESOLVE_TIMEOUT_MS, null),
         withTimeout(resolveChatroom(), RESOLVE_TIMEOUT_MS, null),
@@ -246,43 +312,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
           hostName: chatroom.hostName,
           hostAvatar: chatroom.hostAvatar,
         }));
-        if (chatroom.pkInfo?.active && chatroom.pkInfo.users.length) {
-          const incomingPkId = chatroom.pkInfo.pkId;
-          const canHydrate =
-            !pkStateRef.current.active &&
-            (!incomingPkId || incomingPkId !== pkStateRef.current.endedPkId);
-          if (canHydrate) {
-            pkStateRef.current = {
-              active: true,
-              users: chatroom.pkInfo.users,
-              pkId: incomingPkId,
-              countdownMs: chatroom.pkInfo.countdownMs,
-              endedPkId: pkStateRef.current.endedPkId,
-              result: null,
-            };
-            setMultiMicUsers(chatroom.pkInfo.users);
-            setPkCountdownMs(chatroom.pkInfo.countdownMs);
-            setPkResult(null);
-            setPkState('start');
-          }
-        } else if (
-          chatroom.hasPkSnapshot &&
-          !chatroom.pkInfo?.active &&
-          pkStateRef.current.active
-        ) {
-          pkStateRef.current = {
-            active: false,
-            users: [],
-            endedPkId: pkStateRef.current.pkId || pkStateRef.current.endedPkId,
-            endedAtMs: Date.now(),
-            countdownMs: undefined,
-            result: null,
-          };
-          setMultiMicUsers([]);
-          setPkCountdownMs(undefined);
-          setPkResult(null);
-          setPkState(null);
-        }
+        if (version === scoreVersion.current) applySnapshot(chatroom, mic === micVersion.current);
       }
 
       // eslint-disable-next-line no-console
@@ -330,7 +360,28 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
         },
         onPkEvent: (pkEvent) => {
           if (cancelled || seqRef.current !== seq) return;
+          const type = pkEvent.messageType.toUpperCase();
+          if (type === 'MICROPHONE_CONNECTION_SCORE') {
+            micVersion.current++;
+            setMicUsers((previous) => visibleMicUsers(pkEvent.users, previous));
+            return;
+          }
           const nextPk = reduceLivePkState(pkStateRef.current, pkEvent);
+          if (nextPk === pkStateRef.current) return;
+          scoreVersion.current++;
+          if (nextPk.active) {
+            lastPkEventAtRef.current = Date.now();
+          }
+          if (
+            nextPk.active ||
+            type === 'MULTI_MIC_PK_FINISH' ||
+            type.startsWith('MICROPHONE_CONNECTION_FINISH') ||
+            type === 'MICROPHONE_CONNECTION_SETTLEMENT' ||
+            type === 'MULTI_MIC_PK_SUCCESS'
+          ) {
+            micVersion.current = 0;
+            setMicUsers((prev) => (prev.length ? [] : prev));
+          }
           pkStateRef.current = nextPk;
           setMultiMicUsers(nextPk.users);
           setPkCountdownMs(nextPk.countdownMs);
@@ -408,6 +459,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
             permanentErrorRef.current = false;
             setError('');
           }
+          if (next !== 'connected') micVersion.current = 0;
           setStatus(next);
           if (next === 'error' && detail) setError(detail);
         },
@@ -422,12 +474,56 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       chatroomRef.current = null;
       instance?.dispose();
     };
-  }, [liveId, explicitRoomId, enabled, module, retryToken, sessionEpoch]);
+  }, [liveId, explicitRoomId, enabled, module, retryToken, sessionEpoch, applySnapshot, liveEnded]);
+
+  // 开关独立于聊天室连接，补齐中途进房或漏收事件的快照，旧请求不得覆盖较新的分数。
+  useEffect(() => {
+    if (
+      !foreground ||
+      !options.showPkScores ||
+      !enabled ||
+      !liveId ||
+      liveEnded ||
+      module !== 'live'
+    )
+      return;
+    let disposed = false;
+    let pending = false;
+    const sync = async () => {
+      if (disposed || pending || AppState.currentState !== 'active') return;
+      pending = true;
+      const version = scoreVersion.current;
+      const mic = micVersion.current;
+      const detail = await pocketApi.getLiveChatroom(liveId).catch(() => null);
+      pending = false;
+      if (disposed || !detail || version !== scoreVersion.current) return;
+      scoreVersion.current++;
+      applySnapshot(detail, mic === micVersion.current);
+      if (detail.hostId) setLiveInfo((prev) => ({ ...prev, hostId: detail.hostId }));
+    };
+    const initial = setTimeout(sync, streamRevision ? 1500 : 600);
+    const timer = setInterval(sync, 30000);
+    return () => {
+      disposed = true;
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [
+    foreground,
+    options.showPkScores,
+    enabled,
+    liveId,
+    liveEnded,
+    module,
+    streamRevision,
+    sessionEpoch,
+    applySnapshot,
+  ]);
 
   // 自动超时看门狗与指数退避重连：防止长期卡死在「弹幕连接中」或断线后不再恢复
   useEffect(() => {
     const id = String(liveId || '');
-    if (!enabled || !id || liveEnded || permanentErrorRef.current) return undefined;
+    if (!foreground || !enabled || !id || liveEnded || permanentErrorRef.current) return undefined;
     if (status === 'connected' || status === 'idle') return undefined;
     if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
       permanentErrorRef.current = true;
@@ -443,7 +539,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       : RECONNECT_BACKOFF_MS[Math.min(autoRetryCountRef.current, RECONNECT_BACKOFF_MS.length - 1)];
 
     const timer = setTimeout(() => {
-      if (permanentErrorRef.current) return;
+      if (permanentErrorRef.current || AppState.currentState !== 'active') return;
       autoRetryCountRef.current += 1;
       if (autoRetryCountRef.current >= MAX_AUTO_RETRIES) {
         permanentErrorRef.current = true;
@@ -454,7 +550,7 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
       setRetryToken((n) => n + 1);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [enabled, explicitRoomId, liveEnded, liveId, module, retryToken, status]);
+  }, [foreground, enabled, explicitRoomId, liveEnded, liveId, module, retryToken, status]);
 
   const send = useCallback(async (text: string) => {
     const instance = chatroomRef.current;
@@ -517,8 +613,8 @@ export function useLiveBarrage(options: UseLiveBarrageOptions): UseLiveBarrageRe
     retry,
     streamRevision,
     liveEnded: sameRoom && liveEnded,
-    multiMicUsers: sameRoom ? multiMicUsers : [],
-    pkState: sameRoom ? pkState : null,
+    multiMicUsers: sameRoom ? (pkState ? multiMicUsers : micUsers) : [],
+    pkState: sameRoom ? (pkState ?? (micUsers.length ? 'mic' : null)) : null,
     pkCountdownMs: sameRoom ? pkCountdownMs : undefined,
     pkResult: sameRoom ? pkResult : null,
     dismissPkResult,

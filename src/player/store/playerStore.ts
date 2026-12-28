@@ -69,6 +69,9 @@ interface PlayerState {
   togglePkScores: () => void;
   abLoopStart: number | null;
   abLoopEnd: number | null;
+  clipPreview: Pick<PlayerState, 'position' | 'state' | 'abLoopStart' | 'abLoopEnd'> | null;
+  beginClipPreview: () => void;
+  endClipPreview: (openToken: number) => void;
 
   open: (source: PlayerSource, meta?: PlayerMeta, danmaku?: DanmakuSource) => void;
   close: () => void;
@@ -119,6 +122,16 @@ export function kernelForSource(source: PlayerSource): 'exo' | 'native' {
   return 'native';
 }
 
+function pendingSeek(s: PlayerState, seekTarget: number) {
+  return {
+    seekTarget,
+    seekNonce: s.seekNonce + 1,
+    stickyFrom: s.position,
+    stickyTarget: seekTarget,
+    stickyUntil: Date.now() + 1500,
+  };
+}
+
 export const usePlayerStore = create<PlayerState>((set) => ({
   onClose: null,
   setOnClose: (fn) => set({ onClose: fn }),
@@ -158,6 +171,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   showPkScores: false,
   abLoopStart: null,
   abLoopEnd: null,
+  clipPreview: null,
 
   open: (source, meta = { title: '' }, danmaku = { type: 'none' }) => {
     try {
@@ -192,9 +206,11 @@ export const usePlayerStore = create<PlayerState>((set) => ({
         detectedAspect: null,
         firstFrameUrl: '',
         seekTarget: 0,
+        stickyUntil: 0,
         danmakuOn: true,
         abLoopStart: null,
         abLoopEnd: null,
+        clipPreview: null,
         openToken: s.openToken + 1,
         candidateUrls: urls,
         candidateIndex: 0,
@@ -212,6 +228,8 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       meta: { title: '' },
       danmaku: { type: 'none' },
       state: 'idle',
+      seekTarget: 0,
+      stickyUntil: 0,
       position: 0,
       duration: 0,
       error: '',
@@ -223,6 +241,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       firstFrameUrl: '',
       abLoopStart: null,
       abLoopEnd: null,
+      clipPreview: null,
     });
   },
 
@@ -270,14 +289,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   markFirstFrame: (url) =>
     set((s) => (!url || s.firstFrameUrl === url ? s : { firstFrameUrl: url })),
 
-  setSeekTarget: (seekTarget) =>
-    set((s) => ({
-      seekTarget,
-      seekNonce: s.seekNonce + 1,
-      stickyFrom: s.position,
-      stickyTarget: seekTarget,
-      stickyUntil: Date.now() + 1500,
-    })),
+  setSeekTarget: (seekTarget) => set((s) => pendingSeek(s, seekTarget)),
 
   clearSeekTarget: () => set({ seekTarget: 0 }),
   markSeekIssued: (target) =>
@@ -313,6 +325,25 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       const hideEffects = !s.hideEffects;
       persistPrefs(s.hideEnter, hideEffects, s.showPkScores);
       return { hideEffects };
+    }),
+  beginClipPreview: () =>
+    set((s) => {
+      if (s.clipPreview || s.source?.kind !== 'vod') return s;
+      const { position, state, abLoopStart, abLoopEnd } = s;
+      return { clipPreview: { position, state, abLoopStart, abLoopEnd } };
+    }),
+  endClipPreview: (openToken) =>
+    set((s) => {
+      const saved = s.clipPreview;
+      if (!saved || s.openToken !== openToken) return s;
+      return {
+        clipPreview: null,
+        abLoopStart: saved.abLoopStart,
+        abLoopEnd: saved.abLoopEnd,
+        state: saved.state === 'paused' && s.state === 'playing' ? 'paused' : s.state,
+        position: saved.position,
+        ...pendingSeek(s, saved.position),
+      };
     }),
   setAbLoopStart: (abLoopStart) => set({ abLoopStart }),
   setAbLoopEnd: (abLoopEnd) => set({ abLoopEnd }),

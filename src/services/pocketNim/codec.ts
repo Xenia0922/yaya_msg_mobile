@@ -102,7 +102,6 @@ export function isLiveEndMessage(messageType: string): boolean {
 }
 
 export interface LivePkResultSummary {
-  winnerName?: string;
   topUserInfo?: Record<string, any>;
   untilMs: number;
 }
@@ -148,6 +147,10 @@ function isOlderPkId(candidate: string, current: string): boolean {
   return false;
 }
 
+function isClosedRound(id: string | undefined, ended: string | undefined): boolean {
+  return !!id && !!ended && (id === ended || isOlderPkId(id, ended));
+}
+
 function hasNonEmptyText(v: unknown): boolean {
   if (v === null || v === undefined) return false;
   return String(v).trim().length > 0;
@@ -160,7 +163,8 @@ function mergePkUser(
   if (!prev) return { ...next };
   const merged: Record<string, any> = { ...prev };
   for (const [k, v] of Object.entries(next)) {
-    if (v === undefined || v === null) continue;
+    // 缺少字段表示沿用旧值，明确的 null 表示本次不再展示分数。
+    if (v === undefined || (v === null && k !== 'pkValue')) continue;
     if (
       (k === 'nickname' ||
         k === 'userName' ||
@@ -182,20 +186,37 @@ function mergePkUser(
   return merged;
 }
 
-function pickPkWinnerName(users: any[]): string | undefined {
-  let bestName: string | undefined;
-  let bestScore = -1;
-  for (const u of users) {
-    if (!u) continue;
-    const score = Number(u.pkValue);
-    if (!Number.isFinite(score)) continue;
-    const name = firstString(u.nickname, u.userName, u.nickName, u.name);
-    if (score > bestScore && name) {
-      bestScore = score;
-      bestName = name;
+// 详情中的名单是全量的，但同一局的成员可能缺少实时分数和分组。
+export function hydrateLivePk(
+  current: LivePkState,
+  snapshot: { pkId?: string; users: any[]; countdownMs?: number },
+): LivePkState {
+  const { pkId, users, countdownMs } = snapshot;
+  if (
+    !users.length ||
+    isClosedRound(pkId, current.endedPkId) ||
+    (pkId && current.pkId && isOlderPkId(pkId, current.pkId)) ||
+    (!pkId && (current.result || (!current.active && current.endedPkId)))
+  )
+    return current;
+  const sameRound = current.active && (!pkId || current.pkId === pkId);
+  const previous = new Map<string, Record<string, any>>();
+  if (sameRound) {
+    for (const row of current.users) {
+      if (row?.userId) previous.set(String(row.userId), row);
     }
   }
-  return bestName;
+  return {
+    active: true,
+    users: users.map((row) => {
+      const prior = row?.userId && previous.get(String(row.userId));
+      return prior ? mergePkUser(prior, row) : row;
+    }),
+    pkId: pkId ?? (current.active ? current.pkId : undefined),
+    countdownMs: countdownMs ?? (sameRound ? current.countdownMs : undefined),
+    endedPkId: current.endedPkId,
+    result: null,
+  };
 }
 
 export function extractMultiMicUsers(ext: Record<string, any> | null | undefined): any[] {
@@ -208,9 +229,41 @@ export function extractMultiMicUsers(ext: Record<string, any> | null | undefined
     ext.micUserList,
   ];
   for (const list of candidates) {
-    if (Array.isArray(list)) return list;
+    if (Array.isArray(list) && list.length) return list;
   }
   return [];
+}
+
+// 普通连麦的 scoreSwitch 逐人控制公开分数，不能借用上一次 PK 的队伍或分数。
+export function visibleMicUsers(users: any[], previous: any[] = [], keepLiveScores = false) {
+  const rows = users
+    .filter((u) => u && (u.userId || u.liveId || u.nickname || u.userName || u.nickName))
+    .map((u) => {
+      const prior = previous.find((p) =>
+        u.userId && p.userId
+          ? String(p.userId) === String(u.userId)
+          : u.liveId && String(p.liveId) === String(u.liveId),
+      );
+      const value = Number(u.score);
+      const visible =
+        Number(u.scoreSwitch) === 1 &&
+        (typeof u.score === 'number' || (typeof u.score === 'string' && u.score.trim())) &&
+        Number.isSafeInteger(value) &&
+        value >= 0;
+      return {
+        userId: u.userId || prior?.userId,
+        liveId: u.liveId || prior?.liveId,
+        nickname: u.nickname || u.userName || u.nickName || prior?.nickname,
+        avatar: u.avatar || u.userAvatar || prior?.avatar,
+        pkValue:
+          keepLiveScores && prior && (u.scoreSwitch === undefined || Number(u.scoreSwitch) === 1)
+            ? prior.pkValue
+            : visible
+              ? value
+              : null,
+      };
+    });
+  return rows.length >= 2 || rows.some((u) => u.pkValue !== null) ? rows : [];
 }
 
 export function parseLivePkEvent(msg: any): LivePkEvent | null {
@@ -219,6 +272,7 @@ export function parseLivePkEvent(msg: any): LivePkEvent | null {
   const upper = messageType.toUpperCase();
   if (!upper) return null;
   const isPkEvent =
+    upper === 'MICROPHONE_CONNECTION_SCORE' ||
     upper.startsWith('MULTI_MIC_PK_') ||
     upper.startsWith('MICROPHONE_CONNECTION_FINISH') ||
     upper === 'MICROPHONE_CONNECTION_SETTLEMENT';
@@ -278,6 +332,7 @@ export function reduceLivePkState(
     upper.startsWith('MICROPHONE_CONNECTION_FINISH') ||
     upper === 'MICROPHONE_CONNECTION_SETTLEMENT'
   ) {
+    if (nextPkId && current.endedPkId && isOlderPkId(nextPkId, current.endedPkId)) return current;
     // 仅拦截明确更旧的 pkId，防止错过结束包后被新 pkId 永久卡住。
     if (
       current.active &&
@@ -302,7 +357,6 @@ export function reduceLivePkState(
         const byId = new Map(current.users.map((u) => [String(u.userId), u]));
         finalUsers = nextUsers.map((user) => mergePkUser(byId.get(String(user.userId)), user));
       }
-      const winnerName = pickPkWinnerName(finalUsers);
       const topUserInfo =
         event?.topUserInfo && typeof event.topUserInfo === 'object' ? event.topUserInfo : undefined;
       return {
@@ -314,7 +368,6 @@ export function reduceLivePkState(
         result:
           finalUsers.length || topUserInfo
             ? {
-                ...(winnerName ? { winnerName } : {}),
                 ...(topUserInfo ? { topUserInfo } : {}),
                 untilMs: now + 45_000,
               }
@@ -332,7 +385,7 @@ export function reduceLivePkState(
   }
 
   if (upper === 'MULTI_MIC_PK_SUCCESS') {
-    if (nextPkId && current.endedPkId && nextPkId === current.endedPkId) return current;
+    if (isClosedRound(nextPkId, current.endedPkId)) return current;
     if (nextPkId && current.pkId && isOlderPkId(nextPkId, current.pkId)) return current;
     const isNewRound = Boolean(nextPkId && current.pkId && nextPkId !== current.pkId);
     const users = nextUsers.length ? nextUsers : isNewRound || !current.active ? [] : current.users;
@@ -348,7 +401,7 @@ export function reduceLivePkState(
   }
 
   if (upper === 'MULTI_MIC_PK_SCORE') {
-    if (nextPkId && current.endedPkId && nextPkId === current.endedPkId) return current;
+    if (isClosedRound(nextPkId, current.endedPkId)) return current;
     if (
       current.result &&
       now < current.result.untilMs &&
@@ -385,7 +438,6 @@ export function reduceLivePkState(
           const byId = new Map(current.users.map((u) => [String(u.userId), u]));
           finalUsers = nextUsers.map((user) => mergePkUser(byId.get(String(user.userId)), user));
         }
-        const winnerName = pickPkWinnerName(finalUsers);
         const topUserInfo =
           event?.topUserInfo && typeof event.topUserInfo === 'object'
             ? event.topUserInfo
@@ -399,7 +451,6 @@ export function reduceLivePkState(
           result:
             finalUsers.length || topUserInfo
               ? {
-                  ...(winnerName ? { winnerName } : {}),
                   ...(topUserInfo ? { topUserInfo } : {}),
                   untilMs: now + 45_000,
                 }

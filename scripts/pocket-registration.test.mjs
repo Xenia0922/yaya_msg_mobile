@@ -55,6 +55,12 @@ const pocketHeaders = load('../src/api/pocketHeaders.ts', {
   '../utils/pocketToken': pocketToken,
   '@react-native-async-storage/async-storage': storageMock,
 }).exports;
+const codec = load('../src/services/pocketNim/codec.ts', {
+  './types': load('../src/services/pocketNim/types.ts', {}).exports,
+  '../../utils/html': load('../src/utils/html.ts', {}).exports,
+  '../../utils/members': load('../src/utils/members.ts', {}).exports,
+  '../../utils/runtimeLog': { logInfo: () => {}, logWarn: () => {}, logError: () => {} },
+}).exports;
 const api = load('../src/api/pocket48.ts', {
   '../store': { useSettingsStore: { getState: () => ({ settings: mockedSettings }) } },
   '../auth': { initWasm: async () => {}, generatePaAsync: async () => 'mock-signature' },
@@ -64,10 +70,11 @@ const api = load('../src/api/pocket48.ts', {
       return response;
     },
   },
-  '../utils/data': {},
+  '../utils/data': { pickText: () => '' },
   '../utils/pocketToken': pocketToken,
   '../utils/roomGate': roomGate,
   './pocketHeaders': pocketHeaders,
+  '../services/pocketNim/codec': codec,
   '@react-native-async-storage/async-storage': storageMock,
 }).exports.pocketApi;
 await api.loginSendSms('000000', '86');
@@ -118,6 +125,7 @@ const apiWithFallback = load('../src/api/pocket48.ts', {
   '../utils/pocketToken': pocketToken,
   '../utils/roomGate': roomGate,
   './pocketHeaders': pocketHeaders,
+  '../services/pocketNim/codec': codec,
   '@react-native-async-storage/async-storage': storageMock,
 }).exports.pocketApi;
 
@@ -153,5 +161,27 @@ for (const getDetail of [api.getLiveOne, api.getOpenLiveOne]) {
 
 await api.getLiveChatroom('42');
 assert.ok(calls.at(-1).headers.token === mockedSettings.p48Token, '进入直播间需关联当前账号');
+
+const linkedUsers = [
+  { userId: 'a', scoreSwitch: 1, score: 0 },
+  { userId: 'b', scoreSwitch: 1, score: 5 },
+];
+response.content = { roomId: '42', multiMicUserInfoList: linkedUsers };
+assert.equal((await api.getLiveChatroom('42'))?.micUsers?.length, 2);
+response.content.pkInfo = { inMicrophonePkConnection: true, pkUserInfoList: [] };
+assert.equal((await api.getLiveChatroom('42'))?.pkInfo?.users.length, 2);
+response.content.multiMicUserInfoList = [
+  { userId: 'a', scoreSwitch: 0, score: 99, teamNo: 1 },
+  { userId: 'b', scoreSwitch: 1, score: 5, teamNo: 2 },
+];
+const sanitizedPk = (await api.getLiveChatroom('42'))?.pkInfo?.users;
+assert.equal(sanitizedPk?.[0]?.pkValue, null, '回退连麦名单时必须按 scoreSwitch 清洗分数');
+assert.equal(sanitizedPk?.[0]?.teamNo, undefined, '回退连麦名单时不得混入未清洗的 teamNo');
+assert.equal(sanitizedPk?.[1]?.pkValue, 5);
+response.content.multiMicUserInfoList = [];
+assert.equal((await api.getLiveChatroom('42'))?.pkInfo?.active, true);
+response.content.multiMicUserInfoList = linkedUsers;
+response.content.pkInfo.inMicrophonePkConnection = 'false';
+assert.equal((await api.getLiveChatroom('42'))?.pkInfo, undefined);
 
 console.log('注册、密码协议和登录请求测试通过');

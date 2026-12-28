@@ -986,11 +986,27 @@ export default function DownloadScreen() {
     const item = playingTask.item;
     const resumeId = item.liveId || item.id;
     const trackRecentWatch = item.type === 'replay' || item.type === 'video';
+    let lastKnownPos = 0;
+    let lastKnownDur = Number(item.durationSec) || 0;
+    const unsubscribe = usePlayerStore.subscribe((next, prev) => {
+      if (prev.source?.url === playingTask.uri) {
+        const pos = prev.clipPreview?.position ?? prev.position;
+        if (Number.isFinite(pos) && pos > 0) lastKnownPos = pos;
+        if (Number.isFinite(prev.duration) && prev.duration > 0) lastKnownDur = prev.duration;
+      }
+      if (next.source?.url === playingTask.uri) {
+        const pos = next.clipPreview?.position ?? next.position;
+        if (Number.isFinite(pos) && pos > 0) lastKnownPos = pos;
+        if (Number.isFinite(next.duration) && next.duration > 0) lastKnownDur = next.duration;
+      }
+    });
     const syncWatch = () => {
       if (AppState.currentState !== 'active') return;
       const st = usePlayerStore.getState();
-      if (st.state !== 'playing') return;
-      const pos = st.position;
+      if (st.state !== 'playing' || st.source?.url !== playingTask.uri) return;
+      const pos = st.clipPreview?.position ?? st.position;
+      if (Number.isFinite(pos) && pos > 0) lastKnownPos = pos;
+      if (Number.isFinite(st.duration) && st.duration > 0) lastKnownDur = st.duration;
       if (pos >= 2) void saveResumePosition(resumeId, pos);
       if (trackRecentWatch && pos >= 3) {
         void saveRecentWatch({
@@ -1002,20 +1018,26 @@ export default function DownloadScreen() {
           memberName: item.nickname,
           cover: item.cover,
           positionSec: pos,
-          durationSec: st.duration || Number(item.durationSec) || 0,
+          durationSec: st.duration || lastKnownDur || Number(item.durationSec) || 0,
         });
       }
     };
     const id = setInterval(syncWatch, 10000);
     return () => {
+      unsubscribe();
       clearInterval(id);
       const st = usePlayerStore.getState();
-      if (st.position >= 2) void saveResumePosition(resumeId, st.position, true);
+      const sameSource = st.source?.url === playingTask.uri;
+      const pos = sameSource ? (st.clipPreview?.position ?? st.position) : lastKnownPos;
+      const dur = (sameSource ? st.duration : 0) || lastKnownDur || Number(item.durationSec) || 0;
+      if (!sameSource && lastKnownPos <= 0) return;
+      const finished = dur > 10 && pos >= dur - 8;
+      if (finished) void clearResumePosition(resumeId);
+      else if (pos >= 2) void saveResumePosition(resumeId, pos, true);
       if (trackRecentWatch) {
-        const dur = st.duration || Number(item.durationSec) || 0;
-        if (dur > 10 && st.position >= dur - 8) {
+        if (finished) {
           void removeRecentWatch(`download:${resumeId}`);
-        } else if (st.position >= 3) {
+        } else if (pos >= 3) {
           void saveRecentWatch(
             {
               id: `download:${resumeId}`,
@@ -1025,7 +1047,7 @@ export default function DownloadScreen() {
               title: stripMediaExtension(item.name),
               memberName: item.nickname,
               cover: item.cover,
-              positionSec: st.position,
+              positionSec: pos,
               durationSec: dur,
             },
             true,
@@ -1059,12 +1081,13 @@ export default function DownloadScreen() {
 
   const closePlayer = useCallback(() => {
     const cur = playingTaskRef.current;
-    if (cur) {
+    const st = usePlayerStore.getState();
+    if (cur && st.source?.url === cur.uri) {
       const key = cur.item.liveId || cur.item.id;
-      const pos = usePlayerStore.getState().position;
-      const dur = usePlayerStore.getState().duration || Number(cur.item.durationSec) || 0;
+      const pos = st.clipPreview?.position ?? st.position;
+      const dur = st.duration || Number(cur.item.durationSec) || 0;
       const trackRecentWatch = cur.item.type === 'replay' || cur.item.type === 'video';
-      if (pos >= 2 && (dur <= 0 || pos < dur - 8)) {
+      if (pos >= 2 && (dur <= 10 || pos < dur - 8)) {
         void saveResumePosition(key, pos, true);
         if (trackRecentWatch && pos >= 3) {
           void saveRecentWatch({
@@ -1079,7 +1102,7 @@ export default function DownloadScreen() {
             durationSec: dur,
           });
         }
-      } else if (dur > 0 && pos >= dur - 8) {
+      } else if (dur > 10 && pos >= dur - 8) {
         void clearResumePosition(key);
         if (trackRecentWatch) void removeRecentWatch(`download:${key}`);
       }

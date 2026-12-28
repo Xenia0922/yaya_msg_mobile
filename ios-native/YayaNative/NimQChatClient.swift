@@ -50,13 +50,12 @@ final class NimQChatClient {
   private static let qchatLoginCid = 2
   private static let qchatMsgCid = 11
   private static let qchatHistoryCid = 16
+  private static let qchatApplyServerJoinCid = 39
   private static let qchatSubSid = 25
   private static let qchatRtcOnlineMembersCid = 4
   private static let qchatSubAllCid = 7
   private static let qchatSubBatchSize = 10
   private static let clientTypeCandidates = [2, 1, 16, 4, 32]
-  private static let maxBootAttempts = 8
-  private static let maxQChatLinkRetryRounds = 6
 
   private let appKey: String
   private let account: String
@@ -273,13 +272,10 @@ final class NimQChatClient {
       } catch {
         if isStoppedOrDestroyed() { return }
         let errMsg = error.localizedDescription
-        attempt += 1
-        if attempt >= Self.maxBootAttempts {
-          post { [weak self] in self?.listener?.onQChatStatus(state: "error", detail: errMsg) }
-          return
-        }
+        post { [weak self] in self?.listener?.onQChatStatus(state: "error", detail: errMsg) }
         post { [weak self] in self?.listener?.onQChatStatus(state: "reconnecting", detail: errMsg) }
-        let delayMs = Int64(min(30_000, 1_500 * (1 << min(attempt - 1, 4))))
+        let delayMs = Int64(min(30_000, 1_500 * (1 << min(attempt, 4))))
+        attempt += 1
         var slept: Int64 = 0
         stateLock.lock()
         bootWakeRequested = false
@@ -504,13 +500,10 @@ final class NimQChatClient {
         }
         // Keep NIM 2/2 link alive and explicitly asserted as connected even when QChat hits a transient failure.
         post { [weak self] in self?.listener?.onQChatNimStatus(state: "connected", detail: nil) }
-        retryRound += 1
-        if retryRound >= Self.maxQChatLinkRetryRounds {
-          post { [weak self] in self?.listener?.onQChatStatus(state: "error", detail: errDetail) }
-          return
-        }
+        post { [weak self] in self?.listener?.onQChatStatus(state: "error", detail: errDetail) }
         post { [weak self] in self?.listener?.onQChatStatus(state: "reconnecting", detail: errDetail) }
-        let delayMs = Int64(min(30_000, 2_000 * (1 << min(retryRound - 1, 4))))
+        let delayMs = Int64(min(30_000, 2_000 * (1 << min(retryRound, 4))))
+        retryRound += 1
         var slept: Int64 = 0
         stateLock.lock()
         qchatLinkWakeRequested = false
@@ -727,6 +720,41 @@ final class NimQChatClient {
       .filter { !$0.serverId.isEmpty && !$0.channelId.isEmpty }
   }
 
+  private func applyServerJoin(session: NimCommonlinkSession, serverId: Int64) -> Int {
+    var body = Data()
+    body.append(NimProtocol.littleEndianInt64(serverId))
+    body.append(NimProtocol.encodeBytes("申请加入服务器"))
+    body.append(NimProtocol.encodeProperties([:]))
+    guard let resp = try? session.request(
+      serviceId: Self.qchatLoginSid,
+      commandId: Self.qchatApplyServerJoinCid,
+      body: body,
+      timeoutMs: 10_000
+    ) else {
+      return -1
+    }
+    return resp.resultCode
+  }
+
+  private static func formatSendError(_ code: Int) -> String {
+    switch code {
+    case 403:
+      return "房间消息发送失败（403：无发言权限，可能未加入该成员圈组或在该房间被禁言/拉黑）"
+    case 404:
+      return "房间消息发送失败（404：房间或频道不存在）"
+    case 408:
+      return "房间消息发送失败（408：发送超时，请重试）"
+    case 414:
+      return "房间消息发送失败（414：消息参数异常）"
+    case 415:
+      return "房间消息发送失败（415：网络连接异常）"
+    case 416:
+      return "房间消息发送失败（416：发言过于频繁，请稍后再试）"
+    default:
+      return "房间消息发送失败（\(code)）"
+    }
+  }
+
   private func sendMessage(serverId: String, channelId: String, text: String, extJson: String, attachment: String?) throws -> String {
     stateLock.lock()
     let session = qchatSession
@@ -758,9 +786,16 @@ final class NimQChatClient {
     ]
     if !content.isEmpty { props[10] = content }
     if !attach.isEmpty { props[11] = attach }
-    let resp = try session.request(serviceId: Self.qchatLoginSid, commandId: 10, body: NimProtocol.encodeProperties(props), timeoutMs: 12_000)
+    let encoded = NimProtocol.encodeProperties(props)
+    var resp = try session.request(serviceId: Self.qchatLoginSid, commandId: 10, body: encoded, timeoutMs: 12_000)
+    if resp.resultCode == 403, let sid = Int64(serverId.trimmingCharacters(in: .whitespacesAndNewlines)), sid > 0 {
+      let joinCode = applyServerJoin(session: session, serverId: sid)
+      if joinCode == 200 || joinCode == 0 {
+        resp = try session.request(serviceId: Self.qchatLoginSid, commandId: 10, body: encoded, timeoutMs: 12_000)
+      }
+    }
     if resp.resultCode != 200 {
-      throw NSError(domain: "NimQChat", code: resp.resultCode, userInfo: [NSLocalizedDescriptionKey: "房间消息发送失败（\(resp.resultCode)）"])
+      throw NSError(domain: "NimQChat", code: resp.resultCode, userInfo: [NSLocalizedDescriptionKey: Self.formatSendError(resp.resultCode)])
     }
     return msgIdClient
   }

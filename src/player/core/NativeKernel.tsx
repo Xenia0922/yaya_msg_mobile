@@ -42,6 +42,7 @@ function formatNativeVideoError(event: any): string {
 
 export interface NativeKernelHandle {
   seek: (t: number) => void;
+  resume: () => void;
   enterPictureInPicture?: () => void;
   exitPictureInPicture?: () => void;
 }
@@ -259,6 +260,7 @@ const NativeKernel = forwardRef<NativeKernelHandle, Props>(function NativeKernel
         videoRef.current?.seek?.(t);
       } catch {}
     },
+    resume: () => videoRef.current?.resume?.(),
     enterPictureInPicture: () => {
       try {
         (videoRef.current as any)?.enterPictureInPicture?.();

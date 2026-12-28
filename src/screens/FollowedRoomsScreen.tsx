@@ -3809,6 +3809,7 @@ export default function FollowedRoomsScreen() {
     roomPlayer?.isLive && roomPlayer.liveId ? String(roomPlayer.liveId) : '';
   const showPkScores = usePlayerStore((s) => s.showPkScores);
   const roomBarrage = useLiveBarrage({
+    showPkScores,
     liveId: roomBarrageLiveId,
     enabled: !!roomBarrageLiveId,
     module: 'live',
@@ -11078,13 +11079,17 @@ export default function FollowedRoomsScreen() {
                   !roomLiveEnded &&
                   !playerCleanScreen &&
                   !inRoomSystemPip &&
-                  (roomBarrage.pkState === 'start' || roomBarrage.pkState === 'result') ? (
+                  roomBarrage.pkState !== null ? (
                     <PkScoreOverlay
-                      top={insets.top + 58}
+                      top={insets.top + 58 + (roomAnnouncement ? 36 : 0)}
                       users={roomBarrage.multiMicUsers}
                       hostId={roomActiveLiveMemberId}
                       countdownMs={roomBarrage.pkCountdownMs}
-                      status={roomBarrage.pkState === 'result' ? 'result' : 'active'}
+                      status={
+                        roomBarrage.pkState === 'start'
+                          ? 'active'
+                          : (roomBarrage.pkState ?? 'active')
+                      }
                       topUserInfo={roomBarrage.pkResult?.topUserInfo}
                       onDismissResult={roomBarrage.dismissPkResult}
                     />

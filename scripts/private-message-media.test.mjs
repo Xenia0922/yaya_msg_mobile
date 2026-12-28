@@ -193,11 +193,50 @@ const parserMod = loadTs('../src/utils/privateMessageParser.ts', {
 
 const {
   privateMessageMedia,
+  normalizePrivateFlipPrices,
   extractPrivateFlipCard,
   privateMessageText,
   formatPrivateMessageSummary,
   formatPrivateConversationPreview,
 } = parserMod;
+
+const tiers = normalizePrivateFlipPrices([
+  null,
+  { answerType: '1', privateCost: '12' },
+  { answerType: 2, privateCost: 0, normalCost: 55 },
+  { answerType: 1, privateCost: 20 },
+  { answerType: '3', privateCost: 'Infinity' },
+]);
+assert.equal(tiers.length, 3);
+assert.equal(tiers[0].answerType, 1);
+assert.equal(tiers[0].privateCost, 12);
+assert.equal(tiers[1].privateCost, 0);
+assert.equal(tiers[2].privateCost, 0);
+
+const fallbackTiers = normalizePrivateFlipPrices([
+  { questionType: '1', secretCost: 0 },
+  { type: 1, secretCost: '33' },
+  { questionType: 2, price: 44 },
+  { type: 3, cost: '66' },
+  { answerType: 2, privateCost: 0 },
+]);
+assert.equal(fallbackTiers.length, 3);
+assert.equal(fallbackTiers[0].answerType, 1);
+assert.equal(fallbackTiers[0].privateCost, 33);
+assert.equal(fallbackTiers[1].answerType, 2);
+assert.equal(fallbackTiers[1].privateCost, 44);
+assert.equal(fallbackTiers[2].answerType, 3);
+assert.equal(fallbackTiers[2].privateCost, 66);
+
+const pmScreenSrc = readFileSync(
+  new URL('../src/screens/PrivateMessagesScreen.tsx', import.meta.url),
+  'utf8',
+);
+assert.equal(
+  (pmScreenSrc.match(/tokenRef\.current\s*[!=]==\s*submitToken/g) || []).length,
+  0,
+  'PrivateMessagesScreen.tsx 与 submitToken 比较前必须 trim tokenRef.current',
+);
 
 // 1. 新版文字私密翻牌回复（回复在 content.text，提问在 content.question）
 const newTextFlip = {

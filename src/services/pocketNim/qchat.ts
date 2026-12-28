@@ -583,6 +583,9 @@ async function runQChatSendWithRetry<T>(
     return await performSend();
   } catch (error: any) {
     const detail = String(error?.message || error || '');
+    if (/[（(](?:403|404|414|416)(?:[）)：:]|\b)/.test(detail)) {
+      throw error;
+    }
     logWarn(`[nim] qchat ${actionLabel}失败，重连后重试：${detail}`, 'nim');
     await ensureQChatNativeLogin(true, true);
     try {

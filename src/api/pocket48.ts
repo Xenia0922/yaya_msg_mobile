@@ -3,6 +3,7 @@ import { generatePa, generatePaAsync, getWasmError, initWasm, invalidatePaCache 
 import { requestJson, xhrPost, fetchWithTimeout } from '../utils/network';
 import { unwrapList, normalizeUrl, parseMaybeJson, pickText } from '../utils/data';
 import { normalizePocketToken } from '../utils/pocketToken';
+import { visibleMicUsers } from '../services/pocketNim/codec';
 import {
   isRoomChannelMissingError,
   isRoomPermissionDeniedError,
@@ -1685,6 +1686,7 @@ export const pocketApi = {
     hostId?: string;
     hostName?: string;
     hostAvatar?: string;
+    micUsers?: any[];
     hasPkSnapshot?: boolean;
     pkInfo?: { active: boolean; pkId?: string; users: any[]; countdownMs?: number };
   } | null> {
@@ -1699,7 +1701,13 @@ export const pocketApi = {
         content.pkInfo && typeof content.pkInfo === 'object'
           ? (content.pkInfo as WireRecord)
           : null;
-      const pkUsers = Array.isArray(rawPk?.pkUserInfoList) ? rawPk.pkUserInfoList : [];
+      const micUsers = Array.isArray(content.multiMicUserInfoList)
+        ? content.multiMicUserInfoList
+        : [];
+      const pkUsers =
+        Array.isArray(rawPk?.pkUserInfoList) && rawPk.pkUserInfoList.length
+          ? rawPk.pkUserInfoList
+          : visibleMicUsers(micUsers);
       const pkIdRaw =
         rawPk?.pkId !== undefined && rawPk?.pkId !== null ? String(rawPk.pkId).trim() : '';
       const rawCountdown = rawPk?.countdown ?? rawPk?.pkCountdown ?? rawPk?.endTime;
@@ -1717,7 +1725,8 @@ export const pocketApi = {
                 ? Math.round(countdownNum * 1000)
                 : Math.round(countdownNum)
           : undefined;
-      const pkActive = Boolean(rawPk?.inMicrophonePkConnection) && pkUsers.length > 0;
+      const flag = rawPk?.inMicrophonePkConnection ?? content.inMicrophonePkConnection;
+      const pkActive = flag === true || flag === 1 || flag === '1' || flag === 'true';
       return {
         roomId,
         sourceId: id,
@@ -1747,7 +1756,10 @@ export const pocketApi = {
               )
               .filter(Boolean)
           : undefined,
-        hasPkSnapshot: true,
+        ...(Array.isArray(content.multiMicUserInfoList) || content.inMicrophoneConnection === false
+          ? { micUsers }
+          : {}),
+        hasPkSnapshot: flag !== undefined || content.pkInfo === null,
         ...(pkActive
           ? {
               pkInfo: {

@@ -25,12 +25,14 @@ import Reanimated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { APP_VERSION, NOTICE_FALLBACK_URL, NOTICE_URL, USER_AGENT } from './src/constants';
 import {
   AnnouncementModalData,
   evaluateAnnouncement,
+  readNoticeDeviceId,
   normalizeAnnouncementModal,
 } from './src/utils/announcement';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -1650,9 +1652,12 @@ export default function App() {
     let lastFetchAt = 0;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     const shownKeys = new Set<string>();
+    let cachedNoticeDeviceId = '';
 
     const NOTICE_POLL_MS = 90 * 1000;
     const NOTICE_RESUME_MIN_GAP_MS = 30 * 1000;
+
+    const canPoll = () => mounted && AppState.currentState === 'active';
 
     const readRuntimeParams = async (): Promise<Record<string, string>> => {
       const constants: any = Platform.constants || {};
@@ -1680,10 +1685,13 @@ export default function App() {
           if (env?.net) net = String(env.net).trim();
         }
       } catch {}
+      const did = cachedNoticeDeviceId || (await readNoticeDeviceId(AsyncStorage));
+      cachedNoticeDeviceId = did;
       const s = useSettingsStore.getState().settings;
       const theme = String(s?.theme || '').trim();
       const lang = String(s?.language || '').trim();
       const out: Record<string, string> = {};
+      if (did) out.d = did;
       if (os) out.os = os;
       if (model) out.m = model;
       if (net) out.n = net;
@@ -1693,11 +1701,12 @@ export default function App() {
     };
 
     const pullNotice = async () => {
-      if (!mounted || inFlight) return;
+      if (!canPoll() || inFlight) return;
       inFlight = true;
       lastFetchAt = Date.now();
       try {
         const extra = await readRuntimeParams();
+        if (!canPoll()) return;
         const params = [
           `t=${lastFetchAt}`,
           `v=${encodeURIComponent(APP_VERSION)}`,
@@ -1713,6 +1722,7 @@ export default function App() {
         } catch {
           notice = null;
         }
+        if (!canPoll()) return;
         if (!notice || typeof notice !== 'object') {
           try {
             notice = await fetchJson<any>(`${NOTICE_FALLBACK_URL}?${qs}`);
@@ -1720,7 +1730,7 @@ export default function App() {
             notice = null;
           }
         }
-        if (!mounted || !notice || typeof notice !== 'object') return;
+        if (!canPoll() || !notice || typeof notice !== 'object') return;
         if (announceOpenRef.current) return;
         const store = useAnnouncementStore.getState();
         const decision = evaluateAnnouncement(notice, {
@@ -1735,6 +1745,7 @@ export default function App() {
         }
         setAnnounceModal(normalizeAnnouncementModal(notice));
       } finally {
+        if (!canPoll()) lastFetchAt = 0;
         inFlight = false;
       }
     };

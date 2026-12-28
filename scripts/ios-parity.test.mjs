@@ -656,4 +656,34 @@ assert.ok(
   'NetfaceScreen.tsx 必须在通话或入场中禁用 iOS 侧滑返回 (gestureEnabled)',
 );
 
+// 12. QChat 与 Chatroom 双端并发/重连/417 对齐回归
+const ktQChat = readRel('../android/app/src/main/java/com/yk1z/yayamsg/nim/NimQChatClient.kt');
+const swQChatClient = readRel('../ios-native/YayaNative/NimQChatClient.swift');
+assert.ok(
+  ktQChat.includes('CLIENT_TYPE_CANDIDATES = listOf(2, 1, 16, 4, 32)') &&
+    ktQChat.includes('currentClientType()') &&
+    !ktQChat.includes('joinCode == 417'),
+  'NimQChatClient.kt 必须对齐候选槽位、锁内读取 clientType 且不再对 417 重发 24/10',
+);
+assert.ok(
+  !swQChatClient.includes('maxBootAttempts') &&
+    !swQChatClient.includes('maxQChatLinkRetryRounds') &&
+    !swQChatClient.includes('joinCode == 417'),
+  'NimQChatClient.swift 不得在有限重试后永久退出，且不再对 417 重发 24/10',
+);
+const ktChatroom = readRel(
+  '../android/app/src/main/java/com/yk1z/yayamsg/nim/PocketNimChatroomModule.kt',
+);
+assert.ok(
+  !ktChatroom.includes('putString("roomId", slot.roomId)') &&
+    ktChatroom.includes('oldPendingClient = slot.pendingClient'),
+  'PocketNimChatroomModule.kt 非默认通道事件必须使用参数 roomId 并在 connectInternal 原子摘除旧连接',
+);
+assert.ok(
+  swChatroom.includes('oldConnectRej?("E_CANCELLED", "已切换到新房间", nil)') &&
+    swChatroom.includes('slot.lastStatus == "reconnecting"') &&
+    swChatroom.includes('let pendingClient = slot.pendingClient'),
+  'PocketNimChatroomModule.swift 必须拒绝被切换覆盖的 connect、兼容 reconnecting 并原子摘除旧连接',
+);
+
 console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');
