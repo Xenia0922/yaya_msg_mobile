@@ -29,13 +29,13 @@ import { showDialog } from '../components/AppDialog';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { usePalette, fontFamily, radii, spacing } from '../theme';
 import { useI18n } from '../i18n';
-import pocketApi from '../api/pocket48';
 import {
   fetchFollowedIdsShared,
   hydrateFollowedIdsShared,
   subscribeFollowedIds,
 } from '../services/pocketSharedData';
 import {
+  backfillFollowedGlobalFeedFromQChat,
   clearGlobalFeedHistory,
   formatFeedRealName,
   getGlobalFeedSnapshot,
@@ -50,10 +50,11 @@ import {
 import { enqueueGlobalFeedRoomCache } from '../services/globalFeedRoomCacher';
 import { collectMemberCandidateIds, useRoomGroupsStore } from '../services/roomGroups';
 import {
-  buildGlobalFeedTabs,
+  buildActiveGlobalFeedGroups,
+  buildActiveTeamsForGroup,
   enrichGlobalFeedItem,
+  matchesGlobalFeedGroupAndTeam,
   matchesGlobalFeedMsgType,
-  matchesGlobalFeedTab,
   resolveGlobalFeedGroupTag,
   type EnrichedGlobalFeedItem,
   type GlobalFeedMsgTypeFilterKey,
@@ -70,7 +71,8 @@ type FeedListRow =
 
 interface SavedFeedUiState {
   scope: 'all' | 'followed';
-  selectedTab: string;
+  selectedGroup: string;
+  selectedTeam: string;
   selectedRoomGroupId: string;
   msgTypeFilter: MsgTypeFilterKey;
   keyword: string;
@@ -80,7 +82,8 @@ interface SavedFeedUiState {
 
 const savedFeedUiState: SavedFeedUiState = {
   scope: 'all',
-  selectedTab: 'ALL',
+  selectedGroup: 'ALL',
+  selectedTeam: 'ALL',
   selectedRoomGroupId: 'ALL',
   msgTypeFilter: 'all',
   keyword: '',
@@ -223,8 +226,11 @@ export default function GlobalFeedScreen() {
   const [scope, setScope] = useState<'all' | 'followed'>(() =>
     savedFeedUiState.active ? savedFeedUiState.scope : 'all',
   );
-  const [selectedTab, setSelectedTab] = useState<string>(() =>
-    savedFeedUiState.active ? savedFeedUiState.selectedTab : 'ALL',
+  const [selectedGroup, setSelectedGroup] = useState<string>(() =>
+    savedFeedUiState.active ? savedFeedUiState.selectedGroup : 'ALL',
+  );
+  const [selectedTeam, setSelectedTeam] = useState<string>(() =>
+    savedFeedUiState.active ? savedFeedUiState.selectedTeam : 'ALL',
   );
   const [selectedRoomGroupId, setSelectedRoomGroupId] = useState<string>(() =>
     savedFeedUiState.active ? savedFeedUiState.selectedRoomGroupId : 'ALL',
@@ -236,11 +242,15 @@ export default function GlobalFeedScreen() {
     savedFeedUiState.active ? savedFeedUiState.keyword : '',
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [qchatLoadingMore, setQchatLoadingMore] = useState(false);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [followedSet, setFollowedSet] = useState<Set<string>>(() => new Set());
-  const [serverTabs, setServerTabs] = useState<string[]>([]);
   const [unseenCount, setUnseenCount] = useState(0);
-  const groupTabs = useMemo(() => buildGlobalFeedTabs(serverTabs, members), [members, serverTabs]);
+  const activeGroupTabs = useMemo(() => buildActiveGlobalFeedGroups(members), [members]);
+  const activeTeamTabs = useMemo(
+    () => buildActiveTeamsForGroup(selectedGroup, members),
+    [members, selectedGroup],
+  );
   const roomGroups = useRoomGroupsStore((s) => s.groups);
   const roomGroupsLoaded = useRoomGroupsStore((s) => s.loaded);
   const scrollOffsetRef = useRef(savedFeedUiState.active ? savedFeedUiState.scrollOffset : 0);
@@ -282,7 +292,8 @@ export default function GlobalFeedScreen() {
   const isScrolledDownRef = useRef(false);
   const filterStateRef = useRef({
     scope,
-    selectedTab,
+    selectedGroup,
+    selectedTeam,
     selectedRoomGroupMemberSet,
     memberById,
     msgTypeFilter,
@@ -291,7 +302,8 @@ export default function GlobalFeedScreen() {
   });
   filterStateRef.current = {
     scope,
-    selectedTab,
+    selectedGroup,
+    selectedTeam,
     selectedRoomGroupMemberSet,
     memberById,
     msgTypeFilter,
@@ -343,6 +355,15 @@ export default function GlobalFeedScreen() {
     }
   }, [roomGroups, roomGroupsLoaded, selectedRoomGroupId]);
 
+  useEffect(() => {
+    if (selectedGroup !== 'ALL' && !activeGroupTabs.includes(selectedGroup)) {
+      setSelectedGroup('ALL');
+      setSelectedTeam('ALL');
+    } else if (selectedTeam !== 'ALL' && !activeTeamTabs.includes(selectedTeam)) {
+      setSelectedTeam('ALL');
+    }
+  }, [activeGroupTabs, activeTeamTabs, selectedGroup, selectedTeam]);
+
   const filterMountedRef = useRef(false);
   useEffect(() => {
     if (!filterMountedRef.current) {
@@ -352,7 +373,12 @@ export default function GlobalFeedScreen() {
     setUnseenCount(0);
     isScrolledDownRef.current = false;
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [scope, selectedTab, selectedRoomGroupId, msgTypeFilter]);
+  }, [scope, selectedGroup, selectedTeam, selectedRoomGroupId, msgTypeFilter]);
+
+  useEffect(() => {
+    if (scope !== 'followed' || !p48Token || followedSet.size === 0) return;
+    void backfillFollowedGlobalFeedFromQChat(followedSet);
+  }, [followedSet, p48Token, scope]);
 
   useEffect(() => {
     const unsubSnap = subscribeGlobalRoomFeed(setSnapshot);
@@ -423,7 +449,10 @@ export default function GlobalFeedScreen() {
             ));
         if (!matched) return;
       }
-      if (cur.selectedTab !== 'ALL' && !matchesGlobalFeedTab(enriched, cur.selectedTab)) {
+      if (
+        (cur.selectedGroup !== 'ALL' || cur.selectedTeam !== 'ALL') &&
+        !matchesGlobalFeedGroupAndTeam(enriched, cur.selectedGroup, cur.selectedTeam)
+      ) {
         return;
       }
       if (!matchesGlobalFeedMsgType(enriched.msgType, cur.msgTypeFilter)) {
@@ -518,27 +547,6 @@ export default function GlobalFeedScreen() {
     };
   }, [p48Token]);
 
-  useEffect(() => {
-    let alive = true;
-    pocketApi
-      .getTeamTabList()
-      .then((res: any) => {
-        if (!alive) return;
-        const root = res?.content ?? res?.data ?? {};
-        const list = Array.isArray(root?.serverTabList) ? root.serverTabList : [];
-        const names = list
-          .map((item: any) => String(item?.tabName || '').trim())
-          .filter((n: string) => Boolean(n) && n !== '全部' && n !== '推荐');
-        if (names.length) {
-          setServerTabs(Array.from(new Set(names)));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
-
   const enrichedItems = useMemo<EnrichedFeedItem[]>(() => {
     const lookup = { memberById, memberByChannelId, memberByServerId };
     return snapshot.items.map((item) =>
@@ -563,7 +571,10 @@ export default function GlobalFeedScreen() {
             ));
         if (!matched) return false;
       }
-      if (selectedTab !== 'ALL' && !matchesGlobalFeedTab(item, selectedTab)) {
+      if (
+        (selectedGroup !== 'ALL' || selectedTeam !== 'ALL') &&
+        !matchesGlobalFeedGroupAndTeam(item, selectedGroup, selectedTeam)
+      ) {
         return false;
       }
       if (!matchesGlobalFeedMsgType(item.msgType, msgTypeFilter)) {
@@ -583,8 +594,9 @@ export default function GlobalFeedScreen() {
     memberById,
     msgTypeFilter,
     scope,
+    selectedGroup,
     selectedRoomGroupMemberSet,
-    selectedTab,
+    selectedTeam,
   ]);
 
   const feedRows = useMemo<FeedListRow[]>(() => {
@@ -623,15 +635,41 @@ export default function GlobalFeedScreen() {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await refreshGlobalRoomFeed();
-      setUnseenCount(0);
+      const wantQChatBackfill = Boolean(p48Token && followedSet.size > 0);
+      if (scope === 'followed' && wantQChatBackfill) {
+        const [feedRes, qchatRes] = await Promise.allSettled([
+          refreshGlobalRoomFeed(),
+          backfillFollowedGlobalFeedFromQChat(followedSet, { force: true }),
+        ]);
+        setUnseenCount(0);
+        const qchatOk = qchatRes.status === 'fulfilled';
+        if (feedRes.status === 'rejected' && !qchatOk) {
+          throw feedRes.reason;
+        }
+        return;
+      }
+      try {
+        await refreshGlobalRoomFeed();
+        setUnseenCount(0);
+      } catch (err) {
+        if (wantQChatBackfill) {
+          const added = await backfillFollowedGlobalFeedFromQChat(followedSet, {
+            force: true,
+          }).catch(() => 0);
+          if (added > 0) {
+            setUnseenCount(0);
+            return;
+          }
+        }
+        throw err;
+      }
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
       showToast(msg ? t('加载失败：{msg}', { msg }) : t('加载失败，请稍后重试'));
     } finally {
       setRefreshing(false);
     }
-  }, [showToast, t]);
+  }, [followedSet, p48Token, scope, showToast, t]);
 
   const handleConfirmClear = useCallback(() => {
     showDialog(t('清除缓存'), undefined, [
@@ -666,22 +704,61 @@ export default function GlobalFeedScreen() {
   }, []);
 
   const handleLoadMore = useCallback(() => {
-    if (
-      snapshot.hasMoreHistory &&
-      !snapshot.loadingMore &&
-      snapshot.status === 'connected' &&
-      snapshot.items.length > 0
-    ) {
-      void loadMoreGlobalRoomFeedHistory();
+    if (snapshot.loadingMore || qchatLoadingMore) return;
+    if (snapshot.hasMoreHistory && snapshot.status === 'connected' && snapshot.items.length > 0) {
+      void loadMoreGlobalRoomFeedHistory().then((added) => {
+        if (added === 0 && scope === 'followed' && p48Token && followedSet.size > 0) {
+          let oldestFollowed = 0;
+          for (const it of filteredItems) {
+            if (it.time > 0 && (oldestFollowed === 0 || it.time < oldestFollowed)) {
+              oldestFollowed = it.time;
+            }
+          }
+          if (oldestFollowed > 0) {
+            setQchatLoadingMore(true);
+            void backfillFollowedGlobalFeedFromQChat(followedSet, {
+              force: true,
+              beforeTime: oldestFollowed,
+            }).finally(() => setQchatLoadingMore(false));
+          }
+        }
+      });
+      return;
     }
-  }, [snapshot.hasMoreHistory, snapshot.items.length, snapshot.loadingMore, snapshot.status]);
+    if (scope === 'followed' && p48Token && followedSet.size > 0 && filteredItems.length > 0) {
+      let oldestFollowed = 0;
+      for (const it of filteredItems) {
+        if (it.time > 0 && (oldestFollowed === 0 || it.time < oldestFollowed)) {
+          oldestFollowed = it.time;
+        }
+      }
+      if (oldestFollowed > 0) {
+        setQchatLoadingMore(true);
+        void backfillFollowedGlobalFeedFromQChat(followedSet, {
+          force: true,
+          beforeTime: oldestFollowed,
+        }).finally(() => setQchatLoadingMore(false));
+      }
+    }
+  }, [
+    filteredItems,
+    followedSet,
+    p48Token,
+    qchatLoadingMore,
+    scope,
+    snapshot.hasMoreHistory,
+    snapshot.items.length,
+    snapshot.loadingMore,
+    snapshot.status,
+  ]);
 
   const handleOpenRoom = useCallback(
     (item: EnrichedFeedItem) => {
       if (item.channelId || item.memberId) {
         jumpingToRoomRef.current = true;
         savedFeedUiState.scope = filterStateRef.current.scope;
-        savedFeedUiState.selectedTab = filterStateRef.current.selectedTab;
+        savedFeedUiState.selectedGroup = filterStateRef.current.selectedGroup;
+        savedFeedUiState.selectedTeam = filterStateRef.current.selectedTeam;
         savedFeedUiState.selectedRoomGroupId = selectedRoomGroupId;
         savedFeedUiState.msgTypeFilter = filterStateRef.current.msgTypeFilter;
         savedFeedUiState.keyword = filterStateRef.current.keyword;
@@ -927,7 +1004,8 @@ export default function GlobalFeedScreen() {
   );
 
   const activeFilterCount =
-    (selectedTab !== 'ALL' ? 1 : 0) +
+    (selectedGroup !== 'ALL' ? 1 : 0) +
+    (selectedTeam !== 'ALL' ? 1 : 0) +
     (selectedRoomGroupId !== 'ALL' ? 1 : 0) +
     (msgTypeFilter !== 'all' ? 1 : 0);
 
@@ -1012,12 +1090,15 @@ export default function GlobalFeedScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.chipRow}
             >
-              {['ALL', ...groupTabs].map((tab) => {
-                const active = selectedTab === tab;
+              {['ALL', ...activeGroupTabs].map((grp) => {
+                const active = selectedGroup === grp;
                 return (
                   <Pressable
-                    key={tab}
-                    onPress={() => setSelectedTab(tab)}
+                    key={grp}
+                    onPress={() => {
+                      setSelectedGroup(grp);
+                      setSelectedTeam('ALL');
+                    }}
                     style={[
                       styles.filterChip,
                       {
@@ -1032,12 +1113,46 @@ export default function GlobalFeedScreen() {
                         { color: active ? '#FFFFFF' : palette.labelSecondary },
                       ]}
                     >
-                      {tab === 'ALL' ? t('全部') : tab}
+                      {grp === 'ALL' ? t('全部') : grp}
                     </Text>
                   </Pressable>
                 );
               })}
             </ScrollView>
+
+            {selectedGroup !== 'ALL' && activeTeamTabs.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipRow}
+              >
+                {['ALL', ...activeTeamTabs].map((team) => {
+                  const active = selectedTeam === team;
+                  return (
+                    <Pressable
+                      key={team}
+                      onPress={() => setSelectedTeam(team)}
+                      style={[
+                        styles.typeFilterChip,
+                        {
+                          backgroundColor: active ? palette.tintSoft : palette.fill2,
+                          borderColor: active ? palette.tintBorder : palette.hairline,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          { color: active ? palette.tint : palette.labelSecondary },
+                        ]}
+                      >
+                        {team === 'ALL' ? t('全部队伍') : team}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
 
             {roomGroups.length > 0 ? (
               <ScrollView
@@ -1123,9 +1238,10 @@ export default function GlobalFeedScreen() {
     ),
     [
       activeFilterCount,
+      activeGroupTabs,
+      activeTeamTabs,
       filteredItems.length,
       filtersExpanded,
-      groupTabs,
       keyword,
       msgTypeFilter,
       msgTypeOptions,
@@ -1140,8 +1256,9 @@ export default function GlobalFeedScreen() {
       roomGroups,
       scope,
       scopeOptions,
+      selectedGroup,
       selectedRoomGroupId,
-      selectedTab,
+      selectedTeam,
       snapshot.status,
       statusMeta.dot,
       statusMeta.label,
@@ -1153,23 +1270,28 @@ export default function GlobalFeedScreen() {
     () => (
       <View style={styles.footerWrap}>
         {filteredItems.length > 0 ? (
-          snapshot.loadingMore ? (
+          snapshot.loadingMore || qchatLoadingMore ? (
             <View style={styles.footerLoadingRow}>
               <ActivityIndicator size="small" color={palette.tint} />
               <Text style={[styles.footerMutedText, { color: palette.labelSecondary }]}>
                 {t('加载中…')}
               </Text>
             </View>
-          ) : snapshot.hasMoreHistory ? (
+          ) : snapshot.hasMoreHistory || (scope === 'followed' && followedSet.size > 0) ? (
             <Pressable
               onPress={handleLoadMore}
-              disabled={snapshot.status !== 'connected'}
+              disabled={snapshot.status !== 'connected' && scope !== 'followed'}
               style={({ pressed }) => [
                 styles.loadMoreBtn,
                 {
                   backgroundColor: palette.fill1,
                   borderColor: palette.hairline,
-                  opacity: snapshot.status !== 'connected' ? 0.5 : pressed ? 0.8 : 1,
+                  opacity:
+                    snapshot.status !== 'connected' && scope !== 'followed'
+                      ? 0.5
+                      : pressed
+                        ? 0.8
+                        : 1,
                 },
               ]}
             >
@@ -1189,12 +1311,15 @@ export default function GlobalFeedScreen() {
     ),
     [
       filteredItems.length,
+      followedSet.size,
       handleLoadMore,
       palette.fill1,
       palette.hairline,
       palette.labelSecondary,
       palette.labelTertiary,
       palette.tint,
+      qchatLoadingMore,
+      scope,
       snapshot.hasMoreHistory,
       snapshot.loadingMore,
       snapshot.status,

@@ -23,6 +23,75 @@ let selfProfileInflight: Promise<NimSelfProfile | null> | null = null;
 let selfProfileInflightToken = '';
 
 const SELF_PROFILE_FALLBACK_TTL_MS = 60_000;
+const PERSISTED_CREDS_STORAGE_KEY = 'yaya_nim_creds_cache_v1';
+
+type AsyncStorageLike = {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+  removeItem: (key: string) => Promise<void>;
+};
+
+function getAsyncStorage(): AsyncStorageLike | null {
+  try {
+    const mod = require('@react-native-async-storage/async-storage');
+    const storage = mod?.default ?? mod;
+    if (
+      storage &&
+      typeof storage.getItem === 'function' &&
+      typeof storage.setItem === 'function' &&
+      typeof storage.removeItem === 'function'
+    ) {
+      return storage as AsyncStorageLike;
+    }
+  } catch {
+    // Graceful no-op in isolated unit-test sandboxes without AsyncStorage mock
+  }
+  return null;
+}
+
+function tokenFingerprint(token: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < token.length; i += 1) {
+    hash ^= token.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+async function readPersistedCredentials(tokenNow: string): Promise<NimCredentials | null> {
+  if (!tokenNow) return null;
+  const storage = getAsyncStorage();
+  if (!storage) return null;
+  try {
+    const raw = await storage.getItem(PERSISTED_CREDS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { tokenFp?: string; creds?: NimCredentials } | null;
+    if (!parsed || parsed.tokenFp !== tokenFingerprint(tokenNow) || !parsed.creds) return null;
+    const { accid, token } = parsed.creds;
+    if (!accid || !token) return null;
+    return parsed.creds;
+  } catch {
+    return null;
+  }
+}
+
+async function writePersistedCredentials(tokenNow: string, creds: NimCredentials): Promise<void> {
+  if (!tokenNow) return;
+  const storage = getAsyncStorage();
+  if (!storage) return;
+  try {
+    await storage.setItem(
+      PERSISTED_CREDS_STORAGE_KEY,
+      JSON.stringify({ tokenFp: tokenFingerprint(tokenNow), creds }),
+    );
+  } catch {}
+}
+
+function removePersistedCredentials(): void {
+  const storage = getAsyncStorage();
+  if (!storage) return;
+  void storage.removeItem(PERSISTED_CREDS_STORAGE_KEY).catch(() => {});
+}
 
 const normalizePocketTokenFn: (raw: unknown) => string = (() => {
   try {
@@ -120,12 +189,31 @@ export async function loadNimCredentials(force = false): Promise<NimCredentials 
         cachedToken = tokenNow;
         lastLoadErrText = '';
         lastLoadErrLoggedAt = 0;
+        void writePersistedCredentials(tokenNow, creds);
       } else {
         recordLoadCredentialError('接口返回中缺少 accid 或 token');
       }
       return creds;
     } catch (err) {
       if (requestGeneration === generation && tokenNow === currentPocketToken()) {
+        if (isAuthFailureError(err)) {
+          cached = null;
+          cachedToken = '';
+          selfProfileCache = null;
+          selfProfileCacheToken = '';
+          selfProfileCacheExpiresAt = 0;
+          removePersistedCredentials();
+          recordLoadCredentialError(err);
+          return null;
+        }
+        // 非 401 的临时网络波动/超时，优先回退同口袋 token 下的持久化云信凭证，避免 QChat 断连吞消息
+        const persisted = await readPersistedCredentials(tokenNow);
+        if (persisted && requestGeneration === generation && tokenNow === currentPocketToken()) {
+          cached = persisted;
+          cachedToken = tokenNow;
+          logInfo('[nim] 拉取云信凭证网络异常，已回退本地同账号缓存凭证维持 QChat 连接', 'nim');
+          return persisted;
+        }
         recordLoadCredentialError(err);
       }
       return null;
@@ -295,4 +383,5 @@ export function clearNimCredentials(): void {
   selfProfileInflightToken = '';
   inflight = null;
   inflightToken = '';
+  removePersistedCredentials();
 }

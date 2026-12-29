@@ -67,6 +67,7 @@ class NimChatroomClient(
   private var reconnectAttempt = 0
   @Volatile private var resetBackoffOnWake = false
   @Volatile private var sleepingInBackoff = false
+  @Volatile private var probeForcedReconnect = false
   private var reconnectAt = 0L
   @Volatile private var socket: Socket? = null
   private var output: OutputStream? = null
@@ -84,6 +85,7 @@ class NimChatroomClient(
   private class PendingHistory(
     val deadline: Long,
     val callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit,
+    var timeoutRunnable: Runnable? = null,
   )
 
   private fun post(block: () -> Unit) {
@@ -142,6 +144,8 @@ class NimChatroomClient(
       post { listener.onSendResult(p.idClient, false, "聊天室已断开") }
     }
     for (h in abandonedHistory) {
+      h.timeoutRunnable?.let { main.removeCallbacks(it) }
+      h.timeoutRunnable = null
       post { h.callback(false, emptyList(), "聊天室已断开") }
     }
     post { listener.onStatus("disconnected", null) }
@@ -158,6 +162,8 @@ class NimChatroomClient(
       return false
     }
     if (lastRxAgeMs() > staleThresholdMs) {
+      probeForcedReconnect = true
+      resetBackoffOnWake = true
       try { synchronized(lock) { socket }?.close() } catch (_: Throwable) {}
       return false
     }
@@ -175,6 +181,8 @@ class NimChatroomClient(
       }
       true
     } catch (_: Throwable) {
+      probeForcedReconnect = true
+      resetBackoffOnWake = true
       try { sock?.close() } catch (_: Throwable) {}
       false
     }
@@ -250,19 +258,6 @@ class NimChatroomClient(
     anchorTime: Long = 0L,
     callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit,
   ) {
-    if (!connected) {
-      post { callback(false, emptyList(), "聊天室尚未连接") }
-      return
-    }
-    val (out, enc) = synchronized(lock) {
-      val o = output
-      val e = encryptor
-      if (o == null || e == null) null to null else o to e
-    }
-    if (out == null || enc == null) {
-      post { callback(false, emptyList(), "聊天室尚未连接") }
-      return
-    }
     val safeLimit = limit.coerceIn(1, 100)
     val safeTime = if (anchorTime > 0L) anchorTime else System.currentTimeMillis() + 60_000L
     val body = NimProtocol.concat(
@@ -270,18 +265,58 @@ class NimChatroomClient(
       NimProtocol.littleEndianInt32(safeLimit),
       byteArrayOf(0),
     )
-    val reqSerial = nextSerial()
-    val packet = NimProtocol.makePacket(13, 9, reqSerial, body)
+
+    var reqSerial = 0
+    var timeoutRunnable: Runnable? = null
+    var writeError: String? = null
     synchronized(lock) {
-      pendingHistory[reqSerial] = PendingHistory(System.currentTimeMillis() + 10_000L, callback)
+      val out = output
+      val enc = encryptor
+      if (destroyed.get() || stopped || !connected || out == null || enc == null) {
+        post { callback(false, emptyList(), "聊天室尚未连接") }
+        return
+      }
+      reqSerial = nextSerial()
+      val packet = NimProtocol.makePacket(13, 9, reqSerial, body)
+      val pendingEntry = PendingHistory(System.currentTimeMillis() + HISTORY_TIMEOUT_MS, callback)
+      val scheduled = Runnable {
+        val expired = synchronized(lock) {
+          val cur = pendingHistory[reqSerial]
+          if (cur === pendingEntry) {
+            pendingHistory.remove(reqSerial)
+            cur
+          } else {
+            null
+          }
+        }
+        if (expired != null) {
+          expired.timeoutRunnable = null
+          // 13/9 超时后异步探活，若底层已是半开死连接则立即断链自愈，避免卡死。
+          Thread({ probeAlive(staleThresholdMs = 30_000L) }, "nim-chatroom-probe").apply {
+            isDaemon = true
+            start()
+          }
+          expired.callback(false, emptyList(), "拉取聊天室历史超时")
+        }
+      }
+      pendingEntry.timeoutRunnable = scheduled
+      timeoutRunnable = scheduled
+      pendingHistory[reqSerial] = pendingEntry
       try {
         out.write(enc.apply(packet))
         out.flush()
       } catch (t: Throwable) {
         pendingHistory.remove(reqSerial)
-        post { callback(false, emptyList(), t.message ?: "拉取聊天室历史消息失败") }
+        pendingEntry.timeoutRunnable = null
+        timeoutRunnable = null
+        writeError = t.message ?: "拉取聊天室历史消息失败"
       }
     }
+    if (writeError != null) {
+      post { callback(false, emptyList(), writeError) }
+      return
+    }
+    timeoutRunnable?.let { main.postDelayed(it, HISTORY_TIMEOUT_MS + 300L) }
   }
 
   private fun serialOf(packet: ByteArray): Int {
@@ -298,11 +333,20 @@ class NimChatroomClient(
         openConnection(generation)
 
       } catch (t: Throwable) {
-        if (!stopped && !destroyed.get() && generation == workerGeneration) post { listener.onStatus("error", t.message ?: t.javaClass.simpleName) }
+        val wasProbeClose = probeForcedReconnect
+        probeForcedReconnect = false
+        if (!wasProbeClose && !stopped && !destroyed.get() && generation == workerGeneration) {
+          post { listener.onStatus("error", t.message ?: t.javaClass.simpleName) }
+        }
       }
       if (generation == workerGeneration) connected = false
       if (!autoReconnect || stopped || destroyed.get() || generation != workerGeneration) break
       post { listener.onStatus("reconnecting", null) }
+      if (resetBackoffOnWake) {
+        resetBackoffOnWake = false
+        reconnectAttempt = 0
+        continue
+      }
       val delay = min(30_000L, 1000L * (1 shl min(reconnectAttempt, 5)))
       reconnectAttempt += 1
       sleepingInBackoff = true
@@ -418,7 +462,10 @@ class NimChatroomClient(
           while (historyIter.hasNext()) {
             val entry = historyIter.next()
             if (entry.value.deadline < now) {
-              val cb = entry.value.callback
+              val item = entry.value
+              item.timeoutRunnable?.let { main.removeCallbacks(it) }
+              item.timeoutRunnable = null
+              val cb = item.callback
               historyIter.remove()
               post { cb(false, emptyList(), "拉取聊天室历史超时") }
             } else {
@@ -542,6 +589,8 @@ class NimChatroomClient(
         post { listener.onSendResult(p.idClient, false, "聊天室连接已断开") }
       }
       for (h in droppedHistory) {
+        h.timeoutRunnable?.let { main.removeCallbacks(it) }
+        h.timeoutRunnable = null
         post { h.callback(false, emptyList(), "聊天室连接已断开") }
       }
     }
@@ -629,6 +678,8 @@ class NimChatroomClient(
 
   private fun handleHistoryResult(packet: NimProtocol.Packet) {
     val entry = synchronized(lock) { pendingHistory.remove(packet.serial) } ?: return
+    entry.timeoutRunnable?.let { main.removeCallbacks(it) }
+    entry.timeoutRunnable = null
     if (packet.resultCode != 200) {
       post { entry.callback(false, emptyList(), "code=${packet.resultCode}") }
       return
@@ -722,6 +773,7 @@ fun extractOnlineMemberNum(buffer: ByteArray, depth: Int = 0): Int? {
 }
 
 private const val ONLINE_REFRESH_MS = 10_000L
+private const val HISTORY_TIMEOUT_MS = 12_000L
 private const val MAX_FRAME_SIZE = 16 * 1024 * 1024
 private const val MAX_BUFFER_SIZE = 32 * 1024 * 1024
 private const val MIN_HEARTBEAT_TIMEOUT_MS = 90_000L

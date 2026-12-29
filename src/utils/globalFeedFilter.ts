@@ -4,6 +4,9 @@ import { compareCatalogTeams } from './memberCatalog';
 
 export const FALLBACK_GLOBAL_FEED_GROUPS = ['SNH48', 'GNZ48', 'BEJ48', 'CKG48', 'CGT48'];
 
+const ACTIVE_MAIN_GROUP_SET = new Set(FALLBACK_GLOBAL_FEED_GROUPS);
+const ACTIVE_MAIN_GROUP_ORDER = new Map(FALLBACK_GLOBAL_FEED_GROUPS.map((g, idx) => [g, idx]));
+
 export type GlobalFeedMsgTypeFilterKey =
   'all' | 'text' | 'image' | 'video' | 'voice' | 'flip' | 'live';
 
@@ -101,14 +104,112 @@ export function matchesGlobalFeedMsgType(
   }
 }
 
+export function matchesGlobalFeedGroupAndTeam(
+  item: Pick<GlobalFeedItem, 'groupName' | 'team' | 'starName'>,
+  selectedGroup: string,
+  selectedTeam: string = 'ALL',
+): boolean {
+  if (selectedGroup && selectedGroup !== 'ALL' && !matchesGlobalFeedTab(item, selectedGroup)) {
+    return false;
+  }
+  if (selectedTeam && selectedTeam !== 'ALL' && !matchesGlobalFeedTab(item, selectedTeam)) {
+    return false;
+  }
+  return true;
+}
+
+function isActiveMemberForFeed(member: Member, hasExplicitState: boolean): boolean {
+  if (hasExplicitState ? member.state !== 'active' : member.state === 'graduated') {
+    return false;
+  }
+  const team = String(member.team || '').trim();
+  if (
+    team &&
+    !hasExplicitState &&
+    DISBANDED_HISTORICAL_TEAMS.has(normalizeGlobalFeedTeamName(team))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** 仅返回当前在役且真正有活人成员的主力分团（过滤掉 SHY48/明星殿堂/燃烧吧团魂等无现役活人的历史/项目团）。 */
+export function buildActiveGlobalFeedGroups(members: readonly Member[]): string[] {
+  if (!members.length) return [...FALLBACK_GLOBAL_FEED_GROUPS];
+  const hasExplicitState = members.some((m) => m.state === 'active' || m.state === 'graduated');
+  const activeGroups = new Set<string>();
+  for (const m of members) {
+    if (!isActiveMemberForFeed(m, hasExplicitState)) continue;
+    const grp = String(m.groupName || '')
+      .trim()
+      .toUpperCase();
+    if (!ACTIVE_MAIN_GROUP_SET.has(grp)) continue;
+    activeGroups.add(grp);
+  }
+  if (!activeGroups.size) return [...FALLBACK_GLOBAL_FEED_GROUPS];
+  return Array.from(activeGroups).sort(
+    (a, b) => (ACTIVE_MAIN_GROUP_ORDER.get(a) ?? 99) - (ACTIVE_MAIN_GROUP_ORDER.get(b) ?? 99),
+  );
+}
+
+/** 返回指定分团下真正有现役成员的队伍（如 SNH48 -> TEAM SII/NII/HII/X/预备生，不含已解散分队）。 */
+export function buildActiveTeamsForGroup(
+  selectedGroup: string,
+  members: readonly Member[],
+): string[] {
+  const grpNorm = String(selectedGroup || '')
+    .trim()
+    .toUpperCase();
+  if (!grpNorm || grpNorm === 'ALL' || !members.length) return [];
+  const hasExplicitState = members.some((m) => m.state === 'active' || m.state === 'graduated');
+  const teams = new Set<string>();
+  for (const m of members) {
+    if (!isActiveMemberForFeed(m, hasExplicitState)) continue;
+    const memberGrp = String(m.groupName || '')
+      .trim()
+      .toUpperCase();
+    if (memberGrp !== grpNorm) continue;
+    const team = String(m.team || '').trim();
+    if (!team || !ACTIVE_TEAM_LABEL_RE.test(team)) continue;
+    teams.add(team);
+  }
+  return Array.from(teams).sort(compareCatalogTeams);
+}
+
 export function buildGlobalFeedTabs(
   serverTabs: readonly string[],
   members: readonly Member[],
 ): string[] {
+  const activeGroups = buildActiveGlobalFeedGroups(members);
+  const activeGroupSet = new Set(activeGroups);
+  const hasExplicitState = members.some((m) => m.state === 'active' || m.state === 'graduated');
+  const activeTeamNormSet = new Set<string>();
+  const memberTeams = new Set<string>();
+  for (const m of members) {
+    if (!isActiveMemberForFeed(m, hasExplicitState)) continue;
+    const memberGrp = String(m.groupName || '')
+      .trim()
+      .toUpperCase();
+    if (members.length > 0 && memberGrp && !activeGroupSet.has(memberGrp)) continue;
+    const team = String(m.team || '').trim();
+    if (!team || !ACTIVE_TEAM_LABEL_RE.test(team)) continue;
+    memberTeams.add(team);
+    activeTeamNormSet.add(normalizeGlobalFeedTeamName(team));
+  }
+
   const baseTabs = serverTabs
     .map((name) => String(name || '').trim())
-    .filter((name) => Boolean(name) && name !== '全部' && name !== '推荐');
-  const initialTabs = baseTabs.length > 0 ? baseTabs : FALLBACK_GLOBAL_FEED_GROUPS;
+    .filter((name) => {
+      if (!name || name === '全部' || name === '推荐') return false;
+      const upper = name.toUpperCase();
+      if (activeGroupSet.has(upper)) return true;
+      const norm = normalizeGlobalFeedTeamName(name);
+      if (members.length > 0 && activeTeamNormSet.size > 0) {
+        return activeTeamNormSet.has(norm);
+      }
+      return ACTIVE_MAIN_GROUP_SET.has(upper) || ACTIVE_TEAM_LABEL_RE.test(norm);
+    });
+  const initialTabs = baseTabs.length > 0 ? baseTabs : activeGroups;
 
   const out: string[] = [];
   const seen = new Set<string>();
@@ -123,18 +224,6 @@ export function buildGlobalFeedTabs(
 
   for (const tab of initialTabs) {
     pushUnique(tab);
-  }
-
-  const hasExplicitState = members.some((m) => m.state === 'active' || m.state === 'graduated');
-  const memberTeams = new Set<string>();
-  for (const m of members) {
-    if (hasExplicitState ? m.state !== 'active' : m.state === 'graduated') continue;
-    const team = String(m.team || '').trim();
-    if (!team || !ACTIVE_TEAM_LABEL_RE.test(team)) continue;
-    if (!hasExplicitState && DISBANDED_HISTORICAL_TEAMS.has(normalizeGlobalFeedTeamName(team))) {
-      continue;
-    }
-    memberTeams.add(team);
   }
 
   const sortedTeams = Array.from(memberTeams).sort(compareCatalogTeams);

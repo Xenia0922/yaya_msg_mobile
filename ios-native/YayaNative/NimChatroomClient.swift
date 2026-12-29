@@ -215,7 +215,7 @@ final class NimChatroomClient {
     }
     let reqSerial = nextSerialLocked()
     let packet = NimProtocol.makePacket(serviceId: 13, commandId: 9, serial: reqSerial, body: body)
-    pendingHistory[reqSerial] = PendingHistory(deadlineMs: NimProtocol.nowMs() + 10_000, callback: callback)
+    pendingHistory[reqSerial] = PendingHistory(deadlineMs: NimProtocol.nowMs() + 12_000, callback: callback)
     let encrypted = enc.apply(packet)
     lock.unlock()
 
@@ -402,6 +402,10 @@ final class NimChatroomClient {
       }
       for h in expiredHistory {
         post { h.callback(false, [], "拉取聊天室历史超时") }
+      }
+      if !expiredHistory.isEmpty && lastRxAtMs > 0 && now - lastRxAtMs > 30_000 {
+        sock.close()
+        throw NSError(domain: "NimChatroom", code: -10, userInfo: [NSLocalizedDescriptionKey: "聊天室历史超时且链路静默，触发重连"])
       }
 
       guard let chunk = try sock.readChunk(maxBytes: 8192, timeoutMs: 1_000) else {

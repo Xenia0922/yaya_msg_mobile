@@ -50,8 +50,11 @@ vm.runInNewContext(transpile('src/utils/globalFeedFilter.ts'), {
 });
 
 const {
+  buildActiveGlobalFeedGroups,
+  buildActiveTeamsForGroup,
   buildGlobalFeedTabs,
   enrichGlobalFeedItem,
+  matchesGlobalFeedGroupAndTeam,
   matchesGlobalFeedMsgType,
   matchesGlobalFeedTab,
   normalizeGlobalFeedTeamName,
@@ -105,23 +108,74 @@ assert.equal(
   false,
 );
 
-// 2. buildGlobalFeedTabs merges missing active teams (e.g. TEAM K) and excludes graduated-only teams
+// 2. buildGlobalFeedTabs & two-level active group/team builders drop dead/inactive groups
+const sampleMembers = [
+  { id: '1', ownerName: '陈韵佳', groupName: 'CKG48', team: 'TEAM K', state: 'active' },
+  { id: '2', ownerName: '郭兆媛', groupName: 'CGT48', team: 'TEAM CII', state: 'active' },
+  { id: '3', ownerName: '蔡佩宸', groupName: 'CGT48', team: 'TEAM GII', state: 'active' },
+  { id: '4', ownerName: '旧成员', groupName: 'SNH48', team: 'TEAM XII', state: 'graduated' },
+  { id: '5', ownerName: '毕业生', groupName: 'SNH48', team: '荣誉毕业生', state: 'graduated' },
+  { id: '6', ownerName: '在役成员', groupName: 'SNH48', team: 'TEAM SII', state: 'active' },
+  { id: '7', ownerName: '北芭成员', groupName: 'BEJ48', team: 'TEAM B', state: 'active' },
+  { id: '8', ownerName: '北芭旧队', groupName: 'BEJ48', team: 'TEAM J', state: 'graduated' },
+  { id: '9', ownerName: '沈阳旧团', groupName: 'SHY48', team: 'TEAM SIII', state: 'graduated' },
+  { id: '10', ownerName: '综艺项目', groupName: '燃烧吧团魂', team: '燃烧吧团魂', state: 'active' },
+  { id: '11', ownerName: 'IDFT挂名', groupName: 'IDFT', team: 'IDFT', state: 'active' },
+];
+const activeGroups = Array.from(buildActiveGlobalFeedGroups(sampleMembers));
+assert.deepEqual(activeGroups, ['SNH48', 'BEJ48', 'CKG48', 'CGT48']);
+assert.ok(!activeGroups.includes('SHY48'));
+assert.ok(!activeGroups.includes('IDFT'));
+assert.ok(!activeGroups.includes('燃烧吧团魂'));
+
+const bejTeams = Array.from(buildActiveTeamsForGroup('BEJ48', sampleMembers));
+assert.deepEqual(bejTeams, ['TEAM B']);
+const cgtTeams = Array.from(buildActiveTeamsForGroup('CGT48', sampleMembers));
+assert.deepEqual(cgtTeams, ['TEAM CII', 'TEAM GII']);
+
+assert.equal(
+  matchesGlobalFeedGroupAndTeam(
+    { groupName: 'SNH48', team: '预备生', starName: 'SNH48-甲' },
+    'SNH48',
+    '预备生',
+  ),
+  true,
+);
+assert.equal(
+  matchesGlobalFeedGroupAndTeam(
+    { groupName: 'GNZ48', team: '预备生', starName: 'GNZ48-乙' },
+    'SNH48',
+    '预备生',
+  ),
+  false,
+);
+
 const mergedTabs = Array.from(
   buildGlobalFeedTabs(
-    ['全部', '推荐', 'SNH48', 'GNZ48', 'CKG48', 'CGT48', 'TEAM G', 'TEAM C'],
     [
-      { id: '1', ownerName: '陈韵佳', groupName: 'CKG48', team: 'TEAM K', state: 'active' },
-      { id: '2', ownerName: '郭兆媛', groupName: 'CGT48', team: 'TEAM CII', state: 'active' },
-      { id: '3', ownerName: '蔡佩宸', groupName: 'CGT48', team: 'TEAM GII', state: 'active' },
-      { id: '4', ownerName: '旧成员', groupName: 'SNH48', team: 'TEAM XII', state: 'graduated' },
-      { id: '5', ownerName: '毕业生', groupName: 'SNH48', team: '荣誉毕业生', state: 'graduated' },
+      '全部',
+      '推荐',
+      'SNH48',
+      'GNZ48',
+      'BEJ48',
+      'CKG48',
+      'CGT48',
+      'SHY48',
+      'IDFT',
+      '明星殿堂',
+      'TEAM G',
+      'TEAM C',
+      'TEAM J',
     ],
+    sampleMembers,
   ),
 );
 assert.ok(mergedTabs.includes('TEAM K'), 'active TEAM K must appear in GlobalFeed tabs');
 assert.ok(mergedTabs.includes('TEAM CII'), 'active TEAM CII must appear in GlobalFeed tabs');
 assert.ok(mergedTabs.includes('TEAM GII'), 'active TEAM GII must appear in GlobalFeed tabs');
 assert.ok(!mergedTabs.includes('TEAM XII'), 'graduated-only historical teams must not be added');
+assert.ok(!mergedTabs.includes('TEAM J'), 'disbanded TEAM J must be dropped');
+assert.ok(!mergedTabs.includes('SHY48') && !mergedTabs.includes('明星殿堂'));
 assert.ok(!mergedTabs.includes('全部') && !mergedTabs.includes('推荐'));
 
 // 3. Video message type filter support
@@ -169,9 +223,11 @@ assert.equal(enrichedRealtime.msgType, 3);
 assert.equal(matchesGlobalFeedTab(enrichedRealtime, 'TEAM K'), true);
 assert.equal(matchesGlobalFeedMsgType(enrichedRealtime.msgType, 'video'), true);
 
-// 5. globalRoomFeed: immediate refresh notify, metadata preservation, >300 pagination & cap termination
+// 5. globalRoomFeed: immediate refresh notify, metadata preservation, >300 pagination & cap termination, QChat backfill & semantic dedup
 /** @type {(key: string, limit: number, anchor: number) => Promise<any[]>} */
 let fetchHistoryHandler = async (_key, _limit, _anchor) => [];
+/** @type {(params: any) => Promise<any[]>} */
+let qchatHistoryHandler = async (_params) => [];
 const stored = new Map();
 const globalFeedMod = { exports: {} };
 vm.runInNewContext(transpile('src/services/globalRoomFeed.ts'), {
@@ -198,6 +254,12 @@ vm.runInNewContext(transpile('src/services/globalRoomFeed.ts'), {
       };
     }
     if (id === 'react-native') return { AppState: null };
+    if (id === '../native/PushNotify') {
+      return { drainGlobalFeedSpool: async () => [] };
+    }
+    if (id === './pocketNim/qchat') {
+      return { fetchQChatRoomHistory: (params) => qchatHistoryHandler(params) };
+    }
     if (id === '../native/PocketNimChatroom') {
       return {
         chatroomConnectChannelAuto: async () => {},
@@ -302,13 +364,80 @@ assert.equal(
   'hasMoreHistory must flip false when older items cannot be retained past cap',
 );
 
+// QChat backfill merges member messages, ignores fan/control messages, and deduplicates against 59260116
+await feedApi.clearGlobalFeedHistory();
+feedApi.ingestExternalGlobalFeedItems(
+  [
+    {
+      uuid: 'broadcast-1',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '大家晚安呀',
+      msgType: 0,
+      time: baseTs,
+    },
+  ],
+  { emitRealtime: false },
+);
+qchatHistoryHandler = async () => [
+  // Duplicate of broadcast-1 within 1.5s -> must dedup cleanly
+  {
+    msgIdServer: 'qc-dup',
+    serverId: 5001,
+    channelId: 7079249,
+    time: baseTs + 1500,
+    text: '大家晚安呀',
+    messageType: 'TEXT',
+    ext: { user: { userId: '105710061', roleId: 3, isStar: true } },
+  },
+  // Distinct member message -> must be added
+  {
+    msgIdServer: 'qc-new',
+    serverId: 5001,
+    channelId: 7079249,
+    time: baseTs - 60_000,
+    text: '刚排练完',
+    messageType: 'TEXT',
+    ext: { user: { userId: '105710061', roleId: 3, isStar: true } },
+  },
+  // Fan message -> must be skipped
+  {
+    msgIdServer: 'qc-fan',
+    serverId: 5001,
+    channelId: 7079249,
+    time: baseTs - 30_000,
+    text: '粉丝弹幕',
+    messageType: 'TEXT',
+    ext: { user: { userId: '999999', roleId: 1, isStar: false } },
+  },
+  // Control message -> must be skipped
+  {
+    msgIdServer: 'qc-ctrl',
+    serverId: 5001,
+    channelId: 7079249,
+    time: baseTs - 10_000,
+    text: '',
+    messageType: 'ESSENCE_OPERATE',
+    ext: { user: { userId: '105710061', roleId: 3, isStar: true } },
+  },
+];
+const qchatAdded = await feedApi.backfillFollowedGlobalFeedFromQChat(['105710061'], {
+  force: true,
+});
+assert.equal(qchatAdded, 1, 'QChat backfill should add only the distinct member message');
+assert.equal(feedApi.getGlobalFeedSnapshot().items.length, 2);
+
 // 6. Contract checks across screens & native headroom
 const globalFeedScreenSrc = fs.readFileSync(
   path.join(root, 'src/screens/GlobalFeedScreen.tsx'),
   'utf8',
 );
 assert.match(globalFeedScreenSrc, /key:\s*'video'\s+as\s+const/);
-assert.match(globalFeedScreenSrc, /matchesGlobalFeedTab/);
+assert.match(globalFeedScreenSrc, /matchesGlobalFeedGroupAndTeam/);
+assert.match(globalFeedScreenSrc, /buildActiveGlobalFeedGroups/);
+assert.match(globalFeedScreenSrc, /backfillFollowedGlobalFeedFromQChat/);
 assert.match(globalFeedScreenSrc, /removeClippedSubviews=\{false\}/);
 assert.match(globalFeedScreenSrc, /t\('加载更早消息'\)/);
 

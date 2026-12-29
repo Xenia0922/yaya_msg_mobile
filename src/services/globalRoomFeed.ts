@@ -23,8 +23,14 @@ const STORAGE_KEY = 'yaya_global_feed_cache_v1';
 const MAX_FEED_ITEMS = 1200;
 const PERSIST_MAX_FEED_ITEMS = 300;
 const SEED_HISTORY_LIMIT = 35;
+const SEED_RETRY_LIMIT = 20;
 const LOAD_MORE_HISTORY_LIMIT = 40;
 const PERSIST_DEBOUNCE_MS = 3000;
+const QCHAT_BACKFILL_MAX_ROOMS = 12;
+const QCHAT_BACKFILL_PER_ROOM_LIMIT = 15;
+const QCHAT_BACKFILL_CONCURRENCY = 3;
+const QCHAT_BACKFILL_COOLDOWN_MS = 30_000;
+const SEMANTIC_DEDUP_WINDOW_MS = 4_000;
 
 export interface GlobalFeedItem {
   id: string;
@@ -340,6 +346,9 @@ let loadMoreCooldownUntil = 0;
 let loadMoreFailStreak = 0;
 let hydrateInFlight: Promise<void> | null = null;
 let loadMoreInFlight: Promise<number> | null = null;
+let qchatBackfillInFlight: Promise<number> | null = null;
+let lastQChatBackfillAt = 0;
+let lastQChatBackfillKey = '';
 let hasHydrated = false;
 let offMessage: (() => void) | null = null;
 let offStatus: (() => void) | null = null;
@@ -521,6 +530,9 @@ function ensureSessionBinding(): void {
     boundAccid = '';
     connectInFlight = null;
     loadMoreInFlight = null;
+    qchatBackfillInFlight = null;
+    lastQChatBackfillAt = 0;
+    lastQChatBackfillKey = '';
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = null;
@@ -542,6 +554,41 @@ function ensureSessionBinding(): void {
   });
 }
 
+function normalizeFeedDedupBody(msg: string, msgType: number): string {
+  const cleaned = String(msg || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (msgType >= 1 && msgType <= 6 && (!cleaned || /^\[[^\]]+\]$/.test(cleaned))) {
+    return `__type:${msgType}`;
+  }
+  return cleaned.slice(0, 64);
+}
+
+function findSemanticDuplicateKey(
+  byId: Map<string, GlobalFeedItem>,
+  candidate: GlobalFeedItem,
+): string | null {
+  const cid = String(candidate.channelId || '').trim();
+  if (!cid || candidate.time <= 0) return null;
+  const bodyKey = normalizeFeedDedupBody(candidate.msg, candidate.msgType);
+  for (const [key, existing] of byId.entries()) {
+    if (String(existing.channelId || '').trim() !== cid) continue;
+    if (existing.time <= 0 || Math.abs(existing.time - candidate.time) > SEMANTIC_DEDUP_WINDOW_MS) {
+      continue;
+    }
+    const existingBody = normalizeFeedDedupBody(existing.msg, existing.msgType);
+    if (existingBody === bodyKey) return key;
+    if (
+      candidate.msgType === existing.msgType &&
+      candidate.msgType > 0 &&
+      Math.abs(existing.time - candidate.time) <= 2_000
+    ) {
+      return key;
+    }
+  }
+  return null;
+}
+
 function mergeItems(
   incoming: GlobalFeedItem[],
   emitRealtime: boolean,
@@ -557,26 +604,35 @@ function mergeItems(
   }
   const newlyAdded: GlobalFeedItem[] = [];
   for (const next of incoming) {
-    const prev = byId.get(next.id);
+    const directPrev = byId.get(next.id);
+    const semanticKey = directPrev ? null : findSemanticDuplicateKey(byId, next);
+    const targetKey = semanticKey || next.id;
+    const prev = directPrev || (semanticKey ? byId.get(semanticKey) : undefined);
     if (!prev) {
       byId.set(next.id, next);
       if (emitRealtime) newlyAdded.push(next);
     } else {
-      byId.set(next.id, {
+      const preferIncomingMsg =
+        next.msg &&
+        (!prev.msg ||
+          (/^\[[^\]]+\]$/.test(prev.msg) && !/^\[[^\]]+\]$/.test(next.msg)) ||
+          next.msg.length > prev.msg.length);
+      byId.set(targetKey, {
         ...prev,
         ...next,
-        serverId: next.serverId || prev.serverId,
-        channelId: next.channelId || prev.channelId,
-        starName: next.starName || prev.starName,
-        memberName: next.memberName || prev.memberName,
-        msg: next.msg || prev.msg,
+        id: prev.id,
+        serverId: prev.serverId || next.serverId,
+        channelId: prev.channelId || next.channelId,
+        starName: prev.starName || next.starName,
+        memberName: prev.memberName || next.memberName,
+        msg: preferIncomingMsg ? next.msg : prev.msg || next.msg,
         msgType: next.msgType > 0 ? next.msgType : prev.msgType,
-        time: next.time > 0 ? next.time : prev.time,
-        memberId: next.memberId || prev.memberId,
-        avatar: next.avatar || prev.avatar,
-        team: next.team || prev.team,
-        groupName: next.groupName || prev.groupName,
-        teamColor: next.teamColor || prev.teamColor,
+        time: prev.time > 0 ? prev.time : next.time,
+        memberId: prev.memberId || next.memberId,
+        avatar: prev.avatar || next.avatar,
+        team: prev.team || next.team,
+        groupName: prev.groupName || next.groupName,
+        teamColor: prev.teamColor || next.teamColor,
       });
     }
   }
@@ -634,15 +690,272 @@ function detachNativeListeners(): void {
   offStatus = null;
 }
 
+function getDrainGlobalFeedSpool(): (() => Promise<NativeGlobalFeedSpoolItem[]>) | null {
+  try {
+    const mod = require('../native/PushNotify');
+    if (typeof mod?.drainGlobalFeedSpool === 'function') {
+      return mod.drainGlobalFeedSpool as () => Promise<NativeGlobalFeedSpoolItem[]>;
+    }
+  } catch {
+    // Optional in isolated test sandboxes
+  }
+  return null;
+}
+
+type FetchQChatRoomHistoryFn = (params: {
+  serverId: string | number;
+  channelId: string | number;
+  beginTime?: number;
+  endTime?: number;
+  limit?: number;
+  reverse?: boolean;
+}) => Promise<Array<Record<string, any>>>;
+
+function getFetchQChatRoomHistory(): FetchQChatRoomHistoryFn | null {
+  try {
+    const mod = require('./pocketNim/qchat');
+    if (typeof mod?.fetchQChatRoomHistory === 'function') {
+      return mod.fetchQChatRoomHistory as FetchQChatRoomHistoryFn;
+    }
+  } catch {
+    // Optional in isolated test sandboxes
+  }
+  return null;
+}
+
+const QCHAT_HIDDEN_CONTROL_TYPE_RE =
+  /ESSENCE_OPERATE|DELETE|RECALL|WITHDRAW|MUTE|UNMUTE|BAN|KICK|SYSTEM|NOTIFICATION|TIP|NOTICE|RED_?PACKET/i;
+
+function qchatMsgToGlobalFeedItem(
+  raw: Record<string, any>,
+  member: Member,
+  channelId: string,
+  serverId: string,
+): GlobalFeedItem | null {
+  const ext = (raw?.ext && typeof raw.ext === 'object' ? raw.ext : {}) as Record<string, any>;
+  const attachment = (
+    raw?.attachment && typeof raw.attachment === 'object' ? raw.attachment : {}
+  ) as Record<string, any>;
+  const user = (ext.user && typeof ext.user === 'object' ? ext.user : {}) as Record<string, any>;
+
+  const upperType = String(raw?.messageType || raw?.msgType || attachment?.messageType || '')
+    .trim()
+    .toUpperCase();
+  if (upperType && QCHAT_HIDDEN_CONTROL_TYPE_RE.test(upperType)) return null;
+
+  // 仅保留成员本人发言（过滤粉丝普通消息）
+  const roleId = Number(user.roleId ?? ext.roleId ?? 0) || 0;
+  const senderUserId = String(user.userId ?? ext.userId ?? '').trim();
+  const fromAcc = String(raw?.fromAccount || '')
+    .trim()
+    .toLowerCase();
+  const ownerIds = new Set(
+    [member.id, member.userId, member.memberId]
+      .map((v) => String(v || '').trim())
+      .filter((v) => v && v !== '0'),
+  );
+  const ownerAccs = new Set(
+    [member.accId, member.account]
+      .map((v) =>
+        String(v || '')
+          .trim()
+          .toLowerCase(),
+      )
+      .filter(Boolean),
+  );
+  const isMemberSender =
+    user.isStar === true ||
+    roleId > 1 ||
+    (Boolean(senderUserId) && ownerIds.has(senderUserId)) ||
+    (Boolean(fromAcc) && ownerAccs.has(fromAcc));
+  if (!isMemberSender) return null;
+
+  const ts = Number(raw?.time || 0) || 0;
+  if (ts <= 0) return null;
+
+  let textBody = String(raw?.text || '').trim();
+  if (!textBody && upperType === 'REPLY') {
+    textBody = String(attachment?.replyInfo?.text || attachment?.text || '').trim();
+  }
+  if (!textBody && upperType.includes('FLIP')) {
+    textBody = String(
+      attachment?.flipCardInfo?.answer ||
+        attachment?.answer ||
+        attachment?.question ||
+        '[翻牌回复]',
+    ).trim();
+  }
+  if (!textBody && upperType.includes('LIVE')) {
+    textBody = String(attachment?.liveInfo?.liveTitle || attachment?.title || '[直播通知]').trim();
+  }
+
+  let msgType = normalizeFeedMsgType(upperType);
+  if (msgType === 0 && (upperType === 'REPLY' || Boolean(attachment?.replyInfo))) {
+    msgType = 7;
+  }
+  msgType = inferFeedMsgType(msgType, textBody);
+  const formattedMsg = formatGlobalFeedSnippet(textBody, msgType);
+  const rawId = String(raw?.msgIdClient || raw?.msgIdServer || raw?.uuid || '').trim();
+  const id = rawId ? `qchat:${rawId}` : `qchat:${serverId}-${channelId}-${ts}`;
+  const starName = member.ownerName || String(raw?.fromNick || user.nickName || '').trim();
+
+  return {
+    id,
+    serverId,
+    channelId,
+    starName,
+    memberName: formatFeedRealName(starName) || undefined,
+    memberId: member.id ? String(member.id) : undefined,
+    avatar: member.avatar || undefined,
+    team: member.team || undefined,
+    groupName: member.groupName || undefined,
+    teamColor: member.teamColor || member.groupColor || undefined,
+    msg: formattedMsg,
+    msgType,
+    time: ts,
+  };
+}
+
+/**
+ * 利用 QChat 24/32 直拉关注成员房间的最新成员发言，补齐「仅看关注」与 13/9 历史拉取超时场景。
+ */
+export async function backfillFollowedGlobalFeedFromQChat(
+  followedIds: Iterable<string>,
+  options?: { force?: boolean; maxRooms?: number; beforeTime?: number },
+): Promise<number> {
+  const fetcher = getFetchQChatRoomHistory();
+  if (!fetcher) return 0;
+
+  const followedSet = new Set<string>();
+  for (const id of followedIds) {
+    const clean = String(id || '').trim();
+    if (clean) followedSet.add(clean);
+  }
+  if (followedSet.size === 0) return 0;
+
+  const beforeTime =
+    options?.beforeTime && Number.isFinite(options.beforeTime) && options.beforeTime > 0
+      ? Math.floor(options.beforeTime)
+      : 0;
+  const force = options?.force === true;
+  const cacheKey = `${Array.from(followedSet).sort().join(',')}:${beforeTime}`;
+  const now = Date.now();
+  if (
+    !force &&
+    beforeTime === 0 &&
+    lastQChatBackfillKey === cacheKey &&
+    now - lastQChatBackfillAt < QCHAT_BACKFILL_COOLDOWN_MS
+  ) {
+    return 0;
+  }
+  if (qchatBackfillInFlight) return qchatBackfillInFlight;
+
+  const epoch = getNimSessionEpoch();
+  const maxRooms = Math.max(1, Math.min(20, options?.maxRooms ?? QCHAT_BACKFILL_MAX_ROOMS));
+
+  let task: Promise<number> | null = null;
+  task = (async () => {
+    try {
+      const members = useMemberStore.getState().members;
+      if (!members.length) return 0;
+
+      // 按在当前动态流里的最近活跃时间 + 在役状态优先排序，挑出最多 maxRooms 个关注房间
+      const latestByChannel = new Map<string, number>();
+      for (const it of items) {
+        const cid = String(it.channelId || '').trim();
+        if (!cid) continue;
+        const prev = latestByChannel.get(cid) || 0;
+        if (it.time > prev) latestByChannel.set(cid, it.time);
+      }
+
+      const targets: Array<{ member: Member; serverId: string; channelId: string; score: number }> =
+        [];
+      const seenChannels = new Set<string>();
+      for (const m of members) {
+        const candIds = [m.id, m.userId, m.memberId].map((v) => String(v || '').trim());
+        if (!candIds.some((id) => id && followedSet.has(id))) continue;
+        const sid = String(m.serverId || '').trim();
+        const cid = String(m.channelId || '').trim();
+        if (!/^[1-9]\d{0,18}$/.test(sid) || !/^[1-9]\d{0,18}$/.test(cid)) continue;
+        if (seenChannels.has(cid)) continue;
+        seenChannels.add(cid);
+        const recent = latestByChannel.get(cid) || 0;
+        const activeBonus = m.state === 'active' ? 1 : 0;
+        targets.push({ member: m, serverId: sid, channelId: cid, score: recent + activeBonus });
+      }
+      if (!targets.length) return 0;
+
+      targets.sort((a, b) => b.score - a.score);
+      const selected = targets.slice(0, maxRooms);
+      const collected: GlobalFeedItem[] = [];
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < selected.length) {
+          if (epoch !== getNimSessionEpoch()) return;
+          const idx = cursor;
+          cursor += 1;
+          const target = selected[idx];
+          if (!target) continue;
+          try {
+            const rawList = await fetcher({
+              serverId: target.serverId,
+              channelId: target.channelId,
+              beginTime: 0,
+              endTime: beforeTime > 0 ? Math.max(0, beforeTime - 1) : 0,
+              limit: QCHAT_BACKFILL_PER_ROOM_LIMIT,
+              reverse: false,
+            });
+            if (epoch !== getNimSessionEpoch()) return;
+            for (const raw of rawList) {
+              const converted = qchatMsgToGlobalFeedItem(
+                raw,
+                target.member,
+                target.channelId,
+                target.serverId,
+              );
+              if (converted) collected.push(converted);
+            }
+          } catch {
+            // 单房 QChat 拉取失败不影响其他关注房间
+          }
+        }
+      };
+
+      const workerCount = Math.min(QCHAT_BACKFILL_CONCURRENCY, selected.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (epoch !== getNimSessionEpoch()) return 0;
+
+      if (beforeTime === 0) {
+        lastQChatBackfillAt = Date.now();
+        lastQChatBackfillKey = cacheKey;
+      }
+      if (!collected.length) return 0;
+      const added = mergeItems(collected, false, true, true);
+      if (added > 0) {
+        logInfo(
+          `[globalRoomFeed] QChat 直拉补齐关注成员动态：${added} 条（扫描 ${selected.length} 房）`,
+          'nim',
+        );
+      }
+      return added;
+    } finally {
+      if (qchatBackfillInFlight === task) {
+        qchatBackfillInFlight = null;
+      }
+    }
+  })();
+
+  qchatBackfillInFlight = task;
+  return task;
+}
+
 async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown }> {
   const epoch = getNimSessionEpoch();
   const seq = connectSeq;
+  const reqLimit = attempt === 0 ? SEED_HISTORY_LIMIT : SEED_RETRY_LIMIT;
   try {
-    const history = await chatroomFetchChannelHistory(
-      GLOBAL_FEED_CHANNEL_KEY,
-      SEED_HISTORY_LIMIT,
-      0,
-    );
+    const history = await chatroomFetchChannelHistory(GLOBAL_FEED_CHANNEL_KEY, reqLimit, 0);
     if (epoch !== getNimSessionEpoch()) return { ok: true };
     if (!history.length) return { ok: true };
     const members = useMemberStore.getState().members;
@@ -659,15 +972,17 @@ async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown 
     const msg = e?.message || String(e);
     const isTransientDisconnect =
       msg.includes('聊天室尚未连接') || msg.includes('聊天室连接已断开');
-    if (attempt === 0 && isTransientDisconnect) {
+    const isTimeout = msg.includes('超时');
+    if (attempt === 0 && (isTransientDisconnect || isTimeout)) {
       clearSeedRetryTimer();
+      const retryDelayMs = isTimeout ? 1_200 : 800;
       await new Promise<void>((resolve) => {
         seedRetryResolve = resolve;
         const timer = setTimeout(() => {
           seedRetryTimer = null;
           if (seedRetryResolve === resolve) seedRetryResolve = null;
           resolve();
-        }, 800);
+        }, retryDelayMs);
         seedRetryTimer = timer;
         (timer as { unref?: () => void }).unref?.();
       });
@@ -676,7 +991,7 @@ async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown 
       }
       return seedHistory(1);
     }
-    if (msg.includes('超时')) {
+    if (isTimeout) {
       logInfo(`[globalRoomFeed] 13/9 历史预热超时（不影响实时推送）：${msg}`, 'nim');
     } else {
       logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${msg}`, 'nim');
@@ -854,6 +1169,16 @@ export async function startGlobalRoomFeed(): Promise<void> {
       status = 'connected';
       errorMessage = '';
       notifySnapshot(true);
+      const drainSpool = getDrainGlobalFeedSpool();
+      if (drainSpool) {
+        void drainSpool()
+          .then((spooled) => {
+            if (!isStale() && Array.isArray(spooled) && spooled.length) {
+              ingestExternalGlobalFeedItems(spooled, { emitRealtime: false });
+            }
+          })
+          .catch(() => {});
+      }
       const seedRes = await seedHistory();
       if (isStale()) return;
       if (!seedRes.ok) lastConnectSeedError = seedRes.error;

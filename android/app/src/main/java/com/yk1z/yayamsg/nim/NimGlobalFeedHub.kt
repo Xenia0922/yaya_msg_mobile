@@ -25,6 +25,8 @@ object NimGlobalFeedHub {
 
   private var foregroundActive: Boolean = false
   private var backgroundActive: Boolean = false
+  private var latestHistoryInFlight: Boolean = false
+  private val latestHistoryWaiters = mutableListOf<(Boolean, List<NimChatroomMessage>, String?) -> Unit>()
 
   private class HubListener : NimChatroomClient.Listener {
     @Volatile var owner: NimChatroomClient? = null
@@ -125,6 +127,33 @@ object NimGlobalFeedHub {
     if (reusedClient != null && reusedState != null) {
       if (!reusedClient.isConnected()) {
         reusedClient.nudgeReconnect(resetBackoff = true)
+        main.post {
+          if (listeners.contains(listener)) {
+            runCatching { listener.onStatus(reusedState.first, reusedState.second) }
+          }
+        }
+        return
+      }
+      // 复用后台长连接时若距上次收包已超过 25s，先在后台线程探活；
+      // 若底层套接字已半开失效，直接触发重连并等待新 13/2 回包，避免前台刚一连接就往死 socket 发 13/9 超时。
+      if (reusedState.first == "connected" && reusedClient.lastRxAgeMs() > 25_000L) {
+        Thread({
+          val alive = reusedClient.probeAlive(staleThresholdMs = 60_000L)
+          if (alive) {
+            main.post {
+              if (listeners.contains(listener)) {
+                val cur = synchronized(lock) { if (client === reusedClient) lastStatus to lastDetail else null }
+                if (cur != null) {
+                  runCatching { listener.onStatus(cur.first, cur.second) }
+                }
+              }
+            }
+          }
+        }, "nim-global-feed-probe").apply {
+          isDaemon = true
+          start()
+        }
+        return
       }
       main.post {
         if (listeners.contains(listener)) {
@@ -260,6 +289,33 @@ object NimGlobalFeedHub {
     val active = synchronized(lock) { client }
     if (active == null) {
       main.post { callback(false, emptyList(), "聊天室尚未连接") }
+      return
+    }
+    val now = System.currentTimeMillis()
+    val isLatestQuery = anchorTime <= 0L || anchorTime >= now - 5_000L
+    if (isLatestQuery) {
+      val shouldDispatch: Boolean
+      synchronized(lock) {
+        latestHistoryWaiters.add(callback)
+        if (latestHistoryInFlight) {
+          shouldDispatch = false
+        } else {
+          latestHistoryInFlight = true
+          shouldDispatch = true
+        }
+      }
+      if (!shouldDispatch) return
+      active.fetchHistory(limit = limit.coerceIn(1, 100), anchorTime = anchorTime) { ok, list, err ->
+        val waiters = synchronized(lock) {
+          latestHistoryInFlight = false
+          val copy = latestHistoryWaiters.toList()
+          latestHistoryWaiters.clear()
+          copy
+        }
+        for (waiter in waiters) {
+          runCatching { waiter(ok, list, err) }
+        }
+      }
       return
     }
     active.fetchHistory(limit = limit, anchorTime = anchorTime, callback = callback)
