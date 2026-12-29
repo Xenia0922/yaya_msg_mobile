@@ -1153,7 +1153,7 @@ class PushKeepAliveService : Service() {
     }
     val sinceMs = (PushConfigStore.getLastGlobalFeedTime(this) - 5_000L)
       .coerceAtLeast(now - 30 * 60_000L)
-    NimGlobalFeedHub.fetchHistory(limit = 30, anchorTime = now) { ok, list, _ ->
+    NimGlobalFeedHub.fetchHistory(limit = 30, anchorTime = now + 60_000L) { ok, list, _ ->
       if (!ok || list.isEmpty() || !globalFeedAttached) return@fetchHistory
       val cfg = currentConfig
       dispatchGlobalFeedWork {

@@ -19,7 +19,8 @@ export const GLOBAL_FEED_ROOM_ID = '59260116';
 export const GLOBAL_FEED_CHANNEL_KEY = 'global:59260116';
 const POCKET_NIM_APP_KEY = '632feff1f4c838541ab75195d1ceb3fa';
 const STORAGE_KEY = 'yaya_global_feed_cache_v1';
-const MAX_FEED_ITEMS = 300;
+const MAX_FEED_ITEMS = 1200;
+const PERSIST_MAX_FEED_ITEMS = 300;
 const SEED_HISTORY_LIMIT = 35;
 const LOAD_MORE_HISTORY_LIMIT = 40;
 const PERSIST_DEBOUNCE_MS = 3000;
@@ -392,7 +393,7 @@ async function persistFeedItemsNow(): Promise<void> {
   const storage = getAsyncStorage();
   if (!storage) return;
   try {
-    await storage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_FEED_ITEMS)));
+    await storage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, PERSIST_MAX_FEED_ITEMS)));
   } catch {}
 }
 
@@ -528,24 +529,31 @@ function mergeItems(
   incoming: GlobalFeedItem[],
   emitRealtime: boolean,
   shouldPersist = true,
+  immediateNotify = false,
 ): number {
   if (!incoming.length) return 0;
   const byId = new Map<string, GlobalFeedItem>();
+  const prevIds = new Set<string>();
   for (const existing of items) {
     byId.set(existing.id, existing);
+    prevIds.add(existing.id);
   }
   const newlyAdded: GlobalFeedItem[] = [];
-  let newCount = 0;
   for (const next of incoming) {
     const prev = byId.get(next.id);
     if (!prev) {
-      newCount += 1;
       byId.set(next.id, next);
       if (emitRealtime) newlyAdded.push(next);
     } else {
       byId.set(next.id, {
         ...prev,
         ...next,
+        serverId: next.serverId || prev.serverId,
+        channelId: next.channelId || prev.channelId,
+        starName: next.starName || prev.starName,
+        memberName: next.memberName || prev.memberName,
+        msg: next.msg || prev.msg,
+        msgType: next.msgType > 0 ? next.msgType : prev.msgType,
         time: next.time > 0 ? next.time : prev.time,
         memberId: next.memberId || prev.memberId,
         avatar: next.avatar || prev.avatar,
@@ -558,14 +566,21 @@ function mergeItems(
   items = Array.from(byId.values())
     .sort((a, b) => b.time - a.time)
     .slice(0, MAX_FEED_ITEMS);
+  const retainedIds = new Set<string>();
+  let retainedNewCount = 0;
+  for (const it of items) {
+    retainedIds.add(it.id);
+    if (!prevIds.has(it.id)) retainedNewCount += 1;
+  }
   lastUpdatedAt = Date.now();
-  notifySnapshot();
+  notifySnapshot(immediateNotify);
   if (shouldPersist) {
     schedulePersist();
   }
 
   if (emitRealtime && newlyAdded.length) {
     for (const item of newlyAdded) {
+      if (!retainedIds.has(item.id)) continue;
       realtimeListeners.forEach((cb) => {
         try {
           cb(item);
@@ -573,7 +588,7 @@ function mergeItems(
       });
     }
   }
-  return newCount;
+  return retainedNewCount;
 }
 
 function attachNativeListeners(): void {
@@ -617,7 +632,7 @@ async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
       .map((msg) => parseGlobalFeedMessage(msg, members, { isRealtime: false }))
       .filter((x): x is GlobalFeedItem => Boolean(x));
     if (parsed.length) {
-      mergeItems(parsed, false);
+      mergeItems(parsed, false, true, true);
       logInfo(`[globalRoomFeed] 13/9 历史预热成功：${parsed.length} 条`, 'nim');
     }
     return { ok: true };

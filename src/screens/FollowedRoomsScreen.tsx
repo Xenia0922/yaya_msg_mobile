@@ -7004,14 +7004,18 @@ export default function FollowedRoomsScreen() {
                   newItems: [] as RoomMessage[],
                 };
               }
-              return commitPage(
-                qc.list,
-                qc.rawCount,
-                qc.nextTime,
-                true,
-                qc.hasMore,
-                qc.excludeMsgId,
-              );
+              if (!includeFans && qc.list.length === 0 && qc.hasMore) {
+                // QChat 原始页全是粉丝刷屏（过滤后 0 条成员发言）时，回退 HTTP /homeowner 直接拉取更早的成员发言
+              } else {
+                return commitPage(
+                  qc.list,
+                  qc.rawCount,
+                  qc.nextTime,
+                  true,
+                  qc.hasMore,
+                  qc.excludeMsgId,
+                );
+              }
             } catch {
               // QChat 不可用时回退 HTTP
             }

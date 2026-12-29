@@ -216,7 +216,7 @@ class NimChatroomClient(
 
   fun fetchHistory(
     limit: Int = 30,
-    anchorTime: Long = System.currentTimeMillis(),
+    anchorTime: Long = 0L,
     callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit,
   ) {
     if (!connected) {
@@ -233,7 +233,7 @@ class NimChatroomClient(
       return
     }
     val safeLimit = limit.coerceIn(1, 100)
-    val safeTime = if (anchorTime > 0L) anchorTime else System.currentTimeMillis()
+    val safeTime = if (anchorTime > 0L) anchorTime else System.currentTimeMillis() + 60_000L
     val body = NimProtocol.concat(
       NimProtocol.littleEndianInt64(safeTime),
       NimProtocol.littleEndianInt32(safeLimit),

@@ -412,7 +412,7 @@ final class PocketNimChatroomModule: RCTEventEmitter, NimChatroomClientListener 
       reject("E_STATE", "聊天室通道尚未连接", nil)
       return
     }
-    let safeAnchor = anchorTime > 0 ? Int64(anchorTime) : NimProtocol.nowMs()
+    let safeAnchor = anchorTime > 0 ? Int64(anchorTime) : NimProtocol.nowMs() + 60_000
     ioQueue.async {
       active.fetchHistory(limit: max(1, min(100, limit)), anchorTime: safeAnchor) { ok, list, err in
         if !ok {

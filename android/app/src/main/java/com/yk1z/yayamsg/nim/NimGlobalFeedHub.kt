@@ -254,7 +254,7 @@ object NimGlobalFeedHub {
 
   fun fetchHistory(
     limit: Int = 30,
-    anchorTime: Long = System.currentTimeMillis(),
+    anchorTime: Long = System.currentTimeMillis() + 60_000L,
     callback: (Boolean, List<NimChatroomMessage>, String?) -> Unit,
   ) {
     val active = synchronized(lock) { client }
