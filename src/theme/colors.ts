@@ -52,10 +52,14 @@ export const semantic = {
 
 const semanticLight = {
   ...semantic,
-  successSoft: 'rgba(52,199,89,0.14)',
-  warningSoft: 'rgba(255,159,10,0.14)',
-  dangerSoft: 'rgba(255,59,48,0.12)',
-  infoSoft: 'rgba(90,200,250,0.16)',
+  success: '#176F30',
+  warning: '#9A4B00',
+  danger: '#C4231B',
+  info: '#006190',
+  successSoft: 'rgba(23,111,48,0.12)',
+  warningSoft: 'rgba(154,75,0,0.12)',
+  dangerSoft: 'rgba(196,35,27,0.11)',
+  infoSoft: 'rgba(0,97,144,0.13)',
 } as const;
 
 const semanticDark = {

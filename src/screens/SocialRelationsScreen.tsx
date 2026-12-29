@@ -171,6 +171,7 @@ const SocialRelationRow = React.memo(function SocialRelationRow({
           <ScalePressable
             pressedScale={0.94}
             disabled={isBusy}
+            hitSlop={8}
             onPress={() => {
               hapticSelection();
               onActionPress(item);
@@ -742,6 +743,7 @@ export default function SocialRelationsScreen() {
                   <ScalePressable
                     key={chip.key}
                     pressedScale={0.95}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                     onPress={() => {
                       hapticSelection();
                       setFilter(chip.key);
@@ -880,6 +882,7 @@ export default function SocialRelationsScreen() {
               }
             }}
             onEndReachedThreshold={0.4}
+            keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
             initialNumToRender={10}
             maxToRenderPerBatch={8}
@@ -975,8 +978,10 @@ const styles = StyleSheet.create({
     paddingVertical: 1,
   },
   filterChip: {
+    minHeight: 32,
+    justifyContent: 'center',
     paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingVertical: 7,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
   },
@@ -1132,9 +1137,10 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   actionBtn: {
-    minWidth: 62,
-    height: 29,
-    paddingHorizontal: 10,
+    minWidth: 66,
+    minHeight: 34,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
     alignItems: 'center',

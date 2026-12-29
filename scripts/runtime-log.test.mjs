@@ -47,6 +47,9 @@ const api = moduleObject.exports;
 await api.initRuntimeLog();
 api.logWarn('ticket=MOCK_TICKET&token=MOCK_TOKEN Authorization: Bearer MOCK_BEARER');
 fakeConsole.log('{"p48Token":"MOCK_JSON_TOKEN"}');
+fakeConsole.warn('InteractionManager has been deprecated and will be removed in a future release.');
+fakeConsole.warn('InteractionManager has been deprecated and will be removed in a future release.');
+fakeConsole.warn('real warning should remain warn');
 const text = api.exportLogText();
 assert.ok(text.includes('test-build'), '导出日志应标明当前构建');
 for (const secret of [
@@ -58,8 +61,20 @@ for (const secret of [
 ]) {
   assert.equal(text.includes(secret), false, '导出日志包含测试凭证');
 }
+const entries = api.getLogEntries();
 assert.equal(
-  api.getLogEntries().some((entry) => entry.msg.includes('MOCK_OLD_COOKIE')),
+  entries.some((entry) => entry.msg.includes('MOCK_OLD_COOKIE')),
   false,
 );
-console.log('  ✓ 运行日志写入、历史读取与导出均脱敏');
+const deprecationEntries = entries.filter((entry) =>
+  entry.msg.includes('InteractionManager has been deprecated'),
+);
+assert.equal(deprecationEntries.length, 1, '重复的 InteractionManager 弃用提示应去重');
+assert.equal(deprecationEntries[0].level, 'info', 'InteractionManager 弃用提示应降级为 info');
+assert.ok(
+  entries.some(
+    (entry) => entry.level === 'warn' && entry.msg.includes('real warning should remain warn'),
+  ),
+  '正常 console.warn 应保持 warn 级别',
+);
+console.log('  ✓ 运行日志写入、历史读取、导出脱敏与噪声降级均通过');

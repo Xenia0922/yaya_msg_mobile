@@ -172,6 +172,7 @@ const TabCell = React.memo(function TabCell({
   width,
   isDark,
   reduceMotion,
+  onActivate,
 }: {
   item: TabBarItem;
   index: number;
@@ -180,6 +181,7 @@ const TabCell = React.memo(function TabCell({
   width: number;
   isDark: boolean;
   reduceMotion: boolean;
+  onActivate: (idx: number) => void;
 }) {
   const palette = usePalette();
   const popSV = useSharedValue(1);
@@ -221,6 +223,13 @@ const TabCell = React.memo(function TabCell({
       accessibilityRole="tab"
       accessibilityLabel={item.label}
       accessibilityState={{ selected: committedActive }}
+      accessibilityActions={[{ name: 'activate' }]}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === 'activate') {
+          onActivate(index);
+        }
+      }}
+      onAccessibilityTap={() => onActivate(index)}
       style={[styles.cell, { width }]}
     >
       <Reanimated.View style={[styles.cellStack, inactiveLayerStyle]}>
@@ -440,6 +449,14 @@ export const AppTabBar = React.memo(function AppTabBar({
       }
     },
     [draggingSV, litIndexSV, posSV, reduceMotionSV, targetIdxSV],
+  );
+
+  const handleA11yActivate = useCallback(
+    (idx: number) => {
+      litIndexSV.value = idx;
+      commitIndex(idx, false);
+    },
+    [commitIndex, litIndexSV],
   );
 
   const composedGesture = useMemo(() => {
@@ -796,6 +813,7 @@ export const AppTabBar = React.memo(function AppTabBar({
                 width={cellW}
                 isDark={isDark}
                 reduceMotion={reduceMotion}
+                onActivate={handleA11yActivate}
               />
             ))}
           </View>

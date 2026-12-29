@@ -25,6 +25,7 @@ export interface CachedRoomPayload {
   updatedAt: number;
   nextTime: number;
   hasMore: boolean;
+  contiguousNewestMs?: number;
   messages: RoomMessageWire[];
 }
 
@@ -209,6 +210,7 @@ export type RoomCacheMutatePayload = {
   memberId?: string;
   nextTime: number;
   hasMore: boolean;
+  contiguousNewestMs?: number;
   messages: RoomMessageWire[];
   previewMsg?: RoomMessageWire | null;
   previewIsIdol?: boolean;
@@ -250,6 +252,9 @@ async function readCachedPayloadUnlocked(
     updatedAt: Number(parsed.updatedAt) || Date.now(),
     nextTime: Number(parsed.nextTime) || 0,
     hasMore: Boolean(parsed.hasMore),
+    ...(Number(parsed.contiguousNewestMs) > 0
+      ? { contiguousNewestMs: Number(parsed.contiguousNewestMs) }
+      : null),
     messages: parsed.messages.filter(Boolean) as RoomMessageWire[],
   };
   touchPayloadCache(target.accountKey, cacheKey, result);
@@ -288,6 +293,9 @@ async function writeCachedPayloadUnlocked(
     updatedAt: now,
     nextTime: Number(payload.nextTime) || 0,
     hasMore: Boolean(payload.hasMore),
+    ...(Number(payload.contiguousNewestMs) > 0
+      ? { contiguousNewestMs: Number(payload.contiguousNewestMs) }
+      : null),
     messages: clipped,
   };
   const json = JSON.stringify(bodyObj);
@@ -419,6 +427,7 @@ export async function removeCachedRoomMessages(
         memberId: payload.memberId,
         nextTime: payload.nextTime,
         hasMore: payload.hasMore,
+        contiguousNewestMs: payload.contiguousNewestMs,
         messages: next,
       };
     });

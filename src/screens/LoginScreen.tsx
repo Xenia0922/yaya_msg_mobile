@@ -1257,8 +1257,20 @@ export default function LoginScreen() {
                     )}
                     <ScalePressable
                       pressedScale={0.92}
-                      onPress={() => handleRemoveSavedAccount(entry.id)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      onPress={() => {
+                        showDialog(t('删除'), entry.label, [
+                          { text: t('取消'), style: 'cancel' },
+                          {
+                            text: t('删除'),
+                            style: 'destructive',
+                            onPress: () => void handleRemoveSavedAccount(entry.id),
+                          },
+                        ]);
+                      }}
+                      style={styles.removeAccountBtn}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('删除')}
                     >
                       <MaterialCommunityIcons
                         name="close-circle-outline"
@@ -1476,6 +1488,7 @@ export default function LoginScreen() {
                         onPress={() => setAgreed(!agreed)}
                         disabled={loading}
                         style={styles.agreementRow}
+                        hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                         accessibilityRole="checkbox"
                         accessibilityState={{ checked: agreed }}
                       >
@@ -1503,21 +1516,22 @@ export default function LoginScreen() {
                             'https://h5.48.cn/pocket_agreement/privacy/home/children.html',
                           ],
                         ].map(([label, url]) => (
-                          <Text
+                          <ScalePressable
                             key={url}
                             onPress={() => {
                               void Linking.openURL(url).catch(() =>
                                 setStatus(t('无法打开协议链接')),
                               );
                             }}
-                            style={{
-                              color: palette.tint,
-                              fontSize: 12,
-                              fontFamily: fontFamily.system,
-                            }}
+                            style={styles.agreementLinkBtn}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                            accessibilityRole="link"
+                            accessibilityLabel={t(label)}
                           >
-                            {t(label)}
-                          </Text>
+                            <Text style={[styles.agreementLinkText, { color: palette.tint }]}>
+                              {t(label)}
+                            </Text>
+                          </ScalePressable>
                         ))}
                       </View>
                     </>
@@ -1717,7 +1731,6 @@ export default function LoginScreen() {
                       ? { color: palette.tint, fontWeight: '700' }
                       : { color: palette.danger, fontWeight: '700' },
                   ]}
-                  numberOfLines={2}
                 >
                   {status}
                 </Text>
@@ -2052,7 +2065,7 @@ const styles = StyleSheet.create({
   },
 
   card: {
-    borderRadius: radii.md,
+    borderRadius: 22,
     borderCurve: 'continuous',
     padding: 16,
     marginBottom: 16,
@@ -2255,6 +2268,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 0,
   },
+  removeAccountBtn: {
+    minWidth: 32,
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   verifyBox: {
     padding: 12,
     borderRadius: 16,
@@ -2276,13 +2295,28 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
   verifyOptionText: { fontSize: 13, fontWeight: '600' },
-  agreementRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  agreementRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 44,
+    paddingVertical: 8,
+  },
   agreementText: { fontSize: 12, fontFamily: fontFamily.system, flex: 1 },
   agreementLinks: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 12,
-    marginTop: 8,
+    marginTop: 4,
     marginBottom: 8,
+  },
+  agreementLinkBtn: {
+    minHeight: 32,
+    paddingVertical: 6,
+    justifyContent: 'center',
+  },
+  agreementLinkText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
   },
 });

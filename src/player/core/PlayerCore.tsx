@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { usePlayerStore } from '../store/playerStore';
 import { loopRestartAt } from '../../utils/mediaTrim';
-import { logWarn } from '../../utils/runtimeLog';
+import { logInfo, logWarn } from '../../utils/runtimeLog';
 import { NativeKernel, NativeKernelHandle } from './NativeKernel';
 import { ExoKernel } from './ExoKernel';
 import { WebKernel, WebKernelHandle } from './WebKernel';
@@ -518,7 +518,7 @@ export function PlayerCore({
   }, [openToken, source?.url, setState]);
   const handleBufferChange = useCallback((buffering: boolean) => {
     try {
-      logWarn(`[vod] buffer ${buffering ? 'start' : 'end'}`, 'player.native');
+      logInfo(`[vod] buffer ${buffering ? 'start' : 'end'}`, 'player.native');
     } catch {}
     if (buffering) usePlayerStore.getState().toggleControls(true);
   }, []);
@@ -572,7 +572,7 @@ export function PlayerCore({
   if (lastLogged.current !== `${kernel}|${source.url}`) {
     lastLogged.current = `${kernel}|${source.url}`;
     try {
-      logWarn(`[player] open kernel=${kernel} state=${state} kind=${source.kind}`, 'player.core');
+      logInfo(`[player] open kernel=${kernel} state=${state} kind=${source.kind}`, 'player.core');
     } catch {}
   }
 

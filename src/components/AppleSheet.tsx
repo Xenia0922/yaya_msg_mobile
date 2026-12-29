@@ -5,6 +5,7 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  useWindowDimensions,
   View,
   type StyleProp,
   type ViewStyle,
@@ -69,6 +70,10 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
   const palette = usePalette();
   const { t } = useI18n();
   const { reduceMotion } = useAccessibilityPrefs();
+  const { height: windowHeight } = useWindowDimensions();
+  const dismissOffset = Math.max(SHEET_ENTER_OFFSET, Math.ceil(windowHeight));
+  const resolvedHandleColor =
+    handleColor ?? (palette.name === 'dark' ? 'rgba(235,235,245,0.32)' : 'rgba(60,60,67,0.34)');
 
   const [mounted, setMounted] = useState(visible);
   const mountedRef = useRef(false);
@@ -78,9 +83,10 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
   const onCloseRef = useRef(onClose);
 
   const backdropOpacity = useSharedValue(0);
-  const sheetY = useSharedValue(SHEET_ENTER_OFFSET);
+  const sheetY = useSharedValue(dismissOffset);
   const dragY = useSharedValue(0);
   const reduceMotionSV = useSharedValue(reduceMotion);
+  const dismissOffsetSV = useSharedValue(dismissOffset);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -93,6 +99,10 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
   useEffect(() => {
     reduceMotionSV.value = reduceMotion;
   }, [reduceMotion, reduceMotionSV]);
+
+  useEffect(() => {
+    dismissOffsetSV.value = dismissOffset;
+  }, [dismissOffset, dismissOffsetSV]);
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current) {
@@ -162,7 +172,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
       } else {
         if (!wasMounted) {
           backdropOpacity.value = 0;
-          sheetY.value = SHEET_ENTER_OFFSET;
+          sheetY.value = dismissOffset;
         }
         backdropOpacity.value = withTiming(1, {
           duration: SHEET_BACKDROP_ENTER_DURATION,
@@ -194,7 +204,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
 
     if (reduceMotion) {
       backdropOpacity.value = 0;
-      sheetY.value = SHEET_ENTER_OFFSET;
+      sheetY.value = dismissOffset;
       dragY.value = 0;
       mountedRef.current = false;
       setMounted(false);
@@ -206,7 +216,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
       duration: SHEET_EXIT_DURATION,
       easing: Easing.out(Easing.cubic),
     });
-    sheetY.value = withTiming(SHEET_ENTER_OFFSET, {
+    sheetY.value = withTiming(dismissOffset, {
       duration: SHEET_EXIT_DURATION,
       easing: Easing.bezier(0.32, 0, 0.67, 0),
     });
@@ -216,7 +226,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
       mountedRef.current = false;
       setMounted(false);
     }, SHEET_EXIT_DURATION);
-  }, [backdropOpacity, clearCloseTimer, dragY, reduceMotion, sheetY, visible]);
+  }, [backdropOpacity, clearCloseTimer, dismissOffset, dragY, reduceMotion, sheetY, visible]);
 
   const panGesture = useMemo(
     () =>
@@ -241,11 +251,12 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
         .onEnd((e, success) => {
           'worklet';
           const rm = reduceMotionSV.value;
+          const exitOffset = dismissOffsetSV.value;
           if (success && (e.translationY > SHEET_DISMISS_DY || e.velocityY > SHEET_DISMISS_VY)) {
             if (rm) {
               dragY.value = 0;
               backdropOpacity.value = 0;
-              sheetY.value = SHEET_ENTER_OFFSET;
+              sheetY.value = exitOffset;
               scheduleOnRN(notifySwipeDismiss);
               return;
             }
@@ -259,7 +270,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
               easing: Easing.out(Easing.cubic),
             });
             sheetY.value = withSpring(
-              SHEET_ENTER_OFFSET,
+              exitOffset,
               {
                 ...APPLE_SPRING_SHEET,
                 velocity: Math.max(e.velocityY, 900),
@@ -284,6 +295,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
         }),
     [
       backdropOpacity,
+      dismissOffsetSV,
       dragY,
       finalizeSwipeClose,
       notifySwipeDismiss,
@@ -358,16 +370,12 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
             swipeToDismiss ? (
               <GestureDetector gesture={panGesture}>
                 <View style={styles.handleWrap}>
-                  <View
-                    style={[styles.handleBar, { backgroundColor: handleColor ?? palette.fill3 }]}
-                  />
+                  <View style={[styles.handleBar, { backgroundColor: resolvedHandleColor }]} />
                 </View>
               </GestureDetector>
             ) : (
               <View style={styles.handleWrap}>
-                <View
-                  style={[styles.handleBar, { backgroundColor: handleColor ?? palette.fill3 }]}
-                />
+                <View style={[styles.handleBar, { backgroundColor: resolvedHandleColor }]} />
               </View>
             )
           ) : null}
@@ -586,7 +594,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   handleWrap: {
-    height: 30,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },

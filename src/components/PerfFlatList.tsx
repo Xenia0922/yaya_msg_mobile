@@ -1,5 +1,5 @@
 import React, { forwardRef } from 'react';
-import { FlatList, FlatListProps } from 'react-native';
+import { FlatList, FlatListProps, Platform } from 'react-native';
 
 const PERF_DEFAULTS = {
   initialNumToRender: 6,
@@ -12,7 +12,17 @@ const PERF_DEFAULTS = {
 };
 
 function PerfFlatListInner<T>(props: FlatListProps<T>, ref: React.ForwardedRef<FlatList<T>>) {
-  return <FlatList ref={ref} {...PERF_DEFAULTS} {...props} />;
+  return (
+    <FlatList
+      ref={ref}
+      {...PERF_DEFAULTS}
+      {...props}
+      keyboardDismissMode={
+        props.keyboardDismissMode ?? (Platform.OS === 'ios' ? 'interactive' : 'on-drag')
+      }
+      keyboardShouldPersistTaps={props.keyboardShouldPersistTaps ?? 'handled'}
+    />
+  );
 }
 
 export const PerfFlatList = forwardRef(PerfFlatListInner) as <T>(

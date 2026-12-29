@@ -107,6 +107,135 @@ const untruncatedNoGap = mergeIncrementalRoomMessages(oldCached, filteredSparseN
 assert.equal(untruncatedNoGap.hasGap, false);
 assert.equal(untruncatedNoGap.messages.length, 4);
 
+// 3e. 复现 16:41 -> 20:03 中间 19:xx 缺失的毒缓存自愈：
+// 旧版缓存（无 contiguousNewestMs）顶部含 20:03 x3 + 16:41，即使 HTTP /homeowner 返回 [20:03 x3, 19:55..19:30] 在顶部重叠，
+// 只要底部 19:30 未衔接 16:41，就必须判 hasGap=true 以丢弃断层并重置游标到 19:30 向下自愈
+{
+  const T1641 = 1_740_000_000_000;
+  const T1930 = T1641 + 169 * 60_000;
+  const T1955 = T1641 + 194 * 60_000;
+  const T2000 = T1641 + 199 * 60_000;
+  const T2003 = T1641 + 202 * 60_000;
+
+  const poisonedLegacyCache = [
+    { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+    { msgId: 'sticker-2', msgTime: T2003 + 1000, bodys: '吃鸡腿~' },
+    { msgId: 'sticker-1', msgTime: T2003, bodys: '吃鸡腿~' },
+    { msgId: 'old-1641', msgTime: T1641, bodys: '给我折磨死了' },
+  ];
+
+  // 3e-1. 旧缓存 + HTTP 返回 [20:03 x3, 19:55..19:30]（顶部 20:03 重叠但底部 19:30 未触达 16:41）-> hasGap=true
+  const httpPartialHeal = mergeIncrementalRoomMessages(
+    poisonedLegacyCache,
+    [
+      { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-2', msgTime: T2003 + 1000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-1', msgTime: T2003, bodys: '吃鸡腿~' },
+      { msgId: 'm-1955', msgTime: T1955, bodys: '19:55' },
+      { msgId: 'm-1930', msgTime: T1930, bodys: '19:30' },
+    ],
+    {
+      isTopRefresh: true,
+      pageLimit: 20,
+      sourceTruncated: true,
+    },
+  );
+  assert.equal(
+    httpPartialHeal.hasGap,
+    true,
+    '旧毒缓存仅顶部 20:03 重叠而底部 19:30 未触达 16:41 时，必须判 hasGap=true 自愈',
+  );
+  assert.equal(
+    httpPartialHeal.messages.some((m) => m.msgId === 'old-1641'),
+    false,
+    'hasGap=true 时应丢弃断层旧缓存，由新游标继续拉取 19:xx 与 16:41',
+  );
+
+  // 3e-2. 旧缓存 + QChat 被粉丝刷满只返回 [20:03 x3]（windowFloor=20:00 < oldestIncoming=20:03）-> hasGap=true
+  const qchatLegacyHeal = mergeIncrementalRoomMessages(
+    poisonedLegacyCache,
+    [
+      { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-2', msgTime: T2003 + 1000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-1', msgTime: T2003, bodys: '吃鸡腿~' },
+    ],
+    {
+      isTopRefresh: true,
+      pageLimit: 40,
+      sourceTruncated: true,
+      incomingWindowOldestMs: T2000,
+    },
+  );
+  assert.equal(
+    qchatLegacyHeal.hasGap,
+    true,
+    '旧毒缓存遇 QChat 顶部重叠且 windowFloor(20:00) 未触达 16:41 时必须判 hasGap=true',
+  );
+
+  // 3e-3. 实时推送污染缓存（带 contiguousNewestMs = 16:41）+ 刷新只覆盖到 20:00 或 19:30 -> 必判 hasGap=true
+  const livePollutedHeal = mergeIncrementalRoomMessages(
+    poisonedLegacyCache,
+    [
+      { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-2', msgTime: T2003 + 1000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-1', msgTime: T2003, bodys: '吃鸡腿~' },
+    ],
+    {
+      isTopRefresh: true,
+      pageLimit: 40,
+      sourceTruncated: true,
+      incomingWindowOldestMs: T2000,
+      cachedContiguousNewestMs: T1641,
+    },
+  );
+  assert.equal(
+    livePollutedHeal.hasGap,
+    true,
+    '带 contiguousNewestMs=16:41 的实时推送缓存遇 20:00 截断窗口必须判 hasGap=true，禁止封死空洞',
+  );
+
+  // 3e-4. 健康缓存（contiguousNewestMs = 20:03）遇 QChat 20:00 截断窗口 -> 窗口已覆盖连续水位，不误判断层
+  const healthyQChatNoGap = mergeIncrementalRoomMessages(
+    [
+      { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+      { msgId: 'm-1955', msgTime: T1955, bodys: '19:55' },
+      { msgId: 'old-1641', msgTime: T1641, bodys: '给我折磨死了' },
+    ],
+    [{ msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' }],
+    {
+      isTopRefresh: true,
+      pageLimit: 40,
+      sourceTruncated: true,
+      incomingWindowOldestMs: T2000,
+      cachedContiguousNewestMs: T2003 + 2000,
+    },
+  );
+  assert.equal(healthyQChatNoGap.hasGap, false, '健康连续缓存不应被误判断层');
+  assert.equal(healthyQChatNoGap.messages.length, 3);
+
+  // 3e-5. 完整桥接：HTTP 返回 [20:03 x3, 19:55, 16:41]（底部 16:41 命中旧缓存）-> hasGap=false 且 19:55 被完整合入
+  const fullBridgeHeal = mergeIncrementalRoomMessages(
+    poisonedLegacyCache,
+    [
+      { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+      { msgId: 'm-1955', msgTime: T1955, bodys: '19:55' },
+      { msgId: 'old-1641', msgTime: T1641, bodys: '给我折磨死了' },
+    ],
+    {
+      isTopRefresh: true,
+      pageLimit: 20,
+      sourceTruncated: true,
+      cachedContiguousNewestMs: T1641,
+    },
+  );
+  assert.equal(fullBridgeHeal.hasGap, false, '底部已完整桥接到 16:41 时应正常合并而非丢弃旧历史');
+  assert.equal(
+    fullBridgeHeal.messages.some((m) => m.msgId === 'm-1955'),
+    true,
+    '中间缺失的 19:55 消息应被合并恢复',
+  );
+}
+
 // 4. LRU 容量淘汰与保护键
 const entries = [
   {

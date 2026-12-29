@@ -112,6 +112,13 @@ function isQChatCancellation(error: unknown): boolean {
   return /已断开|E_CANCELLED|取消|cancel/i.test(message);
 }
 
+function isQChatTransientSocketAbort(error: unknown): boolean {
+  const message = String((error as any)?.message || error || '');
+  return /Software caused connection abort|Connection reset by peer|Broken pipe|ECONNABORTED|ECONNRESET|EPIPE|Socket closed|Connection closed/i.test(
+    message,
+  );
+}
+
 function watchQChatStatus(): void {
   if (qchatStatusWatched) return;
   qchatStatusWatched = true;
@@ -501,7 +508,12 @@ export async function ensureGlobalQChatConnection(
       if (msg && !(msg === 'QChat 登录冷却中' && lastConnectError)) {
         lastConnectError = msg;
       }
-      logWarn(`[qchat] 全局常驻连接待重试：${msg || lastConnectError}`, 'nim');
+      const detail = msg || lastConnectError;
+      if (isQChatTransientSocketAbort(detail) || msg === 'QChat 登录冷却中') {
+        logInfo(`[qchat] 全局常驻连接待重试：${detail}`, 'nim');
+      } else {
+        logWarn(`[qchat] 全局常驻连接待重试：${detail}`, 'nim');
+      }
     }
     return false;
   }
@@ -1012,7 +1024,10 @@ export async function observeRoomMessages(
       if (disposed || generation !== qchatGeneration) return;
       if (isQChatCancellation(e)) {
         logInfo('[qchat] 登录被房间切换取消，走轮询', 'nim');
-      } else if (/超时|冷却中/.test(String((e as any)?.message || e))) {
+      } else if (
+        /超时|冷却中/.test(String((e as any)?.message || e)) ||
+        isQChatTransientSocketAbort(e)
+      ) {
         logInfo(`[qchat] 实时通道暂不可用，继续轮询：${String((e as any)?.message || e)}`, 'nim');
       } else {
         logWarn(

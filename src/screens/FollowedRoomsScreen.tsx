@@ -2082,7 +2082,9 @@ const RoomChatRow = React.memo(function RoomChatRow({
                   style={[
                     styles.mediaPlayBtn,
                     {
-                      backgroundColor: palette.tint,
+                      backgroundColor: idol || mine ? 'rgba(255,255,255,0.22)' : palette.tint,
+                      borderWidth: idol || mine ? StyleSheet.hairlineWidth : 0,
+                      borderColor: idol || mine ? 'rgba(255,255,255,0.42)' : 'transparent',
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -2126,7 +2128,10 @@ const RoomChatRow = React.memo(function RoomChatRow({
               onPress={() => Linking.openURL(media.url).catch(() => {})}
               activeOpacity={0.85}
             >
-              <Text style={[styles.openLinkText, { color: palette.tint }]} numberOfLines={1}>
+              <Text
+                style={[styles.openLinkText, { color: mine ? palette.onTint : palette.tint }]}
+                numberOfLines={1}
+              >
                 {media.url}
               </Text>
             </ScalePressable>
@@ -2715,8 +2720,17 @@ export default function FollowedRoomsScreen() {
   const [roomMessages, setRoomMessages] = useState<RoomMessage[]>([]);
 
   const roomMessagesCache = useRef<
-    Record<string, { messages: RoomMessage[]; nextTime: number; hasMore: boolean }>
+    Record<
+      string,
+      {
+        messages: RoomMessage[];
+        nextTime: number;
+        hasMore: boolean;
+        contiguousNewestMs?: number;
+      }
+    >
   >({});
+  const contiguousSyncedNewestRef = useRef<Record<string, number>>({});
   const lastPersistedCacheSigRef = useRef<Record<string, string>>({});
   const roomMessagesChannelRef = useRef<string>('');
 
@@ -3138,21 +3152,26 @@ export default function FollowedRoomsScreen() {
     }
     const scope = showFanMessages ? 'all' : 'idol';
     const cacheKey = `${cid}_${scope}`;
+    const contigMs =
+      contiguousSyncedNewestRef.current[cacheKey] ||
+      roomMessagesCache.current[cacheKey]?.contiguousNewestMs ||
+      0;
     roomMessagesCache.current[cacheKey] = {
       messages: roomMessages,
       nextTime: roomNextTimeRef.current,
       hasMore: hasMoreMessagesRef.current,
+      contiguousNewestMs: contigMs > 0 ? contigMs : undefined,
     };
     const tk = tokenRef.current;
     const limitMb = roomCacheLimitRef.current;
     if (!tk || limitMb <= 0 || !roomLoadedOnce) return;
-    const sig = roomCachePersistSig(
+    const sig = `${roomCachePersistSig(
       cid,
       scope,
       roomMessages,
       roomNextTimeRef.current,
       hasMoreMessagesRef.current,
-    );
+    )}|c:${contigMs}`;
     if (lastPersistedCacheSigRef.current[cacheKey] === sig) return;
     const memberId = String(selectedRoomRef.current?.id || '');
     const nxt = roomNextTimeRef.current;
@@ -3177,6 +3196,7 @@ export default function FollowedRoomsScreen() {
             memberId,
             nextTime: nxt,
             hasMore: more,
+            contiguousNewestMs: contigMs > 0 ? contigMs : undefined,
             messages: msgsSnapshot,
             previewMsg: idolPreviewMsg,
             previewIsIdol: Boolean(idolPreviewMsg),
@@ -5602,6 +5622,7 @@ export default function FollowedRoomsScreen() {
     roomMetaRevalidatedRef.current.clear();
     smallMissingRetriedRef.current.clear();
     roomMessagesCache.current = {};
+    contiguousSyncedNewestRef.current = {};
     deletedRoomMsgIdsRef.current.clear();
     setFollowedError('');
     setRoomMsgError('');
@@ -6435,13 +6456,17 @@ export default function FollowedRoomsScreen() {
                     diskVisible.length > 0 &&
                     roomMessagesRef.current.length === 0
                   ) {
-                    lastPersistedCacheSigRef.current[cacheKey] = roomCachePersistSig(
+                    const diskContigMs = Number(resolvedPayload.contiguousNewestMs || 0);
+                    if (diskContigMs > 0) {
+                      contiguousSyncedNewestRef.current[cacheKey] = diskContigMs;
+                    }
+                    lastPersistedCacheSigRef.current[cacheKey] = `${roomCachePersistSig(
                       channelId,
                       includeFans ? 'all' : 'idol',
                       diskVisible,
                       resolvedPayload.nextTime || 0,
                       resolvedPayload.hasMore,
-                    );
+                    )}|c:${diskContigMs}`;
                     roomMessagesChannelRef.current = channelId;
                     roomMessagesRef.current = diskVisible;
                     roomNextTimeRef.current = resolvedPayload.nextTime || 0;
@@ -6456,6 +6481,7 @@ export default function FollowedRoomsScreen() {
                       messages: diskVisible,
                       nextTime: resolvedPayload.nextTime || 0,
                       hasMore: resolvedPayload.hasMore,
+                      contiguousNewestMs: diskContigMs > 0 ? diskContigMs : undefined,
                     };
                   }
                   return resolvedPayload;
@@ -6491,7 +6517,17 @@ export default function FollowedRoomsScreen() {
                   limit: 100,
                 });
                 triedQChatInOpen = true;
-                if (includeFans ? qc.rawCount > 0 : qc.list.length > 0) {
+                const openCachedContig =
+                  cached?.contiguousNewestMs || contiguousSyncedNewestRef.current[cacheKey] || 0;
+                const qchatSparseOrUnbridged =
+                  !includeFans &&
+                  qc.hasMore &&
+                  (qc.list.length < 12 ||
+                    (openCachedContig > 0 && qc.oldestRawTime > openCachedContig));
+                if (
+                  !qchatSparseOrUnbridged &&
+                  (includeFans ? qc.rawCount > 0 : qc.list.length > 0)
+                ) {
                   return { source: 'qchat' as const, qc };
                 }
               } catch {
@@ -6642,6 +6678,7 @@ export default function FollowedRoomsScreen() {
                   messages: diskPayload.messages as RoomMessage[],
                   nextTime: diskPayload.nextTime || 0,
                   hasMore: diskPayload.hasMore,
+                  contiguousNewestMs: diskPayload.contiguousNewestMs,
                 }
               : null;
         const freshCachedVisible =
@@ -6649,6 +6686,7 @@ export default function FollowedRoomsScreen() {
             ? filterVisibleRoomMessages(effectiveCacheSource.messages, deletedRoomMsgIdsRef.current)
                 .visible
             : [];
+        let mergedHadGap = false;
         if (freshCachedVisible.length > 0 && sorted.length > 0) {
           const mergedInc = mergeIncrementalRoomMessages(
             freshCachedVisible as RoomMessageWire[],
@@ -6657,14 +6695,14 @@ export default function FollowedRoomsScreen() {
               deletedIds: deletedRoomMsgIdsRef.current,
               isTopRefresh: true,
               pageLimit: 20,
-              sourceTruncated: usedQChatSource
-                ? Boolean(qchatMeta?.hasMore)
-                : freshNextTime > 0 && list.length >= 20,
+              sourceTruncated: usedQChatSource ? Boolean(qchatMeta?.hasMore) : freshNextTime > 0,
               incomingWindowOldestMs:
                 usedQChatSource && qchatMeta?.oldestRawTime ? qchatMeta.oldestRawTime : undefined,
+              cachedContiguousNewestMs: effectiveCacheSource?.contiguousNewestMs,
               maxPerRoom: 400,
             },
           );
+          mergedHadGap = mergedInc.hasGap;
           if (!mergedInc.hasGap) {
             finalMessages = mergedInc.messages as RoomMessage[];
             if (
@@ -6679,6 +6717,15 @@ export default function FollowedRoomsScreen() {
           }
         }
         finalMessages = mergeMessages([] as RoomMessage[], finalMessages);
+        const fetchedNewestMs = sorted.length ? getMessageTime(sorted[0]) : 0;
+        const prevContigMs = Number(effectiveCacheSource?.contiguousNewestMs || 0);
+        const nextContigMs =
+          fetchedNewestMs > 0
+            ? Math.max(mergedHadGap ? 0 : prevContigMs, fetchedNewestMs)
+            : prevContigMs;
+        if (nextContigMs > 0) {
+          contiguousSyncedNewestRef.current[cacheKey] = nextContigMs;
+        }
         roomMessagesChannelRef.current = channelId;
         roomMessagesRef.current = finalMessages;
         roomNextTimeRef.current = finalNextTime;
@@ -6689,6 +6736,7 @@ export default function FollowedRoomsScreen() {
           messages: finalMessages,
           nextTime: finalNextTime,
           hasMore: finalHasMore,
+          contiguousNewestMs: nextContigMs > 0 ? nextContigMs : undefined,
         };
 
         setRoomLoadedOnce(true);
@@ -6781,6 +6829,8 @@ export default function FollowedRoomsScreen() {
             };
             const mergedFallback = mergeMessages([] as RoomMessage[], qc.list);
             const fbNext = qc.hasMore ? qc.nextTime : 0;
+            const fbContigMs = mergedFallback.length ? getMessageTime(mergedFallback[0]) : 0;
+            if (fbContigMs > 0) contiguousSyncedNewestRef.current[cacheKey] = fbContigMs;
             roomMessagesChannelRef.current = channelId;
             roomMessagesRef.current = mergedFallback;
             roomNextTimeRef.current = fbNext;
@@ -6793,6 +6843,7 @@ export default function FollowedRoomsScreen() {
               messages: mergedFallback,
               nextTime: fbNext,
               hasMore: qc.hasMore,
+              contiguousNewestMs: fbContigMs > 0 ? fbContigMs : undefined,
             };
             setRoomLoadedOnce(true);
             setRoomMsgError('');
@@ -6980,10 +7031,15 @@ export default function FollowedRoomsScreen() {
               scheduleRoomImagePrefetch(newItems.length > 0 ? newItems : merged);
             }
             const cacheKey = `${channelId}_${includeFans ? 'all' : 'idol'}`;
+            const preservedContig =
+              contiguousSyncedNewestRef.current[cacheKey] ||
+              roomMessagesCache.current[cacheKey]?.contiguousNewestMs ||
+              0;
             roomMessagesCache.current[cacheKey] = {
               messages: merged,
               nextTime: advance.nextTime,
               hasMore: advance.hasMore,
+              contiguousNewestMs: preservedContig > 0 ? preservedContig : undefined,
             };
           }
           return {
@@ -7559,8 +7615,7 @@ export default function FollowedRoomsScreen() {
       canUseQChat && !(roomMode === 'small' && smallRoomQuestionEnabledRef.current);
     refreshingRef.current = true;
     try {
-      const curMsgsForChannel =
-        roomMessagesChannelRef.current === channelId ? roomMessagesRef.current : [];
+      const cacheKey = `${channelId}_${showFanMessages ? 'all' : 'idol'}`;
       const isInRefreshScope = (m: RoomMessage) =>
         !isHiddenControlMessage(m) &&
         (showFanMessages ||
@@ -7572,11 +7627,22 @@ export default function FollowedRoomsScreen() {
             currentUserIdRef.current,
             memberIdSetRef.current,
           ) === 'idol');
-      const curScopeMsgs = curMsgsForChannel.filter(isInRefreshScope);
-      const curNewest = curScopeMsgs.length ? getMessageTime(curScopeMsgs[0]) : 0;
-      const incBeginTime = curNewest > 1000 ? curNewest - 1000 : 0;
+      const cachedContiguousMs =
+        contiguousSyncedNewestRef.current[cacheKey] ||
+        roomMessagesCache.current[cacheKey]?.contiguousNewestMs ||
+        0;
+      const incBeginTime = cachedContiguousMs > 1000 ? cachedContiguousMs - 1000 : 0;
       let sorted: RoomMessage[] = [];
       let usedQChatRefresh = false;
+      let refreshSourceTruncated = false;
+      let refreshWindowOldestMs = 0;
+      let refreshNextTime = 0;
+      let refreshHasMore = false;
+      let refreshQChatMeta: {
+        nextTime: number;
+        excludeMsgId?: string;
+        hasMore: boolean;
+      } | null = null;
       if (useQChatRefresh) {
         try {
           const qc = await fetchQChatRoomHistoryPage({
@@ -7587,15 +7653,23 @@ export default function FollowedRoomsScreen() {
             endTime: 0,
             limit: Math.max(ROOM_REFRESH_LIMIT, 40),
           });
-          // 只看成员模式下若 4 页原始 QChat 全被粉丝消息占满且未触达 incBeginTime，回退口袋官方房主接口避免漏消息
+          // 只看成员模式下若 4 页原始 QChat 被粉丝消息截断且未触达 incBeginTime，回退口袋官方房主接口避免漏消息
           const fanFloodTruncated =
             !showFanMessages &&
-            qc.list.length === 0 &&
             qc.hasMore &&
             (incBeginTime === 0 || qc.oldestRawTime > incBeginTime);
           if (!fanFloodTruncated) {
             sorted = qc.list;
             usedQChatRefresh = true;
+            refreshSourceTruncated = qc.hasMore;
+            refreshWindowOldestMs = qc.oldestRawTime;
+            refreshNextTime = qc.hasMore ? qc.nextTime : 0;
+            refreshHasMore = qc.hasMore;
+            refreshQChatMeta = {
+              nextTime: qc.nextTime,
+              excludeMsgId: qc.excludeMsgId,
+              hasMore: qc.hasMore,
+            };
           }
         } catch {
           // QChat 不可用时回退 HTTP
@@ -7630,12 +7704,43 @@ export default function FollowedRoomsScreen() {
         );
         if (deletedIdsFound.length) rememberDeletedMsgIds(deletedIdsFound);
         sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
+        refreshNextTime = getNextTime(res, list);
+        refreshHasMore = refreshNextTime > 0;
+        refreshSourceTruncated = refreshNextTime > 0;
+        refreshWindowOldestMs = 0;
+        refreshQChatMeta = null;
       } else {
         setRoomMsgError('');
       }
       if (!sorted.length) return;
 
+      if (seq !== roomSeqRef.current || activeChannelRef.current !== channelId) return;
       const prevMsgs = roomMessagesRef.current;
+      const cleanedPrevNow = prevMsgs.filter(
+        (m) =>
+          !isHiddenControlMessage(m) && !matchesDeletedMessageId(m, deletedRoomMsgIdsRef.current),
+      );
+      const refreshMerge = mergeIncrementalRoomMessages(
+        cleanedPrevNow as RoomMessageWire[],
+        sorted as RoomMessageWire[],
+        {
+          deletedIds: deletedRoomMsgIdsRef.current,
+          isTopRefresh: true,
+          pageLimit: usedQChatRefresh ? Math.max(ROOM_REFRESH_LIMIT, 40) : ROOM_REFRESH_LIMIT,
+          sourceTruncated: refreshSourceTruncated,
+          incomingWindowOldestMs:
+            usedQChatRefresh && refreshWindowOldestMs > 0 ? refreshWindowOldestMs : undefined,
+          cachedContiguousNewestMs: cachedContiguousMs > 0 ? cachedContiguousMs : undefined,
+          maxPerRoom: 400,
+        },
+      );
+      const refreshedNewestMs = getMessageTime(sorted[0]);
+      if (refreshedNewestMs > 0) {
+        contiguousSyncedNewestRef.current[cacheKey] = refreshMerge.hasGap
+          ? refreshedNewestMs
+          : Math.max(cachedContiguousMs, refreshedNewestMs);
+      }
+
       const prevScopeMsgs = prevMsgs.filter(isInRefreshScope);
       const prevOldest = prevScopeMsgs.length
         ? getMessageTime(prevScopeMsgs[prevScopeMsgs.length - 1])
@@ -7660,9 +7765,8 @@ export default function FollowedRoomsScreen() {
       const prevHasLive = prevMsgs
         .slice(0, 30)
         .some((m) => Boolean((m as RoomMessageWire)?.__live));
-      if (!hasFresh && !prevHasDeleted && !prevHasLive) return;
+      if (!refreshMerge.hasGap && !hasFresh && !prevHasDeleted && !prevHasLive) return;
 
-      if (seq !== roomSeqRef.current || activeChannelRef.current !== channelId) return;
       if (sorted.length > 0) {
         const latestIdolMsg = sorted.find((m) => isIdolMessage(m, selectedRoom, true));
         if (latestIdolMsg) {
@@ -7673,6 +7777,23 @@ export default function FollowedRoomsScreen() {
         }
       }
 
+      if (refreshMerge.hasGap) {
+        roomNextTimeRef.current = refreshNextTime;
+        hasMoreMessagesRef.current = refreshHasMore;
+        setRoomNextTime(refreshNextTime);
+        setHasMoreMessages(refreshHasMore);
+        qchatHistoryCursorRef.current =
+          usedQChatRefresh && refreshQChatMeta
+            ? {
+                channelId,
+                includeFans: showFanMessages,
+                time: refreshQChatMeta.nextTime,
+                excludeMsgId: refreshQChatMeta.excludeMsgId,
+                active: true,
+              }
+            : null;
+      }
+
       setRoomMessages((prev) => {
         if (activeChannelRef.current !== channelId) return prev;
         roomMessagesChannelRef.current = channelId;
@@ -7680,9 +7801,11 @@ export default function FollowedRoomsScreen() {
           (m) =>
             !isHiddenControlMessage(m) && !matchesDeletedMessageId(m, deletedRoomMsgIdsRef.current),
         );
-        const merged = sorted.length
-          ? mergeMessages(cleanedPrev, sorted)
-          : mergeMessages(cleanedPrev, []);
+        const merged = refreshMerge.hasGap
+          ? mergeMessages([] as RoomMessage[], refreshMerge.messages as RoomMessage[])
+          : sorted.length
+            ? mergeMessages(cleanedPrev, sorted)
+            : mergeMessages(cleanedPrev, []);
         if (merged === cleanedPrev && cleanedPrev.length === prev.length) return prev;
         diagnoseUndefined(merged, 'REFRESH');
         roomMessagesRef.current = merged;
@@ -10007,6 +10130,8 @@ export default function FollowedRoomsScreen() {
           cids.forEach((cid) => {
             delete roomMessagesCache.current[`${cid}_all`];
             delete roomMessagesCache.current[`${cid}_idol`];
+            delete contiguousSyncedNewestRef.current[`${cid}_all`];
+            delete contiguousSyncedNewestRef.current[`${cid}_idol`];
             delete lastPersistedCacheSigRef.current[`${cid}_all`];
             delete lastPersistedCacheSigRef.current[`${cid}_idol`];
             void clearRoomCache(token, cid);
@@ -11324,7 +11449,7 @@ export default function FollowedRoomsScreen() {
               {liveResolve ? (
                 <View style={[styles.roomPlayerPage, { backgroundColor: '#000' }]}>
                   <ScalePressable
-                    style={styles.liveResolveClose}
+                    style={[styles.liveResolveClose, { top: insets.top + 10 }]}
                     onPress={cancelLiveResolve}
                     activeOpacity={0.8}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -11620,6 +11745,7 @@ export default function FollowedRoomsScreen() {
                 sheetStyle={[
                   styles.roomMenuPanel,
                   {
+                    maxHeight: '78%',
                     borderTopLeftRadius: 24,
                     borderTopRightRadius: 24,
                     borderCurve: 'continuous',
@@ -11632,190 +11758,194 @@ export default function FollowedRoomsScreen() {
                   {t('房间工具')}
                 </Text>
 
-                {hasActiveRoomOnMic ? (
+                <ScrollView showsVerticalScrollIndicator={false}>
+                  {hasActiveRoomOnMic ? (
+                    <ScalePressable
+                      style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                      onPress={() => {
+                        hapticSelection();
+                        setRoomToolsSheetOpen(false);
+                        void playRoomRadioInline();
+                      }}
+                      activeOpacity={0.72}
+                    >
+                      <MaterialCommunityIcons name="microphone" size={18} color={palette.tint} />
+                      <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
+                        {t('收听房间连麦')}
+                      </Text>
+                    </ScalePressable>
+                  ) : null}
+
                   <ScalePressable
                     style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                     onPress={() => {
                       hapticSelection();
                       setRoomToolsSheetOpen(false);
-                      void playRoomRadioInline();
+                      setEssenceSheetOpen(true);
+                      void loadRoomEssences(essenceChannelId);
                     }}
                     activeOpacity={0.72}
                   >
-                    <MaterialCommunityIcons name="microphone" size={18} color={palette.tint} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
-                      {t('收听房间连麦')}
+                    <MaterialCommunityIcons name="star-outline" size={18} color={palette.tint} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {t('精华消息')}
                     </Text>
+                    {roomEssences.length > 0 ? (
+                      <View style={[styles.roomToolsBadge, { backgroundColor: palette.tintSoft }]}>
+                        <Text style={[styles.roomToolsBadgeText, { color: palette.tint }]}>
+                          {roomEssences.length}
+                        </Text>
+                      </View>
+                    ) : null}
                   </ScalePressable>
-                ) : null}
 
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    setEssenceSheetOpen(true);
-                    void loadRoomEssences(essenceChannelId);
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="star-outline" size={18} color={palette.tint} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('精华消息')}
-                  </Text>
-                  {roomEssences.length > 0 ? (
-                    <View style={[styles.roomToolsBadge, { backgroundColor: palette.tintSoft }]}>
-                      <Text style={[styles.roomToolsBadgeText, { color: palette.tint }]}>
-                        {roomEssences.length}
-                      </Text>
-                    </View>
-                  ) : null}
-                </ScalePressable>
-
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    openSelectedRoomAlbum();
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons
-                    name="image-multiple-outline"
-                    size={18}
-                    color={palette.label}
-                  />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('房间相册')}
-                  </Text>
-                </ScalePressable>
-
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    handleStartBatchAsr();
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="text-to-speech" size={18} color={palette.label} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('批量转写本房语音')}
-                  </Text>
-                </ScalePressable>
-
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    handleExportRoomHistory();
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons
-                    name="file-export-outline"
-                    size={18}
-                    color={palette.label}
-                  />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('导出本房记录')}
-                  </Text>
-                </ScalePressable>
-
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    setStarredOpen(true);
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="star-outline" size={18} color={palette.label} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('收藏夹')}
-                  </Text>
-                </ScalePressable>
-
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    setRoomFilterOpen((v) => !v);
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="filter-variant" size={18} color={palette.label} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {roomFilterOpen ? t('收起消息筛选') : t('按类型筛选消息')}
-                  </Text>
-                </ScalePressable>
-
-                {Platform.OS === 'android' ? (
                   <ScalePressable
                     style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
                     onPress={() => {
                       hapticSelection();
                       setRoomToolsSheetOpen(false);
-                      (navigation as any).navigate('RealtimeNotifyScreen');
+                      openSelectedRoomAlbum();
                     }}
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons
-                      name="bell-ring-outline"
+                      name="image-multiple-outline"
                       size={18}
                       color={palette.label}
                     />
                     <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                      {t('实时提醒管理')}
+                      {t('房间相册')}
                     </Text>
                   </ScalePressable>
-                ) : null}
 
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    if (roomGate && smallRoomQuestionEnabled) {
-                      void openRoom(selectedRoom, roomMode, showFanMessages, 'internal');
-                    } else {
-                      void refreshRoomMessages();
-                    }
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="refresh" size={18} color={palette.label} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
-                    {t('刷新本房消息')}
-                  </Text>
-                </ScalePressable>
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      handleStartBatchAsr();
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons name="text-to-speech" size={18} color={palette.label} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {t('批量转写本房语音')}
+                    </Text>
+                  </ScalePressable>
 
-                <ScalePressable
-                  style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
-                  onPress={() => {
-                    hapticSelection();
-                    setRoomToolsSheetOpen(false);
-                    const cid = activeChannelRef.current;
-                    if (token && cid) {
-                      delete lastPersistedCacheSigRef.current[`${cid}_all`];
-                      delete lastPersistedCacheSigRef.current[`${cid}_idol`];
-                      void clearRoomCache(token, cid).then(() => {
-                        showToast(t('已清除本房本地缓存'));
-                      });
-                    }
-                  }}
-                  activeOpacity={0.72}
-                >
-                  <MaterialCommunityIcons name="broom" size={18} color={palette.labelSecondary} />
-                  <Text style={[styles.roomMenuItemText, { color: palette.labelSecondary }]}>
-                    {t('清除本房本地缓存')}
-                  </Text>
-                </ScalePressable>
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      handleExportRoomHistory();
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons
+                      name="file-export-outline"
+                      size={18}
+                      color={palette.label}
+                    />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {t('导出本房记录')}
+                    </Text>
+                  </ScalePressable>
+
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      setStarredOpen(true);
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons name="star-outline" size={18} color={palette.label} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {t('收藏夹')}
+                    </Text>
+                  </ScalePressable>
+
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      setRoomFilterOpen((v) => !v);
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons name="filter-variant" size={18} color={palette.label} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {roomFilterOpen ? t('收起消息筛选') : t('按类型筛选消息')}
+                    </Text>
+                  </ScalePressable>
+
+                  {Platform.OS === 'android' ? (
+                    <ScalePressable
+                      style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                      onPress={() => {
+                        hapticSelection();
+                        setRoomToolsSheetOpen(false);
+                        (navigation as any).navigate('RealtimeNotifyScreen');
+                      }}
+                      activeOpacity={0.72}
+                    >
+                      <MaterialCommunityIcons
+                        name="bell-ring-outline"
+                        size={18}
+                        color={palette.label}
+                      />
+                      <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                        {t('实时提醒管理')}
+                      </Text>
+                    </ScalePressable>
+                  ) : null}
+
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      if (roomGate && smallRoomQuestionEnabled) {
+                        void openRoom(selectedRoom, roomMode, showFanMessages, 'internal');
+                      } else {
+                        void refreshRoomMessages();
+                      }
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons name="refresh" size={18} color={palette.label} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      {t('刷新本房消息')}
+                    </Text>
+                  </ScalePressable>
+
+                  <ScalePressable
+                    style={[styles.roomMenuItem, { borderTopColor: palette.hairline }]}
+                    onPress={() => {
+                      hapticSelection();
+                      setRoomToolsSheetOpen(false);
+                      const cid = activeChannelRef.current;
+                      if (token && cid) {
+                        delete contiguousSyncedNewestRef.current[`${cid}_all`];
+                        delete contiguousSyncedNewestRef.current[`${cid}_idol`];
+                        delete lastPersistedCacheSigRef.current[`${cid}_all`];
+                        delete lastPersistedCacheSigRef.current[`${cid}_idol`];
+                        void clearRoomCache(token, cid).then(() => {
+                          showToast(t('已清除本房本地缓存'));
+                        });
+                      }
+                    }}
+                    activeOpacity={0.72}
+                  >
+                    <MaterialCommunityIcons name="broom" size={18} color={palette.labelSecondary} />
+                    <Text style={[styles.roomMenuItemText, { color: palette.labelSecondary }]}>
+                      {t('清除本房本地缓存')}
+                    </Text>
+                  </ScalePressable>
+                </ScrollView>
               </AppleBottomSheet>
 
               <RoomEssenceOverlay
@@ -13276,10 +13406,11 @@ const FollowedRoomRowCard = React.memo(function FollowedRoomRowCard({
             ) : null}
 
             {showSmallRow ? (
-              <View style={styles.lastRow}>
+              <View style={[styles.lastRow, { marginTop: 2 }]}>
                 <View style={styles.lastRowLeft}>
                   <ScalePressable
                     style={styles.smallMsgTap}
+                    hitSlop={{ top: 4, bottom: 8, left: 6, right: 8 }}
                     onPress={() => activeMember && onOpenRoom(activeMember, 'small')}
                     onLongPress={() => onOpenMenu(item)}
                     delayLongPress={400}

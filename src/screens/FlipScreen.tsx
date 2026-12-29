@@ -462,7 +462,7 @@ export default function FlipScreen() {
   const [draftRestoredMemberId, setDraftRestoredMemberId] = useState('');
   const insets = useSafeAreaInsets();
   const headerOffset = getScreenHeaderOffset(insets.top);
-  const kbHeight = useKeyboardHeight(memberSheetOpen);
+  const kbHeight = useKeyboardHeight(mode === 'send' || memberSheetOpen);
   const { width: winWidth } = useWindowDimensions();
   const listBottomInset = useDockInset(24, false, 'FlipScreen');
   const [playingAnswerKey, setPlayingAnswerKey] = useState('');
@@ -2844,7 +2844,11 @@ export default function FlipScreen() {
           style={pageStyle}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-          contentContainerStyle={{ paddingTop: headerOffset, paddingBottom: listBottomInset }}
+          contentContainerStyle={{
+            paddingTop: headerOffset,
+            paddingBottom:
+              Platform.OS === 'android' && kbHeight > 0 ? kbHeight + 24 : listBottomInset,
+          }}
         >
           <FadeInView duration={220} distance={5}>
             <GlassSurface

@@ -3262,6 +3262,9 @@ export default function PrivateMessagesScreen() {
               <ScalePressable
                 pressedScale={0.92}
                 activeOpacity={0.75}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel={t('清除搜索')}
                 onPress={() => {
                   hapticSelection();
                   setConvSearch('');
@@ -3367,36 +3370,36 @@ export default function PrivateMessagesScreen() {
                 title={dmPeerName}
                 onBack={closeConv}
                 leading={
-                  <ScalePressable onPress={openPeerProfile} accessibilityLabel={t('查看资料')}>
-                    {dmPeerAvatar ? (
-                      <NetworkImage
-                        source={{ uri: dmPeerAvatar }}
-                        style={styles.headerAvatar}
-                        resizeMode="cover"
-                        thumbnail={120}
-                        fallbackIcon="account"
+                  dmPeerAvatar ? (
+                    <NetworkImage
+                      source={{ uri: dmPeerAvatar }}
+                      style={styles.headerAvatar}
+                      resizeMode="cover"
+                      thumbnail={120}
+                      fallbackIcon="account"
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.headerAvatar,
+                        styles.headerAvatarFallback,
+                        { backgroundColor: palette.fill2 },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="account"
+                        size={18}
+                        color={palette.labelTertiary}
                       />
-                    ) : (
-                      <View
-                        style={[
-                          styles.headerAvatar,
-                          styles.headerAvatarFallback,
-                          { backgroundColor: palette.fill2 },
-                        ]}
-                      >
-                        <MaterialCommunityIcons
-                          name="account"
-                          size={18}
-                          color={palette.labelTertiary}
-                        />
-                      </View>
-                    )}
-                  </ScalePressable>
+                    </View>
+                  )
                 }
                 right={
                   <View style={styles.chatHeaderRight}>
                     <ScalePressable
                       pressedScale={0.92}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                      accessibilityRole="button"
                       onPress={() => {
                         hapticSelection();
                         setChatSearchOpen((prev) => {
@@ -3418,6 +3421,8 @@ export default function PrivateMessagesScreen() {
                     </ScalePressable>
                     <ScalePressable
                       pressedScale={0.92}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                      accessibilityRole="button"
                       onPress={() => {
                         hapticSelection();
                         handleExportPmChat();
@@ -3431,20 +3436,20 @@ export default function PrivateMessagesScreen() {
                         color={palette.label}
                       />
                     </ScalePressable>
-                    {!member ? (
-                      <ScalePressable
-                        pressedScale={0.92}
-                        onPress={openPeerProfile}
-                        style={styles.headerIconBtn}
-                        accessibilityLabel={t('查看资料')}
-                      >
-                        <MaterialCommunityIcons
-                          name="account-circle-outline"
-                          size={20}
-                          color={palette.label}
-                        />
-                      </ScalePressable>
-                    ) : null}
+                    <ScalePressable
+                      pressedScale={0.92}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                      accessibilityRole="button"
+                      onPress={openPeerProfile}
+                      style={styles.headerIconBtn}
+                      accessibilityLabel={t('查看资料')}
+                    >
+                      <MaterialCommunityIcons
+                        name="account-circle-outline"
+                        size={20}
+                        color={palette.label}
+                      />
+                    </ScalePressable>
                   </View>
                 }
               />
@@ -3474,6 +3479,9 @@ export default function PrivateMessagesScreen() {
                     <ScalePressable
                       pressedScale={0.92}
                       activeOpacity={0.75}
+                      hitSlop={12}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('清除搜索')}
                       onPress={() => {
                         hapticSelection();
                         setChatSearchQuery('');
@@ -4237,9 +4245,9 @@ const styles = StyleSheet.create({
   headerAvatar: { width: 34, height: 34, borderRadius: 17, borderCurve: 'continuous' },
   headerAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
   headerIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
@@ -4667,7 +4675,7 @@ const styles = StyleSheet.create({
   chatHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   chatSearchBar: {
     flexDirection: 'row',

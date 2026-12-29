@@ -31,6 +31,18 @@ let flushWhenLoaded = false;
 let appStateInstalled = false;
 let consoleInstalled = false;
 
+const BENIGN_CONSOLE_WARN_RULES: Array<{ key: string; pattern: RegExp }> = [
+  { key: 'rn-interaction-manager-deprecated', pattern: /InteractionManager has been deprecated/i },
+];
+const seenBenignConsoleWarns = new Set<string>();
+
+function matchBenignConsoleWarn(text: string): string | null {
+  for (const rule of BENIGN_CONSOLE_WARN_RULES) {
+    if (rule.pattern.test(text)) return rule.key;
+  }
+  return null;
+}
+
 function genId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -197,6 +209,7 @@ export async function clearLog() {
   flushWhenLoaded = false;
   buffer = [];
   pending = [];
+  seenBenignConsoleWarns.clear();
   await AsyncStorage.removeItem(STORAGE_KEY).catch(() => {});
 }
 
@@ -269,12 +282,27 @@ function installConsoleCapture() {
   };
   console.warn = (...args: unknown[]) => {
     const safeArgs = args.map((arg) => redactSensitive(stringifyArg(arg)));
+    const text = safeArgs.join(' ');
+    const benignKey = matchBenignConsoleWarn(text);
+    if (benignKey) {
+      if (seenBenignConsoleWarns.has(benignKey)) return;
+      seenBenignConsoleWarns.add(benignKey);
+      origWarn(...safeArgs);
+      write({
+        id: genId(),
+        t: Date.now(),
+        level: 'info',
+        msg: text,
+        ctx: 'console',
+      });
+      return;
+    }
     origWarn(...safeArgs);
     write({
       id: genId(),
       t: Date.now(),
       level: 'warn',
-      msg: safeArgs.join(' '),
+      msg: text,
       ctx: 'console',
     });
   };

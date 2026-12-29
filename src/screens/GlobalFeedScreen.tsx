@@ -1009,6 +1009,16 @@ export default function GlobalFeedScreen() {
     (selectedRoomGroupId !== 'ALL' ? 1 : 0) +
     (msgTypeFilter !== 'all' ? 1 : 0);
 
+  const hasSearchOrFilter = activeFilterCount > 0 || keyword.trim().length > 0;
+
+  const handleResetFilters = useCallback(() => {
+    setSelectedGroup('ALL');
+    setSelectedTeam('ALL');
+    setSelectedRoomGroupId('ALL');
+    setMsgTypeFilter('all');
+    setKeyword('');
+  }, []);
+
   const headerComponent = useMemo(
     () => (
       <View style={styles.listHeader}>
@@ -1088,6 +1098,7 @@ export default function GlobalFeedScreen() {
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.chipRow}
             >
               {['ALL', ...activeGroupTabs].map((grp) => {
@@ -1124,6 +1135,7 @@ export default function GlobalFeedScreen() {
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
                 contentContainerStyle={styles.chipRow}
               >
                 {['ALL', ...activeTeamTabs].map((team) => {
@@ -1158,6 +1170,7 @@ export default function GlobalFeedScreen() {
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
                 contentContainerStyle={styles.chipRow}
               >
                 {[
@@ -1199,6 +1212,7 @@ export default function GlobalFeedScreen() {
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.chipRow}
             >
               {msgTypeOptions.map((opt) => {
@@ -1333,31 +1347,32 @@ export default function GlobalFeedScreen() {
         floating
         title={t('全团动态')}
         leading={
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={statusMeta.label}
-            hitSlop={10}
-            onPress={() => {
-              if (Platform.OS === 'android') {
-                navigation.navigate('RealtimeNotifyScreen' as never);
-              } else {
-                showToast(statusMeta.label);
-              }
-            }}
-            style={({ pressed }) => [
+          <View
+            accessible={false}
+            style={[
               styles.headerDotHalo,
               {
                 backgroundColor:
                   snapshot.status === 'connected' ? palette.successSoft : 'transparent',
-                opacity: pressed ? 0.65 : 1,
               },
             ]}
           >
             <View style={[styles.statusDot, { backgroundColor: statusMeta.dot }]} />
-          </Pressable>
+          </View>
         }
         right={
           <View style={styles.headerActions}>
+            <HeaderAction
+              icon={Platform.OS === 'android' ? 'bell-outline' : 'broadcast'}
+              label={Platform.OS === 'android' ? t('实时提醒') : statusMeta.label}
+              onPress={() => {
+                if (Platform.OS === 'android') {
+                  navigation.navigate('RealtimeNotifyScreen' as never);
+                } else {
+                  showToast(statusMeta.label);
+                }
+              }}
+            />
             <HeaderAction
               icon="refresh"
               label={t('刷新')}
@@ -1405,37 +1420,52 @@ export default function GlobalFeedScreen() {
           keyExtractor={(row) => row.key}
           renderItem={renderRow}
           ListHeaderComponent={headerComponent}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
-            <EmptyState
-              icon="broadcast"
-              title={
-                snapshot.status === 'connecting'
-                  ? t('正在接收全团动态…')
-                  : scope === 'followed'
-                    ? t('暂无关注成员的实时动态')
-                    : t('暂无全团实时动态')
-              }
-              hint={
-                snapshot.error ? snapshot.error : t('保持页面开启即可实时接收全团成员房间最新发言')
-              }
-              actionLabel={
-                snapshot.items.length > 0 &&
-                snapshot.hasMoreHistory &&
-                snapshot.status === 'connected'
-                  ? snapshot.loadingMore
-                    ? t('加载中…')
-                    : t('加载更早消息')
-                  : t('重新同步')
-              }
-              onAction={
-                snapshot.items.length > 0 &&
-                snapshot.hasMoreHistory &&
-                snapshot.status === 'connected'
-                  ? handleLoadMore
-                  : () => void handleRefresh()
-              }
-              style={styles.emptyWrap}
-            />
+            snapshot.items.length > 0 && hasSearchOrFilter ? (
+              <EmptyState
+                icon="filter-off-outline"
+                title={t('当前筛选暂无内容')}
+                hint={t('没有匹配的消息')}
+                actionLabel={t('重置筛选')}
+                onAction={handleResetFilters}
+                style={styles.emptyWrap}
+              />
+            ) : (
+              <EmptyState
+                icon="broadcast"
+                title={
+                  snapshot.status === 'connecting'
+                    ? t('正在接收全团动态…')
+                    : scope === 'followed'
+                      ? t('暂无关注成员的实时动态')
+                      : t('暂无全团实时动态')
+                }
+                hint={
+                  snapshot.error
+                    ? snapshot.error
+                    : t('保持页面开启即可实时接收全团成员房间最新发言')
+                }
+                actionLabel={
+                  snapshot.items.length > 0 &&
+                  snapshot.hasMoreHistory &&
+                  snapshot.status === 'connected'
+                    ? snapshot.loadingMore
+                      ? t('加载中…')
+                      : t('加载更早消息')
+                    : t('重新同步')
+                }
+                onAction={
+                  snapshot.items.length > 0 &&
+                  snapshot.hasMoreHistory &&
+                  snapshot.status === 'connected'
+                    ? handleLoadMore
+                    : () => void handleRefresh()
+                }
+                style={styles.emptyWrap}
+              />
+            )
           }
           ListFooterComponent={footerComponent}
           contentContainerStyle={[styles.listContent, { paddingTop: headerOffset + 6 }]}

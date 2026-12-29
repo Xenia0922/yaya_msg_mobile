@@ -878,7 +878,7 @@ export default function RealtimeNotifyScreen() {
           styles.content,
           {
             paddingTop: headerOffset + 4,
-            paddingBottom: Platform.OS === 'ios' && kbHeight > 0 ? kbHeight + 24 : bottomInset,
+            paddingBottom: kbHeight > 0 ? Math.max(bottomInset, kbHeight + 24) : bottomInset,
           },
         ]}
         showsVerticalScrollIndicator={false}
@@ -1436,6 +1436,7 @@ export default function RealtimeNotifyScreen() {
                           void handleSelectPinnedRooms();
                         }}
                         pressedScale={0.95}
+                        hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
                         style={[
                           styles.quickActionBtn,
                           { backgroundColor: palette.tintSoft, borderColor: palette.tintBorder },
@@ -1452,6 +1453,7 @@ export default function RealtimeNotifyScreen() {
                           handleClearSelectedRooms();
                         }}
                         pressedScale={0.95}
+                        hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
                         style={[
                           styles.quickActionBtn,
                           { backgroundColor: palette.fill2, borderColor: palette.hairline },
@@ -1578,6 +1580,7 @@ export default function RealtimeNotifyScreen() {
                                       handleToggleMemberScope(member, canonicalId, 'big');
                                     }}
                                     pressedScale={0.92}
+                                    hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
                                     style={[
                                       styles.scopePill,
                                       {
@@ -1610,6 +1613,7 @@ export default function RealtimeNotifyScreen() {
                                       handleToggleMemberScope(member, canonicalId, 'small');
                                     }}
                                     pressedScale={0.92}
+                                    hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
                                     style={[
                                       styles.scopePill,
                                       {
@@ -1675,6 +1679,7 @@ export default function RealtimeNotifyScreen() {
                         hapticSelection();
                         setMembersExpanded((prev) => !prev);
                       }}
+                      hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
                       style={styles.expandBtn}
                       activeOpacity={0.7}
                     >
@@ -2146,13 +2151,13 @@ const styles = StyleSheet.create({
   scopePillRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 8,
   },
   scopePill: {
-    minWidth: 24,
-    height: 24,
-    paddingHorizontal: 6,
-    borderRadius: 8,
+    minWidth: 32,
+    height: 32,
+    paddingHorizontal: 8,
+    borderRadius: 10,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
@@ -2166,16 +2171,17 @@ const styles = StyleSheet.create({
   quickActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     marginBottom: 8,
   },
   quickActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 9,
+    gap: 4,
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -2230,8 +2236,9 @@ const styles = StyleSheet.create({
   },
   expandBtn: {
     alignSelf: 'flex-start',
-    paddingTop: 8,
-    paddingBottom: 2,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingVertical: 6,
   },
   expandBtnText: {
     fontSize: 12.5,

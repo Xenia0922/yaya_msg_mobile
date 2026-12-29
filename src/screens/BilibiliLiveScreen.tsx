@@ -40,6 +40,7 @@ import { errorMessage, normalizeUrl, pickText } from '../utils/data';
 import { NetworkImage } from '../components/NetworkImage';
 import { setLiveImmersiveMode } from '../native/LivePlayer';
 import { useDockInset } from '../hooks/useDockInset';
+import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useFocusedBackHandler } from '../hooks/useFocusedBackHandler';
 import { useIosSwipeBackGuard } from '../hooks/useIosSwipeBackGuard';
 import { hapticSelection } from '../utils/haptics';
@@ -121,6 +122,7 @@ export default function BilibiliLiveScreen() {
   const { t } = useI18n();
   const showToast = useUiStore((s) => s.showToast);
   const bottomInset = useDockInset(24, false, 'BilibiliLiveScreen');
+  const insets = useSafeAreaInsets();
   const [rooms, setRooms] = useState<BilibiliLiveRoom[]>([]);
   const [activeOpenLives, setActiveOpenLives] = useState<ActiveOpenLiveItem[]>([]);
   const [candidates, setCandidates] = useState<any[]>([]);
@@ -1115,7 +1117,9 @@ export default function BilibiliLiveScreen() {
         <ScalePressable
           activeOpacity={0.85}
           pressedScale={0.97}
+          disabled={loading}
           onPress={() => {
+            if (loading) return;
             hapticSelection();
             void startWatch(item, {
               openLiveId: pocketItem?.liveId,
@@ -1178,12 +1182,26 @@ export default function BilibiliLiveScreen() {
         </ScalePressable>
       );
     },
-    [appActive, isFocused, liveStatuses, palette, pocketByRoomId, roomInfo, startWatch, t],
+    [appActive, isFocused, liveStatuses, loading, palette, pocketByRoomId, roomInfo, startWatch, t],
   );
 
   if ((paramRoomId || paramOpenLiveId) && !streamUrl && !fetchError) {
     return (
       <View style={styles.playerPage}>
+        <ScalePressable
+          onPress={closePlayer}
+          pressedScale={0.92}
+          activeOpacity={0.82}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          accessibilityLabel={t('返回')}
+          style={[
+            styles.startingBackBtn,
+            { top: Math.max(insets.top + 10, 18), left: Math.max(insets.left + 12, 14) },
+          ]}
+        >
+          <MaterialCommunityIcons name="arrow-left" size={22} color="#FFFFFF" />
+        </ScalePressable>
         <View style={styles.startingWrap}>
           <ActivityIndicator color="#FFFFFF" size="large" />
           <Text style={styles.startingText}>{t('正在进入直播间…')}</Text>
@@ -1310,7 +1328,22 @@ export default function BilibiliLiveScreen() {
           }}
         />
       </View>
-      {status && !loading && !listRefreshing ? (
+      {loading && rooms.length > 0 ? (
+        <View
+          style={[
+            styles.resolvingBanner,
+            {
+              backgroundColor: palette.surfaceGlassStrong,
+              borderColor: palette.innerStroke,
+            },
+          ]}
+        >
+          <ActivityIndicator size="small" color={palette.tint} />
+          <Text style={[styles.resolvingBannerText, { color: palette.label }]} numberOfLines={1}>
+            {status || t('正在进入直播间…')}
+          </Text>
+        </View>
+      ) : status && !loading && !listRefreshing ? (
         <Text
           style={[
             styles.status,
@@ -1364,6 +1397,9 @@ export default function BilibiliLiveScreen() {
         <PerfFlatList
           data={filteredRooms}
           keyExtractor={roomKeyExtractor}
+          extraData={loading}
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.list, { paddingBottom: bottomInset }]}
           refreshControl={
             <AppRefreshControl refreshing={listRefreshing} onRefresh={() => checkStatuses(false)} />
@@ -1418,8 +1454,39 @@ const styles = StyleSheet.create({
   },
   retryBtnText: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '800' },
   playerPage: { flex: 1, backgroundColor: '#000' },
+  startingBackBtn: {
+    position: 'absolute',
+    zIndex: 32,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   startingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14 },
   startingText: { color: 'rgba(255,255,255,0.75)', fontSize: 13, fontWeight: '600' },
+  resolvingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginHorizontal: 14,
+    marginTop: 4,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 22,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  resolvingBannerText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
   qualityHintWrap: {
     position: 'absolute',
     top: 96,

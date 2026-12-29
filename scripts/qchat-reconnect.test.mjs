@@ -113,6 +113,7 @@ function loadQChatWithMock() {
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
   ).outputText;
   const qchatMod = { exports: {} };
+  const logs = [];
   const mocks = {
     '../../api/pocket48': { default: { deleteTeamMsg: async () => ({}) } },
     '../../constants/identityFeatures': { ALLOW_VIP_STICKERS: false },
@@ -129,7 +130,10 @@ function loadQChatWithMock() {
         vip: false,
       }),
     },
-    '../../utils/runtimeLog': { logInfo: () => {}, logWarn: () => {} },
+    '../../utils/runtimeLog': {
+      logInfo: (msg, ctx) => logs.push({ level: 'info', msg, ctx }),
+      logWarn: (msg, ctx) => logs.push({ level: 'warn', msg, ctx }),
+    },
     './types': typesMod.exports,
   };
   vm.runInNewContext(`(function(exports, require, module) {\n${qchatCode}\n})`, {
@@ -144,7 +148,7 @@ function loadQChatWithMock() {
     qchatMod,
   );
 
-  return { qchat: qchatMod.exports, state, calls, emitStatus, emitMessage };
+  return { qchat: qchatMod.exports, state, calls, logs, emitStatus, emitMessage };
 }
 
 (async () => {
@@ -466,6 +470,36 @@ function loadQChatWithMock() {
       'TEXT',
     );
     off();
+  }
+
+  // 9. 切后台/切网引起的常规 socket 中断（Software caused connection abort / ECONNABORTED 等）应降级为 info，非瞬态错误保持 warn
+  {
+    const { qchat, state, logs } = loadQChatWithMock();
+    state.connectHandler = async () => {
+      throw new Error('QChat/NIM: Software caused connection abort');
+    };
+    const ok1 = await qchat.ensureGlobalQChatConnection(true);
+    assert.equal(ok1, false);
+    assert.ok(
+      logs.some((l) => l.level === 'info' && l.msg.includes('Software caused connection abort')),
+      '常规 socket 中断应记录为 info',
+    );
+    assert.equal(
+      logs.some((l) => l.level === 'warn' && l.msg.includes('Software caused connection abort')),
+      false,
+      '常规 socket 中断不应刷屏 warn',
+    );
+
+    logs.length = 0;
+    state.connectHandler = async () => {
+      throw new Error('QChat/NIM: 403 forbidden');
+    };
+    const ok2 = await qchat.ensureGlobalQChatConnection(true);
+    assert.equal(ok2, false);
+    assert.ok(
+      logs.some((l) => l.level === 'warn' && l.msg.includes('403 forbidden')),
+      '非瞬态建连失败应保持 warn',
+    );
   }
 
   console.log('QChat 断线恢复与成员房间连接防竞态测试通过');

@@ -1071,7 +1071,7 @@ export default function SettingsScreen() {
             accessibilityRole="button"
             accessibilityLabel={t('取消')}
           >
-            <Text style={[styles.nameActionText, { color: palette.labelTertiary }]}>
+            <Text style={[styles.nameActionText, { color: palette.labelSecondary }]}>
               {t('取消')}
             </Text>
           </ScalePressable>
@@ -1386,7 +1386,7 @@ const styles = StyleSheet.create({
   },
   nameActionBtn: {
     flex: 1,
-    height: 42,
+    minHeight: 44,
     borderRadius: 12,
     borderCurve: 'continuous',
     alignItems: 'center',

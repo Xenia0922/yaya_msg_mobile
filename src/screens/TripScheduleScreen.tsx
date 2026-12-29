@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -446,6 +446,8 @@ export default function TripScheduleScreen() {
           data={filteredItems}
           keyExtractor={(it, idx) => String(it.id || it.showId || it.title || idx)}
           renderItem={renderItem}
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset }]}
           refreshControl={
             <AppRefreshControl refreshing={refreshing} onRefresh={() => void loadSchedule(true)} />

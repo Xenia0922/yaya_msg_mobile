@@ -92,6 +92,7 @@ function ReplayClipStudioInner({ visible, onClose, source, name, presetRange }: 
   const effectiveWidth = (winW - insets.left - insets.right) / Math.max(1, fontScale);
   const compact = effectiveWidth < 480;
   const narrow = effectiveWidth < 360;
+  const wrapControls = effectiveWidth < 400;
   const isLandscape = winW > winH;
   const { reduceMotion, reduceTransparency } = useAccessibilityPrefs();
   const keyboard = useKeyboardHeight(visible);
@@ -1155,7 +1156,7 @@ function ReplayClipStudioInner({ visible, onClose, source, name, presetRange }: 
       ) : null}
 
       {/* Row 2: Three-section Start / Duration + Zoom / End bar */}
-      <View style={[styles.timelineMeta, narrow && styles.wrapRow]}>
+      <View style={[styles.timelineMeta, styles.wrapRow]}>
         <ScalePressable
           disabled={busy}
           hitSlop={HIT_SLOP_BTN}
@@ -1501,8 +1502,8 @@ function ReplayClipStudioInner({ visible, onClose, source, name, presetRange }: 
         </View>
       ) : (
         <>
-          {/* Mark & direct fine-nudge bar (single line on standard screens) */}
-          <View style={[styles.actionRow, narrow && styles.wrapRow]}>
+          {/* Mark & direct fine-nudge bar (wraps cleanly on narrow screens or H:MM:SS replays) */}
+          <View style={[styles.actionRow, styles.wrapRow]}>
             <ScalePressable
               hitSlop={HIT_SLOP_BTN}
               accessibilityRole="button"
@@ -1565,7 +1566,7 @@ function ReplayClipStudioInner({ visible, onClose, source, name, presetRange }: 
           </View>
 
           {/* Bottom primary action bar (no horizontal scroll) */}
-          <View style={[styles.footerRow, narrow && styles.wrapRow]}>
+          <View style={[styles.footerRow, wrapControls && styles.wrapRow]}>
             <View style={styles.quickGroup}>
               {QUICK_DURATIONS_SEC.map((sec) => {
                 const active = valid.ok && Math.abs(clipLenMs - sec * 1000) < 500;

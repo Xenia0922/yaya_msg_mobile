@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Share, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -246,25 +246,32 @@ export default function RuntimeLogViewer({
 
       <View
         style={[
-          styles.filterRow,
+          styles.filterBar,
           { backgroundColor: palette.surfaceElevated, borderBottomColor: palette.hairline },
         ]}
       >
-        {LEVELS.map((lv) => {
-          const c = lv.key === 'all' ? entries.length : counts[lv.key as LogLevel];
-          const active = filter === lv.key;
-          return (
-            <Pill
-              key={lv.key}
-              label={`${t(lv.label)} ${c}`}
-              selected={active}
-              onPress={() => {
-                hapticSelection();
-                setFilter(lv.key);
-              }}
-            />
-          );
-        })}
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          {LEVELS.map((lv) => {
+            const c = lv.key === 'all' ? entries.length : counts[lv.key as LogLevel];
+            const active = filter === lv.key;
+            return (
+              <Pill
+                key={lv.key}
+                label={`${t(lv.label)} ${c}`}
+                selected={active}
+                onPress={() => {
+                  hapticSelection();
+                  setFilter(lv.key);
+                }}
+              />
+            );
+          })}
+        </ScrollView>
       </View>
 
       <PerfFlatList
@@ -286,7 +293,7 @@ export default function RuntimeLogViewer({
           {
             backgroundColor: palette.surfaceElevated,
             borderTopColor: palette.hairline,
-            paddingBottom: Math.max(insets.bottom + 8, 14),
+            paddingBottom: Math.max(insets.bottom + 16, 24),
           },
         ]}
       >
@@ -342,13 +349,15 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   closeBtn: { paddingHorizontal: 10, paddingVertical: 6 },
+  filterBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   filterRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   list: { flex: 1 },
   listContent: { padding: spacing.sm, paddingBottom: 24, flexGrow: 1 },
@@ -375,7 +384,8 @@ const styles = StyleSheet.create({
   stack: { fontSize: 10, fontFamily: fontFamily.system, marginTop: 4, lineHeight: 14 },
   toolbar: {
     flexDirection: 'row',
-    padding: 10,
+    paddingTop: 10,
+    paddingHorizontal: 12,
     gap: spacing.xs,
     borderTopWidth: StyleSheet.hairlineWidth,
   },

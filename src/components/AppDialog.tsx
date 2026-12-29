@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Reanimated, {
   Easing,
   cancelAnimation,
@@ -11,7 +11,7 @@ import Reanimated, {
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { fontFamily, usePalette } from '../theme';
 import { APPLE_SPRING_STANDARD } from '../theme/motion';
-import { useI18n } from '../i18n';
+import { translate, useI18n } from '../i18n';
 import { hapticError, hapticLight, hapticSelection } from '../utils/haptics';
 import { SquircleView } from './SquircleView';
 
@@ -41,7 +41,7 @@ export function showDialog(title: string, message?: string, buttons?: DialogButt
   current = {
     title: String(title || ''),
     message: message ? String(message) : undefined,
-    buttons: buttons && buttons.length ? buttons : [{ text: '好的', style: 'cancel' }],
+    buttons: buttons && buttons.length ? buttons : [{ text: translate('好的'), style: 'cancel' }],
   };
   notify();
 }
@@ -292,7 +292,12 @@ export function AppDialogHost() {
                 },
               ]}
             >
-              <View style={styles.body}>
+              <ScrollView
+                style={styles.bodyScroll}
+                contentContainerStyle={styles.body}
+                bounces={false}
+                showsVerticalScrollIndicator
+              >
                 <Text style={[styles.title, { color: palette.label }]} numberOfLines={2}>
                   {displayState.title}
                 </Text>
@@ -301,7 +306,7 @@ export function AppDialogHost() {
                     {displayState.message}
                   </Text>
                 ) : null}
-              </View>
+              </ScrollView>
               <View
                 style={[
                   styles.actions,
@@ -361,16 +366,19 @@ const styles = StyleSheet.create({
   panelShadow: {
     width: '100%',
     maxWidth: 360,
+    maxHeight: '80%',
     borderRadius: 24,
     borderCurve: 'continuous',
   },
   panel: {
     width: '100%',
+    maxHeight: '100%',
     borderRadius: 24,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
+  bodyScroll: { flexGrow: 0, flexShrink: 1 },
   body: { paddingHorizontal: 20, paddingTop: 22, paddingBottom: 18 },
   title: {
     fontSize: 17,
@@ -386,7 +394,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     textAlign: 'center',
   },
-  actions: { borderTopWidth: StyleSheet.hairlineWidth },
+  actions: { borderTopWidth: StyleSheet.hairlineWidth, flexShrink: 0 },
   actionsRow: { flexDirection: 'row' },
   btn: {
     minHeight: 48,

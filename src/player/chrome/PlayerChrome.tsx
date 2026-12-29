@@ -126,6 +126,13 @@ function clampPlaybackRate(rate: unknown): number {
 
 const TINT = Palettes.dark.tint;
 const ON_TINT = Palettes.dark.onTint;
+const CTRL_BTN_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
+const TOP_BTN_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 };
+const CLOSE_BTN_HIT_SLOP = { top: 4, bottom: 4, left: 3, right: 6 };
+const SCROLL_BOTTOM_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 };
+const DOCKED_FS_HIT_SLOP = { top: 9, bottom: 9, left: 6, right: 6 };
+const AB_PILL_HIT_SLOP = { top: 8, bottom: 8, left: 2, right: 2 };
+const AB_CLOSE_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 8 };
 
 const ClearGlassBackdrop = React.memo(function ClearGlassBackdrop({
   enabled,
@@ -439,6 +446,7 @@ const PocketCommentFeed = React.memo(
           <ScalePressable
             style={styles.pocketScrollBottom}
             onPress={handleScrollToBottom}
+            hitSlop={SCROLL_BOTTOM_HIT_SLOP}
             activeOpacity={0.85}
             accessibilityLabel="回到底部"
           >
@@ -1328,6 +1336,7 @@ export function PlayerChrome({
   };
 
   const cardMode = inline && !fullscreen;
+  const sheetAccent = pocket ? TINT : palette.tint;
 
   const handleToggleAbLoop = () => {
     const st = usePlayerStore.getState();
@@ -1506,6 +1515,7 @@ export function PlayerChrome({
           ) : null}
           <ScalePressable
             accessibilityLabel={t('关闭')}
+            hitSlop={CLOSE_BTN_HIT_SLOP}
             style={[
               styles.pocketCircle,
               styles.pocketClose,
@@ -1543,6 +1553,7 @@ export function PlayerChrome({
           />
           <ScalePressable
             style={[styles.topBtn, useClearGlass && styles.clearGlassSurface]}
+            hitSlop={TOP_BTN_HIT_SLOP}
             onPress={() => {
               if (inline && fullscreen) usePlayerStore.getState().setFullscreen(false);
               else {
@@ -1576,6 +1587,7 @@ export function PlayerChrome({
           ) : null}
           <ScalePressable
             style={[styles.topBtn, useClearGlass && styles.clearGlassSurface]}
+            hitSlop={TOP_BTN_HIT_SLOP}
             onPress={() => setMoreVisible(true)}
           >
             <ClearGlassBackdrop enabled={useClearGlass} radius={20} />
@@ -1591,62 +1603,87 @@ export function PlayerChrome({
               features.kernelSwitch &&
               (!isRtmpUrl(source.url) || useWebKernel);
             const terminal = !!errorMeta?.terminal;
+            const errorMaxH = Math.max(150, screenH - insets.top - insets.bottom - 104);
             return (
-              <View style={styles.errorWrap} pointerEvents="box-none" accessibilityRole="alert">
+              <View
+                style={[
+                  styles.errorOverlay,
+                  {
+                    paddingTop: insets.top + 48,
+                    paddingBottom: Math.max(insets.bottom, 12) + 56,
+                    paddingLeft: Math.max(24, insets.left + 12),
+                    paddingRight: Math.max(24, insets.right + 12),
+                  },
+                ]}
+                pointerEvents="box-none"
+              >
                 <View
-                  style={[
-                    styles.errorIconBadge,
-                    {
-                      backgroundColor: terminal
-                        ? Palettes.dark.warningSoft
-                        : Palettes.dark.dangerSoft,
-                    },
-                  ]}
+                  style={[styles.errorWrap, { maxHeight: errorMaxH }]}
+                  accessibilityRole="alert"
                 >
-                  <MaterialCommunityIcons
-                    name={terminal ? 'cloud-off-outline' : 'alert-circle-outline'}
-                    size={24}
-                    color={terminal ? Palettes.dark.warning : Palettes.dark.danger}
-                  />
-                </View>
-                <Text style={styles.errorTitle} numberOfLines={2}>
-                  {errorMeta?.title || t('视频播放失败')}
-                </Text>
-                <Text style={styles.errorText} numberOfLines={4}>
-                  {errorMeta?.detail || error}
-                </Text>
-                <View style={styles.errorActionRow}>
-                  <ScalePressable
-                    style={styles.errorBtn}
-                    activeOpacity={0.85}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('重试')}
-                    onPress={() => {
-                      if (onRetry) onRetry();
-                      else usePlayerStore.getState().requestKernelRebuild();
-                      showControls();
-                    }}
+                  <ScrollView
+                    bounces={false}
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={styles.errorScrollContent}
                   >
-                    <Text style={styles.errorBtnText}>{t('重试')}</Text>
-                  </ScalePressable>
-                  {canSwitchKernel ? (
-                    <ScalePressable
-                      style={styles.errorAltBtn}
-                      activeOpacity={0.82}
-                      accessibilityRole="button"
-                      accessibilityLabel={useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
-                      onPress={() => {
-                        const store = usePlayerStore.getState();
-                        store.clearError();
-                        store.setUseWebKernel(!useWebKernel);
-                        showControls();
-                      }}
+                    <View
+                      style={[
+                        styles.errorIconBadge,
+                        {
+                          backgroundColor: terminal
+                            ? Palettes.dark.warningSoft
+                            : Palettes.dark.dangerSoft,
+                        },
+                      ]}
                     >
-                      <Text style={styles.errorAltBtnText}>
-                        {useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
-                      </Text>
-                    </ScalePressable>
-                  ) : null}
+                      <MaterialCommunityIcons
+                        name={terminal ? 'cloud-off-outline' : 'alert-circle-outline'}
+                        size={24}
+                        color={terminal ? Palettes.dark.warning : Palettes.dark.danger}
+                      />
+                    </View>
+                    <Text style={styles.errorTitle} numberOfLines={2}>
+                      {errorMeta?.title || t('视频播放失败')}
+                    </Text>
+                    <Text style={styles.errorText} numberOfLines={4}>
+                      {errorMeta?.detail || error}
+                    </Text>
+                    <View style={styles.errorActionRow}>
+                      <ScalePressable
+                        style={styles.errorBtn}
+                        activeOpacity={0.85}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('重试')}
+                        onPress={() => {
+                          if (onRetry) onRetry();
+                          else usePlayerStore.getState().requestKernelRebuild();
+                          showControls();
+                        }}
+                      >
+                        <Text style={styles.errorBtnText}>{t('重试')}</Text>
+                      </ScalePressable>
+                      {canSwitchKernel ? (
+                        <ScalePressable
+                          style={styles.errorAltBtn}
+                          activeOpacity={0.82}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            useWebKernel ? t('切回原生播放器') : t('切换网页播放器')
+                          }
+                          onPress={() => {
+                            const store = usePlayerStore.getState();
+                            store.clearError();
+                            store.setUseWebKernel(!useWebKernel);
+                            showControls();
+                          }}
+                        >
+                          <Text style={styles.errorAltBtnText}>
+                            {useWebKernel ? t('切回原生播放器') : t('切换网页播放器')}
+                          </Text>
+                        </ScalePressable>
+                      ) : null}
+                    </View>
+                  </ScrollView>
                 </View>
               </View>
             );
@@ -1686,7 +1723,7 @@ export function PlayerChrome({
         <Reanimated.View
           entering={reduceMotion ? undefined : FadeIn.duration(140)}
           exiting={reduceMotion ? undefined : FadeOut.duration(120)}
-          style={styles.speedBoostWrap}
+          style={[styles.speedBoostWrap, { top: insets.top + 52 }]}
           pointerEvents="none"
         >
           <View style={[styles.speedBoostPill, useClearGlass && styles.clearGlassSurface]}>
@@ -1809,6 +1846,7 @@ export function PlayerChrome({
         >
           <ScalePressable
             style={[styles.dockedFsBtn, useClearGlass && styles.clearGlassSurface]}
+            hitSlop={DOCKED_FS_HIT_SLOP}
             onPress={toggleFullscreen}
             activeOpacity={0.8}
             accessibilityLabel={t('全屏')}
@@ -1908,6 +1946,7 @@ export function PlayerChrome({
                   <View style={styles.abPillRow} pointerEvents="box-none">
                     <ScalePressable
                       style={styles.abPill}
+                      hitSlop={AB_PILL_HIT_SLOP}
                       onPress={handleToggleAbLoop}
                       activeOpacity={0.8}
                     >
@@ -1921,6 +1960,7 @@ export function PlayerChrome({
                     {abLoopEnd != null && trimLoop ? (
                       <ScalePressable
                         style={styles.abTrimBtn}
+                        hitSlop={AB_PILL_HIT_SLOP}
                         onPress={() => trimLoop(abLoopStart, abLoopEnd)}
                         activeOpacity={0.8}
                       >
@@ -1934,9 +1974,9 @@ export function PlayerChrome({
                         usePlayerStore.getState().clearAbLoop();
                         showToast(t('已取消 A-B 循环'));
                       }}
-                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      hitSlop={AB_CLOSE_HIT_SLOP}
                     >
-                      <MaterialCommunityIcons name="close" size={12} color="#fff" />
+                      <MaterialCommunityIcons name="close" size={13} color="#fff" />
                     </ScalePressable>
                   </View>
                 ) : null}
@@ -2095,6 +2135,7 @@ export function PlayerChrome({
                       <>
                         <ScalePressable
                           style={pocketBtnStyle}
+                          hitSlop={CTRL_BTN_HIT_SLOP}
                           onPress={togglePlay}
                           accessibilityLabel={playing ? t('暂停') : t('播放')}
                         >
@@ -2111,6 +2152,7 @@ export function PlayerChrome({
                     {showPocketDownload ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={() => void runDownload()}
                         accessibilityLabel={t('下载录播')}
                       >
@@ -2130,6 +2172,7 @@ export function PlayerChrome({
                     {showPocketClip ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={() => {
                           setClipPreset(null);
                           setClipOpen(true);
@@ -2143,6 +2186,7 @@ export function PlayerChrome({
                     {canCleanSnapshot ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={runCleanSnapshot}
                         accessibilityLabel={t('纯净截图')}
                       >
@@ -2153,6 +2197,7 @@ export function PlayerChrome({
                     {showPocketSearch ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={() => setDanmakuSearchVisible(true)}
                         accessibilityLabel={t('搜弹幕空降')}
                       >
@@ -2163,6 +2208,7 @@ export function PlayerChrome({
                     {showPocketFullscreen ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={toggleFullscreen}
                         accessibilityLabel={t(fullscreen ? '退出全屏' : '横屏')}
                       >
@@ -2176,6 +2222,7 @@ export function PlayerChrome({
                     ) : null}
                     <ScalePressable
                       style={pocketBtnStyle}
+                      hitSlop={CTRL_BTN_HIT_SLOP}
                       onPress={() => setMoreVisible(true)}
                       accessibilityLabel={t('更多')}
                     >
@@ -2185,6 +2232,7 @@ export function PlayerChrome({
                     {giftAction ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={() => giftAction.onPress()}
                         accessibilityLabel={t('礼物')}
                       >
@@ -2194,6 +2242,7 @@ export function PlayerChrome({
                     ) : showPocketClean ? (
                       <ScalePressable
                         style={pocketBtnStyle}
+                        hitSlop={CTRL_BTN_HIT_SLOP}
                         onPress={() => {
                           clearGiftEffectQueue();
                           usePlayerStore.getState().setCleanScreen(true);
@@ -2224,6 +2273,7 @@ export function PlayerChrome({
                 {features.rate && !isLive && !useWebKernel ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={() => setRateSheetVisible(true)}
                     activeOpacity={0.75}
                   >
@@ -2233,6 +2283,7 @@ export function PlayerChrome({
                 {features.danmaku && !useWebKernel ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={toggleDanmaku}
                     activeOpacity={0.75}
                   >
@@ -2252,6 +2303,7 @@ export function PlayerChrome({
                   return (
                     <ScalePressable
                       style={[styles.ctrlBtn, compactCtrlBtn]}
+                      hitSlop={CTRL_BTN_HIT_SLOP}
                       onPress={() => {
                         giftAction.onPress();
                         showControls();
@@ -2269,6 +2321,7 @@ export function PlayerChrome({
                   return (
                     <ScalePressable
                       style={[styles.ctrlBtn, compactCtrlBtn]}
+                      hitSlop={CTRL_BTN_HIT_SLOP}
                       onPress={() => {
                         pipAction.onPress();
                         showControls();
@@ -2287,6 +2340,7 @@ export function PlayerChrome({
                 {!isLive && showInlineDownload ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={() => void runDownload()}
                     activeOpacity={0.75}
                     accessibilityLabel={t('下载录播')}
@@ -2306,6 +2360,7 @@ export function PlayerChrome({
                 {!isLive && canClip && !narrowChrome ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={() => {
                       setClipPreset(null);
                       setClipOpen(true);
@@ -2323,6 +2378,7 @@ export function PlayerChrome({
                 {canCleanSnapshot ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={runCleanSnapshot}
                     activeOpacity={0.75}
                     accessibilityLabel={t('纯净截图')}
@@ -2337,6 +2393,7 @@ export function PlayerChrome({
                 {!isLive && replayItems && replayItems.length > 0 ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={() => setDanmakuSearchVisible(true)}
                     activeOpacity={0.75}
                     accessibilityLabel={t('搜弹幕空降')}
@@ -2351,6 +2408,7 @@ export function PlayerChrome({
                 {!inline || fullscreen ? (
                   <ScalePressable
                     style={[styles.ctrlBtn, compactCtrlBtn]}
+                    hitSlop={CTRL_BTN_HIT_SLOP}
                     onPress={toggleFullscreen}
                     activeOpacity={0.75}
                   >
@@ -2708,13 +2766,20 @@ export function PlayerChrome({
                 <MaterialCommunityIcons
                   name="repeat"
                   size={pocket ? 28 : 22}
-                  color={abLoopStart != null ? TINT : pocket ? '#fff' : palette.labelSecondary}
+                  color={
+                    abLoopStart != null ? sheetAccent : pocket ? '#fff' : palette.labelSecondary
+                  }
                 />
                 <Text
                   style={[
                     styles.moreLabel,
                     {
-                      color: abLoopStart != null ? TINT : pocket ? '#fff' : palette.labelSecondary,
+                      color:
+                        abLoopStart != null
+                          ? sheetAccent
+                          : pocket
+                            ? '#fff'
+                            : palette.labelSecondary,
                     },
                   ]}
                 >
@@ -2871,7 +2936,10 @@ export function PlayerChrome({
       ) : null}
       <AppleBottomSheet
         visible={danmakuSearchVisible}
-        onClose={() => setDanmakuSearchVisible(false)}
+        onClose={() => {
+          Keyboard.dismiss();
+          setDanmakuSearchVisible(false);
+        }}
         backdropColor="rgba(0,0,0,0.5)"
         radius={22}
         handleColor={pocket ? 'rgba(255,255,255,0.28)' : undefined}
@@ -2890,7 +2958,10 @@ export function PlayerChrome({
             {t('搜弹幕空降')}
           </Text>
           <ScalePressable
-            onPress={() => setDanmakuSearchVisible(false)}
+            onPress={() => {
+              Keyboard.dismiss();
+              setDanmakuSearchVisible(false);
+            }}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             pressedScale={0.9}
             accessibilityRole="button"
@@ -2925,17 +2996,18 @@ export function PlayerChrome({
                     styles.peakChip,
                     {
                       backgroundColor: pocket ? 'rgba(255,111,145,0.18)' : palette.tintSoft,
-                      borderColor: TINT,
+                      borderColor: sheetAccent,
                     },
                   ]}
                   activeOpacity={0.78}
                   onPress={() => {
+                    Keyboard.dismiss();
                     setDanmakuSearchVisible(false);
                     usePlayerStore.getState().setSeekTarget(peak.startSec);
                     showToast(t('已空降至 {time}', { time: formatPlayTime(peak.startSec) }));
                   }}
                 >
-                  <Text style={styles.peakChipText}>
+                  <Text style={[styles.peakChipText, { color: sheetAccent }]}>
                     {formatPlayTime(peak.startSec)} · {t('{count}条', { count: peak.count })}
                   </Text>
                 </ScalePressable>
@@ -2961,10 +3033,15 @@ export function PlayerChrome({
             value={danmakuQuery}
             onChangeText={setDanmakuQuery}
             returnKeyType="search"
-            keyboardAppearance="dark"
+            keyboardAppearance={pocket ? 'dark' : palette.name}
           />
           {danmakuQuery ? (
-            <ScalePressable onPress={() => setDanmakuQuery('')}>
+            <ScalePressable
+              onPress={() => setDanmakuQuery('')}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={t('清除')}
+            >
               <MaterialCommunityIcons
                 name="close-circle"
                 size={16}
@@ -2999,12 +3076,15 @@ export function PlayerChrome({
               ]}
               activeOpacity={0.75}
               onPress={() => {
+                Keyboard.dismiss();
                 setDanmakuSearchVisible(false);
                 usePlayerStore.getState().setSeekTarget(item.time);
                 showToast(t('已空降至 {time}', { time: formatPlayTime(item.time) }));
               }}
             >
-              <Text style={styles.danmakuRowTime}>{formatPlayTime(item.time)}</Text>
+              <Text style={[styles.danmakuRowTime, { color: sheetAccent }]}>
+                {formatPlayTime(item.time)}
+              </Text>
               <Text
                 style={[styles.danmakuRowText, { color: pocket ? '#fff' : palette.label }]}
                 numberOfLines={2}
@@ -3147,7 +3227,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     includeFontPadding: false,
   },
-  pocketClose: { width: 36, height: 36, borderRadius: 18, borderCurve: 'continuous' },
+  pocketClose: { width: 40, height: 40, borderRadius: 20, borderCurve: 'continuous' },
   pocketBottomRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   pocketInputWrap: { flex: 1, minWidth: 0 },
   pocketComments: {
@@ -3452,7 +3532,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    top: 56,
     zIndex: 25,
     alignItems: 'center',
     justifyContent: 'center',
@@ -3519,20 +3598,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   rateChipText: { fontSize: 14, fontFamily: fontFamily.system, fontWeight: '700' },
-  errorWrap: {
-    position: 'absolute',
-    left: 24,
-    right: 24,
-    top: '32%',
-    maxWidth: 340,
-    alignSelf: 'center',
+  errorOverlay: {
+    ...StyleSheet.absoluteFillObject,
     zIndex: 40,
     alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorWrap: {
+    width: '100%',
+    maxWidth: 340,
     backgroundColor: 'rgba(20,21,28,0.88)',
     borderColor: 'rgba(255,255,255,0.14)',
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 20,
     borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  errorScrollContent: {
+    alignItems: 'center',
     padding: 18,
   },
   errorIconBadge: {
@@ -3755,9 +3838,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   abPillClose: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',

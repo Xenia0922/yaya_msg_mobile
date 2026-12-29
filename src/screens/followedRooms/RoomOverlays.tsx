@@ -245,8 +245,7 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
           borderTopRightRadius: 24,
           borderCurve: 'continuous',
           paddingTop: 2,
-          paddingBottom:
-            Platform.OS === 'ios' && kbHeight > 0 ? kbHeight + 10 : Math.max(18, bottomInset + 12),
+          paddingBottom: kbHeight > 0 ? kbHeight + 10 : Math.max(18, bottomInset + 12),
         },
       ]}
     >

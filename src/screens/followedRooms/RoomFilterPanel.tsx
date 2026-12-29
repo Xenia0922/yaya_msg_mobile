@@ -67,6 +67,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
             <ScalePressable
               key={opt.key}
               activeOpacity={0.72}
+              hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
               onPress={() => onToggleType(opt.key)}
               style={[
                 styles.roomTypeFilterChip,
@@ -97,6 +98,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
         <ScalePressable
           key="__calendar_jump__"
           activeOpacity={0.72}
+          hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
           onPress={onOpenCalendar}
           style={[
             styles.roomDateFilterChip,
@@ -128,6 +130,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
             <ScalePressable
               key={opt.key}
               activeOpacity={0.72}
+              hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
               onPress={() => onSelectDate(opt.key)}
               style={[
                 styles.roomDateFilterChip,
@@ -154,6 +157,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
             <ScalePressable
               key={d.key}
               activeOpacity={0.72}
+              hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
               onPress={() => onSelectDate(d.key)}
               style={[
                 styles.roomDateFilterChip,
@@ -178,6 +182,7 @@ export const RoomFilterPanel = React.memo(function RoomFilterPanel({
           <ScalePressable
             key="__reset__"
             activeOpacity={0.72}
+            hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
             onPress={onReset}
             style={[
               styles.roomDateFilterChip,

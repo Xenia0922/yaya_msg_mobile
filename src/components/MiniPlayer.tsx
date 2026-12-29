@@ -61,9 +61,11 @@ const H_MIN = 104;
 
 const MINI_VIDEO_RADIUS = 22;
 
-const CAPSULE_W = 180;
-const RADIO_CAPSULE_W = 224;
+const CAPSULE_W = 198;
+const RADIO_CAPSULE_W = 246;
 const CAPSULE_H = 44;
+const CAPSULE_BTN_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
+const CAPSULE_CLOSE_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 6 };
 
 const SCALE_SMALL = 0.74;
 const SCALE_LARGE = 1.18;
@@ -989,12 +991,14 @@ export function MiniPlayer() {
                   pressedScale={0.88}
                   disabled={recBusy}
                   onPress={() => void handleCapsuleRecordToggle()}
-                  hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                  hitSlop={CAPSULE_BTN_HIT_SLOP}
+                  style={styles.capsuleActionBtn}
+                  accessibilityRole="button"
                   accessibilityLabel={isRecordingCapsule ? t('停止录制') : t('录制')}
                 >
                   <MaterialCommunityIcons
                     name={isRecordingCapsule ? 'stop-circle' : 'record-circle-outline'}
-                    size={15}
+                    size={16}
                     color={isRecordingCapsule ? palette.danger : palette.labelSecondary}
                   />
                 </ScalePressable>
@@ -1002,11 +1006,14 @@ export function MiniPlayer() {
               <ScalePressable
                 pressedScale={0.88}
                 onPress={handlePlayToggle}
-                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                hitSlop={CAPSULE_BTN_HIT_SLOP}
+                style={styles.capsuleActionBtn}
+                accessibilityRole="button"
+                accessibilityLabel={playing ? t('暂停') : t('播放')}
               >
                 <MaterialCommunityIcons
                   name={playing ? 'pause' : 'play'}
-                  size={14}
+                  size={16}
                   color={palette.label}
                 />
               </ScalePressable>
@@ -1014,9 +1021,12 @@ export function MiniPlayer() {
               <ScalePressable
                 pressedScale={0.88}
                 onPress={handleCapsuleClose}
-                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                hitSlop={CAPSULE_CLOSE_HIT_SLOP}
+                style={[styles.capsuleActionBtn, styles.capsuleCloseBtn]}
+                accessibilityRole="button"
+                accessibilityLabel={t('关闭')}
               >
-                <MaterialCommunityIcons name="close" size={12} color={palette.labelSecondary} />
+                <MaterialCommunityIcons name="close" size={14} color={palette.labelSecondary} />
               </ScalePressable>
             </View>
           </Reanimated.View>
@@ -1095,8 +1105,9 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: 4,
+    paddingLeft: 10,
+    paddingRight: 6,
   },
   capsuleTapArea: {
     flex: 1,
@@ -1104,6 +1115,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     minWidth: 0,
+    height: '100%',
+  },
+  capsuleActionBtn: {
+    width: 30,
+    height: 36,
+    borderRadius: 15,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  capsuleCloseBtn: {
+    marginLeft: 2,
   },
   capsuleTitle: { flex: 1, fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600' },
 

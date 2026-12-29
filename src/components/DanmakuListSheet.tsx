@@ -355,6 +355,10 @@ export function DanmakuListSheet({
   );
 
   const kbHeight = useKeyboardHeight(visible);
+  const baseBottomPad = Math.max(insets.bottom, 8);
+  const maxSheetH = Math.max(220, Math.round(screenH - insets.top - 24));
+  const sheetH = kbHeight > 0 ? Math.min(maxSheetH, panelH + kbHeight) : panelH;
+  const sheetBottomPad = kbHeight > 0 ? kbHeight + 8 : baseBottomPad;
 
   return (
     <AppleBottomSheet
@@ -366,11 +370,8 @@ export function DanmakuListSheet({
       sheetStyle={[
         styles.sheet,
         {
-          height: panelH,
-          paddingBottom:
-            Platform.OS === 'ios' && kbHeight > 0
-              ? kbHeight + 8
-              : Math.max(insets.bottom, 8) + (kbHeight > 0 ? kbHeight : 0),
+          height: sheetH,
+          paddingBottom: sheetBottomPad,
         },
       ]}
     >
@@ -540,7 +541,7 @@ export function DanmakuListSheet({
             }
           />
           <ScalePressable
-            style={styles.scrollBottomBtn}
+            style={[styles.scrollBottomBtn, { bottom: sheetBottomPad + 14 }]}
             onPress={() => {
               if (live) listRef.current?.scrollToOffset({ offset: 0, animated: true });
               else listRef.current?.scrollToEnd({ animated: true });

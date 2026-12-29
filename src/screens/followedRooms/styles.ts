@@ -215,7 +215,7 @@ export const styles = StyleSheet.create({
   roomTypeFilterWrap: {
     paddingHorizontal: 10,
     paddingBottom: 6,
-    gap: 4,
+    gap: 8,
   },
   roomTypeFilterScroll: {
     flexDirection: 'row',
@@ -224,9 +224,9 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   roomTypeFilterChip: {
-    height: 28,
-    paddingHorizontal: 10,
-    borderRadius: 14,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 17,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
@@ -239,9 +239,9 @@ export const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   roomDateFilterChip: {
-    height: 25,
-    paddingHorizontal: 9,
-    borderRadius: 12.5,
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: 17,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
@@ -652,9 +652,11 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
   },
   smallMsgTap: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    flexShrink: 1,
+    minHeight: 34,
+    paddingVertical: 6,
     maxWidth: '100%',
   },
   lastTag: {

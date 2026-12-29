@@ -166,12 +166,14 @@ export function Button({
     borderCurve: 'continuous',
   };
 
+  const filledBg = palette.name === 'dark' ? '#CE3661' : palette.tint;
+
   const surfaceBox: StyleProp<ViewStyle> = [
     styles.box,
     baseBox,
     shouldStretch ? styles.full : null,
     variant === 'filled'
-      ? { backgroundColor: palette.tint }
+      ? { backgroundColor: filledBg }
       : variant === 'destructive'
         ? { backgroundColor: palette.danger }
         : variant === 'tinted'

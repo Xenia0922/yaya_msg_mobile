@@ -30,6 +30,9 @@ import { GlassSurface } from '../components/GlassSurface';
 const ENTER_SPRING = APPLE_SPRING_SHEET;
 const RESET_SPRING = APPLE_SPRING_SNAPPY;
 const COVER_SPRING = APPLE_SPRING_STANDARD;
+const CTRL_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
+const PLAY_HIT_SLOP = { top: 4, bottom: 4, left: 2, right: 2 };
+const CLOSE_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 6 };
 
 const MiniProgressLine = React.memo(function MiniProgressLine({
   tintColor,
@@ -464,7 +467,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
               <ScalePressable
                 onPress={handlePrev}
                 pressedScale={0.88}
-                hitSlop={6}
+                hitSlop={CTRL_HIT_SLOP}
                 style={styles.smallCtrlBtn}
                 accessibilityRole="button"
                 accessibilityLabel={t('上一首')}
@@ -474,7 +477,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
               <ScalePressable
                 onPress={handleToggle}
                 pressedScale={0.9}
-                hitSlop={4}
+                hitSlop={PLAY_HIT_SLOP}
                 style={[styles.playBtn, { backgroundColor: palette.tintSoft }]}
                 accessibilityRole="button"
                 accessibilityLabel={isLoading ? t('取消') : showPause ? t('暂停') : t('播放')}
@@ -492,7 +495,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
               <ScalePressable
                 onPress={handleNext}
                 pressedScale={0.88}
-                hitSlop={6}
+                hitSlop={CTRL_HIT_SLOP}
                 style={styles.smallCtrlBtn}
                 accessibilityRole="button"
                 accessibilityLabel={t('下一首')}
@@ -503,7 +506,7 @@ export default React.memo(function MiniPlayerBar({ onOpenFullScreen, bottomOffse
               <ScalePressable
                 onPress={handleClose}
                 pressedScale={0.86}
-                hitSlop={8}
+                hitSlop={CLOSE_HIT_SLOP}
                 style={styles.closeBtn}
                 accessibilityRole="button"
                 accessibilityLabel={t('隐藏播放栏')}
@@ -571,34 +574,34 @@ const styles = StyleSheet.create({
   },
   info: { flex: 1, minWidth: 0 },
   lyricBox: { width: '100%' },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   playBtn: {
-    width: 36,
-    height: 36,
+    width: 38,
+    height: 38,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 18,
+    borderRadius: 19,
     borderCurve: 'continuous',
   },
   smallCtrlBtn: {
-    width: 30,
+    width: 34,
     height: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 15,
+    borderRadius: 17,
     borderCurve: 'continuous',
   },
   closeDivider: {
     width: StyleSheet.hairlineWidth,
     height: 16,
-    marginHorizontal: 1,
+    marginHorizontal: 2,
   },
   closeBtn: {
-    width: 24,
+    width: 32,
     height: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 12,
+    borderRadius: 16,
     borderCurve: 'continuous',
   },
 });
