@@ -488,7 +488,7 @@ function MainTabBar({
     (key: string) => {
       const curState = stateRef.current;
       const index = curState.routes.findIndex((r) => r.name === key);
-      if (index < 0) return;
+      if (index < 0) return false;
       const route = curState.routes[index];
       const event = navigation.emit({
         type: 'tabPress',
@@ -500,7 +500,9 @@ function MainTabBar({
         startTransition(() => {
           navigation.navigate(route.name);
         });
+        return true;
       }
+      return !event.defaultPrevented;
     },
     [navigation],
   );

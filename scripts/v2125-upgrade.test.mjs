@@ -143,7 +143,11 @@ const globalFeedMod = load('../src/services/globalRoomFeed.ts', {
       return () => sessionListeners.delete(fn);
     },
   },
-  '../store': { useMemberStore: { getState: () => ({ members: [sampleMember] }) } },
+  '../store': {
+    useMemberStore: { getState: () => ({ members: [sampleMember] }) },
+    useSettingsStore: { getState: () => ({ settings: { p48Token: 'tok-test' } }) },
+  },
+  '../utils/pocketToken': { normalizePocketToken: (raw) => String(raw || '').trim() },
   '../utils/runtimeLog': runtimeLogMod,
 });
 

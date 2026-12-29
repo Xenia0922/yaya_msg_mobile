@@ -80,6 +80,7 @@ object PushConfigStore {
   private const val KEY_NIM_ACCOUNT = "nim_account"
   private const val KEY_NIM_TOKEN = "nim_token"
   private const val KEY_POCKET_TOKEN = "pocket_token"
+  private const val KEY_AUTH_EXPIRED_TOKEN = "auth_expired_token"
   private const val KEY_POCKET_DEVICE_ID = "pocket_device_id"
   private const val KEY_POCKET_CLIENT_PROFILE = "pocket_client_profile"
   private const val KEY_SELF_ACCOUNT_ID = "self_account_id"
@@ -271,6 +272,10 @@ object PushConfigStore {
     if (cleanNimToken.isEmpty()) editor.remove(KEY_NIM_TOKEN) else editor.putString(KEY_NIM_TOKEN, cleanNimToken)
     val cleanPocketToken = config.pocketToken.trim()
     if (cleanPocketToken.isEmpty()) editor.remove(KEY_POCKET_TOKEN) else editor.putString(KEY_POCKET_TOKEN, cleanPocketToken)
+    val prevExpiredToken = p.getString(KEY_AUTH_EXPIRED_TOKEN, "") ?: ""
+    if (prevExpiredToken.isNotEmpty() && prevExpiredToken != cleanPocketToken) {
+      editor.remove(KEY_AUTH_EXPIRED_TOKEN)
+    }
 
     if (accountChanged) {
       editor
@@ -392,10 +397,26 @@ object PushConfigStore {
     prefs(context).edit().putBoolean(KEY_STOPPED_BY_NOTIFICATION, stopped).apply()
   }
 
+  fun getAuthExpiredToken(context: Context): String = synchronized(storeLock) {
+    prefs(context).getString(KEY_AUTH_EXPIRED_TOKEN, "") ?: ""
+  }
+
+  fun setAuthExpiredToken(context: Context, token: String) = synchronized(storeLock) {
+    val clean = token.trim()
+    val editor = prefs(context).edit()
+    if (clean.isEmpty()) {
+      editor.remove(KEY_AUTH_EXPIRED_TOKEN)
+    } else {
+      editor.putString(KEY_AUTH_EXPIRED_TOKEN, clean)
+    }
+    editor.apply()
+  }
+
   fun clearSensitiveCredentials(context: Context) = synchronized(storeLock) {
     prefs(context).edit()
       .remove(KEY_NIM_TOKEN)
       .remove(KEY_POCKET_TOKEN)
+      .remove(KEY_AUTH_EXPIRED_TOKEN)
       .apply()
   }
 

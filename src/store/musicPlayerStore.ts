@@ -757,12 +757,8 @@ export const useMusicPlayerStore = create<MusicPlayerState>()(
             const hasK3 = k3 !== '||' && s.favorites.includes(k3);
             const hasK2 = k2 !== '|' && s.favorites.includes(k2);
             const hasId = s.favorites.includes(id);
-            if (hasK3) {
-              return { favorites: s.favorites.filter((f) => f !== k3) };
-            }
-            if (hasId || hasK2) {
-              const rest = s.favorites.filter((f) => f !== id && f !== k2);
-              return { favorites: [...rest, k3 !== '||' ? k3 : id] };
+            if (hasK3 || hasId || hasK2) {
+              return { favorites: s.favorites.filter((f) => f !== id && f !== k2 && f !== k3) };
             }
             return { favorites: [...s.favorites, k3 !== '||' ? k3 : k2 !== '|' ? k2 : id] };
           }

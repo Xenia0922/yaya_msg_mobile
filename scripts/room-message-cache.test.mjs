@@ -370,4 +370,136 @@ await (async () => {
   }
 })();
 
+// 9. P0/P1 防崩溃与房间隔离契约检查
+{
+  const yayaRefreshKt = readFileSync(
+    new URL(
+      '../android/app/src/main/java/com/yk1z/yayamsg/YayaRefreshFixModule.kt',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  assert.doesNotMatch(
+    yayaRefreshKt,
+    /setLayerType\s*\(\s*View\.LAYER_TYPE_HARDWARE/,
+    'YayaRefreshFixModule.kt 不得切换 BlurView 到 LAYER_TYPE_HARDWARE',
+  );
+  assert.doesNotMatch(
+    yayaRefreshKt,
+    /setLayerType\s*\(\s*View\.LAYER_TYPE_NONE/,
+    'YayaRefreshFixModule.kt 不得切换 BlurView 到 LAYER_TYPE_NONE',
+  );
+  assert.match(yayaRefreshKt, /isAttachedToWindow/);
+  assert.match(yayaRefreshKt, /isHardwareAccelerated/);
+  assert.doesNotMatch(yayaRefreshKt, /postDelayed\s*\(\s*reapplyFreezeRunnable/);
+
+  const perfFlatListSrc = readFileSync(
+    new URL('../src/components/PerfFlatList.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(
+    perfFlatListSrc,
+    /\bsetBlurFreeze\b/,
+    'PerfFlatList.tsx 不得在列表滚动时切换全局 BlurFreeze',
+  );
+
+  const floatingTopDockSrc = readFileSync(
+    new URL('../src/components/FloatingTopDockBar.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    floatingTopDockSrc,
+    /const frostedOnly = useFrosted \|\| \(Platform\.OS === 'android' && hidden\);/,
+  );
+  assert.equal(
+    (floatingTopDockSrc.match(/frostedOnly=\{frostedOnly\}/g) || []).length,
+    2,
+    'FloatingTopDockBar 左右两颗胶囊均应在 Android hidden 时卸载实时 BlurView',
+  );
+
+  const floatingTabHeaderSrc = readFileSync(
+    new URL('../src/components/FloatingTabHeader.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(floatingTabHeaderSrc, /badgePill:\s*\{[\s\S]*?top:\s*0,[\s\S]*?right:\s*-1,/);
+
+  const roomsSrc = readFileSync(
+    new URL('../src/screens/FollowedRoomsScreen.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    roomsSrc,
+    /const roomChatListProps = useMemo\([\s\S]*?removeClippedSubviews:\s*false,/,
+    'roomChatListProps 必须显式设置 removeClippedSubviews: false',
+  );
+  assert.match(
+    roomsSrc,
+    /const openRoom = useCallback\([\s\S]*?includeFans = false,/,
+    'openRoom 的 includeFans 默认值必须为 false（每次进房默认只看成员）',
+  );
+  assert.doesNotMatch(
+    roomsSrc,
+    /includeFans \? 'idol' : 'all'/,
+    'openRoom 磁盘缓存不得跨作用域回退读取另一 scope',
+  );
+  assert.doesNotMatch(
+    roomsSrc,
+    /\bSpringIconPop\b/,
+    'FollowedRoomsScreen.tsx 列表行不得继续使用 SpringIconPop',
+  );
+  assert.match(
+    roomsSrc,
+    /\} else if \(channelChanged \|\| scopeChanged\) \{/,
+    'openRoom 在同房间切换 scope 重进时必须同步替换消息与分页游标',
+  );
+  assert.match(
+    roomsSrc,
+    /finalHasMore = effectiveCacheSource\.hasMore;\s*qchatHistoryCursorRef\.current = null;/,
+    '缓存重叠覆盖 finalNextTime 时必须清空过期 qchatHistoryCursorRef',
+  );
+  assert.match(
+    roomsSrc,
+    /if \(!usedQChatSource\) \{\s*setFollowedError\(\(prev\) => \(isPocketAuthError\(prev\) \? '' : prev\)\);\s*\}/,
+    '仅 Pocket HTTP 成功时才可清除 401004 followedError 提示',
+  );
+  assert.match(
+    roomsSrc,
+    /\(incBeginTime === 0 \|\| qc\.oldestRawTime > incBeginTime\)/,
+    'refreshRoomMessages 在空作用域被粉丝消息刷满时应允许回退 HTTP 房主接口',
+  );
+
+  const coverToFileSrc = readFileSync(
+    new URL('../src/utils/coverToFile.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(coverToFileSrc, /evictedNames\.has\(name\)/);
+  assert.doesNotMatch(
+    coverToFileSrc,
+    /if\s*\(\s*isR2\s*&&\s*evictedNames\.size\s*>\s*0\s*\)/,
+    'coverToFile 淘汰非 R2 封面时也应同步清理内存 coverDataCache',
+  );
+
+  const videoSnapKt = readFileSync(
+    new URL(
+      '../android/app/src/main/java/com/yk1z/yayamsg/VideoSnapshotModule.kt',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  assert.match(videoSnapKt, /inJustDecodeBounds\s*=\s*true/);
+  assert.match(videoSnapKt, /inSampleSize\s*=\s*sampleSize/);
+
+  const globalFeedSrc = readFileSync(
+    new URL('../src/services/globalRoomFeed.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(globalFeedSrc, /聊天室尚未连接/);
+  assert.match(globalFeedSrc, /聊天室连接已断开/);
+  assert.match(globalFeedSrc, /clearSeedRetryTimer\(\)/);
+  assert.match(
+    globalFeedSrc,
+    /normalizePocketToken\(useSettingsStore\.getState\(\)\.settings\.p48Token\)/,
+  );
+}
+
 console.log('房间消息本地缓存核心逻辑测试通过');

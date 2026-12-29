@@ -7,7 +7,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 object NimGlobalFeedHub {
   const val GLOBAL_FEED_ROOM_ID = "59260116"
   private const val HEARTBEAT_FOREGROUND_MS = 15_000L
-  private const val HEARTBEAT_BACKGROUND_MS = 60_000L
+  private const val HEARTBEAT_BACKGROUND_MS = 40_000L
 
   private val lock = Any()
   private val main = Handler(Looper.getMainLooper())
@@ -266,6 +266,13 @@ object NimGlobalFeedHub {
   }
 
   fun isConnected(): Boolean = synchronized(lock) { client?.isConnected() == true }
+
+  fun lastRxAgeMs(): Long = synchronized(lock) { client?.lastRxAgeMs() ?: Long.MAX_VALUE }
+
+  fun probeAlive(staleThresholdMs: Long = 90_000L): Boolean {
+    val active = synchronized(lock) { client } ?: return false
+    return active.probeAlive(staleThresholdMs)
+  }
 
   fun nudgeReconnect(resetBackoff: Boolean = false) {
     val active: NimChatroomClient?

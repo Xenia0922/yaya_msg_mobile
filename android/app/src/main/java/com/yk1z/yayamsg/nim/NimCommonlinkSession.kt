@@ -79,6 +79,32 @@ class NimCommonlinkSession(
     try { currentSocket?.close() } catch (_: Throwable) {}
   }
 
+  fun lastRxAgeMs(): Long =
+    if (lastRxAt > 0L) (System.currentTimeMillis() - lastRxAt).coerceAtLeast(0L) else Long.MAX_VALUE
+
+  fun probeAlive(staleThresholdMs: Long = 90_000L): Boolean {
+    if (destroyed.get() || stopped || !loggedIn) return false
+    if (lastRxAgeMs() > staleThresholdMs) {
+      forceClose()
+      return false
+    }
+    return try {
+      synchronized(lock) {
+        if (destroyed.get() || stopped || !loggedIn) return false
+        val sock = socket ?: return false
+        val out = output ?: return false
+        val enc = encryptor ?: return false
+        if (sock.isClosed) return false
+        out.write(enc.apply(NimProtocol.makePacket(1, 2, nextSerial())))
+        out.flush()
+      }
+      true
+    } catch (_: Throwable) {
+      forceClose()
+      false
+    }
+  }
+
   private fun post(block: () -> Unit) = main.post(block)
 
   private fun nextSerial(): Int {

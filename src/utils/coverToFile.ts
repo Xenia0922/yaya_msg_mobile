@@ -169,12 +169,25 @@ async function pruneCoverDir(isR2: boolean): Promise<void> {
     );
     stats.sort((a, b) => a.t - b.t);
     const excess = stats.slice(0, stats.length - limit);
+    const evictedNames = new Set<string>();
     await Promise.all(
       excess.map(async (x) => {
         await FileSystem.deleteAsync(x.p, { idempotent: true });
-        if (isR2) diskR2FileNames.delete(x.f);
+        if (isR2) {
+          diskR2FileNames.delete(x.f);
+        }
+        evictedNames.add(x.f);
       }),
     );
+    if (evictedNames.size > 0) {
+      for (const [key, val] of coverDataCache.entries()) {
+        const slashIdx = val.lastIndexOf('/');
+        const name = slashIdx >= 0 ? val.slice(slashIdx + 1) : val;
+        if (evictedNames.has(name)) {
+          coverDataCache.delete(key);
+        }
+      }
+    }
   } catch {
   } finally {
     if (isR2) r2CoverPrunePending = false;

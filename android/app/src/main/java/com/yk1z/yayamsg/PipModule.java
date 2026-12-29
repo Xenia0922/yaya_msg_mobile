@@ -416,14 +416,17 @@ public class PipModule extends ReactContextBaseJavaModule {
   }
 
   private synchronized void cleanupModule() {
-    if (receiverRegistered && savedAppContext != null) {
+    Context ctx = getReactApplicationContext() != null ? getReactApplicationContext().getApplicationContext() : savedAppContext;
+    if (receiverRegistered && ctx != null) {
       try {
-        savedAppContext.unregisterReceiver(toggleReceiver);
+        ctx.unregisterReceiver(toggleReceiver);
       } catch (Throwable ignored) {}
     }
     receiverRegistered = false;
-    savedReactContext = null;
-    savedAppContext = null;
+    if (savedReactContext == getReactApplicationContext()) {
+      savedReactContext = null;
+      savedAppContext = null;
+    }
   }
 
   @Override

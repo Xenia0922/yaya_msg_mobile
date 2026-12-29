@@ -852,6 +852,25 @@ function executeDownloadTask(
             : tryExportToPublicDownloads(savedUri, finalName),
           resolveWithTimeout(danmakuPromise, DANMAKU_FINALIZE_TIMEOUT_MS, {}),
         ]);
+        const exportedPublicUri = (exported as { publicUri?: string }).publicUri;
+        if (pauseRequested) {
+          if (exportedPublicUri) {
+            await deletePublicCopy(exportedPublicUri).catch(() => undefined);
+          }
+          return await persistPausedState();
+        }
+        if (cancelled) {
+          if (exportedPublicUri) {
+            await deletePublicCopy(exportedPublicUri).catch(() => undefined);
+          }
+          await FileSystem.deleteAsync(savedUri, { idempotent: true }).catch(() => undefined);
+          if (danmakuMeta.danmakuLocalUri && danmakuMeta.danmakuLocalUri !== item.danmakuLocalUri) {
+            await FileSystem.deleteAsync(danmakuMeta.danmakuLocalUri, { idempotent: true }).catch(
+              () => undefined,
+            );
+          }
+          throw new Error('下载已取消');
+        }
         if (!danmakuMeta.danmakuLocalUri) {
           // 即使弹幕在视频完成后稍晚返回，也自动回写挂接到已完成记录上，不再直接丢弃。
           void danmakuPromise

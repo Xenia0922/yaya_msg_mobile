@@ -21,6 +21,7 @@ protocol NimChatroomClientListener: AnyObject {
 
 final class NimChatroomClient {
   private static let onlineRefreshMs: Int64 = 10_000
+  private static let minHeartbeatTimeoutMs: Int64 = 90_000
 
   private final class PendingSend {
     let idClient: String
@@ -344,19 +345,29 @@ final class NimChatroomClient {
 
     var buffer = Data()
     var enterSent = false
+    var lastRxAtMs = NimProtocol.nowMs()
     var lastHeartbeat = NimProtocol.nowMs()
     var lastOnlineRequest: Int64 = 0
 
     while isActive(generation) {
       let now = NimProtocol.nowMs()
-      if now - lastHeartbeat >= 15_000 || (pollOnlineCount && now - lastOnlineRequest >= Self.onlineRefreshMs) {
+      let hbInterval: Int64 = 15_000
+      let hbTimeoutMs = max(hbInterval * 3, Self.minHeartbeatTimeoutMs)
+      lock.lock()
+      let isConnectedNow = connected
+      lock.unlock()
+      if isConnectedNow && lastRxAtMs > 0 && now - lastRxAtMs > hbTimeoutMs {
+        sock.close()
+        throw NSError(domain: "NimChatroom", code: -4, userInfo: [NSLocalizedDescriptionKey: "聊天室心跳超时（\(now - lastRxAtMs)ms > \(hbTimeoutMs)ms），强制重连"])
+      }
+      if now - lastHeartbeat >= hbInterval || (pollOnlineCount && now - lastOnlineRequest >= Self.onlineRefreshMs) {
         writeLock.lock()
         do {
           defer { writeLock.unlock() }
           var writes: [Data] = []
           lock.lock()
           if socket === sock, let enc = encryptor {
-            if now - lastHeartbeat >= 15_000 {
+            if now - lastHeartbeat >= hbInterval {
               lastHeartbeat = now
               writes.append(enc.apply(NimProtocol.makePacket(serviceId: 1, commandId: 2, serial: nextSerialLocked())))
             }
@@ -399,6 +410,7 @@ final class NimChatroomClient {
       if chunk.isEmpty {
         throw NSError(domain: "NimChatroom", code: -5, userInfo: [NSLocalizedDescriptionKey: "聊天室连接已断开"])
       }
+      lastRxAtMs = NimProtocol.nowMs()
       let maxFrameSize = 4 * 1024 * 1024
       let maxBufferSize = 8 * 1024 * 1024
       if chunk.count > maxBufferSize || buffer.count > maxBufferSize - chunk.count {
@@ -458,6 +470,8 @@ final class NimChatroomClient {
               self.listener?.onChatroomStatus(self, state: "connected", detail: nil)
             }
           }
+        } else if packet.serviceId == 13 && (packet.commandId == 3 || packet.commandId == 4) {
+          throw NSError(domain: "NimChatroom", code: -9, userInfo: [NSLocalizedDescriptionKey: "聊天室连接被踢出或已关闭（13/\(packet.commandId)）"])
         } else if packet.serviceId == 13 && packet.commandId == 7 {
           try handleMessage(packet.body, sock: sock)
         } else if packet.serviceId == 13 && packet.commandId == 6 {

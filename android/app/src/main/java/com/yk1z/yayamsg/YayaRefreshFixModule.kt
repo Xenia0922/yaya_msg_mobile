@@ -96,17 +96,10 @@ class YayaRefreshFixModule(private val reactContext: ReactApplicationContext) :
 
   private fun applyBlurAutoUpdateTree(view: View, enabled: Boolean) {
     if (view.javaClass.name == "eightbitlab.com.blurview.BlurView") {
+      if (!view.isAttachedToWindow || !view.isHardwareAccelerated) return
+      setBlurAutoUpdateReflect(view, enabled)
       if (enabled) {
-        if (view.layerType != View.LAYER_TYPE_NONE) {
-          view.setLayerType(View.LAYER_TYPE_NONE, null)
-        }
-        setBlurAutoUpdateReflect(view, true)
         view.invalidate()
-      } else {
-        setBlurAutoUpdateReflect(view, false)
-        if (view.layerType != View.LAYER_TYPE_HARDWARE) {
-          view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        }
       }
       return
     }
@@ -119,8 +112,9 @@ class YayaRefreshFixModule(private val reactContext: ReactApplicationContext) :
   }
 
   /**
-   * 在底部 Dock 按下/拖拽/点切滑块动画期间暂停全局 BlurView 的 OnPreDrawListener 并切入硬件纹理层：
-   * 同时补追切 Tab 过程中新挂载的 BlurView（如顶栏分段条），保证滑块全程 120Hz 零重模糊掉帧。
+   * 在底部 Dock 按下/拖拽/点切滑块动画期间暂停全局 BlurView 的 OnPreDrawListener：
+   * 仅切换 blurAutoUpdate（不篡改硬件纹理层，避免 Android 12+ RenderNode/RenderEffect 原生崩溃），
+   * 并最多补追一次 post 帧内新挂载的 BlurView。
    */
   @ReactMethod
   fun setBlurAutoUpdate(enabled: Boolean) {
@@ -128,12 +122,11 @@ class YayaRefreshFixModule(private val reactContext: ReactApplicationContext) :
       try {
         blurAutoUpdateEnabled = enabled
         val decor = reactContext.currentActivity?.window?.decorView ?: return@runOnUiQueueThread
+        if (!decor.isAttachedToWindow) return@runOnUiQueueThread
         decor.removeCallbacks(reapplyFreezeRunnable)
         applyBlurAutoUpdateTree(decor, enabled)
         if (!enabled) {
           decor.post(reapplyFreezeRunnable)
-          decor.postDelayed(reapplyFreezeRunnable, 24L)
-          decor.postDelayed(reapplyFreezeRunnable, 64L)
         }
       } catch (_: Throwable) {
       }

@@ -219,7 +219,13 @@ vm.runInNewContext(transpile('src/services/globalRoomFeed.ts'), {
       };
     }
     if (id === '../store') {
-      return { useMemberStore: { getState: () => ({ members: [memberK] }) } };
+      return {
+        useMemberStore: { getState: () => ({ members: [memberK] }) },
+        useSettingsStore: { getState: () => ({ settings: { p48Token: 'tok-test' } }) },
+      };
+    }
+    if (id === '../utils/pocketToken') {
+      return { normalizePocketToken: (raw) => String(raw || '').trim() };
     }
     if (id === '../utils/runtimeLog') {
       return { logInfo: () => {}, logWarn: () => {} };

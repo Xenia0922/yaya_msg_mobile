@@ -700,4 +700,39 @@ assert.ok(
   'NimQChatClient.swift 在收到 2/5 踢线时严禁调用 session?.requestFastRetry()',
 );
 
+// 14. v2.15.1 iOS 液态玻璃、备用播放器防连跳/播完暂停、旧收藏取消与下载收尾竞态回归
+const floatingDockSrc = readRel('../src/components/FloatingTopDockBar.tsx');
+assert.ok(
+  floatingDockSrc.includes("Platform.OS === 'android' && hidden"),
+  'FloatingTopDockBar 在 iOS 上不得因 push/pop hidden 卸载原生液态玻璃',
+);
+const appSrc = readRel('../App.tsx');
+assert.ok(
+  appSrc.includes('fallbackConsecErrorRef') &&
+    appSrc.includes('sleepAfterTrack') &&
+    appSrc.includes("repeat={playModeG === 'single' && !sleepAfterTrackG}"),
+  'App.tsx fallback <Video> 必须具备连续报错熔断与播完本首暂停支持',
+);
+const musicStoreSrc = readRel('../src/store/musicPlayerStore.ts');
+assert.ok(
+  musicStoreSrc.includes('if (hasK3 || hasId || hasK2)'),
+  'musicPlayerStore toggleFavorite 命中任意历史收藏键时必须首次点击即移除',
+);
+const playerCoreSrc = readRel('../src/player/core/PlayerCore.tsx');
+assert.ok(
+  playerCoreSrc.includes('retryNonce > 0 && pos > 1'),
+  'PlayerCore 重建/重试时必须优先使用当前播放位置而非过期 externalResumeAt',
+);
+const pocketApiParitySrc = readRel('../src/api/pocket48.ts');
+assert.ok(
+  pocketApiParitySrc.includes('status === 401 || (status >= 401000 && status <= 401999)'),
+  'getRoomGateInfo 必须识别数值型 401/401004 登录失效状态码',
+);
+const downloadsSrc = readRel('../src/services/downloads.ts');
+assert.match(
+  downloadsSrc,
+  /resolveWithTimeout\(danmakuPromise,\s*DANMAKU_FINALIZE_TIMEOUT_MS,\s*\{\}\),\s*\]\);[\s\S]{0,400}if\s*\(pauseRequested\)[\s\S]{0,400}if\s*\(cancelled\)/,
+  'downloads finalizeDownload 必须在异步导出和弹幕收尾后复检暂停/取消标记',
+);
+
 console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');

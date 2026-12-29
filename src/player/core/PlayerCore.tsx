@@ -470,10 +470,16 @@ export function PlayerCore({
   if (resumeSnapshotRef.current.key !== resumeKey) {
     const p = usePlayerStore.getState().position;
     const pos = p > 1 ? p : 0;
+    const native =
+      retryNonce > 0 && pos > 1
+        ? pos
+        : externalResumeAt && externalResumeAt > 1
+          ? externalResumeAt
+          : pos;
     resumeSnapshotRef.current = {
       key: resumeKey,
       web: pos,
-      native: externalResumeAt && externalResumeAt > 1 ? externalResumeAt : pos,
+      native,
     };
   }
   const webResumeAt = resumeSnapshotRef.current.web;

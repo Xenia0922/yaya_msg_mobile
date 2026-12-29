@@ -94,6 +94,10 @@ export function getLastQChatConnectError(): string {
   return lastConnectError;
 }
 
+export function isQChatConnected(): boolean {
+  return qchatLiveState === 'connected';
+}
+
 const qchatConnectListeners = new Set<() => void>();
 
 export function onQChatConnected(listener: () => void): () => void {

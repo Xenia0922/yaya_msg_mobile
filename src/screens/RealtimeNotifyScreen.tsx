@@ -1805,9 +1805,10 @@ export default function RealtimeNotifyScreen() {
                   </ScalePressable>
                 </View>
                 <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
-                  提示：ColorOS / HyperOS / OriginOS 杀后台较严，建议同时开启「电池优化白名单 +
-                  允许后台自启动/完全后台运行 +
-                  隐藏后台卡片/多任务加锁」三件套。开启提醒后已自动内置 12 分钟防休眠心跳与 15
+                  提示：ColorOS / HyperOS / OriginOS 杀后台较严。小米/红米请设置「省电策略设为无限制
+                  + 自启动 + 最近任务锁卡」；一加/OPPO
+                  请「点上方“房间发言横幅弹窗”手动开启“横幅通知” +
+                  耗电管理允许完全后台行为」。开启房间提醒后已自动内置 4 分钟防休眠心跳与 15
                   分钟系统持久化守护。
                 </Text>
               </View>

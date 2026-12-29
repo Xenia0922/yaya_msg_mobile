@@ -38,6 +38,7 @@ public class RadioForegroundService extends Service {
 
   private static final int NOTIFICATION_ID = 2025;
   private static final int COVER_MAX_DIM = 512;
+  private static final int MAX_COVER_BYTES = 5 * 1024 * 1024;
   private static final long PAUSE_IDLE_TIMEOUT_MS = 10 * 60 * 1000L;
 
   private PowerManager.WakeLock wakeLock;
@@ -47,7 +48,7 @@ public class RadioForegroundService extends Service {
   private String artist = "";
   private String album = "";
   private String lyric = "";
-  private String coverUrl = "";
+  private volatile String coverUrl = "";
   private Bitmap coverBitmap = null;
   private int coverGeneration = 0;
   private String lastMetaSig = "";
@@ -506,8 +507,16 @@ public class RadioForegroundService extends Service {
   private byte[] readAll(InputStream is) throws java.io.IOException {
     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
     byte[] buf = new byte[8192];
+    int total = 0;
     int n;
-    while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+    while ((n = is.read(buf)) > 0) {
+      total += n;
+      if (total > MAX_COVER_BYTES) {
+        Log.w("RadioFg", "cover exceeds MAX_COVER_BYTES=" + MAX_COVER_BYTES);
+        return null;
+      }
+      out.write(buf, 0, n);
+    }
     return out.toByteArray();
   }
 

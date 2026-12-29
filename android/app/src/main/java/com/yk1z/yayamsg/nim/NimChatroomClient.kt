@@ -149,6 +149,37 @@ class NimChatroomClient(
 
   fun isConnected(): Boolean = !destroyed.get() && !stopped && connected
 
+  fun lastRxAgeMs(): Long =
+    if (lastRxAt > 0L) (System.currentTimeMillis() - lastRxAt).coerceAtLeast(0L) else Long.MAX_VALUE
+
+  fun probeAlive(staleThresholdMs: Long = 90_000L): Boolean {
+    if (destroyed.get() || stopped || !connected) {
+      nudgeReconnect(resetBackoff = true)
+      return false
+    }
+    if (lastRxAgeMs() > staleThresholdMs) {
+      try { synchronized(lock) { socket }?.close() } catch (_: Throwable) {}
+      return false
+    }
+    var sock: Socket? = null
+    return try {
+      synchronized(lock) {
+        sock = socket
+        val out = output
+        val enc = encryptor
+        if (destroyed.get() || stopped || !connected || sock == null || out == null || enc == null || sock!!.isClosed) {
+          return false
+        }
+        out.write(enc.apply(NimProtocol.makePacket(1, 2, nextSerial())))
+        out.flush()
+      }
+      true
+    } catch (_: Throwable) {
+      try { sock?.close() } catch (_: Throwable) {}
+      false
+    }
+  }
+
   fun nudgeReconnect(resetBackoff: Boolean = false) {
     if (!destroyed.get() && !stopped && !connected) {
       if (resetBackoff) {
@@ -354,7 +385,8 @@ class NimChatroomClient(
         if (now - lastHeartbeat >= hbInterval) {
           lastHeartbeat = now
           synchronized(lock) {
-            out.write(encryptor!!.apply(NimProtocol.makePacket(1, 2, nextSerial())))
+            val enc = encryptor ?: throw IOException("聊天室连接已关闭")
+            out.write(enc.apply(NimProtocol.makePacket(1, 2, nextSerial())))
             out.flush()
           }
         }
@@ -362,7 +394,8 @@ class NimChatroomClient(
         if (pollOnlineCount && connected && now - lastOnlineRequest >= ONLINE_REFRESH_MS) {
           lastOnlineRequest = now
           synchronized(lock) {
-            out.write(encryptor!!.apply(NimProtocol.makePacket(13, 13, nextSerial())))
+            val enc = encryptor ?: throw IOException("聊天室连接已关闭")
+            out.write(enc.apply(NimProtocol.makePacket(13, 13, nextSerial())))
             out.flush()
           }
         }
@@ -459,7 +492,8 @@ class NimChatroomClient(
               if (!enterSent) {
                 enterSent = true
                 synchronized(lock) {
-                  out.write(encryptor!!.apply(enterPacket))
+                  val enc = encryptor ?: throw IOException("聊天室连接已关闭")
+                  out.write(enc.apply(enterPacket))
                   out.flush()
                 }
               }
@@ -586,7 +620,8 @@ class NimChatroomClient(
         NimProtocol.encodeProperties(mapOf(1 to message.uuid, 2 to roomId)),
       )
       synchronized(lock) {
-        out.write(encryptor!!.apply(ack))
+        val enc = encryptor ?: throw IOException("聊天室连接已关闭")
+        out.write(enc.apply(ack))
         out.flush()
       }
     }

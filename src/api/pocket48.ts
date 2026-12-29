@@ -1319,9 +1319,23 @@ export const pocketApi = {
       { channelId: String(channelId) },
       { token },
     );
+    const status = Number(
+      (res as ApiEnvelope | null | undefined)?.status ??
+        (res as ApiEnvelope | null | undefined)?.code ??
+        NaN,
+    );
     const detail = responseMessage(res, '');
-    if (res && isPocketAuthError(detail)) {
-      throw new Error(detail);
+    if (
+      res &&
+      (status === 401 || (status >= 401000 && status <= 401999) || isPocketAuthError(detail))
+    ) {
+      const err = new Error(
+        Number.isFinite(status) && status !== 200 && status !== 0
+          ? `${detail || '登录已失效'} (${status})`
+          : detail || '登录已失效',
+      ) as Error & { apiStatus?: number };
+      if (Number.isFinite(status)) err.apiStatus = status;
+      throw err;
     }
     return parseRoomGateResponse(res);
   },

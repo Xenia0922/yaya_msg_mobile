@@ -49,11 +49,13 @@ class PushReviveReceiver : BroadcastReceiver() {
     internal fun runDirectPollFallback(context: Context, config: PushConfig) {
       val appCtx = context.applicationContext
       if (!config.enabled) return
+      val expiredTok = PushConfigStore.getAuthExpiredToken(appCtx)
+      val authBlocked = expiredTok.isNotEmpty() && expiredTok == config.pocketToken
       val tasks = mutableListOf<Pair<String, () -> Unit>>()
-      if (config.flipNotifyEnabled && config.pocketToken.isNotBlank()) {
+      if (!authBlocked && config.flipNotifyEnabled && config.pocketToken.isNotBlank()) {
         tasks.add("yaya-revive-flip" to {
           try {
-            FlipReplyPoller.poll(
+            val res = FlipReplyPoller.poll(
               context = appCtx,
               config = config,
               manualTrigger = false,
@@ -69,15 +71,20 @@ class PushReviveReceiver : BroadcastReceiver() {
               connectTimeoutMs = FALLBACK_HTTP_TIMEOUT_MS,
               readTimeoutMs = FALLBACK_HTTP_TIMEOUT_MS,
             )
+            if (res.authExpired && config.pocketToken.isNotBlank() &&
+              PushConfigStore.load(appCtx).pocketToken == config.pocketToken
+            ) {
+              PushConfigStore.setAuthExpiredToken(appCtx, config.pocketToken)
+            }
           } catch (t: Throwable) {
             Log.w(TAG, "Fallback flip poll failed: ${t.message}")
           }
         })
       }
-      if (config.pmNotifyEnabled && config.pocketToken.isNotBlank()) {
+      if (!authBlocked && config.pmNotifyEnabled && config.pocketToken.isNotBlank()) {
         tasks.add("yaya-revive-pm" to {
           try {
-            PrivateMessagePoller.poll(
+            val res = PrivateMessagePoller.poll(
               context = appCtx,
               config = config,
               manualTrigger = false,
@@ -87,6 +94,11 @@ class PushReviveReceiver : BroadcastReceiver() {
               connectTimeoutMs = FALLBACK_HTTP_TIMEOUT_MS,
               readTimeoutMs = FALLBACK_HTTP_TIMEOUT_MS,
             )
+            if (res.authExpired && config.pocketToken.isNotBlank() &&
+              PushConfigStore.load(appCtx).pocketToken == config.pocketToken
+            ) {
+              PushConfigStore.setAuthExpiredToken(appCtx, config.pocketToken)
+            }
           } catch (t: Throwable) {
             Log.w(TAG, "Fallback PM poll failed: ${t.message}")
           }

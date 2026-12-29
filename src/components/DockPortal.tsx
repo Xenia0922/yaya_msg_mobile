@@ -5,7 +5,7 @@ import { FloatingTopDockBar, type TopDockEntry } from './FloatingTopDockBar';
 export interface BottomDockState {
   items: TabBarItem[];
   activeKey: string;
-  onSelect: (key: string) => void;
+  onSelect: (key: string) => boolean | void;
   hidden: boolean;
   nativeIosDock?: boolean;
 }

@@ -76,6 +76,7 @@ class NimQChatClient(
   @Volatile private var heartbeatIntervalMs: Long = 15_000L
   private var nimClientType: Int = 1
   private var lastKickSwitchAt: Long = 0L
+  private var lastKickBackoffMs: Long = 60_000L
   private var nimKickStreak: Int = 0
   private val rejectedClientTypes = mutableSetOf<Int>()
   private val kickedClientTypes = mutableSetOf<Int>()
@@ -101,9 +102,16 @@ class NimQChatClient(
     synchronized(stateLock) {
       val currentType = nimClientType
       if (code == 417) {
-        if (now - lastKickSwitchAt > 120_000L) {
+        if (now - lastKickSwitchAt > 900_000L) {
           kickedClientTypes.clear()
           nimKickStreak = 0
+        }
+        if (nimKickStreak > 0) {
+          Log.w(
+            "NimCommonlink",
+            "[NIM/QChat] 登录返回 417（clientType=$currentType，streak=$nimKickStreak），近期已被踢线，跳过快速重试",
+          )
+          return false
         }
         lastKickSwitchAt = now
         kickedClientTypes.add(currentType)
@@ -127,35 +135,45 @@ class NimQChatClient(
     val now = System.currentTimeMillis()
     val currentType: Int
     val backoffMs: Long
+    var notifyKicked = false
     synchronized(stateLock) {
-      if (now - lastKickSwitchAt < 1_500L) return
-      if (now - lastKickSwitchAt > 300_000L) {
-        kickedClientTypes.clear()
-        nimKickStreak = 0
+      if (now - lastKickSwitchAt < 1_500L) {
+        currentType = nimClientType
+        backoffMs = lastKickBackoffMs
+        session?.applyKickBackoff(backoffMs)
+      } else {
+        if (now - lastKickSwitchAt > 900_000L) {
+          kickedClientTypes.clear()
+          nimKickStreak = 0
+        }
+        lastKickSwitchAt = now
+        currentType = nimClientType
+        kickedClientTypes.add(currentType)
+        val untried = CLIENT_TYPE_CANDIDATES.firstOrNull {
+          it != currentType && it !in rejectedClientTypes && it !in kickedClientTypes
+        }
+        if (untried != null) {
+          nimClientType = untried
+        }
+        nimKickStreak += 1
+        backoffMs = min(600_000L, 60_000L * (1L shl min(nimKickStreak - 1, 4)))
+        lastKickBackoffMs = backoffMs
+        notifyKicked = true
+        Log.w(
+          "NimCommonlink",
+          "[NIM/QChat] 收到云信 2/5 异端登录踢线（clientType=$currentType，nextType=$nimClientType，streak=$nimKickStreak），退避 ${backoffMs / 1000}s",
+        )
+        session?.applyKickBackoff(backoffMs)
       }
-      lastKickSwitchAt = now
-      currentType = nimClientType
-      kickedClientTypes.add(currentType)
-      val untried = CLIENT_TYPE_CANDIDATES.firstOrNull {
-        it != currentType && it !in rejectedClientTypes && it !in kickedClientTypes
-      }
-      if (untried != null) {
-        nimClientType = untried
-      }
-      nimKickStreak += 1
-      backoffMs = min(600_000L, 60_000L * (1L shl min(nimKickStreak - 1, 3)))
-      Log.w(
-        "NimCommonlink",
-        "[NIM/QChat] 收到云信 2/5 异端登录踢线（clientType=$currentType，nextType=$nimClientType，streak=$nimKickStreak），退避 ${backoffMs / 1000}s",
-      )
-      session?.applyKickBackoff(backoffMs)
     }
     session?.forceClose()
-    post {
-      listener.onNimKicked(
-        currentType,
-        "收到云信 2/5 异端登录踢线（clientType=$currentType），退避 ${backoffMs / 1000}s",
-      )
+    if (notifyKicked) {
+      post {
+        listener.onNimKicked(
+          currentType,
+          "收到云信 2/5 异端登录踢线（clientType=$currentType），退避 ${backoffMs / 1000}s",
+        )
+      }
     }
   }
 
@@ -793,6 +811,12 @@ class NimQChatClient(
 
   fun isQChatConnected(): Boolean =
     !stopped && !destroyed && (synchronized(stateLock) { qchatSession }?.connected == true)
+
+  fun probeAlive(staleThresholdMs: Long = 90_000L): Boolean {
+    if (stopped || destroyed) return false
+    val qchat = synchronized(stateLock) { qchatSession }
+    return qchat != null && qchat.connected && qchat.probeAlive(staleThresholdMs)
+  }
 
   private fun handleNimPacket(packet: NimProtocol.Packet) {
     if (packet.serviceId == 2 && packet.commandId == 5) return

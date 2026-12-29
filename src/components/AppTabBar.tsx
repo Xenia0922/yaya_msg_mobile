@@ -32,7 +32,7 @@ export interface TabBarItem {
 export interface AppTabBarProps {
   items: TabBarItem[];
   activeKey: string;
-  onSelect: (key: string) => void;
+  onSelect: (key: string) => boolean | void;
   hidden?: boolean;
 }
 
@@ -114,24 +114,33 @@ const TabBadgeDot = React.memo(function TabBadgeDot({
   reduceMotion: boolean;
 }) {
   const [mounted, setMounted] = useState(visible);
+  const mountedRef = useRef(visible);
+  mountedRef.current = mounted;
   const badgeSV = useSharedValue(visible ? 1 : 0);
 
   useEffect(() => {
     if (visible) {
-      setMounted(true);
+      if (!mountedRef.current) {
+        mountedRef.current = true;
+        setMounted(true);
+      }
       badgeSV.value = reduceMotion ? 1 : withSpring(1, APPLE_SPRING_BOUNCY);
       return undefined;
     }
-    if (!mounted) return undefined;
+    if (!mountedRef.current) return undefined;
     if (reduceMotion) {
       badgeSV.value = 0;
+      mountedRef.current = false;
       setMounted(false);
       return undefined;
     }
     badgeSV.value = withTiming(0, { duration: 140, easing: Easing.out(Easing.quad) });
-    const t = setTimeout(() => setMounted(false), 150);
+    const t = setTimeout(() => {
+      mountedRef.current = false;
+      setMounted(false);
+    }, 150);
     return () => clearTimeout(t);
-  }, [badgeSV, mounted, reduceMotion, visible]);
+  }, [badgeSV, reduceMotion, visible]);
 
   const badgeAnimStyle = useAnimatedStyle(() => ({
     opacity: badgeSV.value,
@@ -400,7 +409,19 @@ export const AppTabBar = React.memo(function AppTabBar({
       }
       hapticSelection();
       if (rollbackTimerRef.current) clearTimeout(rollbackTimerRef.current);
-      onSelectRef.current(target.key);
+      const selectResult = onSelectRef.current(target.key);
+      if (selectResult === false) {
+        pendingTargetRef.current = null;
+        lastSpringIdxRef.current = activeIndexRef.current;
+        targetIdxSV.value = activeIndexRef.current;
+        litIndexSV.value = activeIndexRef.current;
+        if (fromDrag) {
+          const dest = activeIndexRef.current * cellWRef.current;
+          posSV.value = reduceMotionSV.value ? dest : withSpring(dest, PILL_SPRING);
+        }
+        setDockBlurFrozen(false, 0);
+        return;
+      }
 
       if (fromDrag) {
         rollbackTimerRef.current = setTimeout(() => {

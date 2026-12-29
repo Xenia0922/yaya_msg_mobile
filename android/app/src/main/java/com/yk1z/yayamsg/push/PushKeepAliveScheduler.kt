@@ -15,6 +15,7 @@ object PushKeepAliveScheduler {
   private const val TAG = "PushKeepAliveScheduler"
 
   const val HEARTBEAT_INTERVAL_MS = 12L * 60L * 1000L
+  const val REALTIME_HEARTBEAT_INTERVAL_MS = 4L * 60L * 1000L
   const val JOB_ID_REVIVE = 914801
   const val JOB_INTERVAL_MS = 15L * 60L * 1000L
   const val REQ_CODE_HEARTBEAT = 914810
@@ -70,7 +71,10 @@ object PushKeepAliveScheduler {
           REQ_CODE_HEARTBEAT,
         )
         if (heartbeatPi != null) {
-          val triggerAt = SystemClock.elapsedRealtime() + HEARTBEAT_INTERVAL_MS
+          val wantsRealtimeRoom =
+            cfg.roomNotifyEnabled && cfg.watchedRooms.isNotEmpty() && cfg.nimToken.isNotBlank()
+          val intervalMs = if (wantsRealtimeRoom) REALTIME_HEARTBEAT_INTERVAL_MS else HEARTBEAT_INTERVAL_MS
+          val triggerAt = SystemClock.elapsedRealtime() + intervalMs
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, heartbeatPi)
           } else {

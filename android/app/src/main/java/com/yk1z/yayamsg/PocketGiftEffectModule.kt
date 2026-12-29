@@ -34,6 +34,7 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
   private val queue = ArrayDeque<Effect>()
   private val recentKeys = LinkedHashMap<String, Long>()
   private var playing = false
+  private var invalidated = false
   private var generation = 0L
   private var activeStop: (() -> Unit)? = null
 
@@ -43,14 +44,19 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
   fun playEffect(options: ReadableMap, promise: Promise) {
     try {
       val zipPath = options.getString("zipPath") ?: ""
-      val zipMd5 = (options.getString("zipMd5") ?: "").lowercase()
+      val rawMd5 = (options.getString("zipMd5") ?: "").trim().lowercase()
+      val zipMd5 = if (SAFE_MD5_RE.matches(rawMd5)) rawMd5 else ""
       if (zipPath.isEmpty()) {
         promise.resolve(false)
         return
       }
       val url = if (zipPath.startsWith("http")) zipPath else HOST + zipPath
-      val key = zipMd5.ifEmpty { sha256Hex(zipPath) }
+      val key = zipMd5.ifEmpty { sha256Hex(url) }
       synchronized(this) {
+        if (invalidated) {
+          promise.resolve(false)
+          return
+        }
         val now = System.currentTimeMillis()
         if (recentKeys.entries.any { it.key == key && now - it.value < 30_000L }) {
           promise.resolve(false)
@@ -85,33 +91,63 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
     promise.resolve(true)
   }
 
+  override fun invalidate() {
+    val stop = synchronized(this) {
+      invalidated = true
+      queue.clear()
+      generation += 1
+      activeStop
+    }
+    try {
+      io.shutdownNow()
+    } catch (_: Throwable) {
+    }
+    if (stop != null) {
+      Handler(Looper.getMainLooper()).post { stop() }
+    }
+    super.invalidate()
+  }
+
   private fun drain() {
     val next: Effect
     val playGeneration: Long
     synchronized(this) {
+      if (invalidated) {
+        playing = false
+        return
+      }
       if (playing) return
       val item = queue.pollFirst() ?: return
       playing = true
       next = item
       playGeneration = generation
     }
-    io.execute {
-      val file = try { prepare(next) } catch (_: Throwable) { null }
-      val activity = reactApplicationContext.currentActivity
-      if (file == null || !file.exists() || file.length() <= 1024 ||
-          activity == null || activity.isFinishing || activity.isDestroyed
-      ) {
-        finish()
-        return@execute
+    try {
+      io.execute {
+        val file = try { prepare(next) } catch (_: Throwable) { null }
+        val activity = reactApplicationContext.currentActivity
+        if (file == null || !file.exists() || file.length() <= 1024 ||
+            activity == null || activity.isFinishing || activity.isDestroyed
+        ) {
+          finish()
+          return@execute
+        }
+        activity.runOnUiThread {
+          if (activity.isFinishing || activity.isDestroyed) {
+            finish()
+            return@runOnUiThread
+          }
+          if (synchronized(this) { invalidated || generation != playGeneration }) finish()
+          else play(activity, file, playGeneration)
+        }
       }
-      activity.runOnUiThread {
-        if (synchronized(this) { generation != playGeneration }) finish()
-        else play(activity, file, playGeneration)
-      }
+    } catch (_: Throwable) {
+      finish()
     }
   }
 
   private fun play(activity: Activity, file: File, playGeneration: Long) {
+    if (activity.isFinishing || activity.isDestroyed) { finish(); return }
     val root = activity.window?.decorView as? FrameLayout ?: run { finish(); return }
     val view = PAGView(activity)
     view.setBackgroundColor(Color.TRANSPARENT)
@@ -164,13 +200,14 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
   private fun prepare(effect: Effect): File? {
     val dir = File(reactApplicationContext.cacheDir, "pag_effects")
     if (!dir.exists()) dir.mkdirs()
-    val cached = File(dir, "${effect.key}.pag")
+    val safeKey = if (SAFE_MD5_RE.matches(effect.key)) effect.key else sha256Hex(effect.zipUrl)
+    val cached = File(dir, "$safeKey.pag")
     if (cached.exists() && cached.length() > 1024) return cached
 
     val zipBytes = download(effect.zipUrl) ?: return null
     if (effect.zipMd5.isNotEmpty() && !md5Hex(zipBytes).equals(effect.zipMd5, ignoreCase = true)) return null
     val pagBytes = unzipFirstPag(zipBytes) ?: return null
-    val tmp = File(dir, "${effect.key}.pag.tmp")
+    val tmp = File(dir, "$safeKey.pag.tmp")
     FileOutputStream(tmp).use { it.write(pagBytes) }
     if (!tmp.renameTo(cached)) {
       tmp.copyTo(cached, overwrite = true)
@@ -188,7 +225,27 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
         instanceFollowRedirects = true
         setRequestProperty("User-Agent", UA)
       }
-      if (conn.responseCode !in 200..299) null else conn.inputStream.use { it.readBytes() }
+      if (conn.responseCode !in 200..299) {
+        null
+      } else {
+        conn.inputStream.use { input ->
+          val out = ByteArrayOutputStream()
+          val buf = ByteArray(8192)
+          var total = 0
+          while (true) {
+            val read = input.read(buf)
+            if (read == -1) break
+            if (read > 0) {
+              total += read
+              if (total > MAX_ZIP_BYTES) {
+                throw java.io.IOException("Gift zip exceeds MAX_ZIP_BYTES ($MAX_ZIP_BYTES)")
+              }
+              out.write(buf, 0, read)
+            }
+          }
+          out.toByteArray()
+        }
+      }
     } catch (_: Throwable) {
       null
     } finally {
@@ -234,7 +291,9 @@ class PocketGiftEffectModule(reactContext: ReactApplicationContext) :
     private const val HOST = "https://source.48.cn"
     private const val UA = "PocketFans201807/7.1.43 (Android)"
     private const val MAX_QUEUE = 3
+    private const val MAX_ZIP_BYTES = 25 * 1024 * 1024
     private const val MAX_PAG_BYTES = 20 * 1024 * 1024
+    private val SAFE_MD5_RE = Regex("^[a-f0-9]{8,64}$")
 
     private const val BOTTOM_INSET_DP = 96f
   }

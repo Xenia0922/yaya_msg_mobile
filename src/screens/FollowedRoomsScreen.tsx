@@ -33,6 +33,7 @@ import {
   deleteRoomMessage,
   fetchQChatRoomHistory,
   getQChatSelfAccount,
+  isQChatConnected,
   observeRoomMessages,
   onQChatConnected,
   sendRoomSticker,
@@ -161,7 +162,7 @@ import { shareRemoteImage } from '../services/shareImage';
 import { useSettingsStore, useMemberStore, useUiStore } from '../store';
 import { CenterSpinner } from '../components/Loaders';
 import { EmptyState, ErrorState } from '../components/StateViews';
-import { FadeInView, ScalePressable, SpringIconPop } from '../components/Motion';
+import { FadeInView, ScalePressable } from '../components/Motion';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { AppRefreshControl } from '../components/AppRefreshControl';
 import {
@@ -1174,8 +1175,11 @@ function prefetchRecentRoomImages(messages: ReadonlyArray<RoomMessageWire>): voi
     if (!item) continue;
     const media = roomMedia(item);
     if (!media || media.type !== 'image') continue;
-    const url = String(media.url || '').trim();
-    if (!url || !/^https?:\/\//i.test(url)) continue;
+    const rawUrl = String(media.url || '').trim();
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+    const isSticker = media.title === t('表情');
+    const url = thumbUrl(rawUrl, isSticker ? 400 : 700) || rawUrl;
+    if (!/^https?:\/\//i.test(url)) continue;
     if (!markRoomImagePrefetched(url)) continue;
     pendingRoomImageQueue.push(url);
     queued += 1;
@@ -4746,6 +4750,8 @@ export default function FollowedRoomsScreen() {
       setDebouncedRoomSearch('');
       setRoomMsgTypeFilters([]);
       setRoomDateFilter('all');
+      showFanMessagesRef.current = false;
+      setShowFanMessages(false);
       setRoomFilterOpen(false);
       setDateJumpOpen(false);
       pendingScrollMsgIdRef.current = null;
@@ -6003,7 +6009,7 @@ export default function FollowedRoomsScreen() {
     async (
       inputRoom: Member,
       nextMode: RoomMode = 'big',
-      includeFans = showFanMessages,
+      includeFans = false,
       mode: 'internal' | 'enter' = 'enter',
       fromGlobalFeed = false,
       targetMsg?: { msgId?: string; msgTime?: number },
@@ -6087,6 +6093,7 @@ export default function FollowedRoomsScreen() {
           : [];
       const channelChanged = prevChannel !== channelId;
       const scopeChanged = showFanMessagesRef.current !== includeFans;
+      showFanMessagesRef.current = includeFans;
       if (scrollToIndexRetryTimerRef.current) {
         clearTimeout(scrollToIndexRetryTimerRef.current);
         scrollToIndexRetryTimerRef.current = null;
@@ -6112,7 +6119,13 @@ export default function FollowedRoomsScreen() {
         const cidStr = String(channelId || '').trim();
         if (sidStr && sidStr !== '0' && cidStr && cidStr !== '0') {
           void subscribeRoomChannel(sidStr, cidStr).then((ok) => {
-            if (!ok) logWarn(`[qchat] joinChannel 未成功 sid=${sidStr} cid=${cidStr}`);
+            if (!ok) {
+              if (!isQChatConnected()) {
+                logInfo(`[qchat] joinChannel 已排队等待 QChat 连接 sid=${sidStr} cid=${cidStr}`);
+              } else {
+                logWarn(`[qchat] joinChannel 未成功 sid=${sidStr} cid=${cidStr}`);
+              }
+            }
           });
         }
       }
@@ -6245,7 +6258,7 @@ export default function FollowedRoomsScreen() {
           setRoomNextTime(0);
           setHasMoreMessages(false);
         }
-      } else if (channelChanged) {
+      } else if (channelChanged || scopeChanged) {
         roomMessagesChannelRef.current = channelId;
         if (cachedVisible.length > 0) {
           roomMessagesRef.current = cachedVisible;
@@ -6351,10 +6364,6 @@ export default function FollowedRoomsScreen() {
         const diskPromise =
           !cachedVisible.length && roomCacheLimitRef.current > 0 && openToken
             ? readCachedRoomMessages(openToken, channelId, includeFans ? 'all' : 'idol')
-                .then(async (diskPayload) => {
-                  if (diskPayload?.messages?.length) return diskPayload;
-                  return readCachedRoomMessages(openToken, channelId, includeFans ? 'idol' : 'all');
-                })
                 .then(async (diskPayload) => {
                   if (!diskPayload?.messages?.length) return diskPayload;
                   let resolvedPayload = diskPayload;
@@ -6665,6 +6674,7 @@ export default function FollowedRoomsScreen() {
             ) {
               finalNextTime = effectiveCacheSource.nextTime;
               finalHasMore = effectiveCacheSource.hasMore;
+              qchatHistoryCursorRef.current = null;
             }
           }
         }
@@ -6683,7 +6693,9 @@ export default function FollowedRoomsScreen() {
 
         setRoomLoadedOnce(true);
         setRoomMsgError('');
-        setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
+        if (!usedQChatSource) {
+          setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
+        }
         setRoomGate(null);
         setRoomGateAnswer('');
         setRoomGateError('');
@@ -6784,7 +6796,6 @@ export default function FollowedRoomsScreen() {
             };
             setRoomLoadedOnce(true);
             setRoomMsgError('');
-            setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
             setRoomGate(null);
             setRoomGateAnswer('');
             setRoomGateError('');
@@ -6828,7 +6839,6 @@ export default function FollowedRoomsScreen() {
       recordRoomPreviewTime,
       rememberDeletedMsgIds,
       roomEnter,
-      showFanMessages,
       showToast,
       syncRoomMappingToLocalState,
       t,
@@ -7582,8 +7592,7 @@ export default function FollowedRoomsScreen() {
             !showFanMessages &&
             qc.list.length === 0 &&
             qc.hasMore &&
-            incBeginTime > 0 &&
-            qc.oldestRawTime > incBeginTime;
+            (incBeginTime === 0 || qc.oldestRawTime > incBeginTime);
           if (!fanFloodTruncated) {
             sorted = qc.list;
             usedQChatRefresh = true;
@@ -7623,7 +7632,6 @@ export default function FollowedRoomsScreen() {
         sorted = tagMessagesChannel(sortMessagesNewestFirst(visible), channelId);
       } else {
         setRoomMsgError('');
-        setFollowedError((prev) => (isPocketAuthError(prev) ? '' : prev));
       }
       if (!sorted.length) return;
 
@@ -9609,6 +9617,7 @@ export default function FollowedRoomsScreen() {
 
       keyboardDismissMode: 'on-drag' as const,
       keyboardShouldPersistTaps: 'handled' as const,
+      removeClippedSubviews: false,
       initialNumToRender: 10,
       maxToRenderPerBatch: 8,
       updateCellsBatchingPeriod: 40,
@@ -9908,13 +9917,13 @@ export default function FollowedRoomsScreen() {
         key: 'big',
         icon: 'home-city-outline',
         label: t('进入大房间'),
-        onPress: run(() => member && openRoom(member, 'big', showFanMessages)),
+        onPress: run(() => member && openRoom(member, 'big')),
       },
       {
         key: 'small',
         icon: 'home-outline',
         label: t('进入小房间'),
-        onPress: run(() => member && openRoom(member, 'small', showFanMessages)),
+        onPress: run(() => member && openRoom(member, 'small')),
       },
       {
         key: 'pin',
@@ -10013,7 +10022,6 @@ export default function FollowedRoomsScreen() {
     pinned,
     followedIds,
     openRoom,
-    showFanMessages,
     t,
     token,
     showToast,
@@ -13204,9 +13212,9 @@ const FollowedRoomRowCard = React.memo(function FollowedRoomRowCard({
                 ) : null}
                 {isPinned ? (
                   <View style={[styles.roomPinBadge, { backgroundColor: palette.tintSoft }]}>
-                    <SpringIconPop active={isPinned}>
+                    <View>
                       <MaterialCommunityIcons name="pin" size={11} color={palette.tint} />
-                    </SpringIconPop>
+                    </View>
                   </View>
                 ) : null}
                 <ScalePressable
@@ -13231,13 +13239,13 @@ const FollowedRoomRowCard = React.memo(function FollowedRoomRowCard({
                   {followIsBusy ? (
                     <ActivityIndicator color={palette.tint} size="small" />
                   ) : (
-                    <SpringIconPop active={isFollowing}>
+                    <View>
                       <MaterialCommunityIcons
                         name={isFollowing ? 'heart' : 'heart-outline'}
                         size={13}
                         color={isFollowing ? palette.tint : palette.labelTertiary}
                       />
-                    </SpringIconPop>
+                    </View>
                   )}
                 </ScalePressable>
               </View>

@@ -581,6 +581,7 @@ function MusicForegroundBridge({
   const currentIndexG = useMusicPlayerStore((s) => s.currentIndex);
   const queueLenG = useMusicPlayerStore((s) => s.queue.length);
   const playModeG = useMusicPlayerStore((s) => s.playMode);
+  const sleepAfterTrackG = useMusicPlayerStore((s) => s.sleepAfterTrack);
   const speedG = useMusicPlayerStore((s) => s.speed);
   const sleepTimerEndAtG = useMusicPlayerStore((s) => s.sleepTimerEndAt);
   const seekPendingG = useMusicPlayerStore((s) => s.seekPending);
@@ -1210,13 +1211,27 @@ function MusicForegroundBridge({
   const [fallbackReady, setFallbackReady] = useState(false);
   const [fallbackRetryNonce, setFallbackRetryNonce] = useState(0);
   const fallbackErroredRef = useRef(false);
+  const fallbackConsecErrorRef = useRef(0);
+  const autoSkippingErrorRef = useRef(false);
   const prevFallbackPausedRef = useRef(true);
   const consumedFallbackSeekRef = useRef(0);
   useEffect(() => {
     setFallbackReady(false);
     fallbackErroredRef.current = false;
     setFallbackRetryNonce(0);
+    if (autoSkippingErrorRef.current) {
+      autoSkippingErrorRef.current = false;
+    } else {
+      fallbackConsecErrorRef.current = 0;
+    }
   }, [playUrlG, nativeDisabled]);
+
+  useEffect(() => {
+    if (playbackStateG === 'idle') {
+      fallbackConsecErrorRef.current = 0;
+      autoSkippingErrorRef.current = false;
+    }
+  }, [playbackStateG]);
 
   const fallbackPaused = playbackStateG !== 'playing';
   useEffect(() => {
@@ -1226,6 +1241,8 @@ function MusicForegroundBridge({
     if (!fallbackPaused && wasPaused) {
       if (fallbackErroredRef.current) {
         fallbackErroredRef.current = false;
+        fallbackConsecErrorRef.current = 0;
+        autoSkippingErrorRef.current = false;
         setFallbackReady(false);
         setFallbackRetryNonce((n) => n + 1);
       } else {
@@ -1274,7 +1291,7 @@ function MusicForegroundBridge({
       volume={playVolumeG}
       rate={speedG}
       paused={fallbackPaused}
-      repeat={playModeG === 'single'}
+      repeat={playModeG === 'single' && !sleepAfterTrackG}
       ignoreSilentSwitch="ignore"
       playInBackground
       playWhenInactive
@@ -1293,6 +1310,8 @@ function MusicForegroundBridge({
       onLoad={(e) => {
         try {
           fallbackErroredRef.current = false;
+          fallbackConsecErrorRef.current = 0;
+          autoSkippingErrorRef.current = false;
           setFallbackReady(true);
           useMusicPlayerStore.setState({ buffering: false });
           const durRaw = Number((e as any).duration);
@@ -1332,6 +1351,10 @@ function MusicForegroundBridge({
       }}
       onProgress={(e) => {
         try {
+          if ((e.currentTime || 0) > 0.5) {
+            fallbackConsecErrorRef.current = 0;
+            autoSkippingErrorRef.current = false;
+          }
           useMusicPlayerStore.getState().updateProgress({
             position: e.currentTime || 0,
             ...(typeof (e as any).playableDuration === 'number'
@@ -1342,21 +1365,36 @@ function MusicForegroundBridge({
       }}
       onEnd={() => {
         try {
+          const st = useMusicPlayerStore.getState();
+          if (st.sleepAfterTrack) {
+            st.clearSleepTimer();
+            st.setPlaybackState('paused');
+            showPlatformToast(translate('本首已播完，已暂停播放'));
+            return;
+          }
           if (playModeG !== 'single') MusicEngine.next();
         } catch {}
       }}
       onError={(err) => {
         try {
           fallbackErroredRef.current = true;
+          fallbackConsecErrorRef.current += 1;
           useMusicPlayerStore.setState({ buffering: false });
           logWarn(
             `[music.fallback] playback error: ${String((err as any)?.error?.errorString || (err as any)?.error?.localizedDescription || JSON.stringify((err as any)?.error || err)).slice(0, 180)}`,
             'music',
           );
           const st = useMusicPlayerStore.getState();
-          if (st.queue.length > 1 && st.playMode !== 'single') {
+          if (
+            fallbackConsecErrorRef.current < 3 &&
+            st.queue.length > 1 &&
+            st.playMode !== 'single'
+          ) {
+            autoSkippingErrorRef.current = true;
             MusicEngine.next();
           } else {
+            fallbackConsecErrorRef.current = 0;
+            autoSkippingErrorRef.current = false;
             const tr = st.queue[st.currentIndex];
             st.setError(`《${tr?.title || '该歌曲'}》无法播放`);
             st.setPlaybackState('error');

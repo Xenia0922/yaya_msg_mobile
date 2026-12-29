@@ -66,7 +66,6 @@ function DialogActionButton({
   isRow: boolean;
   dividerStyle: object | false;
   pressedBg: string;
-  reduceMotion: boolean;
   onPress: () => void;
 }) {
   return (
@@ -323,7 +322,6 @@ export function AppDialogHost() {
                       strong={!cancel && !danger}
                       isRow={isRow}
                       pressedBg={palette.fill2}
-                      reduceMotion={reduceMotion}
                       dividerStyle={
                         i > 0 &&
                         (isRow

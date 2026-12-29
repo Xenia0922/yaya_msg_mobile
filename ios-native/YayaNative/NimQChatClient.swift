@@ -842,6 +842,7 @@ final class NimQChatClient {
   // Guarded by stateLock
   private var nimClientType: Int = 2
   private var lastKickSwitchAtMs: Int64 = 0
+  private var lastKickBackoffMs: Int64 = 60_000
   private var nimKickStreak: Int = 0
   private var rejectedClientTypes = Set<Int>()
   private var kickedClientTypes = Set<Int>()
@@ -857,15 +858,18 @@ final class NimQChatClient {
     let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
     stateLock.lock()
     defer { stateLock.unlock() }
-    if code == 417 && nowMs - lastKickSwitchAtMs > 120_000 {
-      kickedClientTypes.removeAll()
-      nimKickStreak = 0
-    }
-    if code == 403 || code == 415 {
-      rejectedClientTypes.insert(nimClientType)
-    } else {
+    if code == 417 {
+      if nowMs - lastKickSwitchAtMs > 900_000 {
+        kickedClientTypes.removeAll()
+        nimKickStreak = 0
+      }
+      if nimKickStreak > 0 {
+        return false
+      }
       lastKickSwitchAtMs = nowMs
       kickedClientTypes.insert(nimClientType)
+    } else {
+      rejectedClientTypes.insert(nimClientType)
     }
     let nextType = Self.clientTypeCandidates.first {
       $0 != nimClientType && !rejectedClientTypes.contains($0) && !kickedClientTypes.contains($0)
@@ -881,10 +885,13 @@ final class NimQChatClient {
     var shouldForceClose = false
     stateLock.lock()
     if nowMs - lastKickSwitchAtMs < 1_500 {
+      let backoff = lastKickBackoffMs
+      session?.applyKickBackoff(backoff)
       stateLock.unlock()
+      session?.forceClose()
       return
     }
-    if nowMs - lastKickSwitchAtMs > 300_000 {
+    if nowMs - lastKickSwitchAtMs > 900_000 {
       kickedClientTypes.removeAll()
       nimKickStreak = 0
     }
@@ -900,8 +907,9 @@ final class NimQChatClient {
       nimClientType = untried
     }
     nimKickStreak += 1
-    let shift = min(nimKickStreak - 1, 3)
+    let shift = min(nimKickStreak - 1, 4)
     let backoffMs = min(Int64(600_000), Int64(60_000) * (Int64(1) << Int64(shift)))
+    lastKickBackoffMs = backoffMs
     session?.applyKickBackoff(backoffMs)
     shouldForceClose = true
     stateLock.unlock()

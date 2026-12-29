@@ -13,6 +13,7 @@ import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -48,6 +49,8 @@ class PushKeepAliveService : Service() {
     const val EXTRA_DISABLE_IN_CONFIG = "extra_disable_in_config"
 
     private const val HEARTBEAT_WAKELOCK_TAG = "yaya:push-heartbeat-wake"
+    private const val MSG_WAKELOCK_TAG = "yaya:push-msg-dispatch"
+    private const val MSG_WAKELOCK_TIMEOUT_MS = 4_000L
     private const val POLL_WAKELOCK_TAG = "yaya:push-poll"
     private const val WAKE_LOCK_TIMEOUT_MS = 15_000L
     private const val SCREEN_WAKE_THROTTLE_MS = 20_000L
@@ -383,7 +386,12 @@ class PushKeepAliveService : Service() {
     override fun onMessage(message: NimChatroomMessage) {
       if (!globalFeedAttached) return
       val cfgSnapshot = currentConfig
-      dispatchGlobalFeedWork {
+      val wakeLock = PushReviveReceiver.acquireTimedWakeLock(
+        this@PushKeepAliveService,
+        MSG_WAKELOCK_TAG,
+        MSG_WAKELOCK_TIMEOUT_MS,
+      )
+      dispatchGlobalFeedWork(wakeLock) {
         handleGlobalFeedMessage(message, cfgSnapshot, isCatchUp = false)
       }
     }
@@ -408,7 +416,16 @@ class PushKeepAliveService : Service() {
     }
 
     override fun onMessage(message: NimQChatMessage) {
-      handleRoomMessage(message)
+      val wakeLock = PushReviveReceiver.acquireTimedWakeLock(
+        this@PushKeepAliveService,
+        MSG_WAKELOCK_TAG,
+        MSG_WAKELOCK_TIMEOUT_MS,
+      )
+      try {
+        handleRoomMessage(message)
+      } finally {
+        PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
+      }
     }
   }
 
@@ -434,6 +451,13 @@ class PushKeepAliveService : Service() {
       if (nimAttached && !isAuthExpiredFor(currentConfig)) {
         NimQChatHub.nudgeReconnect(resetBackoff = true)
       }
+      watchdogExecutor?.let { exec ->
+        try {
+          exec.execute { runConnectionWatchdog(fromWakeAlarm = true) }
+        } catch (t: Throwable) {
+          Log.w(TAG, "screen wake watchdog dispatch failed: ${t.message}")
+        }
+      }
       scheduleOneShotFlipAndPmCheck(manualTrigger = false)
     }
   }
@@ -448,6 +472,7 @@ class PushKeepAliveService : Service() {
     activeInstance = this
     // Do NOT set isRunning = true until promoteToForeground() succeeds.
     isRunning = false
+    authExpiredToken = PushConfigStore.getAuthExpiredToken(this)
     PushOemHelper.ensureChannels(this)
     pollExecutor = Executors.newSingleThreadScheduledExecutor { r ->
       Thread(r, "yaya-flip-poller").also { it.isDaemon = true }
@@ -473,17 +498,24 @@ class PushKeepAliveService : Service() {
     PushConfigStore.recordServiceStarted(this)
   }
 
-  private fun dispatchGlobalFeedWork(block: () -> Unit) {
-    val exec = spoolExecutor ?: return
+  private fun dispatchGlobalFeedWork(wakeLock: PowerManager.WakeLock? = null, block: () -> Unit) {
+    val exec = spoolExecutor
+    if (exec == null) {
+      PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
+      return
+    }
     try {
       exec.execute {
         try {
           block()
         } catch (t: Throwable) {
           Log.w(TAG, "spool/global-feed worker failed: ${t.message}", t)
+        } finally {
+          PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
         }
       }
     } catch (t: Throwable) {
+      PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
       Log.w(TAG, "spool/global-feed dispatch failed: ${t.message}", t)
     }
   }
@@ -507,6 +539,10 @@ class PushKeepAliveService : Service() {
     }
 
     val config = PushConfigStore.load(this)
+    if (authExpiredToken.isEmpty()) {
+      val persisted = PushConfigStore.getAuthExpiredToken(this)
+      if (persisted.isNotEmpty()) authExpiredToken = persisted
+    }
     currentConfig = config
 
     val startedFg = promoteToForeground(config)
@@ -549,7 +585,7 @@ class PushKeepAliveService : Service() {
           try {
             wdExec.execute {
               try {
-                runConnectionWatchdog()
+                runConnectionWatchdog(fromWakeAlarm = true)
               } catch (t: Throwable) {
                 Log.w(TAG, "heartbeat watchdog failed: ${t.message}", t)
               } finally {
@@ -625,6 +661,12 @@ class PushKeepAliveService : Service() {
     }
   }
 
+  private fun setAuthExpiredTokenPersisted(token: String) {
+    val clean = token.trim()
+    authExpiredToken = clean
+    PushConfigStore.setAuthExpiredToken(this, clean)
+  }
+
   private fun isAuthExpiredFor(config: PushConfig): Boolean {
     return authExpiredToken.isNotEmpty() &&
       config.pocketToken.isNotBlank() &&
@@ -640,12 +682,20 @@ class PushKeepAliveService : Service() {
   }
 
   private fun handleAuthExpired(expiredToken: String) {
-    detachNimQChatForAuthExpiry()
-    if (expiredToken.isNotBlank() && authExpiredToken != expiredToken) {
-      authExpiredToken = expiredToken
-      fireAuthExpiredWarning()
+    val latestCfg = PushConfigStore.load(this)
+    currentConfig = latestCfg
+    val cleanExpired = expiredToken.trim()
+    if (cleanExpired.isBlank() || latestCfg.pocketToken != cleanExpired) {
+      return
     }
-    updateKeepAliveNotification(currentConfig)
+    detachNimQChatForAuthExpiry()
+    if (authExpiredToken != cleanExpired) {
+      setAuthExpiredTokenPersisted(cleanExpired)
+      fireAuthExpiredWarning()
+    } else if (PushConfigStore.getAuthExpiredToken(this) != cleanExpired) {
+      PushConfigStore.setAuthExpiredToken(this, cleanExpired)
+    }
+    updateKeepAliveNotification(latestCfg)
     PushNotifyModule.emitStatusChanged()
   }
 
@@ -677,8 +727,12 @@ class PushKeepAliveService : Service() {
   }
 
   private fun applyConfig(config: PushConfig) {
+    if (authExpiredToken.isEmpty()) {
+      val persisted = PushConfigStore.getAuthExpiredToken(this)
+      if (persisted.isNotEmpty()) authExpiredToken = persisted
+    }
     if (authExpiredToken.isNotEmpty() && authExpiredToken != config.pocketToken) {
-      authExpiredToken = ""
+      setAuthExpiredTokenPersisted("")
     }
 
     val needsGlobalFeed =
@@ -816,6 +870,10 @@ class PushKeepAliveService : Service() {
     val wakeLock = PushReviveReceiver.acquireTimedWakeLock(this, POLL_WAKELOCK_TAG, WAKE_LOCK_TIMEOUT_MS)
     try {
       val cfg = PushConfigStore.load(this)
+      if (authExpiredToken.isEmpty()) {
+        val persisted = PushConfigStore.getAuthExpiredToken(this)
+        if (persisted.isNotEmpty()) authExpiredToken = persisted
+      }
       currentConfig = cfg
       val canPollFlipOrPm = (cfg.flipNotifyEnabled || cfg.pmNotifyEnabled) && cfg.pocketToken.isNotBlank()
       val canPollLive = cfg.liveNotifyEnabled
@@ -825,7 +883,6 @@ class PushKeepAliveService : Service() {
 
       var anyAuthExpired = false
       var anyFlipPmFreshOk = false
-      var liveFreshOk = false
 
       if (cfg.flipNotifyEnabled && cfg.pocketToken.isNotBlank() && !flipPmBlockedByAuth) {
         try {
@@ -872,7 +929,6 @@ class PushKeepAliveService : Service() {
             },
           )
           if (liveRes.authExpired && cfg.pocketToken.isNotBlank()) anyAuthExpired = true
-          else if (liveRes.ok && !liveRes.skipped) liveFreshOk = true
         } catch (t: Throwable) {
           Log.w(TAG, "live poll failed: ${t.message}", t)
         }
@@ -880,13 +936,13 @@ class PushKeepAliveService : Service() {
 
       if (anyAuthExpired) {
         handleAuthExpired(cfg.pocketToken)
-      } else if (
-        (anyFlipPmFreshOk || (!cfg.flipNotifyEnabled && !cfg.pmNotifyEnabled && liveFreshOk)) &&
-          authExpiredToken.isNotEmpty()
-      ) {
-        authExpiredToken = ""
-        if (cfg.roomNotifyEnabled && cfg.includeGuestIdols && !nimAttached) {
-          applyConfig(cfg)
+      } else if (anyFlipPmFreshOk && authExpiredToken.isNotEmpty()) {
+        val latestCfg = PushConfigStore.load(this)
+        if (latestCfg.pocketToken == cfg.pocketToken) {
+          setAuthExpiredTokenPersisted("")
+          if (latestCfg.roomNotifyEnabled && latestCfg.includeGuestIdols && !nimAttached) {
+            applyConfig(latestCfg)
+          }
         }
       }
 
@@ -1057,7 +1113,7 @@ class PushKeepAliveService : Service() {
 
   @Volatile private var lastWatchdogStatusSig: String = ""
 
-  private fun runConnectionWatchdog() {
+  private fun runConnectionWatchdog(fromWakeAlarm: Boolean = false) {
     if (!isRunning) return
     try {
       val cfg = PushConfigStore.load(this)
@@ -1076,6 +1132,14 @@ class PushKeepAliveService : Service() {
           attachGlobalFeed(cfg)
         } else {
           NimGlobalFeedHub.nudgeReconnect(resetBackoff = false)
+        }
+      } else if (fromWakeAlarm && needsGlobalFeed && NimGlobalFeedHub.isConnected()) {
+        val rxAge = NimGlobalFeedHub.lastRxAgeMs()
+        val alive = NimGlobalFeedHub.probeAlive(90_000L)
+        if (alive && rxAge > 90_000L) {
+          triggerGlobalFeedCatchUp()
+        } else if (!alive) {
+          NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
         }
       }
 
@@ -1120,6 +1184,11 @@ class PushKeepAliveService : Service() {
             qchatListener,
           )
         } else {
+          NimQChatHub.nudgeReconnect(resetBackoff = false)
+        }
+      } else if (fromWakeAlarm && needsNim && !isAuthExpiredFor(cfg) && NimQChatHub.isQChatConnected()) {
+        val qAlive = NimQChatHub.probeAlive(90_000L)
+        if (!qAlive) {
           NimQChatHub.nudgeReconnect(resetBackoff = false)
         }
       }

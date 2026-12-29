@@ -11,7 +11,8 @@ import {
 import type { NativeGlobalFeedSpoolItem } from '../native/PushNotify';
 import { loadNimCredentials } from './pocketNim/credentials';
 import { getNimSessionEpoch, subscribeNimSession } from './pocketNim/session';
-import { useMemberStore } from '../store';
+import { useMemberStore, useSettingsStore } from '../store';
+import { normalizePocketToken } from '../utils/pocketToken';
 import { logInfo, logWarn } from '../utils/runtimeLog';
 import type { Member } from '../types';
 
@@ -344,8 +345,22 @@ let offMessage: (() => void) | null = null;
 let offStatus: (() => void) | null = null;
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
 let bgStopTimer: ReturnType<typeof setTimeout> | null = null;
+let seedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let seedRetryResolve: (() => void) | null = null;
 let notifyTimer: ReturnType<typeof setTimeout> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearSeedRetryTimer(): void {
+  if (seedRetryTimer) {
+    clearTimeout(seedRetryTimer);
+    seedRetryTimer = null;
+  }
+  if (seedRetryResolve) {
+    const fn = seedRetryResolve;
+    seedRetryResolve = null;
+    fn();
+  }
+}
 let boundAccid = '';
 let sessionBound = false;
 let appStateBound = false;
@@ -495,6 +510,8 @@ function ensureSessionBinding(): void {
   if (sessionBound) return;
   sessionBound = true;
   subscribeNimSession(() => {
+    connectSeq += 1;
+    clearSeedRetryTimer();
     items = [];
     status = 'idle';
     errorMessage = '';
@@ -519,7 +536,7 @@ function ensureSessionBinding(): void {
     detachNativeListeners();
     chatroomDisconnectChannel(GLOBAL_FEED_CHANNEL_KEY);
     notifySnapshot(true);
-    if (retainerCount > 0) {
+    if (retainerCount > 0 && normalizePocketToken(useSettingsStore.getState().settings.p48Token)) {
       void startGlobalRoomFeed();
     }
   });
@@ -617,8 +634,9 @@ function detachNativeListeners(): void {
   offStatus = null;
 }
 
-async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
+async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown }> {
   const epoch = getNimSessionEpoch();
+  const seq = connectSeq;
   try {
     const history = await chatroomFetchChannelHistory(
       GLOBAL_FEED_CHANNEL_KEY,
@@ -639,6 +657,25 @@ async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
   } catch (e: any) {
     if (epoch !== getNimSessionEpoch()) return { ok: true };
     const msg = e?.message || String(e);
+    const isTransientDisconnect =
+      msg.includes('聊天室尚未连接') || msg.includes('聊天室连接已断开');
+    if (attempt === 0 && isTransientDisconnect) {
+      clearSeedRetryTimer();
+      await new Promise<void>((resolve) => {
+        seedRetryResolve = resolve;
+        const timer = setTimeout(() => {
+          seedRetryTimer = null;
+          if (seedRetryResolve === resolve) seedRetryResolve = null;
+          resolve();
+        }, 800);
+        seedRetryTimer = timer;
+        (timer as { unref?: () => void }).unref?.();
+      });
+      if (epoch !== getNimSessionEpoch() || seq !== connectSeq || status !== 'connected') {
+        return { ok: true };
+      }
+      return seedHistory(1);
+    }
     if (msg.includes('超时')) {
       logInfo(`[globalRoomFeed] 13/9 历史预热超时（不影响实时推送）：${msg}`, 'nim');
     } else {
@@ -646,7 +683,7 @@ async function seedHistory(): Promise<{ ok: boolean; error?: unknown }> {
     }
     return { ok: false, error: e };
   } finally {
-    if (epoch === getNimSessionEpoch()) {
+    if (attempt === 0 && epoch === getNimSessionEpoch()) {
       historySeedSeq += 1;
     }
   }
@@ -863,6 +900,7 @@ export async function refreshGlobalRoomFeed(): Promise<void> {
 
 export function stopGlobalRoomFeed(): void {
   connectSeq += 1;
+  clearSeedRetryTimer();
   connectInFlight = null;
   loadMoreFailStreak = 0;
   loadMoreCooldownUntil = 0;

@@ -49,7 +49,7 @@ import { externalApi } from '../api/external';
 import bilibiliApi, { isBiliRoomPubliclyLive } from '../api/bilibili';
 import { BilibiliLiveRoom } from '../types';
 import { normalizeUrl, pickText, unwrapList } from '../utils/data';
-import { privateUnreadCount, sumPrivateConversationUnread } from '../utils/privateUnread';
+import { resolvePrivateUnreadCount } from '../utils/privateUnread';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { resolveHomeModules } from './home/modules';
 import { resolveCustomAppName } from '../utils/appBrand';
@@ -1071,12 +1071,12 @@ export default function HomeScreen() {
   const refreshPmUnread = useCallback(async () => {
     if (!token || settings.yaya_pm_unread_badge === false) {
       pmUnreadTokenRef.current = '';
+      lastUnreadAtRef.current = 0;
       setPmUnread(0);
       return;
     }
     if (pmUnreadFetchingRef.current || !focusedRef.current || !isAppForeground()) return;
     pmUnreadFetchingRef.current = true;
-    lastUnreadAtRef.current = Date.now();
     const requestToken = token;
     try {
       const settled = await withTimeout(
@@ -1088,24 +1088,13 @@ export default function HomeScreen() {
       );
       if (!settled || !mountedRef.current || pmUnreadTokenRef.current !== requestToken) return;
       const [listSettled, numSettled] = settled;
-      if (listSettled.status === 'fulfilled') {
-        const list = unwrapList(listSettled.value, [
-          'content.userMessageList',
-          'content.list',
-          'content.data',
-          'data.userMessageList',
-          'userMessageList',
-          'list',
-        ]);
-        const listUnread = sumPrivateConversationUnread(list);
-        if (listUnread !== null) {
-          setPmUnread(listUnread);
-          return;
-        }
-      }
-      if (numSettled.status === 'fulfilled') {
-        const count = privateUnreadCount(numSettled.value);
-        if (count !== null) setPmUnread(count);
+      const nextUnread = resolvePrivateUnreadCount(
+        listSettled.status === 'fulfilled' ? listSettled.value : null,
+        numSettled.status === 'fulfilled' ? numSettled.value : null,
+      );
+      if (nextUnread !== null) {
+        lastUnreadAtRef.current = Date.now();
+        setPmUnread(nextUnread);
       }
     } catch {
     } finally {
@@ -1116,11 +1105,13 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!token || settings.yaya_pm_unread_badge === false) {
       pmUnreadTokenRef.current = '';
+      lastUnreadAtRef.current = 0;
       setPmUnread(0);
       return;
     }
     if (pmUnreadTokenRef.current !== token) {
       pmUnreadTokenRef.current = token;
+      lastUnreadAtRef.current = 0;
       setPmUnread(0);
     }
     let alive = true;

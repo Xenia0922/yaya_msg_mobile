@@ -26,6 +26,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.uimanager.UIManagerHelper
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -615,9 +616,32 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
       if (code !in 200..299) return null
       val ct = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
       if (!ct.startsWith("image/")) return null
-      conn.inputStream.use { input ->
-        BitmapFactory.decodeStream(input)
-      }?.takeIf { it.width > 0 && it.height > 0 }
+      val contentLen = conn.contentLengthLong
+      if (contentLen > MAX_NOS_VFRAME_BYTES) return null
+      val bytes = conn.inputStream.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+          val n = input.read(buf)
+          if (n <= 0) break
+          total += n
+          if (total > MAX_NOS_VFRAME_BYTES) return@use null
+          out.write(buf, 0, n)
+        }
+        if (total == 0) null else out.toByteArray()
+      } ?: return null
+      val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+      if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+      var sampleSize = 1
+      val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
+      while (maxDim / sampleSize > NOS_VFRAME_MAX_DIM * 2) {
+        sampleSize *= 2
+      }
+      val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        ?.takeIf { it.width > 0 && it.height > 0 }
     } catch (_: Throwable) {
       null
     } finally {
@@ -816,6 +840,8 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
     private const val MAX_EDGE_PX = 2160
     private const val VIDEO_THUMB_DIR = "yaya_video_thumbs"
     private const val VIDEO_THUMB_MAX_EDGE = 480
+    private const val NOS_VFRAME_MAX_DIM = 640
+    private const val MAX_NOS_VFRAME_BYTES = 8 * 1024 * 1024
     private const val VIDEO_THUMB_MAX_FILES = 200
     private const val MAX_FALLBACK_DOWNLOAD_BYTES = 24L * 1024L * 1024L
     private val THUMB_EXECUTOR = Executors.newFixedThreadPool(3)

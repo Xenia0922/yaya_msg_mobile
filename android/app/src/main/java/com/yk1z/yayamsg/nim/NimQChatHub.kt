@@ -6,7 +6,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 object NimQChatHub {
   private const val HEARTBEAT_FOREGROUND_MS = 15_000L
-  private const val HEARTBEAT_BACKGROUND_MS = 60_000L
+  private const val HEARTBEAT_BACKGROUND_MS = 40_000L
 
   private val lock = Any()
   private val main = Handler(Looper.getMainLooper())
@@ -424,6 +424,9 @@ object NimQChatHub {
   }
 
   fun isQChatConnected(): Boolean = synchronized(lock) { client?.isQChatConnected() == true }
+
+  fun probeAlive(staleThresholdMs: Long = 90_000L): Boolean =
+    synchronized(lock) { client?.probeAlive(staleThresholdMs) == true }
 
   fun isNimConnected(): Boolean = synchronized(lock) { client?.isNimConnected() == true }
 

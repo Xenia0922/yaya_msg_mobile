@@ -266,8 +266,8 @@ const styles = StyleSheet.create({
   },
   badgePill: {
     position: 'absolute',
-    top: -2,
-    right: -3,
+    top: 0,
+    right: -1,
     minWidth: 18,
     height: 18,
     borderRadius: 9,
