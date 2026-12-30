@@ -1,4 +1,5 @@
 #import "YayaSherpaOnnxRunner.h"
+#include <math.h>
 #include <os/proc.h>
 #include <string.h>
 
@@ -22,10 +23,16 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
   NSString *_loadedLanguageKey;
   double _loadedPunctMtime;
   NSString *_loadedPunctPath;
+  NSString *_loadedVadPath;
+  NSString *_loadedVadType;
+  double _loadedVadMtime;
+  float _loadedVadMaxSec;
+  int32_t _loadedVadSampleRate;
 #if YAYA_HAS_SHERPA_ONNX
   const SherpaOnnxOfflineRecognizer *_offlineRecognizer;
   const SherpaOnnxOnlineRecognizer *_onlineRecognizer;
   const SherpaOnnxOfflinePunctuation *_offlinePunctuation;
+  const SherpaOnnxVoiceActivityDetector *_vad;
 #endif
 }
 
@@ -50,6 +57,11 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
     _loadedLanguageKey = @"";
     _loadedPunctPath = @"";
     _loadedPunctMtime = 0.0;
+    _loadedVadPath = @"";
+    _loadedVadType = @"";
+    _loadedVadMtime = 0.0;
+    _loadedVadMaxSec = 0.0f;
+    _loadedVadSampleRate = 0;
   }
   return self;
 }
@@ -76,6 +88,10 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
     SherpaOnnxDestroyOfflinePunctuation(_offlinePunctuation);
     _offlinePunctuation = NULL;
   }
+  if (_vad != NULL) {
+    SherpaOnnxDestroyVoiceActivityDetector(_vad);
+    _vad = NULL;
+  }
 #endif
   _loadedModelId = @"";
   _loadedEngineType = @"";
@@ -83,6 +99,11 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
   _loadedLanguageKey = @"";
   _loadedPunctPath = @"";
   _loadedPunctMtime = 0.0;
+  _loadedVadPath = @"";
+  _loadedVadType = @"";
+  _loadedVadMtime = 0.0;
+  _loadedVadMaxSec = 0.0f;
+  _loadedVadSampleRate = 0;
 }
 
 - (BOOL)ensureRecognizerForModelId:(NSString *)modelId
@@ -91,6 +112,9 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
                       convFrontend:(nullable NSString *)convFrontend
                            encoder:(nullable NSString *)encoder
                            decoder:(nullable NSString *)decoder
+                    encoderAdaptor:(nullable NSString *)encoderAdaptor
+                               llm:(nullable NSString *)llm
+                         embedding:(nullable NSString *)embedding
                          tokenizer:(nullable NSString *)tokenizer
                          modelFile:(nullable NSString *)modelFile
                         tokensFile:(nullable NSString *)tokensFile
@@ -103,8 +127,11 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
   return NO;
 #else
   NSString *wantEngine = engineType ?: @"zipformer-ctc";
-  NSString *hwKey = [wantEngine isEqualToString:@"qwen3-asr"] ? (hotwords ?: @"") : @"";
-  NSString *langKey = [wantEngine isEqualToString:@"sensevoice"] ? (language ?: @"auto") : @"";
+  BOOL usesHotwords = [wantEngine isEqualToString:@"qwen3-asr"] || [wantEngine isEqualToString:@"funasr-nano"];
+  NSString *hwKey = usesHotwords ? (hotwords ?: @"") : @"";
+  NSString *langKey = [wantEngine isEqualToString:@"sensevoice"]
+      ? (language ?: @"auto")
+      : ([wantEngine isEqualToString:@"funasr-nano"] ? (language ?: @"") : @"");
   int32_t threads = (int32_t)MAX(1, MIN(6, numThreads));
 
   BOOL sameLoaded =
@@ -180,6 +207,25 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
       cfg.model_config.qwen3_asr.top_p = 0.8f;
       cfg.model_config.qwen3_asr.seed = 42;
       cfg.model_config.qwen3_asr.hotwords = hwKey.UTF8String;
+      cfg.model_config.tokens = "";
+    } else if ([wantEngine isEqualToString:@"funasr-nano"]) {
+      if (encoderAdaptor.length == 0 || llm.length == 0 || embedding.length == 0 || tokenizer.length == 0) {
+        if (error) *error = yaya_sherpa_error(-2, @"缺少 FunASR-Nano 必需模型文件");
+        return NO;
+      }
+      cfg.model_config.funasr_nano.encoder_adaptor = encoderAdaptor.UTF8String;
+      cfg.model_config.funasr_nano.llm = llm.UTF8String;
+      cfg.model_config.funasr_nano.embedding = embedding.UTF8String;
+      cfg.model_config.funasr_nano.tokenizer = tokenizer.UTF8String;
+      cfg.model_config.funasr_nano.system_prompt = "You are a helpful assistant.";
+      cfg.model_config.funasr_nano.user_prompt = "语音转写：";
+      cfg.model_config.funasr_nano.max_new_tokens = 256;
+      cfg.model_config.funasr_nano.temperature = 1e-6f;
+      cfg.model_config.funasr_nano.top_p = 0.8f;
+      cfg.model_config.funasr_nano.seed = 42;
+      cfg.model_config.funasr_nano.language = langKey.UTF8String;
+      cfg.model_config.funasr_nano.itn = 1;
+      cfg.model_config.funasr_nano.hotwords = hwKey.UTF8String;
       cfg.model_config.tokens = "";
     } else if ([wantEngine isEqualToString:@"firered-ctc"]) {
       if (modelFile.length == 0 || tokensFile.length == 0) {
@@ -314,6 +360,121 @@ static NSError *yaya_sherpa_error(NSInteger code, NSString *msg) {
   NSString *result = [NSString stringWithUTF8String:punctC];
   SherpaOfflinePunctuationFreeText(punctC);
   return result.length > 0 ? result : text;
+#endif
+}
+
+- (nullable NSArray<NSDictionary<NSString *, NSNumber *> *> *)detectSpeechSegments:(const float *)samples
+                                                                             count:(NSInteger)count
+                                                                        sampleRate:(NSInteger)sampleRate
+                                                                      vadModelPath:(NSString *)vadModelPath
+                                                                           vadType:(NSString *)vadType
+                                                                             mtime:(double)mtime
+                                                                      maxSpeechSec:(float)maxSpeechSec {
+#if !YAYA_HAS_SHERPA_ONNX
+  return nil;
+#else
+  if (!samples || count <= 0 || vadModelPath.length == 0) {
+    return nil;
+  }
+  NSString *type = [[vadType lowercaseString] isEqualToString:@"ten-vad"] ? @"ten-vad" : @"silero-vad";
+  int32_t sr = (int32_t)MAX(8000, sampleRate);
+  float clampedMax = MAX(3.0f, maxSpeechSec);
+
+  if (_vad == NULL ||
+      ![_loadedVadPath isEqualToString:vadModelPath] ||
+      ![_loadedVadType isEqualToString:type] ||
+      _loadedVadMtime != mtime ||
+      fabsf(_loadedVadMaxSec - clampedMax) > 0.01f ||
+      _loadedVadSampleRate != sr) {
+    if (_vad != NULL) {
+      SherpaOnnxDestroyVoiceActivityDetector(_vad);
+      _vad = NULL;
+    }
+    SherpaOnnxVadModelConfig vcfg;
+    memset(&vcfg, 0, sizeof(vcfg));
+    vcfg.sample_rate = sr;
+    vcfg.num_threads = 1;
+    vcfg.provider = "cpu";
+    vcfg.debug = 0;
+
+    if ([type isEqualToString:@"ten-vad"]) {
+      vcfg.ten_vad.model = vadModelPath.UTF8String;
+      vcfg.ten_vad.threshold = 0.5f;
+      vcfg.ten_vad.min_silence_duration = 0.35f;
+      vcfg.ten_vad.min_speech_duration = 0.25f;
+      vcfg.ten_vad.window_size = 256;
+      vcfg.ten_vad.max_speech_duration = clampedMax;
+    } else {
+      vcfg.silero_vad.model = vadModelPath.UTF8String;
+      vcfg.silero_vad.threshold = 0.45f;
+      vcfg.silero_vad.min_silence_duration = 0.35f;
+      vcfg.silero_vad.min_speech_duration = 0.25f;
+      vcfg.silero_vad.window_size = 512;
+      vcfg.silero_vad.max_speech_duration = clampedMax;
+    }
+
+    float bufferSec = MAX(30.0f, clampedMax * 2.0f);
+    _vad = SherpaOnnxCreateVoiceActivityDetector(&vcfg, bufferSec);
+    if (_vad == NULL) {
+      _loadedVadPath = @"";
+      _loadedVadType = @"";
+      _loadedVadMtime = 0.0;
+      _loadedVadMaxSec = 0.0f;
+      _loadedVadSampleRate = 0;
+      return nil;
+    }
+    _loadedVadPath = [vadModelPath copy];
+    _loadedVadType = [type copy];
+    _loadedVadMtime = mtime;
+    _loadedVadMaxSec = clampedMax;
+    _loadedVadSampleRate = sr;
+  }
+
+  int32_t windowSize = [type isEqualToString:@"ten-vad"] ? 256 : 512;
+  SherpaOnnxVoiceActivityDetectorReset(_vad);
+
+  NSInteger pos = 0;
+  while (pos + windowSize <= count) {
+    SherpaOnnxVoiceActivityDetectorAcceptWaveform(_vad, samples + pos, windowSize);
+    pos += windowSize;
+  }
+  if (pos < count) {
+    float tail[512];
+    memset(tail, 0, sizeof(tail));
+    NSInteger rem = MIN(count - pos, (NSInteger)windowSize);
+    memcpy(tail, samples + pos, (size_t)rem * sizeof(float));
+    SherpaOnnxVoiceActivityDetectorAcceptWaveform(_vad, tail, windowSize);
+  }
+  SherpaOnnxVoiceActivityDetectorFlush(_vad);
+
+  NSMutableArray<NSDictionary<NSString *, NSNumber *> *> *segments = [NSMutableArray array];
+  while (!SherpaOnnxVoiceActivityDetectorEmpty(_vad)) {
+    const SherpaOnnxSpeechSegment *seg = SherpaOnnxVoiceActivityDetectorFront(_vad);
+    if (seg != NULL) {
+      int64_t segStart = seg->start;
+      int32_t segLen = seg->n;
+      SherpaOnnxDestroySpeechSegment(seg);
+      if (segStart < 0) {
+        int64_t delta = -segStart;
+        segStart = 0;
+        segLen = (delta < segLen) ? (int32_t)(segLen - delta) : 0;
+      }
+      if (segStart < count && segLen > 0) {
+        int64_t clampedEnd = MIN((int64_t)count, segStart + (int64_t)segLen);
+        int32_t clampedLen = (int32_t)(clampedEnd - segStart);
+        if (clampedLen > 0) {
+          [segments addObject:@{
+            @"start": @(segStart),
+            @"length": @(clampedLen),
+          }];
+        }
+      }
+    }
+    SherpaOnnxVoiceActivityDetectorPop(_vad);
+  }
+
+  SherpaOnnxVoiceActivityDetectorReset(_vad);
+  return segments;
 #endif
 }
 

@@ -125,4 +125,64 @@ class AudioPcmDecoderTest {
     val maxAliased = out.maxOf { kotlin.math.abs(it) }
     assertTrue("高频分量应被盒式均摊抑制，max=$maxAliased", maxAliased < 0.05f)
   }
+
+  @Test
+  fun splitLongAudioPrefersSustainedPauseOverShortConsonantDip() {
+    val sr = 16000
+    val clip = FloatArray(30 * sr) { 0.30f }
+    // 23.0s 处的 60ms 短暂清音谷（应被忽略）
+    for (i in (23 * sr) until (23 * sr + sr * 6 / 100)) clip[i] = 0f
+    // 26.2s~26.5s 处的 300ms 持续停顿（应在此切分）
+    for (i in (26 * sr + sr * 2 / 10) until (26 * sr + sr * 5 / 10)) clip[i] = 0f
+
+    val chunks = AudioPcmDecoder.splitLongAudioBySilence(clip, sr, maxChunkSec = 28, searchWindowSec = 6)
+    assertEquals(2, chunks.size)
+    assertEquals(clip.size, chunks.sumOf { it.size })
+    val cutSec = chunks[0].size.toDouble() / sr
+    assertTrue("应在 26.2s~26.5s 持续停顿处切分而非 23s 短谷，实际 cutSec=$cutSec", cutSec in 26.15..26.55)
+  }
+
+  @Test
+  fun preprocessSpeechPcmTrimsOuterLowLevelBackgroundHum() {
+    val sr = 16000
+    val raw = FloatArray(7 * sr) { i ->
+      // 稳态 0.004 低电平背景底噪
+      if (i % 40 < 20) 0.004f else -0.004f
+    }
+    // 中间 3s~4s 叠加有效语音
+    for (i in (3 * sr) until (4 * sr)) {
+      raw[i] = if (i % 32 < 16) 0.15f else -0.15f
+    }
+    val trimmed = AudioPcmDecoder.preprocessSpeechPcm(raw, sr)
+    assertTrue("应裁去首尾稳态低电平底噪并保留语音，实际长度=${trimmed.size}", trimmed.size in (sr + 8000)..(2 * sr + 2000))
+  }
+
+  @Test
+  fun mergeVadSpeechSegmentsMergesShortPreservesOffsetsAndSplitsOversized() {
+    val sr = 16000
+    val seg1 = (1 * sr).toLong() to FloatArray(2 * sr) { 0.2f } // 1s..3s
+    val seg2 = (3 * sr + sr * 3 / 10).toLong() to FloatArray(2 * sr) { 0.3f } // 3.3s..5.3s (gap 0.3s)
+    val seg3 = (6 * sr).toLong() to FloatArray(2 * sr) { 0.4f } // 6s..8s (gap 0.7s -> capped to 0.5s)
+    // 超长单段 10s（maxChunkSec=6，将在静音谷切分）
+    val bigPcm = FloatArray(10 * sr) { 0.25f }
+    for (i in (5 * sr) until (5 * sr + sr * 4 / 10)) bigPcm[i] = 0f
+    val seg4 = (10 * sr).toLong() to bigPcm
+
+    val merged = AudioPcmDecoder.mergeVadSpeechSegments(
+      segments = listOf(seg1, seg2, seg3, seg4),
+      sampleRate = sr,
+      maxChunkSec = 8,
+    )
+    assertTrue("超长段应被切分且短段应合并，实际段数=${merged.size}", merged.size == 3)
+    assertEquals((1 * sr).toLong(), merged[0].first)
+    // 2s + 0.3s(gap) + 2s + 0.5s(capped gap) + 2s = 6.8s
+    assertEquals((6.8 * sr).toInt(), merged[0].second.size)
+    // 验证 padding 为 0
+    assertEquals(0f, merged[0].second[2 * sr + 100], 0.0001f)
+    // 超长段切分后起始偏移准确
+    assertEquals((10 * sr).toLong(), merged[1].first)
+    assertEquals((10 * sr).toLong() + merged[1].second.size.toLong(), merged[2].first)
+    assertEquals(bigPcm.size, merged[1].second.size + merged[2].second.size)
+    assertTrue(merged.all { it.second.size <= 8 * sr })
+  }
 }

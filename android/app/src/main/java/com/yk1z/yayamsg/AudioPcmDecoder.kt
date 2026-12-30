@@ -292,25 +292,39 @@ object AudioPcmDecoder {
     if (out.size > (sr * 1.2).toInt()) {
       val frame = (sr / 20).coerceAtLeast(80)
       val numFrames = out.size / frame
-      var firstActive = -1
-      var lastActive = -1
-      for (f in 0 until numFrames) {
-        val base = f * frame
-        var frameSumSq = 0.0
-        for (i in base until base + frame) {
-          val v = out[i].toDouble()
-          frameSumSq += v * v
+      if (numFrames > 0) {
+        val frameRms = DoubleArray(numFrames)
+        for (f in 0 until numFrames) {
+          val base = f * frame
+          var frameSumSq = 0.0
+          for (i in base until base + frame) {
+            val v = out[i].toDouble()
+            frameSumSq += v * v
+          }
+          frameRms[f] = sqrt(frameSumSq / frame)
         }
-        if (sqrt(frameSumSq / frame) >= 0.003) {
-          if (firstActive < 0) firstActive = f
-          lastActive = f
+        val sortedRms = frameRms.copyOf()
+        sortedRms.sort()
+        val noiseFloor = sortedRms[(numFrames * 15) / 100]
+        val threshold = if (noiseFloor > 0.015) {
+          0.003
+        } else {
+          max(0.003, min(0.020, noiseFloor * 2.2))
         }
-      }
-      if (firstActive >= 0 && lastActive >= firstActive) {
-        val trimStart = max(0, firstActive * frame - (sr * 0.25).toInt())
-        val trimEnd = min(out.size, (lastActive + 1) * frame + (sr * 0.30).toInt())
-        if (trimEnd > trimStart && out.size - (trimEnd - trimStart) >= (sr * 0.3).toInt()) {
-          return out.copyOfRange(trimStart, trimEnd)
+        var firstActive = -1
+        var lastActive = -1
+        for (f in 0 until numFrames) {
+          if (frameRms[f] >= threshold) {
+            if (firstActive < 0) firstActive = f
+            lastActive = f
+          }
+        }
+        if (firstActive >= 0 && lastActive >= firstActive) {
+          val trimStart = max(0, firstActive * frame - (sr * 0.25).toInt())
+          val trimEnd = min(out.size, (lastActive + 1) * frame + (sr * 0.30).toInt())
+          if (trimEnd > trimStart && out.size - (trimEnd - trimStart) >= (sr * 0.3).toInt()) {
+            return out.copyOfRange(trimStart, trimEnd)
+          }
         }
       }
     }
@@ -387,8 +401,8 @@ object AudioPcmDecoder {
 
     val minChunkSec = (maxChunkSec - searchWindowSec).coerceAtLeast(3)
     val minSamples = minChunkSec * sr
-    val frameSamples = (sr / 10).coerceAtLeast(160) // 100ms
-    val hopSamples = (sr / 20).coerceAtLeast(80) // 50ms
+    val frameSamples = (sr * 24 / 100).coerceAtLeast(320) // 240ms sustained pause window
+    val hopSamples = (sr / 25).coerceAtLeast(160) // 40ms
 
     val chunks = ArrayList<FloatArray>()
     var start = 0
@@ -400,17 +414,18 @@ object AudioPcmDecoder {
       val windowStart = (start + minSamples).coerceAtMost(samples.size - 1)
       val windowEnd = (start + maxSamples).coerceAtMost(samples.size)
       var bestCut = windowEnd
-      var minEnergy = Double.MAX_VALUE
+      var minAvgEnergy = Double.MAX_VALUE
 
       var pos = windowStart
       while (pos + frameSamples <= windowEnd) {
-        var energy = 0.0
+        var sumSq = 0.0
         for (i in pos until pos + frameSamples) {
           val v = samples[i].toDouble()
-          energy += v * v
+          sumSq += v * v
         }
-        if (energy < minEnergy) {
-          minEnergy = energy
+        val avgEnergy = sumSq / frameSamples
+        if (avgEnergy < minAvgEnergy) {
+          minAvgEnergy = avgEnergy
           bestCut = (pos + frameSamples / 2).coerceIn(start + 1, windowEnd)
         }
         pos += hopSamples
@@ -421,5 +436,96 @@ object AudioPcmDecoder {
       start = bestCut
     }
     return chunks
+  }
+
+  /**
+   * 合并 VAD 检测出的短语音段，减少长语音的碎片化调用同时确保切分点落在真实停顿边界；
+   * 若单段超过 maxChunkSec，则继续通过静音谷切分并保持精确的 startSample 偏移。
+   */
+  fun mergeVadSpeechSegments(
+    segments: List<Pair<Long, FloatArray>>,
+    sampleRate: Int = TARGET_SAMPLE_RATE,
+    maxChunkSec: Int = 20,
+    @Suppress("UNUSED_PARAMETER") minGapSec: Double = 0.25,
+  ): List<Pair<Long, FloatArray>> {
+    if (segments.isEmpty()) return emptyList()
+    val sr = sampleRate.coerceAtLeast(8000)
+    val maxSamples = maxChunkSec.coerceAtLeast(5) * sr
+    val maxPadSamples = (sr / 2).toLong()
+
+    val valid = segments.filter { it.second.isNotEmpty() }.sortedBy { it.first }
+    if (valid.isEmpty()) return emptyList()
+
+    val merged = ArrayList<Pair<Long, FloatArray>>()
+    var curStart = 0L
+    var curEnd = 0L
+    val curParts = ArrayList<FloatArray>()
+    var curLen = 0
+
+    fun flushCurrent() {
+      if (curParts.isEmpty() || curLen <= 0) return
+      val combined = if (curParts.size == 1) {
+        curParts[0]
+      } else {
+        val out = FloatArray(curLen)
+        var offset = 0
+        for (p in curParts) {
+          System.arraycopy(p, 0, out, offset, p.size)
+          offset += p.size
+        }
+        out
+      }
+      merged.add(curStart to combined)
+      curParts.clear()
+      curLen = 0
+    }
+
+    for ((segStartRaw, segPcm) in valid) {
+      val segStart = segStartRaw.coerceAtLeast(0L)
+      if (segPcm.size > maxSamples) {
+        flushCurrent()
+        val subChunks = splitLongAudioBySilence(
+          samples = segPcm,
+          sampleRate = sr,
+          maxChunkSec = maxChunkSec,
+        )
+        var localOffset = 0L
+        for (sub in subChunks) {
+          if (sub.isNotEmpty()) {
+            merged.add((segStart + localOffset) to sub)
+            localOffset += sub.size.toLong()
+          }
+        }
+        continue
+      }
+
+      if (curParts.isEmpty()) {
+        curStart = segStart
+        curEnd = segStart + segPcm.size.toLong()
+        curParts.add(segPcm)
+        curLen = segPcm.size
+        continue
+      }
+
+      val gapSamples = (segStart - curEnd).coerceAtLeast(0L)
+      val padSamples = min(gapSamples, maxPadSamples).toInt()
+      if (curLen + padSamples + segPcm.size <= maxSamples) {
+        if (padSamples > 0) {
+          curParts.add(FloatArray(padSamples))
+          curLen += padSamples
+        }
+        curParts.add(segPcm)
+        curLen += segPcm.size
+        curEnd = max(curEnd, segStart + segPcm.size.toLong())
+      } else {
+        flushCurrent()
+        curStart = segStart
+        curEnd = segStart + segPcm.size.toLong()
+        curParts.add(segPcm)
+        curLen = segPcm.size
+      }
+    }
+    flushCurrent()
+    return merged
   }
 }

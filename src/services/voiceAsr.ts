@@ -11,10 +11,13 @@ import {
   subscribeAsrTranscribeProgress,
   transcribeLocalAudio,
 } from '../native/LocalAsr';
-import { useSettingsStore } from '../store';
+import { useMemberStore, useSettingsStore } from '../store';
+import type { AppSettings } from '../types';
+import { readFollowedIdsCache } from './followedIds';
 import { saveSettings } from './settings';
 import {
   type AsrScene,
+  buildIdolAsrHotwords,
   cleanAsrTranscript,
   evaluateAsrPermission,
   normalizeAsrLanguage,
@@ -30,9 +33,17 @@ export const ASR_MANIFEST_URL = 'https://dl.seine48.com/plugins/asr/manifest.jso
 export interface AsrPluginModelMeta {
   id: string;
   name: string;
-  engine: 'qwen3-asr' | 'firered-ctc' | 'sensevoice' | 'zipformer-ctc' | 'ct-transformer';
-  tier: 'flagship' | 'fast' | 'quality' | 'light' | 'punctuation';
-  role?: 'asr' | 'punctuation';
+  engine:
+    | 'qwen3-asr'
+    | 'funasr-nano'
+    | 'firered-ctc'
+    | 'sensevoice'
+    | 'zipformer-ctc'
+    | 'ct-transformer'
+    | 'ten-vad'
+    | 'silero-vad';
+  tier: 'flagship' | 'fast' | 'quality' | 'light' | 'punctuation' | 'vad';
+  role?: 'asr' | 'punctuation' | 'vad';
   url: string;
   sha256: string;
   sizeBytes: number;
@@ -643,6 +654,26 @@ async function requestCloudTranscription(
   }
 }
 
+async function resolveLocalSessionHotwords(settings: AppSettings): Promise<string> {
+  const p48Token = String(settings.p48Token || '').trim();
+  const cached = await readFollowedIdsCache(p48Token).catch(() => ({
+    ids: [] as string[],
+    cached: false,
+  }));
+  const followedSet = new Set(cached.ids.map((id) => String(id)));
+  const names = new Set<string>();
+  if (followedSet.size > 0) {
+    const members = useMemberStore.getState().members || [];
+    for (const m of members) {
+      if (!followedSet.has(String(m.id))) continue;
+      const candidate = String(m.ownerName || '').trim();
+      if (candidate) names.add(candidate);
+    }
+  }
+  const sortedNames = Array.from(names).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  return buildIdolAsrHotwords(sortedNames, 240, String(settings.yaya_asr_hotwords || ''));
+}
+
 export async function transcribeVoiceUrl(params: {
   url: string;
   scene: AsrScene;
@@ -707,9 +738,13 @@ export async function transcribeVoiceUrl(params: {
         }
         const engineType = resolveLocalAsrEngine(modelId);
         const asrLanguage = normalizeAsrLanguage(settings.yaya_asr_language);
+        const hotwords =
+          engineType === 'qwen3-asr' || engineType === 'funasr-nano'
+            ? await resolveLocalSessionHotwords(settings)
+            : '';
         if (params.signal?.aborted) throw createAbortError();
         const res = await transcribeLocalAudio(modelId, engineType, cleanUrl, ROOM_MEDIA_HEADERS, {
-          hotwords: '',
+          hotwords,
           enablePunctuation: true,
           language: asrLanguage,
         });

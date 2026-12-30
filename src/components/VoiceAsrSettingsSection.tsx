@@ -29,6 +29,7 @@ import {
   ASR_CLOUD_PROVIDERS,
   normalizeAsrLanguage,
   resolveActiveLocalAsrModel,
+  resolveCloudAsrEndpoint,
   type AsrCloudProvider,
   type AsrLanguage,
   type AsrMode,
@@ -74,6 +75,7 @@ export function VoiceAsrSettingsSection({
       yaya_asr_cloud_provider: s.settings.yaya_asr_cloud_provider,
       yaya_asr_local_model: s.settings.yaya_asr_local_model,
       yaya_asr_language: s.settings.yaya_asr_language,
+      yaya_asr_hotwords: s.settings.yaya_asr_hotwords,
       yaya_asr_cloud_block_private: s.settings.yaya_asr_cloud_block_private,
     })),
   );
@@ -104,16 +106,19 @@ export function VoiceAsrSettingsSection({
   const [customModelDraft, setCustomModelDraft] = useState(
     () => settings.yaya_asr_cloud_model || '',
   );
+  const [hotwordsDraft, setHotwordsDraft] = useState(() => settings.yaya_asr_hotwords || '');
   const [showKeyText, setShowKeyText] = useState(false);
 
   useEffect(() => {
     setApiKeyDraft(settings.yaya_asr_cloud_api_key || '');
     setCustomUrlDraft(settings.yaya_asr_cloud_base_url || '');
     setCustomModelDraft(settings.yaya_asr_cloud_model || '');
+    setHotwordsDraft(settings.yaya_asr_hotwords || '');
   }, [
     settings.yaya_asr_cloud_api_key,
     settings.yaya_asr_cloud_base_url,
     settings.yaya_asr_cloud_model,
+    settings.yaya_asr_hotwords,
   ]);
 
   const refreshNativeState = useCallback(async () => {
@@ -214,7 +219,8 @@ export function VoiceAsrSettingsSection({
     });
     try {
       await downloadAsrPlugin(meta.id, meta.url, meta.sha256);
-      if (meta.role !== 'punctuation') {
+      const isAuxRole = meta.role === 'punctuation' || meta.role === 'vad';
+      if (!isAuxRole) {
         await onUpdateSetting(
           'yaya_asr_local_model',
           meta.id,
@@ -225,7 +231,9 @@ export function VoiceAsrSettingsSection({
       showToast(
         meta.role === 'punctuation'
           ? t('标点恢复插件已安装，离线转写将自动补全标点')
-          : t('插件模型下载并校验完成'),
+          : meta.role === 'vad'
+            ? t('语音切分插件已安装，长语音将按自然停顿精准分片')
+            : t('插件模型下载并校验完成'),
       );
       await refreshNativeState();
       onPluginChangedRef.current?.();
@@ -266,14 +274,14 @@ export function VoiceAsrSettingsSection({
     void runDownloadModel(meta);
   };
 
-  const executeUninstallById = async (targetId: string, displayName: string, isPunct = false) => {
+  const executeUninstallById = async (targetId: string, displayName: string, isAux = false) => {
     setUninstallingId(targetId);
     try {
       const res = await uninstallAsrPlugin(targetId);
       const refreshed = await refreshNativeState();
       const freshInstalled = refreshed?.status.installedModels || [];
       const catalog = refreshed?.models || models;
-      if (!isPunct) {
+      if (!isAux) {
         const curSelected = String(
           useSettingsStore.getState().settings.yaya_asr_local_model || '',
         ).trim();
@@ -307,7 +315,11 @@ export function VoiceAsrSettingsSection({
           text: t('删除'),
           style: 'destructive',
           onPress: () => {
-            void executeUninstallById(meta.id, meta.name, meta.role === 'punctuation');
+            void executeUninstallById(
+              meta.id,
+              meta.name,
+              meta.role === 'punctuation' || meta.role === 'vad',
+            );
           },
         },
       ],
@@ -316,20 +328,31 @@ export function VoiceAsrSettingsSection({
 
   const handleUninstallOrphan = (orphanId: string) => {
     if (downloadingId || uninstallingId) return;
+    const lower = orphanId.toLowerCase();
+    const isAux =
+      lower.startsWith('punct') ||
+      lower.startsWith('vad') ||
+      lower.includes('ten-vad') ||
+      lower.includes('silero-vad') ||
+      lower.includes('silero_vad');
     showDialog(t('移除模型文件'), t('确定删除「{name}」本地文件并释放空间？', { name: orphanId }), [
       { text: t('取消'), style: 'cancel' },
       {
         text: t('删除'),
         style: 'destructive',
         onPress: () => {
-          void executeUninstallById(orphanId, orphanId, orphanId.startsWith('punct'));
+          void executeUninstallById(orphanId, orphanId, isAux);
         },
       },
     ]);
   };
 
-  const asrModels = useMemo(() => models.filter((m) => m.role !== 'punctuation'), [models]);
+  const asrModels = useMemo(
+    () => models.filter((m) => m.role !== 'punctuation' && m.role !== 'vad'),
+    [models],
+  );
   const punctModels = useMemo(() => models.filter((m) => m.role === 'punctuation'), [models]);
+  const vadModels = useMemo(() => models.filter((m) => m.role === 'vad'), [models]);
   const asrLanguage = normalizeAsrLanguage(settings.yaya_asr_language);
   const languageOptions = useMemo<Array<{ key: AsrLanguage; label: string }>>(
     () => [
@@ -937,6 +960,149 @@ export function VoiceAsrSettingsSection({
                 </View>
               ) : null}
 
+              {vadModels.length > 0 ? (
+                <View style={styles.punctBlock}>
+                  <Text style={[styles.punctHeading, { color: palette.labelSecondary }]}>
+                    {t('智能语音切分插件（长语音精准停顿分片）')}
+                  </Text>
+                  <View style={styles.modelList}>
+                    {vadModels.map((m) => {
+                      const installedInfo = installedInfoMap.get(m.id);
+                      const installed = Boolean(installedInfo?.ready);
+                      const brokenPartial = Boolean(
+                        installedInfo && !installedInfo.ready && installedInfo.sizeBytes > 0,
+                      );
+                      const partialBytes = !installed ? Number(partialDownloadsMap[m.id] || 0) : 0;
+                      const isDl = downloadingId === m.id;
+                      return (
+                        <View
+                          key={m.id}
+                          style={[
+                            styles.modelCard,
+                            {
+                              backgroundColor: palette.fill2,
+                              borderColor: installed
+                                ? palette.tint
+                                : brokenPartial
+                                  ? '#D97706'
+                                  : palette.innerStroke,
+                            },
+                          ]}
+                        >
+                          <View style={styles.modelHead}>
+                            <View style={{ flex: 1 }}>
+                              <View style={styles.modelTitleRow}>
+                                <Text style={[styles.modelName, { color: palette.label }]}>
+                                  {m.name}
+                                </Text>
+                                <View
+                                  style={[
+                                    styles.recommendBadge,
+                                    { backgroundColor: palette.tintSoft },
+                                  ]}
+                                >
+                                  <Text style={[styles.recommendText, { color: palette.tint }]}>
+                                    {t('推荐加装')}
+                                  </Text>
+                                </View>
+                                {brokenPartial ? (
+                                  <View style={[styles.recommendBadge, styles.warnBadge]}>
+                                    <Text style={[styles.recommendText, styles.warnBadgeText]}>
+                                      {t('文件不完整')}
+                                    </Text>
+                                  </View>
+                                ) : partialBytes > 0 ? (
+                                  <View
+                                    style={[
+                                      styles.recommendBadge,
+                                      { backgroundColor: palette.tintSoft },
+                                    ]}
+                                  >
+                                    <Text style={[styles.recommendText, { color: palette.tint }]}>
+                                      {t('已缓存 {size}', { size: formatBytes(partialBytes) })}
+                                    </Text>
+                                  </View>
+                                ) : null}
+                              </View>
+                              <Text style={[styles.modelDesc, { color: palette.labelTertiary }]}>
+                                {formatBytes(
+                                  installedInfo && installedInfo.sizeBytes > 0
+                                    ? installedInfo.sizeBytes
+                                    : m.sizeBytes,
+                                )}{' '}
+                                · {m.description}
+                              </Text>
+                            </View>
+                          </View>
+                          {isDl ? (
+                            renderDownloadRow(m.id)
+                          ) : (
+                            <View style={styles.modelActionRow}>
+                              {installed ? (
+                                <>
+                                  <View
+                                    style={[styles.smallBtn, { backgroundColor: palette.tintSoft }]}
+                                  >
+                                    <MaterialCommunityIcons
+                                      name="check-circle-outline"
+                                      size={14}
+                                      color={palette.tint}
+                                    />
+                                    <Text style={[styles.smallBtnText, { color: palette.tint }]}>
+                                      {t('已启用 · 长语音智能切分')}
+                                    </Text>
+                                  </View>
+                                  {renderDeleteButton(m.id, () => handleUninstallSingle(m))}
+                                </>
+                              ) : (
+                                renderDownloadAction(
+                                  m,
+                                  brokenPartial,
+                                  partialBytes,
+                                  t('安装切分插件'),
+                                  t('重新安装'),
+                                )
+                              )}
+                            </View>
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={styles.langBlock}>
+                <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
+                  {t('本地识别热词（自定义成员名 / 专有名词）')}
+                </Text>
+                <View style={[styles.inputWrap, { backgroundColor: palette.fill2 }]}>
+                  <TextInput
+                    value={hotwordsDraft}
+                    onChangeText={setHotwordsDraft}
+                    placeholder={t('逗号分隔，如：袁一琦, 公演, 鸡腿')}
+                    placeholderTextColor={palette.labelTertiary}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[styles.inputField, { color: palette.label }]}
+                  />
+                  <ScalePressable
+                    pressedScale={0.95}
+                    onPress={() => {
+                      const cleaned = hotwordsDraft.replace(/[\r\n\t]+/g, ' ').trim();
+                      setHotwordsDraft(cleaned);
+                      void onUpdateSetting('yaya_asr_hotwords', cleaned);
+                    }}
+                    style={[styles.saveKeyBtn, { backgroundColor: palette.tint }]}
+                  >
+                    <Text style={[styles.saveKeyText, { color: palette.onTint }]}>{t('保存')}</Text>
+                  </ScalePressable>
+                </View>
+                <Text style={[styles.inlineNote, { color: palette.labelTertiary, marginTop: 6 }]}>
+                  {t('仅在本地 Qwen3 / FunASR-Nano 推理时生效，自动附加已关注成员名，绝不上传云端')}
+                </Text>
+              </View>
+
               {hasAnyInstalled ? (
                 <View style={styles.uninstallRow}>
                   <ScalePressable
@@ -1034,8 +1200,48 @@ export function VoiceAsrSettingsSection({
                 frostedOnly
               />
               <Text style={[styles.inlineNote, { color: palette.labelTertiary }]}>
-                {ASR_CLOUD_PROVIDERS[cloudProvider].hint}
+                {t(ASR_CLOUD_PROVIDERS[cloudProvider].hint)}
               </Text>
+
+              {ASR_CLOUD_PROVIDERS[cloudProvider].models?.length ? (
+                <View style={styles.langBlock}>
+                  <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
+                    {t('云端识别模型')}
+                  </Text>
+                  <View style={styles.langChipRow}>
+                    {ASR_CLOUD_PROVIDERS[cloudProvider].models?.map((m) => {
+                      const activeModel = resolveCloudAsrEndpoint({
+                        yaya_asr_cloud_provider: cloudProvider,
+                        yaya_asr_cloud_model: settings.yaya_asr_cloud_model,
+                      }).model;
+                      const active = activeModel === m.id;
+                      return (
+                        <ScalePressable
+                          key={m.id}
+                          pressedScale={0.95}
+                          onPress={() => void onUpdateSetting('yaya_asr_cloud_model', m.id)}
+                          style={[
+                            styles.langChip,
+                            {
+                              backgroundColor: active ? palette.tint : palette.fill2,
+                              borderColor: active ? palette.tint : palette.innerStroke,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.langChipText,
+                              { color: active ? palette.onTint : palette.labelSecondary },
+                            ]}
+                          >
+                            {t(m.label)}
+                          </Text>
+                        </ScalePressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
 
               <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginTop: 12 }]}>
                 {t('个人 API Key（加密保存于本机）')}

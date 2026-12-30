@@ -521,6 +521,8 @@ export interface AppSettings {
 
   yaya_asr_language?: 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko';
 
+  yaya_asr_hotwords?: string;
+
   yaya_asr_cloud_provider: 'siliconflow' | 'groq' | 'custom';
 
   yaya_asr_cloud_base_url: string;

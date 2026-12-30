@@ -10,6 +10,7 @@ export interface AsrSettingsSlice {
   yaya_asr_mode?: AsrMode;
   yaya_asr_local_model?: string;
   yaya_asr_language?: AsrLanguage;
+  yaya_asr_hotwords?: string;
   yaya_asr_cloud_provider?: AsrCloudProvider;
   yaya_asr_cloud_base_url?: string;
   yaya_asr_cloud_model?: string;
@@ -25,6 +26,7 @@ export const ASR_CLOUD_PROVIDERS: Record<
     label: string;
     defaultEndpoint: string;
     defaultModel: string;
+    models?: ReadonlyArray<{ id: string; label: string }>;
     hint: string;
   }
 > = {
@@ -33,14 +35,22 @@ export const ASR_CLOUD_PROVIDERS: Record<
     label: '硅基流动 SiliconFlow (免费额)',
     defaultEndpoint: 'https://api.siliconflow.cn/v1/audio/transcriptions',
     defaultModel: 'FunAudioLLM/SenseVoiceSmall',
-    hint: '国内直连无需代理；注册 SiliconFlow 后免费模型 SenseVoiceSmall 不消耗付费额度',
+    models: [
+      { id: 'FunAudioLLM/SenseVoiceSmall', label: 'SenseVoiceSmall (免费)' },
+      { id: 'TeleAI/TeleSpeechASR', label: 'TeleSpeechASR (中文方言)' },
+    ],
+    hint: '国内直连无需代理；SenseVoiceSmall 免费不消耗额度，TeleSpeechASR 对中文/方言准确率更高',
   },
   groq: {
     id: 'groq',
     label: 'Groq Whisper (免费高配额)',
     defaultEndpoint: 'https://api.groq.com/openai/v1/audio/transcriptions',
     defaultModel: 'whisper-large-v3-turbo',
-    hint: 'Whisper large-v3-turbo 准确率极高，免费层配额充裕（部分网络环境需自备代理）',
+    models: [
+      { id: 'whisper-large-v3-turbo', label: 'Whisper v3 Turbo (极速)' },
+      { id: 'whisper-large-v3', label: 'Whisper v3 (旗舰)' },
+    ],
+    hint: 'Whisper large-v3 系列准确率极高，免费层配额充裕（部分网络环境需自备代理）',
   },
   custom: {
     id: 'custom',
@@ -72,7 +82,13 @@ export function resolveCloudAsrEndpoint(settings: AsrSettingsSlice): {
       endpoint = '';
     }
   }
-  const model = String(settings.yaya_asr_cloud_model || '').trim() || preset.defaultModel;
+  const savedModel = String(settings.yaya_asr_cloud_model || '').trim();
+  const model =
+    provider === 'custom'
+      ? savedModel || preset.defaultModel
+      : preset.models?.some((m) => m.id === savedModel)
+        ? savedModel
+        : preset.defaultModel;
   return { endpoint, model, provider };
 }
 
@@ -217,6 +233,7 @@ export function formatAsrModelShortLabel(modelId?: string): string {
   const lower = clean.toLowerCase();
   if (lower.includes('apple-speech')) return 'Apple 语音';
   if (lower.includes('qwen3')) return 'Qwen3';
+  if (lower.includes('funasr') || lower.includes('fun-asr')) return 'FunASR-Nano';
   if (lower.includes('firered')) return 'FireRed';
   if (lower.includes('sensevoice')) return 'SenseVoice';
   if (lower.includes('zipformer')) return 'Zipformer';
@@ -248,13 +265,15 @@ export function isTranscriptModelStale(
   return Boolean(entryModel && entryModel !== activeLocalModel);
 }
 
-export type LocalAsrEngine = 'qwen3-asr' | 'firered-ctc' | 'sensevoice' | 'zipformer-ctc';
+export type LocalAsrEngine =
+  'qwen3-asr' | 'funasr-nano' | 'firered-ctc' | 'sensevoice' | 'zipformer-ctc';
 
 export function resolveLocalAsrEngine(modelId: string): LocalAsrEngine {
   const normalized = String(modelId || '')
     .trim()
     .toLowerCase();
   if (normalized.includes('qwen3')) return 'qwen3-asr';
+  if (normalized.includes('funasr') || normalized.includes('fun-asr')) return 'funasr-nano';
   if (normalized.includes('firered')) return 'firered-ctc';
   if (normalized.includes('sensevoice')) return 'sensevoice';
   return 'zipformer-ctc';
@@ -265,14 +284,25 @@ export function resolveActiveLocalAsrModel(
   installed: ReadonlyArray<{ id: string; ready: boolean }>,
   manifestModels?: ReadonlyArray<{ id: string; role?: string }>,
 ): string {
-  const punctManifestIds = new Set(
-    (manifestModels || []).filter((m) => m.role === 'punctuation').map((m) => m.id),
+  const auxManifestIds = new Set(
+    (manifestModels || [])
+      .filter((m) => m.role === 'punctuation' || m.role === 'vad')
+      .map((m) => m.id),
   );
-  const isPunctuation = (id: string) =>
-    id.toLowerCase().startsWith('punct') || punctManifestIds.has(id);
+  const isAuxPlugin = (id: string) => {
+    const lower = id.toLowerCase();
+    return (
+      lower.startsWith('punct') ||
+      lower.startsWith('vad') ||
+      lower.includes('ten-vad') ||
+      lower.includes('silero-vad') ||
+      lower.includes('silero_vad') ||
+      auxManifestIds.has(id)
+    );
+  };
 
   const readyIds = installed
-    .filter((item) => item && item.ready && item.id && !isPunctuation(item.id))
+    .filter((item) => item && item.ready && item.id && !isAuxPlugin(item.id))
     .map((item) => item.id);
 
   if (readyIds.length === 0) return '';
@@ -283,7 +313,7 @@ export function resolveActiveLocalAsrModel(
   if (manifestModels && manifestModels.length > 0) {
     const readySet = new Set(readyIds);
     for (const meta of manifestModels) {
-      if (meta && meta.role !== 'punctuation' && readySet.has(meta.id)) {
+      if (meta && meta.role !== 'punctuation' && meta.role !== 'vad' && readySet.has(meta.id)) {
         return meta.id;
       }
     }
@@ -310,9 +340,19 @@ const DEFAULT_IDOL_ASR_HOTWORDS = [
   '塞纳河',
   '微打赏',
   '应援棒',
+  '上麦',
+  '云握手',
+  '总决选',
+  '鸡翅',
+  '握手会',
+  '预备生',
 ];
 
-export function buildIdolAsrHotwords(memberNames: Iterable<string>, maxLen = 240): string {
+export function buildIdolAsrHotwords(
+  memberNames: Iterable<string>,
+  maxLen = 240,
+  extraHotwords = '',
+): string {
   const limit = Math.max(0, Math.floor(Number(maxLen) || 0));
   if (limit === 0) return '';
   const seen = new Set<string>();
@@ -333,6 +373,13 @@ export function buildIdolAsrHotwords(memberNames: Iterable<string>, maxLen = 240
     return true;
   };
 
+  const customList = String(extraHotwords || '')
+    .split(/[,，、;\n\r]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  for (const custom of customList) {
+    if (!tryPush(custom) && usedLen >= limit - 3) break;
+  }
   for (const preset of DEFAULT_IDOL_ASR_HOTWORDS) {
     tryPush(preset);
   }

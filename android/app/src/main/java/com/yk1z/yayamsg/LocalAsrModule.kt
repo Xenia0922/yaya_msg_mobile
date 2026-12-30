@@ -15,6 +15,7 @@ import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineFireRedAsrCtcModelConfig
+import com.k2fsa.sherpa.onnx.OfflineFunAsrNanoModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflinePunctuation
 import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
@@ -27,6 +28,10 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineZipformer2CtcModelConfig
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.TenVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -73,6 +78,11 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
   private var offlineRecognizer: OfflineRecognizer? = null
   private var offlinePunctuation: OfflinePunctuation? = null
   private var loadedPunctMtime: Long = 0L
+  private var vad: Vad? = null
+  private var loadedVadType: String = ""
+  private var loadedVadPath: String = ""
+  private var loadedVadMtime: Long = 0L
+  private var loadedVadMaxSpeechSec: Int = 0
   private var idleReleaseFuture: ScheduledFuture<*>? = null
 
   private fun executeOnIdleScheduler(task: () -> Unit) {
@@ -102,7 +112,8 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
             if (
               onlineRecognizer != null ||
               offlineRecognizer != null ||
-              offlinePunctuation != null
+              offlinePunctuation != null ||
+              vad != null
             ) {
               scheduleIdleReleaseLocked(BACKGROUND_IDLE_RELEASE_SECONDS)
             }
@@ -161,14 +172,22 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     try {
       offlinePunctuation?.release()
     } catch (_: Throwable) {}
+    try {
+      vad?.release()
+    } catch (_: Throwable) {}
     onlineRecognizer = null
     offlineRecognizer = null
     offlinePunctuation = null
+    vad = null
     loadedModelId = ""
     loadedEngineType = ""
     loadedHotwordsKey = ""
     loadedLanguageKey = ""
     loadedPunctMtime = 0L
+    loadedVadType = ""
+    loadedVadPath = ""
+    loadedVadMtime = 0L
+    loadedVadMaxSpeechSec = 0
   }
 
   private fun scheduleIdleReleaseLocked(delaySeconds: Long = IDLE_RELEASE_SECONDS) {
@@ -538,7 +557,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
 
         val destDir = File(pluginsDir, cleanId)
         synchronized(recognizerLock) {
-          if (loadedModelId == cleanId || cleanId == PUNCT_MODEL_ID) {
+          if (loadedModelId == cleanId || cleanId == PUNCT_MODEL_ID || LocalAsrModelFiles.isVadModelId(cleanId)) {
             releaseRecognizersLocked()
           }
         }
@@ -593,7 +612,12 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     Thread {
       try {
         synchronized(recognizerLock) {
-          if (cleanId.isEmpty() || loadedModelId == cleanId || cleanId == PUNCT_MODEL_ID) {
+          if (
+            cleanId.isEmpty() ||
+            loadedModelId == cleanId ||
+            cleanId == PUNCT_MODEL_ID ||
+            LocalAsrModelFiles.isVadModelId(cleanId)
+          ) {
             releaseRecognizersLocked()
           }
         }
@@ -813,6 +837,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
   private fun normalizeEngineType(engineType: String): String {
     return when (engineType.lowercase()) {
       "qwen3-asr" -> "qwen3-asr"
+      "funasr-nano", "fun-asr-nano" -> "funasr-nano"
       "firered-ctc", "firered-asr2-ctc" -> "firered-ctc"
       "sensevoice" -> "sensevoice"
       else -> "zipformer-ctc"
@@ -877,6 +902,118 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     }
   }
 
+  private fun segmentAudioWithVadIfAvailable(
+    samples: FloatArray,
+    maxChunkSec: Int,
+    searchWindowSec: Int,
+  ): List<Pair<Long, FloatArray>> {
+    val sr = AudioPcmDecoder.TARGET_SAMPLE_RATE
+    val maxSamples = maxChunkSec.coerceAtLeast(5) * sr
+    if (samples.size <= maxSamples) {
+      return listOf(0L to samples)
+    }
+
+    val vadEntry = LocalAsrModelFiles.findInstalledVadModel(pluginsRoot())
+    if (vadEntry != null) {
+      val (vadType, vadFile) = vadEntry
+      try {
+        val mtime = vadFile.lastModified()
+        var activeVad = vad
+        if (
+          activeVad == null ||
+          loadedVadType != vadType ||
+          loadedVadPath != vadFile.absolutePath ||
+          loadedVadMtime != mtime ||
+          loadedVadMaxSpeechSec != maxChunkSec
+        ) {
+          try {
+            activeVad?.release()
+          } catch (_: Throwable) {}
+          val vadCfg = if (vadType == "ten-vad") {
+            VadModelConfig(
+              tenVadModelConfig = TenVadModelConfig(
+                model = vadFile.absolutePath,
+                threshold = 0.5f,
+                minSilenceDuration = 0.35f,
+                minSpeechDuration = 0.25f,
+                windowSize = 256,
+                maxSpeechDuration = maxChunkSec.toFloat(),
+              ),
+              sampleRate = sr,
+              numThreads = 1,
+              provider = "cpu",
+              debug = false,
+            )
+          } else {
+            VadModelConfig(
+              sileroVadModelConfig = SileroVadModelConfig(
+                model = vadFile.absolutePath,
+                threshold = 0.45f,
+                minSilenceDuration = 0.35f,
+                minSpeechDuration = 0.25f,
+                windowSize = 512,
+                maxSpeechDuration = maxChunkSec.toFloat(),
+              ),
+              sampleRate = sr,
+              numThreads = 1,
+              provider = "cpu",
+              debug = false,
+            )
+          }
+          activeVad = Vad(assetManager = null, config = vadCfg)
+          vad = activeVad
+          loadedVadType = vadType
+          loadedVadPath = vadFile.absolutePath
+          loadedVadMtime = mtime
+          loadedVadMaxSpeechSec = maxChunkSec
+        }
+
+        val windowSize = if (vadType == "ten-vad") 256 else 512
+        activeVad.reset()
+        var pos = 0
+        while (pos < samples.size) {
+          val end = min(pos + windowSize, samples.size)
+          activeVad.acceptWaveform(samples.copyOfRange(pos, end))
+          pos = end
+        }
+        activeVad.flush()
+        val rawSegments = ArrayList<Pair<Long, FloatArray>>()
+        while (!activeVad.empty()) {
+          val seg = activeVad.front()
+          rawSegments.add(seg.start to seg.samples)
+          activeVad.pop()
+        }
+        activeVad.reset()
+
+        val merged = AudioPcmDecoder.mergeVadSpeechSegments(
+          segments = rawSegments,
+          sampleRate = sr,
+          maxChunkSec = maxChunkSec,
+        )
+        if (merged.isNotEmpty()) {
+          return merged
+        }
+      } catch (_: Throwable) {
+        try {
+          vad?.reset()
+        } catch (_: Throwable) {}
+      }
+    }
+
+    val fallbackChunks = AudioPcmDecoder.splitLongAudioBySilence(
+      samples = samples,
+      sampleRate = sr,
+      maxChunkSec = maxChunkSec,
+      searchWindowSec = searchWindowSec,
+    )
+    var offset = 0L
+    return fallbackChunks.map { chunk ->
+      val item = offset to chunk
+      offset += chunk.size.toLong()
+      item
+    }
+  }
+
   private fun runInference(
     modelId: String,
     engineType: String,
@@ -892,8 +1029,12 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
       idleReleaseFuture = null
 
       val wantEngine = normalizeEngineType(engineType)
-      val hotwordsKey = if (wantEngine == "qwen3-asr") hotwords else ""
-      val languageKey = if (wantEngine == "sensevoice") LocalAsrModelFiles.normalizeSenseVoiceLanguage(language) else ""
+      val hotwordsKey = if (wantEngine == "qwen3-asr" || wantEngine == "funasr-nano") hotwords else ""
+      val languageKey = when (wantEngine) {
+        "sensevoice" -> LocalAsrModelFiles.normalizeSenseVoiceLanguage(language)
+        "funasr-nano" -> LocalAsrModelFiles.resolveFunAsrLanguage(language)
+        else -> ""
+      }
       val threads = resolveInferenceThreads(wantEngine)
 
       if (
@@ -931,6 +1072,42 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
             )
             val omCfg = OfflineModelConfig(
               qwen3Asr = qCfg,
+              tokens = "",
+              numThreads = threads,
+              debug = false,
+              provider = "cpu",
+            )
+            offlineRecognizer = OfflineRecognizer(
+              assetManager = null,
+              config = OfflineRecognizerConfig(featConfig = featCfg, modelConfig = omCfg),
+            )
+          }
+          "funasr-nano" -> {
+            val encAdaptor = LocalAsrModelFiles.findFileByPrefixAndSuffix(modelDir, "encoder_adaptor", ".onnx")
+              ?: throw IllegalStateException("缺少 FunASR-Nano encoder_adaptor 模型文件")
+            val llm = LocalAsrModelFiles.findFileByPrefixAndSuffix(modelDir, "llm", ".onnx")
+              ?: throw IllegalStateException("缺少 FunASR-Nano llm 模型文件")
+            val embedding = LocalAsrModelFiles.findFileByPrefixAndSuffix(modelDir, "embedding", ".onnx")
+              ?: throw IllegalStateException("缺少 FunASR-Nano embedding 模型文件")
+            val tokDir = File(modelDir, "tokenizer")
+            if (!LocalAsrModelFiles.hasTokenizerContent(tokDir)) {
+              throw IllegalStateException("缺少 FunASR-Nano tokenizer 目录")
+            }
+            val fnCfg = OfflineFunAsrNanoModelConfig(
+              encoderAdaptor = encAdaptor.absolutePath,
+              llm = llm.absolutePath,
+              embedding = embedding.absolutePath,
+              tokenizer = tokDir.absolutePath,
+              maxNewTokens = 256,
+              temperature = 1e-6f,
+              topP = 0.8f,
+              seed = 42,
+              language = languageKey,
+              itn = true,
+              hotwords = hotwordsKey,
+            )
+            val omCfg = OfflineModelConfig(
+              funasrNano = fnCfg,
               tokens = "",
               numThreads = threads,
               debug = false,
@@ -1018,23 +1195,22 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
 
       try {
         val (maxChunkSec, searchWindowSec) = LocalAsrModelFiles.resolveChunkWindowSec(wantEngine)
-        val chunks = AudioPcmDecoder.splitLongAudioBySilence(
+        val chunks = segmentAudioWithVadIfAvailable(
           samples = samples,
-          sampleRate = AudioPcmDecoder.TARGET_SAMPLE_RATE,
           maxChunkSec = maxChunkSec,
           searchWindowSec = searchWindowSec,
         )
         val decodedParts = ArrayList<String>(chunks.size)
         val segments = ArrayList<TranscriptSegment>(chunks.size)
         val totalChunks = chunks.size.coerceAtLeast(1)
-        var offsetSamples = 0L
+        val skipExternalPunct = wantEngine == "qwen3-asr" || wantEngine == "funasr-nano"
 
         if (wantEngine != "zipformer-ctc") {
           val rec = offlineRecognizer ?: throw IllegalStateException("离线识别器初始化失败")
-          for ((idx, rawChunk) in chunks.withIndex()) {
-            val startSec = offsetSamples.toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
-            val endSec = (offsetSamples + rawChunk.size.toLong()).toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
-            offsetSamples += rawChunk.size.toLong()
+          for ((idx, chunkPair) in chunks.withIndex()) {
+            val (startSample, rawChunk) = chunkPair
+            val startSec = startSample.toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
+            val endSec = (startSample + rawChunk.size.toLong()).toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
             emitTranscribeProgress(
               audioUrl,
               "transcribing",
@@ -1056,7 +1232,7 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
               rec.decode(stream)
               var part = LocalAsrModelFiles.sanitizeAsrChunkText(rec.getResult(stream).text)
               if (part.isNotEmpty()) {
-                if (enablePunctuation && wantEngine != "qwen3-asr") {
+                if (enablePunctuation && !skipExternalPunct) {
                   part = applyPunctuationIfAvailable(part, threads)
                 }
                 decodedParts.add(part)
@@ -1075,10 +1251,10 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
           }
         } else {
           val rec = onlineRecognizer ?: throw IllegalStateException("Zipformer 初始化失败")
-          for ((idx, rawChunk) in chunks.withIndex()) {
-            val startSec = offsetSamples.toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
-            val endSec = (offsetSamples + rawChunk.size.toLong()).toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
-            offsetSamples += rawChunk.size.toLong()
+          for ((idx, chunkPair) in chunks.withIndex()) {
+            val (startSample, rawChunk) = chunkPair
+            val startSec = startSample.toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
+            val endSec = (startSample + rawChunk.size.toLong()).toDouble() / AudioPcmDecoder.TARGET_SAMPLE_RATE.toDouble()
             emitTranscribeProgress(
               audioUrl,
               "transcribing",
@@ -1119,7 +1295,11 @@ class LocalAsrModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
         }
 
         val combined = joinTranscriptChunks(decodedParts)
-        val finalText = if (enablePunctuation && LocalAsrModelFiles.needsPunctuationRestoration(combined)) {
+        val finalText = if (
+          enablePunctuation &&
+          !skipExternalPunct &&
+          LocalAsrModelFiles.needsPunctuationRestoration(combined)
+        ) {
           applyPunctuationIfAvailable(combined, threads)
         } else {
           combined

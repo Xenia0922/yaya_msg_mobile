@@ -3105,4 +3105,43 @@ export const en: Record<string, string> = {
   扫码登录: 'QR Login',
   隐私设置: 'Privacy',
   清理缓存: 'Clear Cache',
+  '本地识别热词（自定义成员名 / 专有名词）': 'Local Hotwords (Member Names / Custom Terms)',
+  '逗号分隔，如：袁一琦, 公演, 鸡腿': 'Comma-separated, e.g. Yiki, Theater, Legs',
+  '仅在本地 Qwen3 / FunASR-Nano 推理时生效，自动附加已关注成员名，绝不上传云端':
+    'Applied only for local Qwen3 / FunASR-Nano inference with followed member names; never uploaded to cloud',
+  云端识别模型: 'Cloud Model',
+  '智能语音切分插件（长语音精准停顿分片）': 'Smart VAD Plugin (Pause-Based Long Audio Splitting)',
+  安装切分插件: 'Install VAD Plugin',
+  '已启用 · 长语音智能切分': 'Enabled · Smart Audio Splitting',
+  '语音切分插件已安装，长语音将按自然停顿精准分片':
+    'VAD plugin installed; long voice clips will split cleanly at pauses',
+  'SenseVoiceSmall (免费)': 'SenseVoiceSmall (Free)',
+  'TeleSpeechASR (中文方言)': 'TeleSpeechASR (ZH Dialects)',
+  'Whisper v3 Turbo (极速)': 'Whisper v3 Turbo (Fast)',
+  'Whisper v3 (旗舰)': 'Whisper v3 (Flagship)',
+  '国内直连无需代理；SenseVoiceSmall 免费不消耗额度，TeleSpeechASR 对中文/方言准确率更高':
+    'Direct access in China with no proxy; SenseVoiceSmall is free, TeleSpeechASR improves Mandarin/dialect accuracy',
+  'Whisper large-v3 系列准确率极高，免费层配额充裕（部分网络环境需自备代理）':
+    'Whisper large-v3 series offers high accuracy with generous free quota (proxy may be required in some regions)',
+  '填写完整 /v1/audio/transcriptions 地址与模型名，支持自建 Faster-Whisper / OneAPI':
+    'Enter full /v1/audio/transcriptions URL and model name (supports self-hosted Faster-Whisper / OneAPI)',
+  选择提醒成员: 'Select Members',
+  '已选 {count} 人': '{count} selected',
+  '已选 {count}/{total}': '{count}/{total}',
+  搜索成员或队伍: 'Search member or team',
+  '已选 ({count})': 'Selected ({count})',
+  全选当前: 'Select all',
+  仅大房: 'Main',
+  仅小房: 'Sub',
+  尚未选择任何提醒成员: 'No members selected yet',
+  去全部列表选择: 'Browse all members',
+  暂未读取到成员列表: 'No members loaded yet',
+  点击按姓名或拼音首字母搜索并勾选: 'Tap to search by name or initials',
+  '已选 {selected} 人 · 分组覆盖 {group} 人': '{selected} selected · {group} via groups',
+  '{name} 提醒范围：{scope}，点击切换': '{name} scope: {scope}. Tap to switch',
+  '已全选当前 {count} 位成员': 'Selected {count} matching members',
+  当前列表成员均已勾选: 'All visible members are already selected',
+  '带「已由分组包含」标记的成员来自自定义分组，如需整体移除请取消对应分组':
+    'Members marked "Included by group" come from custom groups; deselect the group to remove them together.',
+  '查看全部已选（共 {count} 人）': 'View all {count} selected members',
 };

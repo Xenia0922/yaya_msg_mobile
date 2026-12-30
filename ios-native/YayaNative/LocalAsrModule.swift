@@ -388,6 +388,14 @@ final class LocalAsrModule: RCTEventEmitter {
     }
   }
 
+  private static func isVadModelId(_ raw: String) -> Bool {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return lower.hasPrefix("vad") ||
+      lower.contains("ten-vad") ||
+      lower.contains("silero-vad") ||
+      lower.contains("silero_vad")
+  }
+
   private static func isModelDirReady(dir: URL, modelId: String) -> Bool {
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
@@ -403,13 +411,31 @@ final class LocalAsrModule: RCTEventEmitter {
     {
       return true
     }
-    if modelId.lowercased().contains("qwen3") {
+    if let encAdaptor = findFileByPrefixAndSuffix(dir: dir, prefix: "encoder_adaptor", suffix: ".onnx"),
+       let llm = findFileByPrefixAndSuffix(dir: dir, prefix: "llm", suffix: ".onnx"),
+       let emb = findFileByPrefixAndSuffix(dir: dir, prefix: "embedding", suffix: ".onnx"),
+       fileSize(encAdaptor) > 1024,
+       fileSize(llm) > 1024,
+       fileSize(emb) > 1024,
+       hasTokenizerContent(tokenizerDir: dir.appendingPathComponent("tokenizer", isDirectory: true))
+    {
+      return true
+    }
+    let lowerId = modelId.lowercased()
+    if lowerId.contains("qwen3") {
       return false
+    }
+    if lowerId.contains("funasr") && lowerId.contains("nano") {
+      return false
+    }
+    let dirLower = dir.lastPathComponent.lowercased()
+    if isVadModelId(lowerId) || isVadModelId(dirLower) {
+      return findOnnxModel(dir: dir) != nil
     }
     guard let model = findOnnxModel(dir: dir) else { return false }
     let tokensJson = dir.appendingPathComponent("tokens.json")
-    if modelId.lowercased().hasPrefix("punct") ||
-      dir.lastPathComponent.lowercased().hasPrefix("punct") ||
+    if lowerId.hasPrefix("punct") ||
+      dirLower.hasPrefix("punct") ||
       model.lastPathComponent.lowercased().contains("punct") ||
       fileSize(tokensJson) > 0
     {
@@ -424,8 +450,9 @@ final class LocalAsrModule: RCTEventEmitter {
     guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
       return "模型目录不存在"
     }
+    let lowerId = modelId.lowercased()
     var missing: [String] = []
-    if modelId.lowercased().contains("qwen3") {
+    if lowerId.contains("qwen3") {
       if findFileByPrefixAndSuffix(dir: dir, prefix: "conv_frontend", suffix: ".onnx").map({ fileSize($0) > 1024 }) != true {
         missing.append("conv_frontend.onnx")
       }
@@ -438,7 +465,24 @@ final class LocalAsrModule: RCTEventEmitter {
       if !hasTokenizerContent(tokenizerDir: dir.appendingPathComponent("tokenizer", isDirectory: true)) {
         missing.append("tokenizer/*")
       }
-    } else if modelId.lowercased().hasPrefix("punct") {
+    } else if lowerId.contains("funasr") && lowerId.contains("nano") {
+      if findFileByPrefixAndSuffix(dir: dir, prefix: "encoder_adaptor", suffix: ".onnx").map({ fileSize($0) > 1024 }) != true {
+        missing.append("encoder_adaptor*.onnx")
+      }
+      if findFileByPrefixAndSuffix(dir: dir, prefix: "llm", suffix: ".onnx").map({ fileSize($0) > 1024 }) != true {
+        missing.append("llm*.onnx")
+      }
+      if findFileByPrefixAndSuffix(dir: dir, prefix: "embedding", suffix: ".onnx").map({ fileSize($0) > 1024 }) != true {
+        missing.append("embedding*.onnx")
+      }
+      if !hasTokenizerContent(tokenizerDir: dir.appendingPathComponent("tokenizer", isDirectory: true)) {
+        missing.append("tokenizer/*")
+      }
+    } else if isVadModelId(lowerId) || isVadModelId(dir.lastPathComponent) {
+      if findOnnxModel(dir: dir) == nil {
+        missing.append("*.onnx")
+      }
+    } else if lowerId.hasPrefix("punct") {
       if findOnnxModel(dir: dir) == nil {
         missing.append("model.int8.onnx")
       }
@@ -885,7 +929,7 @@ final class LocalAsrModule: RCTEventEmitter {
         // Release any loaded recognizer pointing to this model before swapping directory.
         self.asrQueue.sync {
           self.runnerLock.lock()
-          if self.runner.loadedModelId == cleanId || cleanId == Self.punctModelId {
+          if self.runner.loadedModelId == cleanId || cleanId == Self.punctModelId || Self.isVadModelId(cleanId) {
             self.runner.releaseAll()
           }
           self.runnerLock.unlock()
@@ -959,7 +1003,7 @@ final class LocalAsrModule: RCTEventEmitter {
       }
       self.asrQueue.sync {
         self.runnerLock.lock()
-        if cleanId.isEmpty || self.runner.loadedModelId == cleanId || cleanId == Self.punctModelId {
+        if cleanId.isEmpty || self.runner.loadedModelId == cleanId || cleanId == Self.punctModelId || Self.isVadModelId(cleanId) {
           self.runner.releaseAll()
         }
         self.runnerLock.unlock()
@@ -1309,25 +1353,37 @@ final class LocalAsrModule: RCTEventEmitter {
     if out.count > Int(Double(sr) * 1.2) {
       let frame = max(80, sr / 20)
       let numFrames = out.count / frame
-      var firstActive = -1
-      var lastActive = -1
-      for f in 0..<numFrames {
-        let base = f * frame
-        var frameSumSq: Double = 0
-        for i in base..<(base + frame) {
-          let v = Double(out[i])
-          frameSumSq += v * v
+      if numFrames > 0 {
+        var frameRms = [Double](repeating: 0, count: numFrames)
+        for f in 0..<numFrames {
+          let base = f * frame
+          var frameSumSq: Double = 0
+          for i in base..<(base + frame) {
+            let v = Double(out[i])
+            frameSumSq += v * v
+          }
+          frameRms[f] = sqrt(frameSumSq / Double(frame))
         }
-        if sqrt(frameSumSq / Double(frame)) >= 0.003 {
-          if firstActive < 0 { firstActive = f }
-          lastActive = f
+        let sortedRms = frameRms.sorted()
+        let p15Idx = min(sortedRms.count - 1, max(0, (sortedRms.count * 15) / 100))
+        let noiseFloor = sortedRms[p15Idx]
+        let threshold = noiseFloor <= 0.015
+          ? max(0.003, min(0.020, noiseFloor * 2.2))
+          : 0.003
+        var firstActive = -1
+        var lastActive = -1
+        for f in 0..<numFrames {
+          if frameRms[f] >= threshold {
+            if firstActive < 0 { firstActive = f }
+            lastActive = f
+          }
         }
-      }
-      if firstActive >= 0 && lastActive >= firstActive {
-        let trimStart = max(0, firstActive * frame - Int(Double(sr) * 0.25))
-        let trimEnd = min(out.count, (lastActive + 1) * frame + Int(Double(sr) * 0.30))
-        if trimEnd > trimStart && out.count - (trimEnd - trimStart) >= Int(Double(sr) * 0.3) {
-          return Array(out[trimStart..<trimEnd])
+        if firstActive >= 0 && lastActive >= firstActive {
+          let trimStart = max(0, firstActive * frame - Int(Double(sr) * 0.25))
+          let trimEnd = min(out.count, (lastActive + 1) * frame + Int(Double(sr) * 0.30))
+          if trimEnd > trimStart && out.count - (trimEnd - trimStart) >= Int(Double(sr) * 0.3) {
+            return Array(out[trimStart..<trimEnd])
+          }
         }
       }
     }
@@ -1371,8 +1427,8 @@ final class LocalAsrModule: RCTEventEmitter {
 
     let minChunkSec = max(3, maxChunkSec - searchWindowSec)
     let minSamples = minChunkSec * sr
-    let frameSamples = max(160, sr / 10)
-    let hopSamples = max(80, sr / 20)
+    let frameSamples = max(320, sr * 24 / 100)
+    let hopSamples = max(160, sr / 25)
 
     var chunks: [[Float]] = []
     var start = 0
@@ -1441,14 +1497,179 @@ final class LocalAsrModule: RCTEventEmitter {
     return data
   }
 
+  private static func findInstalledVadModel(pluginsRoot: URL) -> (type: String, file: URL)? {
+    guard let children = try? FileManager.default.contentsOfDirectory(
+      at: pluginsRoot,
+      includingPropertiesForKeys: [.isDirectoryKey]
+    ) else {
+      return nil
+    }
+    var sileroFallback: (type: String, file: URL)?
+    for dir in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+      let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+      let name = dir.lastPathComponent.lowercased()
+      if !isDir || name.hasPrefix(".") || !isVadModelId(name) { continue }
+      guard let modelFile = findOnnxModel(dir: dir) else { continue }
+      let modelName = modelFile.lastPathComponent.lowercased()
+      if name.contains("ten") || modelName.contains("ten") {
+        return (type: "ten-vad", file: modelFile)
+      }
+      if sileroFallback == nil {
+        sileroFallback = (type: "silero-vad", file: modelFile)
+      }
+    }
+    return sileroFallback
+  }
+
+  private static func mergeVadSpeechSegments(
+    samples: [Float],
+    rawSegments: [(start: Int, end: Int)],
+    sampleRate: Int,
+    maxChunkSec: Int,
+    searchWindowSec: Int
+  ) -> [[Float]] {
+    guard !samples.isEmpty, !rawSegments.isEmpty else { return [] }
+    let sr = max(8000, sampleRate)
+    let maxSamples = max(5, maxChunkSec) * sr
+    let maxGapSamples = sr / 2
+
+    let clamped = rawSegments
+      .map { (start: max(0, min(samples.count, $0.start)), end: max(0, min(samples.count, $0.end))) }
+      .filter { $0.end > $0.start }
+      .sorted { a, b in a.start != b.start ? a.start < b.start : a.end < b.end }
+    guard !clamped.isEmpty else { return [] }
+
+    var chunks: [[Float]] = []
+    var current: [Float] = []
+    var prevEnd = -1
+
+    func flushCurrent() {
+      guard !current.isEmpty else { return }
+      if current.count > maxSamples {
+        chunks.append(contentsOf: splitLongAudioBySilence(
+          current,
+          sampleRate: sr,
+          maxChunkSec: maxChunkSec,
+          searchWindowSec: searchWindowSec
+        ))
+      } else {
+        chunks.append(current)
+      }
+      current = []
+    }
+
+    for seg in clamped {
+      let safeStart = prevEnd >= 0 ? max(seg.start, prevEnd) : seg.start
+      if safeStart >= seg.end { continue }
+      let segLen = seg.end - safeStart
+      let slice = Array(samples[safeStart..<seg.end])
+
+      if segLen > maxSamples {
+        flushCurrent()
+        chunks.append(contentsOf: splitLongAudioBySilence(
+          slice,
+          sampleRate: sr,
+          maxChunkSec: maxChunkSec,
+          searchWindowSec: searchWindowSec
+        ))
+        prevEnd = seg.end
+        continue
+      }
+
+      if current.isEmpty {
+        current = slice
+        prevEnd = seg.end
+        continue
+      }
+
+      let gap = max(0, safeStart - prevEnd)
+      let insertGap = min(gap, maxGapSamples)
+      if current.count + insertGap + segLen <= maxSamples {
+        if insertGap > 0 {
+          current.append(contentsOf: repeatElement(Float(0), count: insertGap))
+        }
+        current.append(contentsOf: slice)
+      } else {
+        flushCurrent()
+        current = slice
+      }
+      prevEnd = seg.end
+    }
+    flushCurrent()
+    return chunks
+  }
+
+  private func segmentAudioWithVadIfAvailable(
+    _ samples: [Float],
+    sampleRate: Int,
+    maxChunkSec: Int,
+    searchWindowSec: Int
+  ) -> [[Float]] {
+    let sr = max(8000, sampleRate)
+    if samples.count > max(5, maxChunkSec) * sr,
+       let vad = Self.findInstalledVadModel(pluginsRoot: pluginsRoot())
+    {
+      let mtime = ((try? FileManager.default.attributesOfItem(atPath: vad.file.path)[.modificationDate] as? Date)?.timeIntervalSince1970) ?? 0
+      let rawResult: [[String: NSNumber]]? = samples.withUnsafeBufferPointer { ptr in
+        guard let base = ptr.baseAddress else { return nil }
+        return runner.detectSpeechSegments(
+          base,
+          count: samples.count,
+          sampleRate: sr,
+          vadModelPath: vad.file.path,
+          vadType: vad.type,
+          mtime: mtime,
+          maxSpeechSec: Float(maxChunkSec)
+        )
+      }
+      if let rawList = rawResult, !rawList.isEmpty {
+        let ranges: [(start: Int, end: Int)] = rawList.compactMap { dict in
+          guard let s = dict["start"]?.intValue, let len = dict["length"]?.intValue, len > 0 else {
+            return nil
+          }
+          return (start: s, end: s + len)
+        }
+        let merged = Self.mergeVadSpeechSegments(
+          samples: samples,
+          rawSegments: ranges,
+          sampleRate: sr,
+          maxChunkSec: maxChunkSec,
+          searchWindowSec: searchWindowSec
+        )
+        if !merged.isEmpty {
+          return merged
+        }
+      }
+    }
+    return Self.splitLongAudioBySilence(
+      samples,
+      sampleRate: sr,
+      maxChunkSec: maxChunkSec,
+      searchWindowSec: searchWindowSec
+    )
+  }
+
   // MARK: - Text Sanitization & Punctuation Helpers
 
   private static func normalizeEngineType(_ engineType: String) -> String {
     switch engineType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "qwen3-asr": return "qwen3-asr"
+    case "funasr-nano", "fun-asr-nano": return "funasr-nano"
     case "firered-ctc", "firered-asr2-ctc": return "firered-ctc"
     case "sensevoice": return "sensevoice"
     default: return "zipformer-ctc"
+    }
+  }
+
+  private static func resolveFunAsrLanguage(_ raw: String?) -> String {
+    let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch clean {
+    case "zh": return "中文"
+    case "yue": return "粤语"
+    case "en": return "英文"
+    case "ja": return "日文"
+    case "ko": return "韩文"
+    default: return ""
     }
   }
 
@@ -1463,6 +1684,7 @@ final class LocalAsrModule: RCTEventEmitter {
   private static func resolveChunkWindowSec(_ engineType: String) -> (Int, Int) {
     switch engineType {
     case "qwen3-asr": return (20, 4)
+    case "funasr-nano": return (20, 4)
     case "sensevoice": return (22, 5)
     case "firered-ctc": return (24, 5)
     case "zipformer-ctc": return (20, 4)
@@ -1637,10 +1859,13 @@ final class LocalAsrModule: RCTEventEmitter {
 
     let hdrMap = (headers as? [String: String]) ?? [:]
     let hotwords = (options?["hotwords"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let language = Self.normalizeSenseVoiceLanguage(options?["language"] as? String)
+    let wantEngine = Self.normalizeEngineType(engineType)
+    let rawLanguage = options?["language"] as? String
+    let language = wantEngine == "funasr-nano"
+      ? Self.resolveFunAsrLanguage(rawLanguage)
+      : Self.normalizeSenseVoiceLanguage(rawLanguage)
     let enablePunctuation = (options?["enablePunctuation"] as? Bool) ?? true
     let cleanUrl = audioUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-    let wantEngine = Self.normalizeEngineType(engineType)
 
     asrQueue.async { [weak self] in
       guard let self else {
@@ -1673,6 +1898,9 @@ final class LocalAsrModule: RCTEventEmitter {
         var convPath: String?
         var encPath: String?
         var decPath: String?
+        var encoderAdaptorPath: String?
+        var llmPath: String?
+        var embeddingPath: String?
         var tokDirPath: String?
         var modelPath: String?
         var tokensPath: String?
@@ -1681,6 +1909,11 @@ final class LocalAsrModule: RCTEventEmitter {
           convPath = Self.findFileByPrefixAndSuffix(dir: modelDir, prefix: "conv_frontend", suffix: ".onnx")?.path
           encPath = Self.findFileByPrefixAndSuffix(dir: modelDir, prefix: "encoder", suffix: ".onnx")?.path
           decPath = Self.findFileByPrefixAndSuffix(dir: modelDir, prefix: "decoder", suffix: ".onnx")?.path
+          tokDirPath = modelDir.appendingPathComponent("tokenizer", isDirectory: true).path
+        } else if wantEngine == "funasr-nano" {
+          encoderAdaptorPath = Self.findFileByPrefixAndSuffix(dir: modelDir, prefix: "encoder_adaptor", suffix: ".onnx")?.path
+          llmPath = Self.findFileByPrefixAndSuffix(dir: modelDir, prefix: "llm", suffix: ".onnx")?.path
+          embeddingPath = Self.findFileByPrefixAndSuffix(dir: modelDir, prefix: "embedding", suffix: ".onnx")?.path
           tokDirPath = modelDir.appendingPathComponent("tokenizer", isDirectory: true).path
         } else {
           modelPath = Self.findOnnxModel(dir: modelDir)?.path
@@ -1702,6 +1935,9 @@ final class LocalAsrModule: RCTEventEmitter {
           convFrontend: convPath,
           encoder: encPath,
           decoder: decPath,
+          encoderAdaptor: encoderAdaptorPath,
+          llm: llmPath,
+          embedding: embeddingPath,
           tokenizer: tokDirPath,
           modelFile: modelPath,
           tokensFile: tokensPath,
@@ -1711,13 +1947,14 @@ final class LocalAsrModule: RCTEventEmitter {
         )
 
         let (maxChunkSec, searchWindowSec) = Self.resolveChunkWindowSec(wantEngine)
-        let chunks = Self.splitLongAudioBySilence(
+        let chunks = self.segmentAudioWithVadIfAvailable(
           samples,
           sampleRate: Self.targetSampleRate,
           maxChunkSec: maxChunkSec,
           searchWindowSec: searchWindowSec
         )
         let totalChunks = max(1, chunks.count)
+        let skipExternalPunct = wantEngine == "qwen3-asr" || wantEngine == "funasr-nano"
         var decodedParts: [String] = []
         var segments: [[String: Any]] = []
         var offsetSamples: Int64 = 0
@@ -1758,7 +1995,7 @@ final class LocalAsrModule: RCTEventEmitter {
           }
           var part = Self.sanitizeAsrChunkText(rawText)
           if !part.isEmpty {
-            if enablePunctuation && wantEngine != "qwen3-asr" {
+            if enablePunctuation && !skipExternalPunct {
               part = self.applyPunctuationIfAvailable(part, threads: threads)
             }
             decodedParts.append(part)
@@ -1778,7 +2015,7 @@ final class LocalAsrModule: RCTEventEmitter {
         }
 
         let combined = Self.joinTranscriptChunks(decodedParts)
-        let finalText = (enablePunctuation && Self.needsPunctuationRestoration(combined))
+        let finalText = (enablePunctuation && !skipExternalPunct && Self.needsPunctuationRestoration(combined))
           ? self.applyPunctuationIfAvailable(combined, threads: threads)
           : combined
         let elapsedMs = max(1, Int((Date().timeIntervalSince1970 * 1000.0) - startAt))

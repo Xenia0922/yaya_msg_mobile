@@ -48,6 +48,18 @@ object LocalAsrModelFiles {
     return tokenizerDir.listFiles()?.any { it.isFile && it.length() > 0L } == true
   }
 
+  private fun isFunAsrModelId(modelId: String): Boolean {
+    return modelId.contains("funasr", ignoreCase = true) ||
+      modelId.contains("fun-asr", ignoreCase = true)
+  }
+
+  fun isVadModelId(modelId: String): Boolean {
+    return modelId.startsWith("vad", ignoreCase = true) ||
+      modelId.contains("ten-vad", ignoreCase = true) ||
+      modelId.contains("silero-vad", ignoreCase = true) ||
+      modelId.contains("silero_vad", ignoreCase = true)
+  }
+
   fun isModelDirReady(dir: File, modelId: String = dir.name): Boolean {
     if (!dir.isDirectory) return false
     val conv = findFileByPrefixAndSuffix(dir, "conv_frontend", ".onnx")
@@ -66,7 +78,25 @@ object LocalAsrModelFiles {
       return false
     }
 
+    val encAdaptor = findFileByPrefixAndSuffix(dir, "encoder_adaptor", ".onnx")
+    val llm = findFileByPrefixAndSuffix(dir, "llm", ".onnx")
+    val embedding = findFileByPrefixAndSuffix(dir, "embedding", ".onnx")
+    if (
+      encAdaptor != null && encAdaptor.length() > 1024L &&
+      llm != null && llm.length() > 1024L &&
+      embedding != null && embedding.length() > 1024L &&
+      hasTokenizerContent(tokenizerDir)
+    ) {
+      return true
+    }
+    if (isFunAsrModelId(modelId)) {
+      return false
+    }
+
     val model = findOnnxModel(dir) ?: return false
+    if (isVadModelId(modelId) || isVadModelId(dir.name)) {
+      return true
+    }
     val tokensJson = File(dir, "tokens.json")
     if (
       modelId.startsWith("punct", ignoreCase = true) ||
@@ -95,6 +125,24 @@ object LocalAsrModelFiles {
       }
       if (!hasTokenizerContent(File(dir, "tokenizer"))) {
         missing.add("tokenizer/*")
+      }
+    } else if (isFunAsrModelId(modelId)) {
+      if (findFileByPrefixAndSuffix(dir, "encoder_adaptor", ".onnx")?.let { it.length() > 1024L } != true) {
+        missing.add("encoder_adaptor*.onnx")
+      }
+      if (findFileByPrefixAndSuffix(dir, "llm", ".onnx")?.let { it.length() > 1024L } != true) {
+        missing.add("llm*.onnx")
+      }
+      if (findFileByPrefixAndSuffix(dir, "embedding", ".onnx")?.let { it.length() > 1024L } != true) {
+        missing.add("embedding*.onnx")
+      }
+      if (!hasTokenizerContent(File(dir, "tokenizer"))) {
+        missing.add("tokenizer/*")
+      }
+    } else if (isVadModelId(modelId)) {
+      if (findOnnxModel(dir) == null) {
+        val emptyOnnx = dir.listFiles()?.firstOrNull { it.isFile && it.name.endsWith(".onnx", ignoreCase = true) }
+        missing.add(if (emptyOnnx != null) "${emptyOnnx.name}(文件损坏或过小)" else "ten-vad.onnx / silero_vad.onnx")
       }
     } else if (modelId.startsWith("punct", ignoreCase = true)) {
       if (findOnnxModel(dir) == null) {
@@ -324,6 +372,7 @@ object LocalAsrModelFiles {
   fun resolveChunkWindowSec(engineType: String): Pair<Int, Int> {
     return when (engineType.lowercase()) {
       "qwen3-asr" -> 20 to 4
+      "funasr-nano" -> 20 to 4
       "sensevoice" -> 22 to 5
       "firered-ctc" -> 24 to 5
       "zipformer-ctc" -> 20 to 4
@@ -337,6 +386,43 @@ object LocalAsrModelFiles {
       "zh", "yue", "en", "ja", "ko" -> clean
       else -> "auto"
     }
+  }
+
+  fun resolveFunAsrLanguage(raw: String?): String {
+    return when (raw?.trim()?.lowercase().orEmpty()) {
+      "zh" -> "中文"
+      "yue" -> "粤语"
+      "en" -> "英文"
+      "ja" -> "日文"
+      "ko" -> "韩文"
+      else -> ""
+    }
+  }
+
+  fun findInstalledVadModel(pluginsRoot: File): Pair<String, File>? {
+    if (!pluginsRoot.isDirectory) return null
+    val candidates = pluginsRoot
+      .listFiles()
+      ?.filter { it.isDirectory && !it.name.startsWith(".") && isVadModelId(it.name) }
+      ?.sortedBy { dir ->
+        val name = dir.name.lowercase()
+        when {
+          name.contains("ten-vad") || name.contains("vad-ten") -> 0
+          name.contains("silero") -> 1
+          else -> 2
+        }
+      }
+      .orEmpty()
+    for (dir in candidates) {
+      val modelFile = findOnnxModel(dir) ?: continue
+      val type = if (dir.name.contains("ten", ignoreCase = true) || modelFile.name.contains("ten", ignoreCase = true)) {
+        "ten-vad"
+      } else {
+        "silero-vad"
+      }
+      return type to modelFile
+    }
+    return null
   }
 
   fun needsPunctuationRestoration(text: String): Boolean {

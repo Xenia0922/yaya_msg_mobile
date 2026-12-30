@@ -2,6 +2,8 @@ package com.yk1z.yayamsg
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -268,6 +270,84 @@ class LocalAsrModelFilesTest {
       LocalAsrModelFiles.cleanupModelLeftovers(pluginsRoot, root, "qwen3-asr-0.6b-int8")
       assertFalse(freshPart.exists())
       assertFalse(freshMeta.exists())
+    } finally {
+      root.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun funAsrNanoLayoutDiagnosticsLanguageAndChunkWindowWork() {
+    assertEquals(20 to 4, LocalAsrModelFiles.resolveChunkWindowSec("funasr-nano"))
+    assertEquals("中文", LocalAsrModelFiles.resolveFunAsrLanguage("zh"))
+    assertEquals("粤语", LocalAsrModelFiles.resolveFunAsrLanguage(" YUE "))
+    assertEquals("英文", LocalAsrModelFiles.resolveFunAsrLanguage("en"))
+    assertEquals("日文", LocalAsrModelFiles.resolveFunAsrLanguage("ja"))
+    assertEquals("韩文", LocalAsrModelFiles.resolveFunAsrLanguage("ko"))
+    assertEquals("", LocalAsrModelFiles.resolveFunAsrLanguage("auto"))
+    assertEquals("", LocalAsrModelFiles.resolveFunAsrLanguage(null))
+
+    val root = Files.createTempDirectory("asr_funasr_test").toFile()
+    try {
+      val funZip = File(root, "funasr.zip")
+      writeZip(
+        funZip,
+        mapOf(
+          "encoder_adaptor.int8.onnx" to dummyBytes(2048),
+          "llm.int8.onnx" to dummyBytes(2048),
+          "embedding.int8.onnx" to dummyBytes(2048),
+          "tokenizer/vocab.json" to "{}".toByteArray(),
+          "tokenizer/tokenizer_config.json" to "{}".toByteArray(),
+        ),
+      )
+      val stage = File(root, "plugins/.staging_funasr-nano-int8_1")
+      LocalAsrModelFiles.extractZipSafely(funZip, stage)
+      assertTrue(LocalAsrModelFiles.isModelDirReady(stage, "funasr-nano-int8"))
+
+      File(stage, "encoder_adaptor.int8.onnx").delete()
+      assertFalse(LocalAsrModelFiles.isModelDirReady(stage, "funasr-nano-int8"))
+      assertTrue(LocalAsrModelFiles.diagnoseMissingFiles(stage, "funasr-nano-int8").contains("encoder_adaptor"))
+
+      File(stage, "llm.int8.onnx").delete()
+      File(stage, "embedding.int8.onnx").delete()
+      File(stage, "tokenizer").deleteRecursively()
+      val diag = LocalAsrModelFiles.diagnoseMissingFiles(stage, "funasr-nano-int8")
+      assertTrue(diag.contains("llm"))
+      assertTrue(diag.contains("embedding"))
+      assertTrue(diag.contains("tokenizer"))
+    } finally {
+      root.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun vadModelsValidateWithoutTokensAndPreferTenVadOverSilero() {
+    val root = Files.createTempDirectory("asr_vad_test").toFile()
+    try {
+      val plugins = File(root, "plugins").apply { mkdirs() }
+      assertNull(LocalAsrModelFiles.findInstalledVadModel(plugins))
+
+      // 空 silero 目录应被识别为不完整且给出诊断
+      val sileroDir = File(plugins, "vad-silero").apply { mkdirs() }
+      assertFalse(LocalAsrModelFiles.isModelDirReady(sileroDir, "vad-silero"))
+      assertTrue(LocalAsrModelFiles.diagnoseMissingFiles(sileroDir, "vad-silero").contains("silero_vad.onnx"))
+      assertNull(LocalAsrModelFiles.findInstalledVadModel(plugins))
+
+      // 仅安装 silero-vad
+      File(sileroDir, "silero_vad.onnx").writeBytes(dummyBytes(2048))
+      assertTrue(LocalAsrModelFiles.isModelDirReady(sileroDir, "vad-silero"))
+      val onlySilero = LocalAsrModelFiles.findInstalledVadModel(plugins)
+      assertNotNull(onlySilero)
+      assertEquals("silero-vad", onlySilero!!.first)
+      assertEquals("silero_vad.onnx", onlySilero.second.name)
+
+      // 同时安装 ten-vad，应优先选择 ten-vad
+      val tenDir = File(plugins, "vad-ten-int8").apply { mkdirs() }
+      File(tenDir, "model.int8.onnx").writeBytes(dummyBytes(2048))
+      assertTrue(LocalAsrModelFiles.isModelDirReady(tenDir, "vad-ten-int8"))
+      val preferred = LocalAsrModelFiles.findInstalledVadModel(plugins)
+      assertNotNull(preferred)
+      assertEquals("ten-vad", preferred!!.first)
+      assertEquals("model.int8.onnx", preferred.second.name)
     } finally {
       root.deleteRecursively()
     }

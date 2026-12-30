@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -18,6 +17,12 @@ import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegment
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassToggle } from '../components/GlassToggle';
 import { DynamicPill, PulseRingDot, ScalePressable, SpringDisclosure } from '../components/Motion';
+import { NetworkImage } from '../components/NetworkImage';
+import {
+  RealtimeMemberPickerModal,
+  getMemberScopeKind,
+  type RealtimeMemberCandidate,
+} from '../components/RealtimeMemberPickerModal';
 import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { useDockInset } from '../hooks/useDockInset';
@@ -68,6 +73,7 @@ import { useMemberStore, useSettingsStore, useUiStore } from '../store';
 import { fontFamily, getPageBackground, usePalette } from '../theme';
 import type { Member } from '../types';
 import { requestBatteryWhitelist } from '../utils/batteryWhitelist';
+import { normalizeUrl } from '../utils/data';
 import { hapticSelection } from '../utils/haptics';
 import { isRoomMember, memberSearchText } from '../utils/members';
 import { ensureNotificationPermission } from '../utils/notifications';
@@ -250,8 +256,8 @@ export default function RealtimeNotifyScreen() {
   const [syncing, setSyncing] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [batteryBusy, setBatteryBusy] = useState(false);
-  const [memberSearch, setMemberSearch] = useState('');
-  const [membersExpanded, setMembersExpanded] = useState(false);
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [pickerInitialTab, setPickerInitialTab] = useState<'all' | 'selected'>('all');
   const [followedIds, setFollowedIds] = useState<Set<string>>(() =>
     peekFollowedIdsShared(useSettingsStore.getState().settings.p48Token),
   );
@@ -531,14 +537,18 @@ export default function RealtimeNotifyScreen() {
     [commitPatch, selectedRoomIds],
   );
 
-  const handleToggleMemberScope = useCallback(
-    (member: Member, canonicalId: string, which: 'big' | 'small') => {
+  const handleCycleMemberScope = useCallback(
+    (member: Member, canonicalId: string) => {
       const cur = resolveMemberRoomPushScope(member, roomScopes);
-      const nextBig = which === 'big' ? !cur.notifyBigRoom : cur.notifyBigRoom;
-      const nextSmall = which === 'small' ? !cur.notifySmallRoom : cur.notifySmallRoom;
-      if (!nextBig && !nextSmall) {
-        showToast(t('至少保留大房间或小房间之一，如需关闭提醒请取消勾选该成员'));
-        return;
+      // Cycle: both (全部) -> big (仅大房) -> small (仅小房) -> both (全部)
+      let nextBig = true;
+      let nextSmall = true;
+      if (cur.notifyBigRoom && cur.notifySmallRoom) {
+        nextBig = true;
+        nextSmall = false;
+      } else if (cur.notifyBigRoom && !cur.notifySmallRoom) {
+        nextBig = false;
+        nextSmall = true;
       }
       const nextScopes: Record<string, MemberRoomPushScope> = { ...roomScopes };
       for (const aliasId of collectMemberCandidateIds(undefined, member)) {
@@ -553,8 +563,43 @@ export default function RealtimeNotifyScreen() {
       }
       void commitPatch({ yaya_realtime_push_room_scopes: nextScopes }, { silent: true });
     },
-    [commitPatch, roomScopes, showToast, t],
+    [commitPatch, roomScopes],
   );
+
+  const handleSelectManyMembers = useCallback(
+    (entries: RealtimeMemberCandidate[]) => {
+      if (!entries.length) {
+        showToast(t('当前列表成员均已勾选'));
+        return;
+      }
+      const rawLatest = useSettingsStore.getState().settings.yaya_realtime_push_room_ids;
+      const latestIds = Array.isArray(rawLatest) ? rawLatest : selectedRoomIds;
+      const nextSet = new Set(latestIds.map((id) => String(id || '').trim()).filter(Boolean));
+      let addedCount = 0;
+      for (const entry of entries) {
+        if (!entry.canonicalId) continue;
+        const aliasIds = collectMemberCandidateIds(entry.canonicalId, entry.member);
+        if (aliasIds.some((id) => nextSet.has(id))) continue;
+        nextSet.add(entry.canonicalId);
+        addedCount += 1;
+      }
+      if (addedCount === 0) {
+        showToast(t('当前列表成员均已勾选'));
+        return;
+      }
+      void commitPatch({ yaya_realtime_push_room_ids: Array.from(nextSet) }, { silent: true }).then(
+        (ok) => {
+          if (ok) showToast(t('已全选当前 {count} 位成员', { count: addedCount }));
+        },
+      );
+    },
+    [commitPatch, selectedRoomIds, showToast, t],
+  );
+
+  const openMemberPicker = useCallback((initialTab: 'all' | 'selected') => {
+    setPickerInitialTab(initialTab);
+    setPickerVisible(true);
+  }, []);
 
   const handleSelectPinnedRooms = useCallback(async () => {
     try {
@@ -778,19 +823,11 @@ export default function RealtimeNotifyScreen() {
     return rows;
   }, [members]);
 
-  const candidateMembers = useMemo(() => {
-    const kw = memberSearch.trim().toLowerCase();
-    type CandidateEntry = {
-      member: Member;
-      canonicalId: string;
-      isFollowed: boolean;
-      selected: boolean;
-      coveredByGroup: boolean;
-    };
-    const selectedBucket: CandidateEntry[] = [];
-    const coveredBucket: CandidateEntry[] = [];
-    const followedBucket: CandidateEntry[] = [];
-    const otherBucket: CandidateEntry[] = [];
+  const candidateMembers = useMemo<RealtimeMemberCandidate[]>(() => {
+    const selectedBucket: RealtimeMemberCandidate[] = [];
+    const coveredBucket: RealtimeMemberCandidate[] = [];
+    const followedBucket: RealtimeMemberCandidate[] = [];
+    const otherBucket: RealtimeMemberCandidate[] = [];
 
     for (const entry of memberCatalog) {
       const isFollowed =
@@ -803,15 +840,10 @@ export default function RealtimeNotifyScreen() {
       // 仅展示在团成员（已手动勾选的保留以便用户取消）
       if (!selected && !isRoomMember(entry.member)) continue;
 
-      if (kw) {
-        if (!entry.searchText.includes(kw)) continue;
-      } else if (!membersExpanded && !isFollowed && !selected && !coveredByGroup) {
-        continue;
-      }
-
-      const item: CandidateEntry = {
+      const item: RealtimeMemberCandidate = {
         member: entry.member,
         canonicalId: entry.canonicalId,
+        searchText: entry.searchText,
         isFollowed,
         selected,
         coveredByGroup,
@@ -822,16 +854,21 @@ export default function RealtimeNotifyScreen() {
       else otherBucket.push(item);
     }
 
-    const list = [...selectedBucket, ...coveredBucket, ...followedBucket, ...otherBucket];
-    return kw ? list.slice(0, 60) : membersExpanded ? list.slice(0, 120) : list;
-  }, [
-    memberCatalog,
-    memberSearch,
-    followedIds,
-    selectedRoomIdSet,
-    groupCoveredIdSet,
-    membersExpanded,
-  ]);
+    return [...selectedBucket, ...coveredBucket, ...followedBucket, ...otherBucket];
+  }, [memberCatalog, followedIds, selectedRoomIdSet, groupCoveredIdSet]);
+
+  const watchedMembers = useMemo(
+    () => candidateMembers.filter((entry) => entry.selected || entry.coveredByGroup),
+    [candidateMembers],
+  );
+  const directSelectedCount = useMemo(
+    () => candidateMembers.filter((entry) => entry.selected).length,
+    [candidateMembers],
+  );
+  const groupOnlyCount = useMemo(
+    () => candidateMembers.filter((entry) => !entry.selected && entry.coveredByGroup).length,
+    [candidateMembers],
+  );
 
   const runtime = status ?? diag;
   const serviceRunning = Boolean(runtime?.running);
@@ -1488,275 +1525,170 @@ export default function RealtimeNotifyScreen() {
 
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
 
-                <View style={styles.innerPad}>
-                  <View style={styles.rowHeaderBetween}>
-                    <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                      {t('按关注成员勾选')}
+                <ScalePressable
+                  onPress={() => {
+                    hapticSelection();
+                    openMemberPicker('all');
+                  }}
+                  pressedScale={0.985}
+                  style={styles.pickerEntryRow}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('选择提醒成员')}
+                >
+                  <View style={styles.checkInfo}>
+                    <Text style={[styles.checkTitle, { color: palette.label }]}>
+                      {t('选择提醒成员')}
                     </Text>
-                    <View style={styles.quickActionRow}>
-                      <ScalePressable
-                        onPress={() => {
-                          hapticSelection();
-                          void handleSelectPinnedRooms();
-                        }}
-                        pressedScale={0.95}
-                        hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
-                        style={[
-                          styles.quickActionBtn,
-                          { backgroundColor: palette.tintSoft, borderColor: palette.tintBorder },
-                        ]}
-                      >
-                        <MaterialCommunityIcons name="pin-outline" size={12} color={palette.tint} />
-                        <Text style={[styles.quickActionText, { color: palette.tint }]}>
-                          {t('一键勾选置顶')}
-                        </Text>
-                      </ScalePressable>
-                      <ScalePressable
-                        onPress={() => {
-                          hapticSelection();
-                          handleClearSelectedRooms();
-                        }}
-                        pressedScale={0.95}
-                        hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
-                        style={[
-                          styles.quickActionBtn,
-                          { backgroundColor: palette.fill2, borderColor: palette.hairline },
-                        ]}
-                      >
-                        <Text style={[styles.quickActionText, { color: palette.labelSecondary }]}>
-                          {t('清空已选')}
-                        </Text>
-                      </ScalePressable>
-                    </View>
+                    <Text
+                      style={[styles.checkSubtitle, { color: palette.labelSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {watchedMembers.length === 0
+                        ? t('点击按姓名或拼音首字母搜索并勾选')
+                        : groupOnlyCount > 0
+                          ? t('已选 {selected} 人 · 分组覆盖 {group} 人', {
+                              selected: directSelectedCount,
+                              group: groupOnlyCount,
+                            })
+                          : t('共监听 {count} 个房间', { count: resolvedWatchedRooms.length })}
+                    </Text>
                   </View>
                   <View
                     style={[
-                      styles.searchBox,
-                      { backgroundColor: palette.fill2, borderColor: palette.hairline },
+                      styles.pickerCountBadge,
+                      {
+                        backgroundColor:
+                          watchedMembers.length > 0 ? palette.tintSoft : palette.fill2,
+                      },
                     ]}
                   >
-                    <MaterialCommunityIcons
-                      name="magnify"
-                      size={16}
-                      color={palette.labelTertiary}
-                    />
-                    <TextInput
-                      value={memberSearch}
-                      onChangeText={setMemberSearch}
-                      placeholder={t('搜索成员名 / 队伍 / 拼音首字母')}
-                      placeholderTextColor={palette.labelTertiary}
-                      style={[styles.searchInput, { color: palette.label }]}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                    {memberSearch ? (
+                    <Text
+                      style={[
+                        styles.pickerCountText,
+                        {
+                          color: watchedMembers.length > 0 ? palette.tint : palette.labelSecondary,
+                        },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {t('已选 {count}/{total}', {
+                        count: watchedMembers.length,
+                        total: candidateMembers.length,
+                      })}
+                    </Text>
+                  </View>
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={18}
+                    color={palette.labelSecondary}
+                  />
+                </ScalePressable>
+
+                {watchedMembers.length > 0 ? (
+                  <View style={styles.previewWrap}>
+                    {watchedMembers.slice(0, 6).map(({ member, canonicalId, selected }) => {
+                      const scopeKind = getMemberScopeKind(member, roomScopes);
+                      const shortName =
+                        (member.ownerName || canonicalId).split('-').pop() ||
+                        member.ownerName ||
+                        canonicalId;
+                      const avatarUri = normalizeUrl(member.avatar || '');
+                      const showScopeTag = watchedMembers.length <= 4 || scopeKind !== 'both';
+                      const scopeText =
+                        scopeKind === 'big'
+                          ? t('仅大房')
+                          : scopeKind === 'small'
+                            ? t('仅小房')
+                            : t('全部');
+                      const scopeColor =
+                        scopeKind === 'big'
+                          ? palette.tint
+                          : scopeKind === 'small'
+                            ? palette.info
+                            : palette.labelTertiary;
+                      const chipBorder = !selected
+                        ? palette.info
+                        : scopeKind === 'big'
+                          ? palette.tintBorder
+                          : palette.hairline;
+                      return (
+                        <ScalePressable
+                          key={canonicalId}
+                          onPress={() => {
+                            hapticSelection();
+                            openMemberPicker('selected');
+                          }}
+                          pressedScale={0.95}
+                          style={[
+                            styles.previewChip,
+                            {
+                              backgroundColor: selected ? palette.fill2 : palette.infoSoft,
+                              borderColor: chipBorder,
+                            },
+                          ]}
+                        >
+                          {avatarUri ? (
+                            <NetworkImage
+                              source={{ uri: avatarUri }}
+                              style={[styles.previewAvatar, { backgroundColor: palette.fill3 }]}
+                              fallbackIcon="account"
+                              thumbnail={64}
+                            />
+                          ) : (
+                            <View
+                              style={[
+                                styles.previewAvatar,
+                                styles.previewAvatarFallback,
+                                { backgroundColor: palette.fill3 },
+                              ]}
+                            >
+                              <MaterialCommunityIcons
+                                name="account"
+                                size={12}
+                                color={palette.labelTertiary}
+                              />
+                            </View>
+                          )}
+                          <Text
+                            style={[styles.previewChipName, { color: palette.label }]}
+                            numberOfLines={1}
+                          >
+                            {shortName}
+                          </Text>
+                          {showScopeTag ? (
+                            <Text
+                              style={[styles.previewChipScope, { color: scopeColor }]}
+                              numberOfLines={1}
+                            >
+                              {scopeText}
+                            </Text>
+                          ) : null}
+                        </ScalePressable>
+                      );
+                    })}
+                    {watchedMembers.length > 6 ? (
                       <ScalePressable
                         onPress={() => {
                           hapticSelection();
-                          setMemberSearch('');
+                          openMemberPicker('selected');
                         }}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        pressedScale={0.95}
+                        style={[
+                          styles.previewOverflowChip,
+                          { backgroundColor: palette.tintSoft, borderColor: palette.tintBorder },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('查看全部已选（共 {count} 人）', {
+                          count: watchedMembers.length,
+                        })}
                       >
-                        <MaterialCommunityIcons
-                          name="close-circle"
-                          size={15}
-                          color={palette.labelSecondary}
-                        />
+                        <Text style={[styles.previewOverflowText, { color: palette.tint }]}>
+                          +{watchedMembers.length - 6}
+                        </Text>
                       </ScalePressable>
                     ) : null}
                   </View>
-
-                  <View style={styles.memberList}>
-                    {candidateMembers.length === 0 ? (
-                      <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
-                        {memberSearch.trim()
-                          ? t('未找到匹配的成员房间')
-                          : t('暂未读取到关注成员，可输入成员名搜索')}
-                      </Text>
-                    ) : (
-                      candidateMembers.map(
-                        ({ member, canonicalId, selected, coveredByGroup }, idx) => {
-                          const isWatched = selected || coveredByGroup;
-                          const scope = isWatched
-                            ? resolveMemberRoomPushScope(member, roomScopes)
-                            : null;
-                          return (
-                            <View
-                              key={canonicalId}
-                              style={[
-                                styles.memberRow,
-                                idx > 0
-                                  ? {
-                                      borderTopWidth: StyleSheet.hairlineWidth,
-                                      borderTopColor: palette.innerStroke,
-                                    }
-                                  : null,
-                              ]}
-                            >
-                              <ScalePressable
-                                onPress={() => {
-                                  hapticSelection();
-                                  handleToggleMember(member);
-                                }}
-                                pressedScale={0.98}
-                                style={styles.memberRowMain}
-                              >
-                                <View style={styles.memberInfo}>
-                                  <Text
-                                    style={[styles.memberName, { color: palette.label }]}
-                                    numberOfLines={1}
-                                  >
-                                    {member.ownerName || canonicalId}
-                                  </Text>
-                                  <View style={styles.memberTags}>
-                                    {member.team ? (
-                                      <Text
-                                        style={[
-                                          styles.memberMeta,
-                                          { color: palette.labelSecondary },
-                                        ]}
-                                      >
-                                        {member.team}
-                                      </Text>
-                                    ) : null}
-                                    {coveredByGroup ? (
-                                      <View
-                                        style={[
-                                          styles.groupCoverBadge,
-                                          { backgroundColor: palette.infoSoft },
-                                        ]}
-                                      >
-                                        <Text
-                                          style={[styles.groupCoverText, { color: palette.info }]}
-                                        >
-                                          {t('已由分组包含')}
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                  </View>
-                                </View>
-                              </ScalePressable>
-                              {isWatched && scope ? (
-                                <View style={styles.scopePillRow}>
-                                  <ScalePressable
-                                    onPress={() => {
-                                      hapticSelection();
-                                      handleToggleMemberScope(member, canonicalId, 'big');
-                                    }}
-                                    pressedScale={0.92}
-                                    hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-                                    style={[
-                                      styles.scopePill,
-                                      {
-                                        backgroundColor: scope.notifyBigRoom
-                                          ? palette.tintSoft
-                                          : palette.fill2,
-                                        borderColor: scope.notifyBigRoom
-                                          ? palette.tintBorder
-                                          : palette.hairline,
-                                      },
-                                    ]}
-                                    accessibilityLabel={t('{name} 大房间提醒', {
-                                      name: member.ownerName || canonicalId,
-                                    })}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.scopePillText,
-                                        {
-                                          color: scope.notifyBigRoom
-                                            ? palette.tint
-                                            : palette.labelSecondary,
-                                        },
-                                      ]}
-                                    >
-                                      {t('大')}
-                                    </Text>
-                                  </ScalePressable>
-                                  <ScalePressable
-                                    onPress={() => {
-                                      hapticSelection();
-                                      handleToggleMemberScope(member, canonicalId, 'small');
-                                    }}
-                                    pressedScale={0.92}
-                                    hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
-                                    style={[
-                                      styles.scopePill,
-                                      {
-                                        backgroundColor: scope.notifySmallRoom
-                                          ? palette.tintSoft
-                                          : palette.fill2,
-                                        borderColor: scope.notifySmallRoom
-                                          ? palette.tintBorder
-                                          : palette.hairline,
-                                      },
-                                    ]}
-                                    accessibilityLabel={t('{name} 小房间提醒', {
-                                      name: member.ownerName || canonicalId,
-                                    })}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.scopePillText,
-                                        {
-                                          color: scope.notifySmallRoom
-                                            ? palette.tint
-                                            : palette.labelSecondary,
-                                        },
-                                      ]}
-                                    >
-                                      {t('小')}
-                                    </Text>
-                                  </ScalePressable>
-                                </View>
-                              ) : null}
-                              <ScalePressable
-                                onPress={() => {
-                                  hapticSelection();
-                                  handleToggleMember(member);
-                                }}
-                                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                                activeOpacity={0.7}
-                              >
-                                <MaterialCommunityIcons
-                                  name={
-                                    selected || coveredByGroup
-                                      ? 'checkbox-marked-circle'
-                                      : 'checkbox-blank-circle-outline'
-                                  }
-                                  size={21}
-                                  color={
-                                    selected
-                                      ? palette.tint
-                                      : coveredByGroup
-                                        ? palette.info
-                                        : palette.labelTertiary
-                                  }
-                                />
-                              </ScalePressable>
-                            </View>
-                          );
-                        },
-                      )
-                    )}
-                  </View>
-
-                  {!memberSearch.trim() ? (
-                    <ScalePressable
-                      onPress={() => {
-                        hapticSelection();
-                        setMembersExpanded((prev) => !prev);
-                      }}
-                      hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-                      style={styles.expandBtn}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={[styles.expandBtnText, { color: palette.tint }]}>
-                        {membersExpanded ? t('收起至关注与已选成员') : t('展开全部成员房间')}
-                      </Text>
-                    </ScalePressable>
-                  ) : null}
-                </View>
+                ) : null}
               </Section>
             </View>
 
@@ -2000,6 +1932,21 @@ export default function RealtimeNotifyScreen() {
           </>
         ) : null}
       </ScrollView>
+      <RealtimeMemberPickerModal
+        visible={pickerVisible}
+        initialTab={pickerInitialTab}
+        candidates={candidateMembers}
+        roomScopes={roomScopes}
+        hasSelection={selectedRoomIds.length > 0 || selectedGroupIds.length > 0}
+        includeGuestIdols={includeGuestIdols}
+        watchedRoomCount={resolvedWatchedRooms.length}
+        onClose={() => setPickerVisible(false)}
+        onToggleMember={handleToggleMember}
+        onCycleScope={handleCycleMemberScope}
+        onSelectPinned={() => void handleSelectPinnedRooms()}
+        onSelectMany={handleSelectManyMembers}
+        onClearAll={handleClearSelectedRooms}
+      />
     </View>
   );
 }
@@ -2210,78 +2157,80 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '600',
   },
-  searchBox: {
+  pickerEntryRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  pickerCountBadge: {
+    flexShrink: 0,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+  pickerCountText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  previewWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
-    paddingHorizontal: 12,
-    height: 38,
-    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+  },
+  previewChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 30,
+    paddingLeft: 5,
+    paddingRight: 10,
+    borderRadius: 999,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
   },
-  searchInput: {
-    flex: 1,
-    fontSize: 13,
-    fontFamily: fontFamily.system,
-    paddingVertical: 0,
-  },
-  memberList: {
-    marginTop: 8,
-  },
-  memberRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingVertical: 10,
-  },
-  memberRowMain: {
-    flex: 1,
-    minWidth: 0,
-  },
-  scopePillRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  scopePill: {
-    minWidth: 32,
-    height: 32,
-    paddingHorizontal: 8,
+  previewAvatar: {
+    width: 20,
+    height: 20,
     borderRadius: 10,
+    overflow: 'hidden',
+  },
+  previewAvatarFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewChipName: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    maxWidth: 96,
+  },
+  previewChipScope: {
+    fontSize: 10.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  previewOverflowChip: {
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: 999,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scopePillText: {
-    fontSize: 11,
+  previewOverflowText: {
+    fontSize: 12,
     fontFamily: fontFamily.system,
     fontWeight: '700',
-  },
-  quickActionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  quickActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    minHeight: 34,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  quickActionText: {
-    fontSize: 11,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   warnBanner: {
     marginHorizontal: 16,
@@ -2299,44 +2248,6 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontFamily: fontFamily.system,
     lineHeight: 16.5,
-  },
-  memberInfo: { flex: 1, minWidth: 0 },
-  memberName: {
-    fontSize: 13.5,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
-  },
-  memberTags: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 2,
-  },
-  memberMeta: {
-    fontSize: 11,
-    fontFamily: fontFamily.system,
-  },
-  groupCoverBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 6,
-    borderCurve: 'continuous',
-  },
-  groupCoverText: {
-    fontSize: 10,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
-  },
-  expandBtn: {
-    alignSelf: 'flex-start',
-    minHeight: 40,
-    justifyContent: 'center',
-    paddingVertical: 6,
-  },
-  expandBtnText: {
-    fontSize: 12.5,
-    fontFamily: fontFamily.system,
-    fontWeight: '600',
   },
   checkRow: {
     flexDirection: 'row',

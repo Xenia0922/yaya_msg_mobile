@@ -95,6 +95,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   yaya_asr_mode: 'off',
   yaya_asr_local_model: 'zipformer-small',
   yaya_asr_language: 'auto',
+  yaya_asr_hotwords: '',
   yaya_asr_cloud_provider: 'siliconflow',
   yaya_asr_cloud_base_url: '',
   yaya_asr_cloud_model: '',

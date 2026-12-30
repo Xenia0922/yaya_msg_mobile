@@ -16,13 +16,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)releaseAll;
 
 /// Load or reuse an ASR recognizer for the given model directory.
-/// Supported engineType values: "qwen3-asr", "firered-ctc", "sensevoice", "zipformer-ctc".
+/// Supported engineType values: "qwen3-asr", "funasr-nano", "firered-ctc", "sensevoice", "zipformer-ctc".
 - (BOOL)ensureRecognizerForModelId:(NSString *)modelId
                         engineType:(NSString *)engineType
                           modelDir:(NSString *)modelDir
-                       convFrontend:(nullable NSString *)convFrontend
+                      convFrontend:(nullable NSString *)convFrontend
                            encoder:(nullable NSString *)encoder
                            decoder:(nullable NSString *)decoder
+                    encoderAdaptor:(nullable NSString *)encoderAdaptor
+                               llm:(nullable NSString *)llm
+                         embedding:(nullable NSString *)embedding
                          tokenizer:(nullable NSString *)tokenizer
                          modelFile:(nullable NSString *)modelFile
                         tokensFile:(nullable NSString *)tokensFile
@@ -42,6 +45,16 @@ NS_ASSUME_NONNULL_BEGIN
                        modelFilePath:(NSString *)modelFilePath
                                mtime:(double)mtime
                           numThreads:(NSInteger)numThreads;
+
+/// Run TEN-VAD or Silero VAD over 16kHz float32 PCM samples.
+/// Returns an array of dictionaries @{ @"start": @(int64_t), @"length": @(int32_t) }, or nil on unavailable/failure.
+- (nullable NSArray<NSDictionary<NSString *, NSNumber *> *> *)detectSpeechSegments:(const float *)samples
+                                                                             count:(NSInteger)count
+                                                                        sampleRate:(NSInteger)sampleRate
+                                                                      vadModelPath:(NSString *)vadModelPath
+                                                                           vadType:(NSString *)vadType
+                                                                             mtime:(double)mtime
+                                                                      maxSpeechSec:(float)maxSpeechSec;
 
 @end
 

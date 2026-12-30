@@ -246,4 +246,90 @@ assert.equal(cleanAsrTranscript('晚上好呀 就是这样好吧'), '晚上好�
 assert.equal(cleanAsrTranscript('你好 ， 今天'), '你好，今天');
 assert.equal(cleanAsrTranscript('哈哈，，好了。。'), '哈哈，好了。');
 
+// 13. 云端服务商跨平台模型隔离（防止 custom / 其他厂商模型名污染）
+assert.equal(
+  resolveCloudAsrEndpoint({
+    yaya_asr_cloud_provider: 'siliconflow',
+    yaya_asr_cloud_model: 'whisper-1',
+  }).model,
+  'FunAudioLLM/SenseVoiceSmall',
+);
+assert.equal(
+  resolveCloudAsrEndpoint({
+    yaya_asr_cloud_provider: 'siliconflow',
+    yaya_asr_cloud_model: 'TeleAI/TeleSpeechASR',
+  }).model,
+  'TeleAI/TeleSpeechASR',
+);
+assert.equal(
+  resolveCloudAsrEndpoint({
+    yaya_asr_cloud_provider: 'groq',
+    yaya_asr_cloud_model: 'TeleAI/TeleSpeechASR',
+  }).model,
+  'whisper-large-v3-turbo',
+);
+assert.equal(
+  resolveCloudAsrEndpoint({
+    yaya_asr_cloud_provider: 'groq',
+    yaya_asr_cloud_model: 'whisper-large-v3',
+  }).model,
+  'whisper-large-v3',
+);
+assert.equal(
+  resolveCloudAsrEndpoint({
+    yaya_asr_cloud_provider: 'custom',
+    yaya_asr_cloud_base_url: 'https://my-asr.example.com/v1/audio/transcriptions',
+    yaya_asr_cloud_model: 'my-model',
+  }).model,
+  'my-model',
+);
+
+// 14. FunASR-Nano 引擎路由与短标签
+assert.equal(resolveLocalAsrEngine('funasr-nano-int8'), 'funasr-nano');
+assert.equal(resolveLocalAsrEngine('fun-asr-nano-2512'), 'funasr-nano');
+assert.equal(formatAsrModelShortLabel('funasr-nano-int8'), 'FunASR-Nano');
+
+// 15. VAD 辅助插件绝不能被选中为当前 ASR 模型
+const manifestWithVad = [...manifestOrder, { id: 'custom-vad-pack', role: 'vad' }];
+assert.equal(
+  resolveActiveLocalAsrModel(
+    'custom-vad-pack',
+    [
+      { id: 'custom-vad-pack', ready: true },
+      { id: 'vad-ten-int8', ready: true },
+      { id: 'silero_vad', ready: true },
+    ],
+    manifestWithVad,
+  ),
+  '',
+);
+assert.equal(
+  resolveActiveLocalAsrModel(
+    'vad-ten-int8',
+    [
+      { id: 'vad-ten-int8', ready: true },
+      { id: 'silero_vad', ready: true },
+      { id: 'sensevoice-int8', ready: true },
+    ],
+    manifestWithVad,
+  ),
+  'sensevoice-int8',
+);
+
+// 16. 自定义热词优先级、去重、关注成员保留、长度限制与确定性
+const hwCustom = buildIdolAsrHotwords(['SNH48-袁一琦', 'GNZ48-郑丹妮'], 240, '小偶像, 公演，剧场');
+assert.ok(hwCustom.startsWith('小偶像,公演,剧场,'));
+assert.equal(hwCustom.split('公演').length - 1, 1);
+assert.ok(hwCustom.includes('袁一琦'));
+assert.ok(hwCustom.includes('郑丹妮'));
+assert.ok(hwCustom.includes('上麦'));
+assert.ok(hwCustom.includes('预备生'));
+assert.ok(
+  buildIdolAsrHotwords(['SNH48-袁一琦', 'GNZ48-郑丹妮'], 20, '小偶像, 公演，剧场').length <= 20,
+);
+assert.equal(
+  buildIdolAsrHotwords(['SNH48-袁一琦', 'GNZ48-郑丹妮'], 240, '小偶像, 公演，剧场'),
+  hwCustom,
+);
+
 console.log('语音转文字规则与隐私保护测试通过');

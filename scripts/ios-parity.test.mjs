@@ -769,4 +769,68 @@ assert.ok(
   'RadioServiceModule.swift 必须正确处理激活失败、中断期间跳过激活及媒体服务重置恢复',
 );
 
+// 16. Android ↔ iOS ASR/VAD 升级对齐回归 (FunASR-Nano, TEN/Silero VAD, 动态热词, 240ms 停顿谷 & 自适应底噪)
+const ktAsr = readRel('../android/app/src/main/java/com/yk1z/yayamsg/LocalAsrModule.kt');
+const ktAsrFiles = readRel('../android/app/src/main/java/com/yk1z/yayamsg/LocalAsrModelFiles.kt');
+const ktPcm = readRel('../android/app/src/main/java/com/yk1z/yayamsg/AudioPcmDecoder.kt');
+const swSherpaH = readRel('../ios-native/YayaNative/YayaSherpaOnnxRunner.h');
+const swSherpaM = readRel('../ios-native/YayaNative/YayaSherpaOnnxRunner.m');
+const voiceAsrSrc = readRel('../src/services/voiceAsr.ts');
+
+assert.ok(
+  ktAsr.includes('OfflineFunAsrNanoModelConfig') &&
+    ktAsr.includes('funasrNano = fnCfg') &&
+    ktAsrFiles.includes('resolveFunAsrLanguage'),
+  'Android 必须接入 FunASR-Nano 配置与语言映射',
+);
+assert.ok(
+  swSherpaH.includes('encoderAdaptor:(nullable NSString *)encoderAdaptor') &&
+    swSherpaM.includes('cfg.model_config.funasr_nano.encoder_adaptor') &&
+    swSherpaM.includes('cfg.model_config.funasr_nano.hotwords = hwKey.UTF8String') &&
+    swAsr.includes('resolveFunAsrLanguage') &&
+    swAsr.includes('case "funasr-nano": return (20, 4)'),
+  'iOS 必须接入 SherpaOnnxOfflineFunASRNanoModelConfig 与语言/分片映射',
+);
+assert.ok(
+  ktAsr.includes('wantEngine == "qwen3-asr" || wantEngine == "funasr-nano"') &&
+    swSherpaM.includes(
+      '[wantEngine isEqualToString:@"qwen3-asr"] || [wantEngine isEqualToString:@"funasr-nano"]',
+    ),
+  'Android 与 iOS 均必须为 qwen3-asr 与 funasr-nano 传递 hotwords',
+);
+assert.ok(
+  ktAsr.includes('TenVadModelConfig') &&
+    ktAsr.includes('SileroVadModelConfig') &&
+    swSherpaH.includes('detectSpeechSegments:') &&
+    swSherpaM.includes('vcfg.ten_vad.') &&
+    swSherpaM.includes('vcfg.silero_vad.') &&
+    swSherpaM.includes('SherpaOnnxCreateVoiceActivityDetector') &&
+    swSherpaM.includes('SherpaOnnxDestroySpeechSegment') &&
+    swSherpaM.includes('SherpaOnnxDestroyVoiceActivityDetector') &&
+    swAsr.includes('segmentAudioWithVadIfAvailable') &&
+    swAsr.includes('mergeVadSpeechSegments'),
+  'Android 与 iOS 均必须支持 TEN-VAD / Silero VAD 检测、合并及完整指针释放',
+);
+assert.ok(
+  ktPcm.includes('sr * 24 / 100') &&
+    ktPcm.includes('sr / 25') &&
+    ktPcm.includes('noiseFloor * 2.2') &&
+    swAsr.includes('sr * 24 / 100') &&
+    swAsr.includes('sr / 25') &&
+    swAsr.includes('noiseFloor * 2.2'),
+  'Android 与 iOS 均必须同步 240ms 停顿谷分片与 15% 分位自适应底噪裁剪',
+);
+assert.ok(
+  swAsr.includes('Self.isVadModelId(cleanId)'),
+  'LocalAsrModule.swift 安装或卸载 VAD 插件时必须释放缓存 runner',
+);
+const cloudFnMatch = voiceAsrSrc.match(/async function requestCloudTranscription[\s\S]*?\n\}/);
+assert.ok(cloudFnMatch, 'voiceAsr.ts 必须包含 requestCloudTranscription');
+assert.ok(
+  voiceAsrSrc.includes("engineType === 'qwen3-asr' || engineType === 'funasr-nano'") &&
+    voiceAsrSrc.includes('buildIdolAsrHotwords(') &&
+    !/hotwords/i.test(cloudFnMatch[0]),
+  'voiceAsr.ts 必须仅向本地大模型传递动态热词，严禁将 hotwords 发送到云端转写接口',
+);
+
 console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');
