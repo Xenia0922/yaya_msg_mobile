@@ -137,7 +137,9 @@ export default React.memo(function QuickModule({
                   </View>
                   <Text
                     style={[styles.quickTileText, { color: palette.label }]}
-                    numberOfLines={1}
+                    numberOfLines={2}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
                     ellipsizeMode="tail"
                     maxFontSizeMultiplier={1.15}
                   >

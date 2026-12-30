@@ -307,7 +307,8 @@ export type MessageFilter = 'all' | 'text' | 'audio' | 'image' | 'video' | 'repl
 
 export type Theme = 'light' | 'dark' | 'system';
 
-export type LanguageSetting = 'system' | 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko';
+export type LanguageSetting =
+  'system' | 'zh-Hans' | 'zh-TW' | 'zh-HK' | 'zh-Hant' | 'en' | 'ja' | 'ko';
 
 export interface TripItem {
   id: string;

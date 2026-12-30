@@ -14,7 +14,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useShallow } from 'zustand/react/shallow';
-import { GlassSegmented } from '../components/GlassSegmented';
+import { GlassSegmented, GlassSegmentedScroll } from '../components/GlassSegmented';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlassToggle } from '../components/GlassToggle';
 import { DynamicPill, PulseRingDot, ScalePressable, SpringDisclosure } from '../components/Motion';
@@ -74,8 +74,8 @@ import { ensureNotificationPermission } from '../utils/notifications';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'RealtimeNotifyScreen'>;
 
-function formatCheckTime(ts: number): string {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return '尚未检查';
+function formatCheckTime(ts: number, emptyLabel: string): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return emptyLabel;
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -482,17 +482,17 @@ export default function RealtimeNotifyScreen() {
   const handleToggleMaster = useCallback(
     async (next: boolean) => {
       if (!isNativeReady) {
-        showToast('当前版本不包含原生后台提醒模块，请更新完整安装包');
+        showToast(t('当前版本不包含原生后台提醒模块，请更新完整安装包'));
         return;
       }
       if (next && !String(settings.p48Token || '').trim()) {
-        showToast('请先登录口袋48账号后再开启');
+        showToast(t('请先登录口袋48账号后再开启'));
         return;
       }
       if (next) {
         const granted = await ensureNotificationPermission();
         if (!granted) {
-          showToast('未获得通知权限，请在系统设置中开启通知');
+          showToast(t('未获得通知权限，请在系统设置中开启通知'));
         }
       }
       const ok = await commitPatch(
@@ -500,10 +500,10 @@ export default function RealtimeNotifyScreen() {
         next && !hasAnyFeature ? { silent: true } : undefined,
       );
       if (ok && next && !hasAnyFeature) {
-        showToast('总开关已开启，请勾选私信、翻牌、直播开播或房间提醒');
+        showToast(t('总开关已开启，请勾选私信、翻牌、直播开播或房间提醒'));
       }
     },
-    [commitPatch, hasAnyFeature, isNativeReady, settings.p48Token, showToast],
+    [commitPatch, hasAnyFeature, isNativeReady, settings.p48Token, showToast, t],
   );
 
   const handleToggleGroup = useCallback(
@@ -537,7 +537,7 @@ export default function RealtimeNotifyScreen() {
       const nextBig = which === 'big' ? !cur.notifyBigRoom : cur.notifyBigRoom;
       const nextSmall = which === 'small' ? !cur.notifySmallRoom : cur.notifySmallRoom;
       if (!nextBig && !nextSmall) {
-        showToast('至少保留大房间或小房间之一，如需关闭提醒请取消勾选该成员');
+        showToast(t('至少保留大房间或小房间之一，如需关闭提醒请取消勾选该成员'));
         return;
       }
       const nextScopes: Record<string, MemberRoomPushScope> = { ...roomScopes };
@@ -553,7 +553,7 @@ export default function RealtimeNotifyScreen() {
       }
       void commitPatch({ yaya_realtime_push_room_scopes: nextScopes }, { silent: true });
     },
-    [commitPatch, roomScopes, showToast],
+    [commitPatch, roomScopes, showToast, t],
   );
 
   const handleSelectPinnedRooms = useCallback(async () => {
@@ -564,7 +564,7 @@ export default function RealtimeNotifyScreen() {
         ? parsed.map((id) => String(id || '').trim()).filter(Boolean)
         : [];
       if (!pinnedIds.length) {
-        showToast('暂无置顶房间，可先在「房间」页长按成员置顶');
+        showToast(t('暂无置顶房间，可先在「房间」页长按成员置顶'));
         return;
       }
       const nextSet = new Set(selectedRoomIds);
@@ -580,11 +580,11 @@ export default function RealtimeNotifyScreen() {
         addedCount += 1;
       }
       if (matchedCount === 0) {
-        showToast('未匹配到可提醒的置顶成员房间');
+        showToast(t('未匹配到可提醒的置顶成员房间'));
         return;
       }
       if (addedCount === 0) {
-        showToast(`全部 ${matchedCount} 个置顶房间已在列表中`);
+        showToast(t('全部 {count} 个置顶房间已在列表中', { count: matchedCount }));
         return;
       }
       const ok = await commitPatch(
@@ -592,43 +592,43 @@ export default function RealtimeNotifyScreen() {
         { silent: true },
       );
       if (ok) {
-        showToast(`已一键勾选 ${addedCount} 个置顶房间`);
+        showToast(t('已一键勾选 {count} 个置顶房间', { count: addedCount }));
       }
     } catch {
-      showToast('读取置顶房间失败');
+      showToast(t('读取置顶房间失败'));
     }
-  }, [commitPatch, members, selectedRoomIds, showToast]);
+  }, [commitPatch, members, selectedRoomIds, showToast, t]);
 
   const handleClearSelectedRooms = useCallback(() => {
     if (!selectedRoomIds.length && !selectedGroupIds.length) {
-      showToast('当前没有已选提醒房间');
+      showToast(t('当前没有已选提醒房间'));
       return;
     }
     void commitPatch(
       { yaya_realtime_push_room_ids: [], yaya_realtime_push_group_ids: [] },
       { silent: true },
     ).then((ok) => {
-      if (ok) showToast('已清空全部已选提醒房间');
+      if (ok) showToast(t('已清空全部已选提醒房间'));
     });
-  }, [commitPatch, selectedGroupIds.length, selectedRoomIds.length, showToast]);
+  }, [commitPatch, selectedGroupIds.length, selectedRoomIds.length, showToast, t]);
 
   const handleReconnectChannels = useCallback(async () => {
     if (!isNativeReady) return;
     if (!masterEnabled) {
-      showToast('请先开启上方实时消息提醒总开关');
+      showToast(t('请先开启上方实时消息提醒总开关'));
       return;
     }
     const next = await reconnectPushChannels();
     if (next) {
       setStatus(next);
       setDiag((prev) => (prev ? { ...prev, ...next } : prev));
-      showToast('已触发通道重连');
+      showToast(t('已触发通道重连'));
     } else {
       await syncRealtimePushService();
       await refreshDiagnostics();
-      showToast('已重新同步通道配置');
+      showToast(t('已重新同步通道配置'));
     }
-  }, [isNativeReady, masterEnabled, refreshDiagnostics, showToast]);
+  }, [isNativeReady, masterEnabled, refreshDiagnostics, showToast, t]);
 
   const handleCheckFlipNow = useCallback(async () => {
     if (checkingFlip || !isNativeReady) return;
@@ -636,35 +636,45 @@ export default function RealtimeNotifyScreen() {
     try {
       const res = await triggerFlipCheckNow();
       if (res.skipped && !res.liveChecked && !res.pmChecked) {
-        showToast(res.error || '正在检查中，请稍候');
+        showToast(res.error || t('正在检查中，请稍候'));
       } else if (res.ok || res.liveChecked || res.pmChecked) {
         const parts: string[] = [];
         if (flipEnabled && !res.skipped) {
           parts.push(
-            !res.ok && res.error ? `翻牌异常：${res.error}` : `待回复翻牌 ${res.pendingCount}`,
+            !res.ok && res.error
+              ? t('翻牌异常：{msg}', { msg: res.error })
+              : t('待回复翻牌 {count}', { count: res.pendingCount }),
           );
         } else if (res.ok && !res.skipped && !res.liveChecked && !res.pmChecked) {
-          parts.push(`待回复翻牌 ${res.pendingCount}`);
+          parts.push(t('待回复翻牌 {count}', { count: res.pendingCount }));
         }
         if (res.pmChecked || res.pmError || (pmEnabled && res.pmChecked !== false && res.ok)) {
           parts.push(
-            res.pmError ? `私信异常：${res.pmError}` : `未读私信 ${res.unreadPmCount ?? 0}`,
+            res.pmError
+              ? t('私信异常：{msg}', { msg: res.pmError })
+              : t('未读私信 {count}', { count: res.unreadPmCount ?? 0 }),
           );
         }
         if (res.liveChecked) {
           parts.push(
-            res.liveError ? `直播异常：${res.liveError}` : `在播 ${res.ongoingLiveCount ?? 0}`,
+            res.liveError
+              ? t('直播异常：{msg}', { msg: res.liveError })
+              : t('在播 {count}', { count: res.ongoingLiveCount ?? 0 }),
           );
         }
-        showToast(parts.length > 0 ? `检查完成 · ${parts.join(' · ')}` : '检查完成');
+        showToast(
+          parts.length > 0
+            ? t('检查完成 · {details}', { details: parts.join(' · ') })
+            : t('检查完成'),
+        );
       } else {
-        showToast(`检查失败：${res.error || '未知错误'}`);
+        showToast(t('检查失败：{msg}', { msg: res.error || t('未知错误') }));
       }
       await refreshDiagnostics();
     } finally {
       setCheckingFlip(false);
     }
-  }, [checkingFlip, flipEnabled, isNativeReady, pmEnabled, refreshDiagnostics, showToast]);
+  }, [checkingFlip, flipEnabled, isNativeReady, pmEnabled, refreshDiagnostics, showToast, t]);
 
   const handleSendTest = useCallback(async () => {
     if (sendingTest || !isNativeReady) return;
@@ -672,15 +682,15 @@ export default function RealtimeNotifyScreen() {
     try {
       const granted = await ensureNotificationPermission();
       if (!granted) {
-        showToast('请先允许系统通知权限后再发送测试');
+        showToast(t('请先允许系统通知权限后再发送测试'));
         return;
       }
       const ok = await sendTestPushNotification();
-      showToast(ok ? '测试通知已发送，请查看顶部横幅与提示音' : '发送测试通知失败');
+      showToast(ok ? t('测试通知已发送，请查看顶部横幅与提示音') : t('发送测试通知失败'));
     } finally {
       setSendingTest(false);
     }
-  }, [isNativeReady, sendingTest, showToast]);
+  }, [isNativeReady, sendingTest, showToast, t]);
 
   const handleNotifPermissionPress = useCallback(async () => {
     if (!isNativeReady) return;
@@ -688,13 +698,13 @@ export default function RealtimeNotifyScreen() {
       const granted = await ensureNotificationPermission();
       await refreshDiagnostics();
       if (granted) {
-        showToast('已获得通知权限');
+        showToast(t('已获得通知权限'));
         return;
       }
     }
     const ok = await openPushNotificationSettings(null);
-    if (!ok) showToast('无法打开系统通知设置');
-  }, [diag, isNativeReady, refreshDiagnostics, showToast]);
+    if (!ok) showToast(t('无法打开系统通知设置'));
+  }, [diag, isNativeReady, refreshDiagnostics, showToast, t]);
 
   const handleBatteryPress = useCallback(async () => {
     if (!isNativeReady || batteryBusy) return;
@@ -702,18 +712,18 @@ export default function RealtimeNotifyScreen() {
     try {
       if (diag?.ignoringBatteryOptimizations) {
         const ok = await openOemBatterySettings();
-        if (!ok) showToast('已加入电池白名单');
+        if (!ok) showToast(t('已加入电池白名单'));
         return;
       }
       const result = await requestBatteryWhitelist();
       if (result === 'already_ignored') {
-        showToast('已加入电池白名单');
+        showToast(t('已加入电池白名单'));
         await refreshDiagnostics();
       } else if (result === 'prompted') {
-        showToast('请在系统弹窗中点击允许');
+        showToast(t('请在系统弹窗中点击允许'));
       } else {
         const ok = await openOemBatterySettings();
-        if (!ok) showToast('无法打开电池设置，请手动前往应用设置开启');
+        if (!ok) showToast(t('无法打开电池设置，请手动前往应用设置开启'));
       }
     } finally {
       setBatteryBusy(false);
@@ -724,6 +734,7 @@ export default function RealtimeNotifyScreen() {
     isNativeReady,
     refreshDiagnostics,
     showToast,
+    t,
   ]);
 
   const groupCoveredIdSet = useMemo(() => {
@@ -854,7 +865,15 @@ export default function RealtimeNotifyScreen() {
   const pmChannelReady = Boolean(diag && (diag.pmChannelImportance ?? 0) >= 4);
   const liveChannelReady = Boolean(diag && (diag.liveChannelImportance ?? 0) >= 4);
   const batteryReady = Boolean(diag && diag.ignoringBatteryOptimizations);
-  const brandLabel = diag?.brandLabel || '本机';
+  const brandLabel = diag?.brandLabel || t('本机');
+  const pollSegmentOptions = useMemo(
+    () => POLL_OPTIONS.map((o) => ({ key: o.key, label: t(o.label) })),
+    [t],
+  );
+  const liveScopeSegmentOptions = useMemo(
+    () => LIVE_SCOPE_OPTIONS.map((o) => ({ key: o.key, label: t(o.label) })),
+    [t],
+  );
 
   const groupCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -909,11 +928,11 @@ export default function RealtimeNotifyScreen() {
             ]}
             accessibilityRole="button"
             accessibilityState={{ expanded: disclaimerExpanded }}
-            accessibilityLabel="实验性功能 · 使用与免责说明"
+            accessibilityLabel={t('实验性功能 · 使用与免责说明')}
           >
             <MaterialCommunityIcons name="alert-outline" size={18} color={palette.warning} />
             <Text style={[styles.disclaimerTitle, { color: palette.label }]}>
-              实验性功能 · 使用与免责说明
+              {t('实验性功能 · 使用与免责说明')}
             </Text>
             <MaterialCommunityIcons
               name={disclaimerExpanded ? 'chevron-up' : 'chevron-down'}
@@ -926,32 +945,41 @@ export default function RealtimeNotifyScreen() {
               {isAndroid ? (
                 <View style={styles.disclaimerList}>
                   <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                    • <Text style={[styles.boldText, { color: palette.label }]}>房间提醒</Text>
-                    ：只推所选成员本人发言（大/小房间默认全开，可单独关），耗电较低。
-                  </Text>
-                  <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                    • <Text style={[styles.boldText, { color: palette.label }]}>直播开播提醒</Text>
-                    ：按上方定时检查频率检测成员开播（视频或电台直播），点击通知直达直播间。
+                    •{' '}
+                    <Text style={[styles.boldText, { color: palette.label }]}>{t('房间提醒')}</Text>
+                    {t('：只推所选成员本人发言（大/小房间默认全开，可单独关），耗电较低。')}
                   </Text>
                   <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
                     •{' '}
                     <Text style={[styles.boldText, { color: palette.label }]}>
-                      翻牌与私信提醒（较耗电）
+                      {t('直播开播提醒')}
                     </Text>
-                    ：需在后台定时检查翻牌回复与新私信（含私密翻牌私信）；仅开启翻牌时建议保持「仅在有待回复翻牌时检查翻牌」。
+                    {t('：按上方定时检查频率检测成员开播（视频或电台直播），点击通知直达直播间。')}
                   </Text>
                   <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                    • <Text style={[styles.boldText, { color: palette.label }]}>免责声明</Text>
-                    ：受手机杀后台与网络波动影响，
+                    •{' '}
                     <Text style={[styles.boldText, { color: palette.label }]}>
-                      不保证 100% 必达，可能延迟或漏推
+                      {t('翻牌与私信提醒（较耗电）')}
                     </Text>
-                    ，请勿用于重要事项，耗电与漏推风险需自行承担。
+                    {t(
+                      '：需在后台定时检查翻牌回复与新私信（含私密翻牌私信）；仅开启翻牌时建议保持「仅在有待回复翻牌时检查翻牌」。',
+                    )}
+                  </Text>
+                  <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
+                    •{' '}
+                    <Text style={[styles.boldText, { color: palette.label }]}>{t('免责声明')}</Text>
+                    {t('：受手机杀后台与网络波动影响，')}
+                    <Text style={[styles.boldText, { color: palette.label }]}>
+                      {t('不保证 100% 必达，可能延迟或漏推')}
+                    </Text>
+                    {t('，请勿用于重要事项，耗电与漏推风险需自行承担。')}
                   </Text>
                 </View>
               ) : (
                 <Text style={[styles.disclaimerText, { color: palette.labelSecondary }]}>
-                  受苹果系统后台限制，切到后台后无法持续接收提醒，本功能目前仅支持 Android 手机。
+                  {t(
+                    '受苹果系统后台限制，切到后台后无法持续接收提醒，本功能目前仅支持 Android 手机。',
+                  )}
                 </Text>
               )}
             </SpringDisclosure>
@@ -968,23 +996,23 @@ export default function RealtimeNotifyScreen() {
                   color={palette.warning}
                 />
                 <Text style={[styles.unavailableText, { color: palette.labelSecondary }]}>
-                  当前版本暂不支持后台提醒，请更新到最新 Android 安装包。
+                  {t('当前版本暂不支持后台提醒，请更新到最新 Android 安装包。')}
                 </Text>
               </GlassSurface>
             ) : null}
 
-            <Section title="总开关与运行状态" icon="bell-ring-outline">
+            <Section title={t('总开关与运行状态')} icon="bell-ring-outline">
               <ToggleRow
-                title="开启实时消息提醒（实验性）"
-                note="开启后将在后台持续接收私信、翻牌回复、直播开播与成员发言提醒"
+                title={t('开启实时消息提醒（实验性）')}
+                note={t('开启后将在后台持续接收私信、翻牌回复、直播开播与成员发言提醒')}
                 value={masterEnabled}
                 disabled={syncing}
                 onValueChange={(v) => void handleToggleMaster(v)}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <ToggleRow
-                title="夜间免打扰（00:00–08:00）"
-                note="免打扰时段内静默抑制私信、翻牌与房间提醒，避免凌晨打扰休息"
+                title={t('夜间免打扰（00:00–08:00）')}
+                note={t('免打扰时段内静默抑制私信、翻牌与房间提醒，避免凌晨打扰休息')}
                 value={quietHours}
                 onValueChange={(v) => void commitPatch({ yaya_realtime_push_quiet_hours: v })}
               />
@@ -1012,7 +1040,7 @@ export default function RealtimeNotifyScreen() {
                         { color: serviceRunning ? palette.success : palette.labelSecondary },
                       ]}
                     >
-                      {serviceRunning ? '服务运行中' : '未运行'}
+                      {serviceRunning ? t('服务运行中') : t('未运行')}
                     </Text>
                   </DynamicPill>
 
@@ -1061,10 +1089,10 @@ export default function RealtimeNotifyScreen() {
                         ]}
                       >
                         {globalFeedConnected
-                          ? '房间通道已连'
+                          ? t('房间通道已连')
                           : globalFeedConnecting
-                            ? '房间通道连接中'
-                            : '房间通道未连'}
+                            ? t('房间通道连接中')
+                            : t('房间通道未连')}
                       </Text>
                     </DynamicPill>
                   </ScalePressable>
@@ -1115,10 +1143,10 @@ export default function RealtimeNotifyScreen() {
                           ]}
                         >
                           {qchatConnected
-                            ? '串门通道已连'
+                            ? t('串门通道已连')
                             : qchatConnecting
-                              ? '串门通道连接中'
-                              : '串门通道未连'}
+                              ? t('串门通道连接中')
+                              : t('串门通道未连')}
                         </Text>
                       </DynamicPill>
                     </ScalePressable>
@@ -1128,7 +1156,7 @@ export default function RealtimeNotifyScreen() {
                     <DynamicPill style={[styles.pill, { backgroundColor: palette.successSoft }]}>
                       <View style={[styles.pillDot, { backgroundColor: palette.success }]} />
                       <Text style={[styles.pillText, { color: palette.success }]}>
-                        防杀双守护已开
+                        {t('防杀双守护已开')}
                       </Text>
                     </DynamicPill>
                   ) : null}
@@ -1136,19 +1164,29 @@ export default function RealtimeNotifyScreen() {
                   <DynamicPill style={[styles.pill, { backgroundColor: palette.tintSoft }]}>
                     <MaterialCommunityIcons name="account-voice" size={12} color={palette.tint} />
                     <Text style={[styles.pillText, { color: palette.tint }]}>
-                      监听 {runtime?.watchedRoomCount ?? resolvedWatchedRooms.length} 个房间
+                      {t('监听 {count} 个房间', {
+                        count: runtime?.watchedRoomCount ?? resolvedWatchedRooms.length,
+                      })}
                     </Text>
                   </DynamicPill>
                 </DynamicPill>
 
                 <Text style={[styles.metaText, { color: palette.labelSecondary }]}>
-                  上次检查：{formatCheckTime(latestCheckAt)}
-                  {runtime?.pendingFlipCount != null
-                    ? ` · 待回复翻牌 ${runtime.pendingFlipCount}`
-                    : ''}
-                  {unreadPmCount != null ? ` · 未读私信 ${unreadPmCount}` : ''}
-                  {liveEnabled && ongoingLiveCount != null ? ` · 在播 ${ongoingLiveCount}` : ''}
-                  {lastReviveAt > 0 ? ` · 上次唤醒 ${formatCheckTime(lastReviveAt)}` : ''}
+                  {[
+                    t('上次检查：{time}', { time: formatCheckTime(latestCheckAt, t('尚未检查')) }),
+                    runtime?.pendingFlipCount != null
+                      ? t('待回复翻牌 {count}', { count: runtime.pendingFlipCount })
+                      : '',
+                    unreadPmCount != null ? t('未读私信 {count}', { count: unreadPmCount }) : '',
+                    liveEnabled && ongoingLiveCount != null
+                      ? t('在播 {count}', { count: ongoingLiveCount })
+                      : '',
+                    lastReviveAt > 0
+                      ? t('上次唤醒 {time}', { time: formatCheckTime(lastReviveAt, t('尚未检查')) })
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </Text>
 
                 {includeGuestIdols && roomEnabled && !qchatConnected && qchatErrorDetail ? (
@@ -1166,7 +1204,7 @@ export default function RealtimeNotifyScreen() {
                       color={palette.warning}
                     />
                     <Text style={[styles.errorText, { color: palette.warning }]}>
-                      串门通道异常：{qchatErrorDetail}（点此重试）
+                      {t('串门通道异常：{msg}（点此重试）', { msg: qchatErrorDetail })}
                     </Text>
                   </ScalePressable>
                 ) : null}
@@ -1186,7 +1224,7 @@ export default function RealtimeNotifyScreen() {
                       color={palette.warning}
                     />
                     <Text style={[styles.errorText, { color: palette.warning }]}>
-                      房间通道异常：{globalFeedDetail}（点此重试）
+                      {t('房间通道异常：{msg}（点此重试）', { msg: globalFeedDetail })}
                     </Text>
                   </ScalePressable>
                 ) : null}
@@ -1199,7 +1237,7 @@ export default function RealtimeNotifyScreen() {
                       color={palette.danger}
                     />
                     <Text style={[styles.errorText, { color: palette.danger }]}>
-                      翻牌检查异常：{lastFlipError}
+                      {t('翻牌检查异常：{msg}', { msg: lastFlipError })}
                     </Text>
                   </View>
                 ) : null}
@@ -1212,7 +1250,7 @@ export default function RealtimeNotifyScreen() {
                       color={palette.danger}
                     />
                     <Text style={[styles.errorText, { color: palette.danger }]}>
-                      私信检查异常：{lastPmError}
+                      {t('私信检查异常：{msg}', { msg: lastPmError })}
                     </Text>
                   </View>
                 ) : null}
@@ -1225,7 +1263,7 @@ export default function RealtimeNotifyScreen() {
                       color={palette.danger}
                     />
                     <Text style={[styles.errorText, { color: palette.danger }]}>
-                      直播检查异常：{lastLiveError}
+                      {t('直播检查异常：{msg}', { msg: lastLiveError })}
                     </Text>
                   </View>
                 ) : null}
@@ -1233,25 +1271,29 @@ export default function RealtimeNotifyScreen() {
             </Section>
 
             <View style={!masterEnabled ? styles.dimSection : null}>
-              <Section title="翻牌与私信提醒" icon="cards-outline">
+              <Section title={t('翻牌与私信提醒')} icon="cards-outline">
                 <ToggleRow
-                  title="翻牌回复提醒"
-                  note="成员回复你的翻牌后弹窗提醒"
+                  title={t('翻牌回复提醒')}
+                  note={t('成员回复你的翻牌后弹窗提醒')}
                   value={flipEnabled}
                   onValueChange={(v) => void commitPatch({ yaya_realtime_push_flip: v })}
                 />
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <ToggleRow
-                  title="新私信提醒"
-                  note="收到成员或好友新私信（含私密翻牌私信）时弹窗提醒，无待回复翻牌也会按下方频率检查"
+                  title={t('新私信提醒')}
+                  note={t(
+                    '收到成员或好友新私信（含私密翻牌私信）时弹窗提醒，无待回复翻牌也会按下方频率检查',
+                  )}
                   value={pmEnabled}
                   onValueChange={(v) => void commitPatch({ yaya_realtime_push_pm: v })}
                 />
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <View style={styles.innerPad}>
-                  <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>检查频率</Text>
+                  <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
+                    {t('检查频率')}
+                  </Text>
                   <GlassSegmented
-                    options={POLL_OPTIONS.map((o) => ({ key: o.key, label: o.label }))}
+                    options={pollSegmentOptions}
                     value={String(flipIntervalSec)}
                     onChange={(k) => {
                       const sec = Number(k);
@@ -1261,13 +1303,15 @@ export default function RealtimeNotifyScreen() {
                     frostedOnly
                   />
                   <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
-                    检查越勤越及时，但也越费电；推荐选择 2 分钟或 5 分钟。
+                    {t('检查越勤越及时，但也越费电；推荐选择 2 分钟或 5 分钟。')}
                   </Text>
                 </View>
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <ToggleRow
-                  title="仅在有待回复翻牌时检查翻牌"
-                  note="无待回复翻牌时自动跳过翻牌接口以省电；开启「新私信提醒」时私信仍会按频率检查"
+                  title={t('仅在有待回复翻牌时检查翻牌')}
+                  note={t(
+                    '无待回复翻牌时自动跳过翻牌接口以省电；开启「新私信提醒」时私信仍会按频率检查',
+                  )}
                   value={flipPendingOnly}
                   onValueChange={(v) =>
                     void commitPatch({ yaya_realtime_push_flip_pending_only: v })
@@ -1296,56 +1340,74 @@ export default function RealtimeNotifyScreen() {
                     ) : (
                       <MaterialCommunityIcons name="refresh" size={15} color={palette.tint} />
                     )}
-                    <Text style={[styles.actionBtnText, { color: palette.tint }]}>
-                      {checkingFlip ? '检查中…' : '立即检查私信、翻牌与直播'}
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
+                      style={[styles.actionBtnText, { color: palette.tint }]}
+                    >
+                      {checkingFlip ? t('检查中…') : t('立即检查私信、翻牌与直播')}
                     </Text>
                   </ScalePressable>
                 </View>
               </Section>
 
-              <Section title="直播开播提醒" icon="video-outline">
+              <Section title={t('直播开播提醒')} icon="video-outline">
                 <ToggleRow
-                  title="成员开播提醒"
-                  note="成员开启视频或电台直播时弹窗提醒，点击通知直达直播间"
+                  title={t('成员开播提醒')}
+                  note={t('成员开启视频或电台直播时弹窗提醒，点击通知直达直播间')}
                   value={liveEnabled}
                   onValueChange={(v) => void commitPatch({ yaya_realtime_push_live: v })}
                 />
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <View style={styles.innerPad}>
-                  <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>提醒范围</Text>
-                  <GlassSegmented
-                    options={LIVE_SCOPE_OPTIONS}
+                  <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
+                    {t('提醒范围')}
+                  </Text>
+                  <GlassSegmentedScroll
+                    options={liveScopeSegmentOptions}
                     value={liveScope}
                     onChange={(k) => {
                       const scope = normalizeLivePushScope(k);
                       void commitPatch({ yaya_realtime_push_live_scope: scope });
                     }}
                     height={34}
+                    cellPaddingHorizontal={14}
                     frostedOnly
                   />
                   <SpringDisclosure key={liveScope}>
                     <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                       {liveScope === 'followed'
-                        ? `将提醒当前已关注的 ${followedIds.size} 位成员开播；检查频率与上方定时检查保持一致。`
+                        ? t(
+                            '将提醒当前已关注的 {count} 位成员开播；检查频率与上方定时检查保持一致。',
+                            {
+                              count: followedIds.size,
+                            },
+                          )
                         : liveScope === 'watched'
-                          ? `复用下方「成员房间发言提醒」已勾选的 ${resolvedWatchedRooms.length} 位成员（含自定义分组）；无需开启房间发言提醒也可单独生效。`
-                          : '全团任意成员开启直播均会弹窗提醒，晚间高峰时段通知可能较频繁。'}
+                          ? t(
+                              '复用下方「成员房间发言提醒」已勾选的 {count} 位成员（含自定义分组）；无需开启房间发言提醒也可单独生效。',
+                              { count: resolvedWatchedRooms.length },
+                            )
+                          : t('全团任意成员开启直播均会弹窗提醒，晚间高峰时段通知可能较频繁。')}
                     </Text>
                   </SpringDisclosure>
                 </View>
               </Section>
 
-              <Section title="成员房间发言提醒（只推本人）" icon="message-badge-outline">
+              <Section title={t('成员房间发言提醒（只推本人）')} icon="message-badge-outline">
                 <ToggleRow
-                  title="成员房间发言提醒"
-                  note="只推送成员本人发言，自动过滤粉丝消息与自己发言；当前打开该房间时不重复弹窗"
+                  title={t('成员房间发言提醒')}
+                  note={t(
+                    '只推送成员本人发言，自动过滤粉丝消息与自己发言；当前打开该房间时不重复弹窗',
+                  )}
                   value={roomEnabled}
                   onValueChange={(v) => void commitPatch({ yaya_realtime_push_room: v })}
                 />
                 <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
                 <ToggleRow
-                  title="接收其他成员串门发言"
-                  note="默认只推房主本人；开启后其他成员来串门说话也会提醒（会略微增加耗电）"
+                  title={t('接收其他成员串门发言')}
+                  note={t('默认只推房主本人；开启后其他成员来串门说话也会提醒（会略微增加耗电）')}
                   value={includeGuestIdols}
                   onValueChange={(v) =>
                     void commitPatch({ yaya_realtime_push_include_guest_idols: v })
@@ -1359,8 +1421,10 @@ export default function RealtimeNotifyScreen() {
                       color={palette.warning}
                     />
                     <Text style={[styles.warnBannerText, { color: palette.labelSecondary }]}>
-                      已选 {resolvedWatchedRooms.length}{' '}
-                      个房间且开启了串门提醒，后台耗电会明显增加，建议只勾主推或关闭串门提醒。
+                      {t(
+                        '已选 {count} 个房间且开启了串门提醒，后台耗电会明显增加，建议只勾主推或关闭串门提醒。',
+                        { count: resolvedWatchedRooms.length },
+                      )}
                     </Text>
                   </View>
                 ) : null}
@@ -1369,10 +1433,10 @@ export default function RealtimeNotifyScreen() {
                 <View style={styles.innerPad}>
                   <View style={styles.rowHeaderBetween}>
                     <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                      按自定义分组一键勾选
+                      {t('按自定义分组一键勾选')}
                     </Text>
                     <Text style={[styles.countHint, { color: palette.tint }]}>
-                      共监听 {resolvedWatchedRooms.length} 个房间
+                      {t('共监听 {count} 个房间', { count: resolvedWatchedRooms.length })}
                     </Text>
                   </View>
 
@@ -1417,7 +1481,7 @@ export default function RealtimeNotifyScreen() {
                     </View>
                   ) : (
                     <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
-                      暂无自定义分组，可在「房间」页创建分组后回来一键勾选。
+                      {t('暂无自定义分组，可在「房间」页创建分组后回来一键勾选。')}
                     </Text>
                   )}
                 </View>
@@ -1427,7 +1491,7 @@ export default function RealtimeNotifyScreen() {
                 <View style={styles.innerPad}>
                   <View style={styles.rowHeaderBetween}>
                     <Text style={[styles.rowLabel, { color: palette.labelSecondary }]}>
-                      按关注成员勾选
+                      {t('按关注成员勾选')}
                     </Text>
                     <View style={styles.quickActionRow}>
                       <ScalePressable
@@ -1444,7 +1508,7 @@ export default function RealtimeNotifyScreen() {
                       >
                         <MaterialCommunityIcons name="pin-outline" size={12} color={palette.tint} />
                         <Text style={[styles.quickActionText, { color: palette.tint }]}>
-                          一键勾选置顶
+                          {t('一键勾选置顶')}
                         </Text>
                       </ScalePressable>
                       <ScalePressable
@@ -1460,7 +1524,7 @@ export default function RealtimeNotifyScreen() {
                         ]}
                       >
                         <Text style={[styles.quickActionText, { color: palette.labelSecondary }]}>
-                          清空已选
+                          {t('清空已选')}
                         </Text>
                       </ScalePressable>
                     </View>
@@ -1479,7 +1543,7 @@ export default function RealtimeNotifyScreen() {
                     <TextInput
                       value={memberSearch}
                       onChangeText={setMemberSearch}
-                      placeholder="搜索成员名 / 队伍 / 拼音首字母"
+                      placeholder={t('搜索成员名 / 队伍 / 拼音首字母')}
                       placeholderTextColor={palette.labelTertiary}
                       style={[styles.searchInput, { color: palette.label }]}
                       autoCapitalize="none"
@@ -1506,8 +1570,8 @@ export default function RealtimeNotifyScreen() {
                     {candidateMembers.length === 0 ? (
                       <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
                         {memberSearch.trim()
-                          ? '未找到匹配的成员房间'
-                          : '暂未读取到关注成员，可输入成员名搜索'}
+                          ? t('未找到匹配的成员房间')
+                          : t('暂未读取到关注成员，可输入成员名搜索')}
                       </Text>
                     ) : (
                       candidateMembers.map(
@@ -1565,7 +1629,7 @@ export default function RealtimeNotifyScreen() {
                                         <Text
                                           style={[styles.groupCoverText, { color: palette.info }]}
                                         >
-                                          已由分组包含
+                                          {t('已由分组包含')}
                                         </Text>
                                       </View>
                                     ) : null}
@@ -1592,7 +1656,9 @@ export default function RealtimeNotifyScreen() {
                                           : palette.hairline,
                                       },
                                     ]}
-                                    accessibilityLabel={`${member.ownerName || canonicalId} 大房间提醒`}
+                                    accessibilityLabel={t('{name} 大房间提醒', {
+                                      name: member.ownerName || canonicalId,
+                                    })}
                                   >
                                     <Text
                                       style={[
@@ -1604,7 +1670,7 @@ export default function RealtimeNotifyScreen() {
                                         },
                                       ]}
                                     >
-                                      大
+                                      {t('大')}
                                     </Text>
                                   </ScalePressable>
                                   <ScalePressable
@@ -1625,7 +1691,9 @@ export default function RealtimeNotifyScreen() {
                                           : palette.hairline,
                                       },
                                     ]}
-                                    accessibilityLabel={`${member.ownerName || canonicalId} 小房间提醒`}
+                                    accessibilityLabel={t('{name} 小房间提醒', {
+                                      name: member.ownerName || canonicalId,
+                                    })}
                                   >
                                     <Text
                                       style={[
@@ -1637,7 +1705,7 @@ export default function RealtimeNotifyScreen() {
                                         },
                                       ]}
                                     >
-                                      小
+                                      {t('小')}
                                     </Text>
                                   </ScalePressable>
                                 </View>
@@ -1684,7 +1752,7 @@ export default function RealtimeNotifyScreen() {
                       activeOpacity={0.7}
                     >
                       <Text style={[styles.expandBtnText, { color: palette.tint }]}>
-                        {membersExpanded ? '收起至关注与已选成员' : '展开全部成员房间'}
+                        {membersExpanded ? t('收起至关注与已选成员') : t('展开全部成员房间')}
                       </Text>
                     </ScalePressable>
                   ) : null}
@@ -1692,75 +1760,77 @@ export default function RealtimeNotifyScreen() {
               </Section>
             </View>
 
-            <Section title="后台存活与系统权限体检" icon="shield-check-outline">
+            <Section title={t('后台存活与系统权限体检')} icon="shield-check-outline">
               <CheckRow
-                title="系统通知权限"
-                subtitle="允许牙牙消息发送通知"
+                title={t('系统通知权限')}
+                subtitle={t('允许牙牙消息发送通知')}
                 ready={notifReady}
-                readyLabel="已就绪"
-                pendingLabel="待开启"
+                readyLabel={t('已就绪')}
+                pendingLabel={t('待开启')}
                 onPress={() => void handleNotifPermissionPress()}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <CheckRow
-                title="翻牌回复横幅弹窗"
-                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                title={t('翻牌回复横幅弹窗')}
+                subtitle={t('点击打开渠道设置，请开启悬浮通知/横幅与提示音')}
                 ready={flipChannelReady}
-                readyLabel="已就绪"
-                pendingLabel="待开启"
+                readyLabel={t('已就绪')}
+                pendingLabel={t('待开启')}
                 onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_FLIP)}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <CheckRow
-                title="私信消息横幅弹窗"
-                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                title={t('私信消息横幅弹窗')}
+                subtitle={t('点击打开渠道设置，请开启悬浮通知/横幅与提示音')}
                 ready={pmChannelReady}
-                readyLabel="已就绪"
-                pendingLabel="待开启"
+                readyLabel={t('已就绪')}
+                pendingLabel={t('待开启')}
                 onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_PM)}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <CheckRow
-                title="成员开播横幅弹窗"
-                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                title={t('成员开播横幅弹窗')}
+                subtitle={t('点击打开渠道设置，请开启悬浮通知/横幅与提示音')}
                 ready={liveChannelReady}
-                readyLabel="已就绪"
-                pendingLabel="待开启"
+                readyLabel={t('已就绪')}
+                pendingLabel={t('待开启')}
                 onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_LIVE)}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <CheckRow
-                title="房间发言横幅弹窗"
-                subtitle="点击打开渠道设置，请开启悬浮通知/横幅与提示音"
+                title={t('房间发言横幅弹窗')}
+                subtitle={t('点击打开渠道设置，请开启悬浮通知/横幅与提示音')}
                 ready={roomChannelReady}
-                readyLabel="已就绪"
-                pendingLabel="待开启"
+                readyLabel={t('已就绪')}
+                pendingLabel={t('待开启')}
                 onPress={() => void openPushNotificationSettings(PUSH_CHANNEL_ROOM)}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <CheckRow
-                title="电池优化白名单"
-                subtitle="防止手机锁屏省电后断开后台提醒"
+                title={t('电池优化白名单')}
+                subtitle={t('防止手机锁屏省电后断开后台提醒')}
                 ready={batteryReady}
-                readyLabel="已就绪"
-                pendingLabel="待开启"
+                readyLabel={t('已就绪')}
+                pendingLabel={t('待开启')}
                 onPress={() => void handleBatteryPress()}
               />
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
 
               <View style={styles.innerPad}>
                 <Text style={[styles.checkTitle, { color: palette.label }]}>
-                  厂商自启动 / 后台运行设置（{brandLabel}）
+                  {t('厂商自启动 / 后台运行设置（{brand}）', { brand: brandLabel })}
                 </Text>
                 <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>
-                  不同手机品牌需额外开启「自启动」并设为「无限制后台运行」，防止切后台被杀进程。
+                  {t(
+                    '不同手机品牌需额外开启「自启动」并设为「无限制后台运行」，防止切后台被杀进程。',
+                  )}
                 </Text>
                 <View style={styles.oemBtnRow}>
                   <ScalePressable
                     onPress={async () => {
                       hapticSelection();
                       const ok = await openOemAutostartSettings();
-                      if (!ok) showToast('未能直达自启动设置，请在系统手机管家中手动开启');
+                      if (!ok) showToast(t('未能直达自启动设置，请在系统手机管家中手动开启'));
                     }}
                     disabled={!isNativeReady}
                     pressedScale={0.96}
@@ -1778,15 +1848,20 @@ export default function RealtimeNotifyScreen() {
                       size={15}
                       color={palette.label}
                     />
-                    <Text style={[styles.actionBtnText, { color: palette.label }]}>
-                      打开自启动设置
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
+                      style={[styles.actionBtnText, { color: palette.label }]}
+                    >
+                      {t('打开自启动设置')}
                     </Text>
                   </ScalePressable>
                   <ScalePressable
                     onPress={async () => {
                       hapticSelection();
                       const ok = await openOemBatterySettings();
-                      if (!ok) showToast('未能打开后台耗电设置');
+                      if (!ok) showToast(t('未能打开后台耗电设置'));
                     }}
                     disabled={!isNativeReady}
                     pressedScale={0.96}
@@ -1804,24 +1879,27 @@ export default function RealtimeNotifyScreen() {
                       size={15}
                       color={palette.label}
                     />
-                    <Text style={[styles.actionBtnText, { color: palette.label }]}>
-                      打开后台耗电设置
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
+                      style={[styles.actionBtnText, { color: palette.label }]}
+                    >
+                      {t('打开后台耗电设置')}
                     </Text>
                   </ScalePressable>
                 </View>
                 <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
-                  提示：ColorOS / HyperOS / OriginOS 杀后台较严。小米/红米请设置「省电策略设为无限制
-                  + 自启动 + 最近任务锁卡」；一加/OPPO
-                  请「点上方“房间发言横幅弹窗”手动开启“横幅通知” +
-                  耗电管理允许完全后台行为」。开启房间提醒后已自动内置 4 分钟防休眠心跳与 15
-                  分钟系统持久化守护。
+                  {t(
+                    '提示：ColorOS / HyperOS / OriginOS 杀后台较严。小米/红米请设置「省电策略设为无限制 + 自启动 + 最近任务锁卡」；一加/OPPO 请「点上方“房间发言横幅弹窗”手动开启“横幅通知” + 耗电管理允许完全后台行为」。开启房间提醒后已自动内置 4 分钟防休眠心跳与 15 分钟系统持久化守护。',
+                  )}
                 </Text>
               </View>
 
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <ToggleRow
-                title="开机自动恢复提醒"
-                note="重启手机后自动拉起实时监听服务"
+                title={t('开机自动恢复提醒')}
+                note={t('重启手机后自动拉起实时监听服务')}
                 value={bootAutostart}
                 onValueChange={(v) => void commitPatch({ yaya_realtime_push_boot_autostart: v })}
               />
@@ -1854,8 +1932,10 @@ export default function RealtimeNotifyScreen() {
               </ScalePressable>
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
               <ToggleRow
-                title="隐藏后台卡片"
-                note="在系统最近任务中隐藏本应用，避免清理后台时误划掉；返回请从桌面图标或通知栏进入"
+                title={t('隐藏后台卡片')}
+                note={t(
+                  '在系统最近任务中隐藏本应用，避免清理后台时误划掉；返回请从桌面图标或通知栏进入',
+                )}
                 value={excludeFromRecents}
                 onValueChange={(v) => {
                   void commitPatch(
@@ -1866,8 +1946,8 @@ export default function RealtimeNotifyScreen() {
                     await setExcludeFromRecents(v);
                     showToast(
                       v
-                        ? '已隐藏后台卡片，返回应用请从桌面图标或通知栏进入'
-                        : '已恢复在最近任务中显示',
+                        ? t('已隐藏后台卡片，返回应用请从桌面图标或通知栏进入')
+                        : t('已恢复在最近任务中显示'),
                     );
                   });
                 }}
@@ -1876,10 +1956,12 @@ export default function RealtimeNotifyScreen() {
 
               <View style={styles.innerPad}>
                 <Text style={[styles.checkTitle, { color: palette.label }]}>
-                  多任务卡片加锁提示
+                  {t('多任务卡片加锁提示')}
                 </Text>
                 <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>
-                  打开手机最近任务界面，下拉或长按「牙牙消息」卡片点击锁图标锁定后台，可防止一键清理时被强杀。
+                  {t(
+                    '打开手机最近任务界面，下拉或长按「牙牙消息」卡片点击锁图标锁定后台，可防止一键清理时被强杀。',
+                  )}
                 </Text>
                 <View style={styles.testBtnWrap}>
                   <ScalePressable
@@ -1903,8 +1985,13 @@ export default function RealtimeNotifyScreen() {
                       size={15}
                       color={palette.tint}
                     />
-                    <Text style={[styles.actionBtnText, { color: palette.tint }]}>
-                      {sendingTest ? '发送中…' : '发送测试弹窗'}
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
+                      style={[styles.actionBtnText, { color: palette.tint }]}
+                    >
+                      {sendingTest ? t('发送中…') : t('发送测试弹窗')}
                     </Text>
                   </ScalePressable>
                 </View>
@@ -1936,6 +2023,7 @@ const styles = StyleSheet.create({
   },
   disclaimerTitle: {
     flex: 1,
+    minWidth: 0,
     fontSize: 13.5,
     fontFamily: fontFamily.system,
     fontWeight: '700',
@@ -2059,6 +2147,7 @@ const styles = StyleSheet.create({
   },
   rowHeaderBetween: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
@@ -2086,6 +2175,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     minHeight: 38,
+    maxWidth: '100%',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 12,
@@ -2093,6 +2183,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   actionBtnText: {
+    flexShrink: 1,
     fontSize: 13,
     fontFamily: fontFamily.system,
     fontWeight: '600',
@@ -2114,6 +2205,7 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
   },
   groupChipText: {
+    flexShrink: 1,
     fontSize: 12.5,
     fontFamily: fontFamily.system,
     fontWeight: '600',
@@ -2170,6 +2262,7 @@ const styles = StyleSheet.create({
   },
   quickActionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     marginBottom: 8,
@@ -2268,6 +2361,7 @@ const styles = StyleSheet.create({
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
     gap: 4,
     paddingHorizontal: 9,
     paddingVertical: 4,

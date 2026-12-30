@@ -40,7 +40,7 @@ import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
 import { usePlayerStore } from '../store/playerStore';
 import { isRtmpUrl } from '../resolve/streamResolver';
 import { PlayerFeatures, PocketComment, PocketPlayerInfo } from '../types';
-import { useI18n } from '../../i18n';
+import { translate, useI18n } from '../../i18n';
 import { Palettes, usePalette, fontFamily } from '../../theme';
 import { APPLE_SPRING_SNAPPY } from '../../theme/motion';
 import { useAccessibilityPrefs } from '../../hooks/useAccessibilityPrefs';
@@ -448,7 +448,7 @@ const PocketCommentFeed = React.memo(
             onPress={handleScrollToBottom}
             hitSlop={SCROLL_BOTTOM_HIT_SLOP}
             activeOpacity={0.85}
-            accessibilityLabel="回到底部"
+            accessibilityLabel={translate('回到底部')}
           >
             <MaterialCommunityIcons name="chevron-down" size={20} color="#FFFFFF" />
           </ScalePressable>

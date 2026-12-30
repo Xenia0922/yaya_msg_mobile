@@ -31,7 +31,7 @@ for (const f of files) {
 }
 
 const langs = {};
-for (const l of ['zh-Hant', 'en', 'ja', 'ko']) {
+for (const l of ['zh-TW', 'zh-HK', 'en', 'ja', 'ko']) {
   const s = fs.readFileSync(path.join(root, 'src/i18n', l + '.ts'), 'utf8');
   const keys = [];
   for (const line of s.split(/\r?\n/)) {

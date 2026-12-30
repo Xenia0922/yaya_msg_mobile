@@ -2079,6 +2079,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     flexShrink: 1,
+    minWidth: 0,
     marginBottom: 14,
   },
   titleIcon: {
@@ -2092,15 +2093,19 @@ const styles = StyleSheet.create({
   cardTitle: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '700', flexShrink: 1 },
   cardHead: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    columnGap: 8,
+    rowGap: 8,
     marginBottom: 12,
   },
   cardHeadActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 1,
   },
   field: {
     height: 44,
@@ -2250,9 +2255,9 @@ const styles = StyleSheet.create({
   accountName: { fontSize: 15, fontFamily: fontFamily.system, fontWeight: '700', flexShrink: 1 },
   accountMeta: { marginTop: 3, fontSize: 11, flexShrink: 1 },
   currentBadge: {
-    minWidth: 68,
+    minWidth: 74,
     height: 34,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
@@ -2266,9 +2271,9 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   switchActionBtn: {
-    minWidth: 68,
+    minWidth: 74,
     height: 34,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 0,
   },
   removeAccountBtn: {

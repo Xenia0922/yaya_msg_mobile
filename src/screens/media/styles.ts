@@ -77,7 +77,7 @@ export const styles = StyleSheet.create({
   liveEndedBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
 
   container: { flex: 1, backgroundColor: 'transparent' },
-  headerSeg: { width: 132, alignSelf: 'auto' },
+  headerSeg: { width: 144, alignSelf: 'auto' },
   filterRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -324,7 +324,7 @@ export const styles = StyleSheet.create({
     borderRadius: radii.pill,
     borderCurve: 'continuous',
   },
-  memberChipText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
+  memberChipText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700', flexShrink: 1 },
   memberHits: { maxHeight: 52, marginBottom: 2 },
   memberHitsContent: { paddingHorizontal: 12, alignItems: 'center', gap: 6 },
   memberHitChip: {
@@ -384,7 +384,7 @@ export const styles = StyleSheet.create({
     marginBottom: 6,
   },
   giftName: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
-  giftCost: { fontSize: 10, marginTop: 2 },
+  giftCost: { fontSize: 10, marginTop: 2, textAlign: 'center', width: '100%' },
   giftFooter: { flexDirection: 'row', gap: 10, paddingTop: 12 },
   giftNum: {
     width: 82,

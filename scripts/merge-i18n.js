@@ -10,7 +10,7 @@ if (!input) {
   process.exit(1);
 }
 const data = JSON.parse(fs.readFileSync(path.resolve(input), 'utf8'));
-const langs = { 'zh-Hant': 'zh-Hant', en: 'en', ja: 'ja', ko: 'ko' };
+const langs = { 'zh-TW': 'zh-TW', 'zh-HK': 'zh-HK', en: 'en', ja: 'ja', ko: 'ko' };
 
 function parseKeys(s) {
   const keys = [];

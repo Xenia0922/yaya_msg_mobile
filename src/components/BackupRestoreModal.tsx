@@ -296,33 +296,45 @@ export function BackupRestoreModal({
           </View>
         ) : (
           <View style={styles.tabContent}>
-            <View style={styles.pasteRow}>
-              <Text style={[styles.desc, { color: palette.labelSecondary, flex: 1 }]}>
+            <View style={styles.pasteSection}>
+              <Text style={[styles.desc, { color: palette.labelSecondary }]}>
                 {t('粘贴备份 JSON 内容即可还原全部本地设置与收藏：')}
               </Text>
-              <ScalePressable
-                pressedScale={0.95}
-                onPress={() => void handlePasteClipboard()}
-                style={[styles.pasteBtn, { backgroundColor: palette.tintSoft }]}
-              >
-                <Text style={[styles.pasteBtnText, { color: palette.tint }]}>
-                  {t('从剪贴板粘贴')}
-                </Text>
-              </ScalePressable>
-              {restoreInput ? (
+              <View style={styles.pasteBtnRow}>
                 <ScalePressable
                   pressedScale={0.95}
-                  onPress={() => {
-                    setRestoreInput('');
-                    setRestorePassphrase('');
-                  }}
-                  style={[styles.pasteBtn, { backgroundColor: palette.fill2 }]}
+                  onPress={() => void handlePasteClipboard()}
+                  style={[styles.pasteBtn, { backgroundColor: palette.tintSoft }]}
                 >
-                  <Text style={[styles.pasteBtnText, { color: palette.labelSecondary }]}>
-                    {t('清空')}
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                    style={[styles.pasteBtnText, { color: palette.tint }]}
+                  >
+                    {t('从剪贴板粘贴')}
                   </Text>
                 </ScalePressable>
-              ) : null}
+                {restoreInput ? (
+                  <ScalePressable
+                    pressedScale={0.95}
+                    onPress={() => {
+                      setRestoreInput('');
+                      setRestorePassphrase('');
+                    }}
+                    style={[styles.pasteBtn, { backgroundColor: palette.fill2 }]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
+                      style={[styles.pasteBtnText, { color: palette.labelSecondary }]}
+                    >
+                      {t('清空')}
+                    </Text>
+                  </ScalePressable>
+                ) : null}
+              </View>
             </View>
 
             <TextInput
@@ -511,16 +523,23 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '700',
   },
-  pasteRow: {
+  pasteSection: {
+    gap: 6,
+    minWidth: 0,
+  },
+  pasteBtnRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
+    minWidth: 0,
   },
   pasteBtn: {
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
     borderCurve: 'continuous',
+    flexShrink: 0,
   },
   pasteBtnText: {
     fontSize: 12,

@@ -420,12 +420,15 @@ export function GlassSegmented<T extends string>({
               accessibilityLabel={o.label}
               accessibilityState={{ selected: active }}
             >
-              <View style={styles.labelWrap}>
+              <View style={[styles.labelWrap, styles.labelWrapFlex]}>
                 {o.dot ? <View style={[styles.optDot, { backgroundColor: palette.tint }]} /> : null}
                 <Text
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.76}
                   style={[
                     styles.label,
+                    styles.labelFlex,
                     {
                       fontSize: labelFontSize,
                       color: active
@@ -496,6 +499,7 @@ const styles = StyleSheet.create({
   },
   cellPressed: { opacity: 0.72 },
   labelWrap: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
+  labelWrapFlex: { flexShrink: 1, minWidth: 0 },
   optDot: { width: 6, height: 6, borderRadius: 3, borderCurve: 'continuous' },
   label: {
     fontSize: 14,
@@ -506,6 +510,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'center',
     ...Platform.select({ android: { paddingTop: 1 }, default: null }),
   },
+  labelFlex: { flexShrink: 1, minWidth: 0 },
 });
 
 function sameScrollLayout(a: ScrollSegmentLayout, b: ScrollSegmentLayout): boolean {

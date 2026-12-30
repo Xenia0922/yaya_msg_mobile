@@ -9,6 +9,7 @@ export const MEMBERS_URL_SELF =
 
 export const MEMBERS_URL_SELF_LIST = [
   'https://dl.seine48.com/data/members.json',
+  'https://seine48.com/api/members.json',
   'https://fastly.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json',
   'https://testingcf.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json',
   'https://gcore.jsdelivr.net/gh/Xenia0922/yaya_msg_mobile@main/member-db/dist/members.json',

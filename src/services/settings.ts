@@ -145,6 +145,9 @@ export async function loadSettings(): Promise<AppSettings> {
         settings = { ...DEFAULT_SETTINGS, ...rawObj } as AppSettings;
       }
       settings.yaya_vod_playback_rate = clampVodPlaybackRate(settings.yaya_vod_playback_rate);
+      if (settings.language === 'zh-Hant') {
+        settings.language = 'zh-TW';
+      }
     } catch (e) {
       settingsLoadFailed = true;
       logError(e, 'settings.loadSettings');
@@ -233,6 +236,9 @@ export async function saveSettings(settings: Partial<AppSettings>): Promise<void
       const current = await loadSettings();
       const merged = { ...current, ...settings };
       merged.yaya_vod_playback_rate = clampVodPlaybackRate(merged.yaya_vod_playback_rate);
+      if (merged.language === 'zh-Hant') {
+        merged.language = 'zh-TW';
+      }
 
       for (const f of SECRET_FIELDS) {
         const touched = Object.prototype.hasOwnProperty.call(settings, f);

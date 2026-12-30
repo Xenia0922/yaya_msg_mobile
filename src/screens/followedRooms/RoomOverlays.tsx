@@ -86,7 +86,9 @@ export const RoomRankOverlay = React.memo(function RoomRankOverlay({
       {visible ? (
         <>
           <View style={styles.roomRankHeader}>
-            <Text style={[styles.roomRankTitle, { color: palette.label }]}>{t('贡献榜')}</Text>
+            <Text style={[styles.roomRankTitle, { color: palette.label }]} numberOfLines={1}>
+              {t('贡献榜')}
+            </Text>
             <ScalePressable
               onPress={handleClose}
               pressedScale={0.92}
@@ -252,7 +254,7 @@ export const RoomGiftOverlay = React.memo(function RoomGiftOverlay({
       {visible ? (
         <>
           <View style={styles.rgHeader}>
-            <Text style={[styles.rgTitle, { color: palette.label }]}>
+            <Text style={[styles.rgTitle, { color: palette.label }]} numberOfLines={1}>
               {giftMode === 'room' ? t('房间送礼') : t('直播送礼')}
             </Text>
             <ScalePressable

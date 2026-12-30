@@ -23,9 +23,12 @@ export function Pill({ label, selected, onPress, accent, style }: PillProps) {
   const content = (
     <Text
       numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.82}
       style={[
         typography.footnote,
         {
+          flexShrink: 1,
           fontWeight: solid || selectedGlass ? '700' : '600',
           includeFontPadding: false,
           color: solid ? palette.onTint : selectedGlass ? palette.tint : palette.label,

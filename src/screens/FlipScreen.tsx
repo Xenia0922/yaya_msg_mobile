@@ -84,7 +84,7 @@ import {
   clearFlipCache,
   type FlipCacheSnapshot,
 } from '../services/flipCache';
-import { markFlipsSeen } from '../services/flipUnread';
+import { consumeUnseenFlipIds, extractAnsweredFlipId } from '../services/flipUnread';
 import {
   peekFlipRecentTargets,
   readFlipRecentTargets,
@@ -229,6 +229,11 @@ function statusLabel(status: any): string {
   if (num === 3 || num === 4) return '已退款';
   if (num === 5) return '翻牌中';
   return '状态未知';
+}
+
+function isPendingFlipItem(item: any): boolean {
+  const num = Number(item?.status);
+  return num === 1 || num === 5;
 }
 
 function questionText(item: any): string {
@@ -434,6 +439,8 @@ export default function FlipScreen() {
   const [balance, setBalance] = useState('');
   const [memberFilter, setMemberFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<0 | 1 | 2 | 3>(0);
+  const [unansweredOnly, setUnansweredOnly] = useState(false);
+  const [newReplyIds, setNewReplyIds] = useState<Set<string>>(() => new Set());
   const [rankExpanded, setRankExpanded] = useState(false);
   const [funReportOpen, setFunReportOpen] = useState(false);
   const [loadingAllFlips, setLoadingAllFlips] = useState(false);
@@ -510,11 +517,42 @@ export default function FlipScreen() {
     };
   }, [stopInlineMedia]);
 
+  const viewFocusEpochRef = useRef(0);
+
+  const markViewFlipsSeen = useCallback((tok: string, items: any[]) => {
+    const cleanTok = String(tok || '').trim();
+    if (!cleanTok) return;
+    const focusEpoch = viewFocusEpochRef.current;
+    const topItems = Array.isArray(items) ? items.slice(0, FLIP_PAGE_SIZE) : [];
+    void consumeUnseenFlipIds(cleanTok, topItems).then((unseen) => {
+      if (
+        !mountedRef.current ||
+        !focusedRef.current ||
+        focusEpoch !== viewFocusEpochRef.current ||
+        !unseen.length
+      ) {
+        return;
+      }
+      if (String(tokenRef.current || '').trim() !== cleanTok) return;
+      setNewReplyIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of unseen) {
+          if (!next.has(id)) {
+            next.add(id);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+  }, []);
+
   useEffect(() => {
     setPlayingAnswerKey((prev) => (prev ? '' : prev));
     setPlayingVideoAspect(null);
     openedInlineUrlRef.current = '';
-  }, [typeFilter, memberFilter]);
+  }, [typeFilter, memberFilter, unansweredOnly]);
 
   useEffect(() => {
     let alive = true;
@@ -601,7 +639,7 @@ export default function FlipScreen() {
           setHasMore(merged.hasMore);
           setStatus('');
           if (startToken && focusedRef.current && mode === 'view') {
-            void markFlipsSeen(startToken, filteredItems);
+            markViewFlipsSeen(startToken, filteredItems);
           }
           if (startToken) {
             if (filteredItems.length > 0) {
@@ -631,9 +669,6 @@ export default function FlipScreen() {
           loadedTokenRef.current = startToken;
           setFlips(nextItems);
           setHasMore(nextHasMore);
-          if (startToken && focusedRef.current && mode === 'view' && nextItems.length > 0) {
-            void markFlipsSeen(startToken, nextItems);
-          }
           if (startToken && nextItems.length > 0) {
             void writeFlipCache(startToken, {
               items: nextItems,
@@ -681,7 +716,7 @@ export default function FlipScreen() {
         }
       }
     },
-    [mode, t],
+    [markViewFlipsSeen, mode, t],
   );
 
   const loadSendRecentFlips = useCallback(async () => {
@@ -775,15 +810,19 @@ export default function FlipScreen() {
           stopInlineMedia();
         };
       }
+      viewFocusEpochRef.current += 1;
+      setNewReplyIds((prev) => (prev.size > 0 ? new Set() : prev));
       if (trimmed && flipsRef.current.length > 0) {
-        void markFlipsSeen(trimmed, flipsRef.current);
+        markViewFlipsSeen(trimmed, flipsRef.current);
       }
       void loadFlips(1, true);
       return () => {
         focusedRef.current = false;
+        viewFocusEpochRef.current += 1;
+        setNewReplyIds((prev) => (prev.size > 0 ? new Set() : prev));
         stopInlineMedia();
       };
-    }, [loadFlips, loadSendRecentFlips, mode, stopInlineMedia]),
+    }, [loadFlips, loadSendRecentFlips, markViewFlipsSeen, mode, stopInlineMedia]),
   );
 
   useEffect(() => {
@@ -819,6 +858,8 @@ export default function FlipScreen() {
       setSelectedMember(null);
       setMemberFilter('');
       setTypeFilter(0);
+      setUnansweredOnly(false);
+      setNewReplyIds((prev) => (prev.size > 0 ? new Set() : prev));
       setRankExpanded(false);
       setFunReportOpen(false);
       setPrices([]);
@@ -897,7 +938,7 @@ export default function FlipScreen() {
           setFlips(filteredItems);
           setHasMore(cached.hasMore);
           if (focusedRef.current && modeRef.current === 'view') {
-            void markFlipsSeen(trimmed, filteredItems);
+            markViewFlipsSeen(trimmed, filteredItems);
           }
         }
         return { ...cached, items: filteredItems };
@@ -908,7 +949,7 @@ export default function FlipScreen() {
       alive = false;
       offSync();
     };
-  }, [p48Token]);
+  }, [markViewFlipsSeen, p48Token]);
 
   useEffect(() => {
     const trimmed = String(p48Token || '').trim();
@@ -1155,9 +1196,17 @@ export default function FlipScreen() {
 
   const pageStyle = styles.container;
 
+  const statusScopedFlips = useMemo(
+    () => (unansweredOnly ? flips.filter(isPendingFlipItem) : flips),
+    [flips, unansweredOnly],
+  );
+
   const typeScopedFlips = useMemo(
-    () => (typeFilter ? flips.filter((f: any) => Number(f?.answerType) === typeFilter) : flips),
-    [flips, typeFilter],
+    () =>
+      typeFilter
+        ? statusScopedFlips.filter((f: any) => Number(f?.answerType) === typeFilter)
+        : statusScopedFlips,
+    [statusScopedFlips, typeFilter],
   );
 
   const flipMemberCounts = useMemo(() => {
@@ -1289,12 +1338,22 @@ export default function FlipScreen() {
       return !q || name.toLowerCase().includes(q);
     });
   }, [flipMemberNames, memberSheetQuery]);
-  const memberScopedFlips = useMemo(
+  const memberBaseFlips = useMemo(
     () =>
       !memberFilter || memberFilter === '全部成员'
         ? flips
         : flips.filter((f: any) => memberName(f, t('成员')) === memberFilter),
     [flips, memberFilter, t],
+  );
+
+  const unansweredCount = useMemo(
+    () => memberBaseFlips.filter(isPendingFlipItem).length,
+    [memberBaseFlips],
+  );
+
+  const memberScopedFlips = useMemo(
+    () => (unansweredOnly ? memberBaseFlips.filter(isPendingFlipItem) : memberBaseFlips),
+    [memberBaseFlips, unansweredOnly],
   );
 
   const filteredFlips = useMemo(
@@ -1959,92 +2018,174 @@ export default function FlipScreen() {
       ) : null}
 
       <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitleText, { color: palette.labelSecondary }]}>
+        <Text
+          style={[styles.sectionTitleText, { color: palette.labelSecondary }]}
+          numberOfLines={1}
+        >
           {t('翻牌明细 · 共 {count} 条', { count: flipStatsView.totalCount })}
         </Text>
-        {flipMemberNames.length > 2 || memberFilter ? (
-          memberFilter ? (
-            <View
+        <View style={styles.sectionFilterActions}>
+          {flips.length > 0 ? (
+            <ScalePressable
+              pressedScale={0.95}
+              activeOpacity={0.85}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: unansweredOnly }}
+              accessibilityLabel={`${t('未翻牌')} ${unansweredCount}`}
+              onPress={() => {
+                hapticSelection();
+                setUnansweredOnly((prev) => !prev);
+              }}
               style={[
-                styles.memberFilterActiveWrap,
+                styles.statusFilterPill,
                 {
-                  backgroundColor: palette.tintSoft,
-                  borderColor: palette.tint,
+                  backgroundColor: unansweredOnly
+                    ? palette.name === 'dark'
+                      ? 'rgba(255,159,10,0.22)'
+                      : 'rgba(255,149,0,0.16)'
+                    : palette.surfaceGlassStrong,
+                  borderColor: unansweredOnly
+                    ? palette.name === 'dark'
+                      ? '#FF9F0A'
+                      : '#C96A00'
+                    : palette.innerStroke,
+                  opacity: !unansweredOnly && unansweredCount === 0 ? 0.72 : 1,
                 },
               ]}
             >
+              <View
+                style={[
+                  styles.typeFilterDot,
+                  {
+                    backgroundColor: unansweredOnly
+                      ? palette.name === 'dark'
+                        ? '#FFB340'
+                        : '#B45309'
+                      : '#FF9500',
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.memberFilterBtnText,
+                  {
+                    color: unansweredOnly
+                      ? palette.name === 'dark'
+                        ? '#FFB340'
+                        : '#B45309'
+                      : palette.label,
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {t('未翻牌')}
+              </Text>
+              <Text
+                style={[
+                  styles.typeFilterCount,
+                  {
+                    color: unansweredOnly
+                      ? palette.name === 'dark'
+                        ? '#FFB340'
+                        : '#B45309'
+                      : palette.labelSecondary,
+                  },
+                ]}
+              >
+                {unansweredCount}
+              </Text>
+            </ScalePressable>
+          ) : null}
+          {flipMemberNames.length > 2 || memberFilter ? (
+            memberFilter ? (
+              <View
+                style={[
+                  styles.memberFilterActiveWrap,
+                  {
+                    backgroundColor: palette.tintSoft,
+                    borderColor: palette.tint,
+                  },
+                ]}
+              >
+                <ScalePressable
+                  pressedScale={0.96}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 2 }}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    hapticSelection();
+                    setMemberSheetQuery('');
+                    setMemberSheetOpen(true);
+                  }}
+                  style={styles.memberFilterPickPart}
+                >
+                  {activeMemberAvatar ? (
+                    <NetworkImage
+                      source={{ uri: activeMemberAvatar }}
+                      style={[styles.filterBtnAvatar, { backgroundColor: palette.fill2 }]}
+                      fallbackIcon="account"
+                      thumbnail={64}
+                    />
+                  ) : (
+                    <View style={[styles.filterBtnAvatar, { backgroundColor: palette.fill2 }]}>
+                      <MaterialCommunityIcons name="account" size={12} color={palette.tint} />
+                    </View>
+                  )}
+                  <Text
+                    style={[styles.memberFilterBtnText, { color: palette.tint }]}
+                    numberOfLines={1}
+                  >
+                    {memberFilter}
+                  </Text>
+                </ScalePressable>
+                <ScalePressable
+                  pressedScale={0.9}
+                  onPress={() => {
+                    hapticSelection();
+                    setMemberFilter('');
+                  }}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('清除')}
+                  style={styles.memberFilterClearBtn}
+                >
+                  <MaterialCommunityIcons name="close" size={14} color={palette.tint} />
+                </ScalePressable>
+              </View>
+            ) : (
               <ScalePressable
-                pressedScale={0.96}
+                pressedScale={0.95}
+                activeOpacity={0.85}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
                 onPress={() => {
                   hapticSelection();
                   setMemberSheetQuery('');
                   setMemberSheetOpen(true);
                 }}
-                style={styles.memberFilterPickPart}
+                style={[
+                  styles.memberFilterPill,
+                  {
+                    backgroundColor: palette.surfaceGlassStrong,
+                    borderColor: palette.innerStroke,
+                  },
+                ]}
               >
-                {activeMemberAvatar ? (
-                  <NetworkImage
-                    source={{ uri: activeMemberAvatar }}
-                    style={[styles.filterBtnAvatar, { backgroundColor: palette.fill2 }]}
-                    fallbackIcon="account"
-                    thumbnail={64}
-                  />
-                ) : (
-                  <View style={[styles.filterBtnAvatar, { backgroundColor: palette.fill2 }]}>
-                    <MaterialCommunityIcons name="account" size={12} color={palette.tint} />
-                  </View>
-                )}
                 <Text
-                  style={[styles.memberFilterBtnText, { color: palette.tint }]}
+                  style={[styles.memberFilterBtnText, { color: palette.label }]}
                   numberOfLines={1}
                 >
-                  {memberFilter}
+                  {t('全部成员')}
                 </Text>
+                <MaterialCommunityIcons
+                  name="chevron-down"
+                  size={15}
+                  color={palette.labelSecondary}
+                />
               </ScalePressable>
-              <ScalePressable
-                pressedScale={0.9}
-                onPress={() => {
-                  hapticSelection();
-                  setMemberFilter('');
-                }}
-                hitSlop={{ top: 8, bottom: 8, left: 4, right: 8 }}
-                accessibilityLabel={t('清除')}
-                style={styles.memberFilterClearBtn}
-              >
-                <MaterialCommunityIcons name="close" size={14} color={palette.tint} />
-              </ScalePressable>
-            </View>
-          ) : (
-            <ScalePressable
-              pressedScale={0.95}
-              activeOpacity={0.85}
-              onPress={() => {
-                hapticSelection();
-                setMemberSheetQuery('');
-                setMemberSheetOpen(true);
-              }}
-              style={[
-                styles.memberFilterPill,
-                {
-                  backgroundColor: palette.surfaceGlassStrong,
-                  borderColor: palette.innerStroke,
-                },
-              ]}
-            >
-              <Text
-                style={[styles.memberFilterBtnText, { color: palette.label }]}
-                numberOfLines={1}
-              >
-                {t('全部成员')}
-              </Text>
-              <MaterialCommunityIcons
-                name="chevron-down"
-                size={15}
-                color={palette.labelSecondary}
-              />
-            </ScalePressable>
-          )
-        ) : null}
+            )
+          ) : null}
+        </View>
       </View>
 
       {flips.length > 0 ? (
@@ -2077,6 +2218,9 @@ export default function FlipScreen() {
               <ScalePressable
                 key={String(opt.key)}
                 pressedScale={0.95}
+                hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 onPress={() => {
                   hapticSelection();
                   setTypeFilter(opt.key);
@@ -2255,31 +2399,52 @@ export default function FlipScreen() {
           <View style={styles.cardTop}>
             <View style={styles.tagRow}>
               <View style={[styles.typeTag, { backgroundColor: palette.tintSoft }]}>
-                <Text style={[styles.typeTagText, { color: palette.tint }]}>
+                <Text style={[styles.typeTagText, { color: palette.tint }]} numberOfLines={1}>
                   {t(answerTypeLabel(flip.answerType))}
                 </Text>
               </View>
               <View style={[styles.privacyTag, { backgroundColor: palette.fill3 }]}>
-                <Text style={[styles.privacyTagText, { color: palette.labelSecondary }]}>
+                <Text
+                  style={[styles.privacyTagText, { color: palette.labelSecondary }]}
+                  numberOfLines={1}
+                >
                   {t(privacyLabel(flip.type))}
                 </Text>
               </View>
 
               {Number(flip.status) === 1 ? (
                 <View style={[styles.statusBadge, { backgroundColor: palette.tintSoft }]}>
-                  <Text style={[styles.statusBadgeText, { color: palette.tint }]}>
+                  <Text style={[styles.statusBadgeText, { color: palette.tint }]} numberOfLines={1}>
                     {t(statusLabel(flip.status))}
                   </Text>
                 </View>
               ) : Number(flip.status) === 2 ? (
-                <View style={[styles.statusBadge, { backgroundColor: 'rgba(52,199,89,0.14)' }]}>
-                  <Text style={[styles.statusBadgeText, { color: palette.success }]}>
-                    {t(statusLabel(flip.status))}
-                  </Text>
-                </View>
+                <>
+                  <View style={[styles.statusBadge, { backgroundColor: 'rgba(52,199,89,0.14)' }]}>
+                    <Text
+                      style={[styles.statusBadgeText, { color: palette.success }]}
+                      numberOfLines={1}
+                    >
+                      {t(statusLabel(flip.status))}
+                    </Text>
+                  </View>
+                  {newReplyIds.has(extractAnsweredFlipId(flip)) ? (
+                    <View
+                      style={[styles.newReplyBadge, { backgroundColor: 'rgba(255,59,48,0.14)' }]}
+                    >
+                      <View style={[styles.newReplyDot, { backgroundColor: palette.danger }]} />
+                      <Text
+                        style={[styles.newReplyBadgeText, { color: palette.danger }]}
+                        numberOfLines={1}
+                      >
+                        {t('新回复')}
+                      </Text>
+                    </View>
+                  ) : null}
+                </>
               ) : Number(flip.status) === 5 ? (
                 <View style={[styles.statusBadge, { backgroundColor: 'rgba(24,144,255,0.14)' }]}>
-                  <Text style={[styles.statusBadgeText, { color: '#1890ff' }]}>
+                  <Text style={[styles.statusBadgeText, { color: '#1890ff' }]} numberOfLines={1}>
                     {t(statusLabel(flip.status))}
                   </Text>
                 </View>
@@ -2299,6 +2464,7 @@ export default function FlipScreen() {
                         color: isRefundedFlip ? palette.danger : palette.labelSecondary,
                       },
                     ]}
+                    numberOfLines={1}
                   >
                     {t(statusLabel(flip.status))}
                   </Text>
@@ -2430,7 +2596,7 @@ export default function FlipScreen() {
                       {isOperatingThis ? (
                         <ActivityIndicator size="small" color={opColor} />
                       ) : (
-                        <Text style={[styles.cardOpBtnText, { color: opColor }]}>
+                        <Text style={[styles.cardOpBtnText, { color: opColor }]} numberOfLines={1}>
                           {isWithdraw ? t('撤回') : t('删除')}
                         </Text>
                       )}
@@ -2841,6 +3007,7 @@ export default function FlipScreen() {
       copyText,
       members,
       navigation,
+      newReplyIds,
       operatingFlipId,
       palette,
       playingAnswerKey,
@@ -3203,7 +3370,7 @@ export default function FlipScreen() {
                   void loadFlips(1, true);
                 }}
               />
-            ) : flips.length > 0 && (!!memberFilter || typeFilter > 0) ? (
+            ) : flips.length > 0 && (!!memberFilter || typeFilter > 0 || unansweredOnly) ? (
               <EmptyState
                 icon="filter-off-outline"
                 title={t('当前筛选暂无翻牌记录')}
@@ -3213,6 +3380,7 @@ export default function FlipScreen() {
                   hapticSelection();
                   setMemberFilter('');
                   setTypeFilter(0);
+                  setUnansweredOnly(false);
                 }}
               />
             ) : (
@@ -3535,9 +3703,11 @@ const styles = StyleSheet.create({
   rankBarFill: { height: '100%', borderRadius: 2, borderCurve: 'continuous' },
   sectionHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    columnGap: 10,
+    rowGap: 8,
     marginHorizontal: 16,
     marginTop: 10,
     marginBottom: 6,
@@ -3579,7 +3749,31 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     includeFontPadding: false,
   },
-  sectionTitleText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
+  sectionTitleText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    flexShrink: 1,
+    minWidth: 120,
+  },
+  sectionFilterActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    maxWidth: '100%',
+  },
+  statusFilterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: radii.pill,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   memberFilterPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3702,26 +3896,51 @@ const styles = StyleSheet.create({
   },
   tagRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap' },
   typeTag: {
+    alignSelf: 'flex-start',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: radii.xs,
     borderCurve: 'continuous',
   },
-  typeTagText: { fontSize: 11, fontWeight: '700' },
+  typeTagText: { fontSize: 11, fontWeight: '700', includeFontPadding: false },
   privacyTag: {
+    alignSelf: 'flex-start',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: radii.xs,
     borderCurve: 'continuous',
   },
-  privacyTagText: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '700' },
+  privacyTagText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
   statusBadge: {
+    alignSelf: 'flex-start',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: radii.xs,
     borderCurve: 'continuous',
   },
-  statusBadgeText: { fontSize: 11, fontWeight: '700' },
+  statusBadgeText: { fontSize: 11, fontWeight: '700', includeFontPadding: false },
+  newReplyBadge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: radii.xs,
+    borderCurve: 'continuous',
+  },
+  newReplyDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    borderCurve: 'continuous',
+  },
+  newReplyBadgeText: { fontSize: 11, fontWeight: '700', includeFontPadding: false },
   cardMemberRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3755,6 +3974,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+    includeFontPadding: false,
   },
   copyIconBtn: {
     width: 22,
@@ -3919,8 +4139,8 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontVariant: ['tabular-nums'],
   },
-  cardFooterLeft: { flexShrink: 1 },
-  cardFooterRight: { flexShrink: 0, fontWeight: '600' },
+  cardFooterLeft: { flex: 1, minWidth: 0 },
+  cardFooterRight: { flexShrink: 1, maxWidth: '52%', fontWeight: '600' },
   monthGroup: {
     fontSize: 13,
     fontWeight: '700',

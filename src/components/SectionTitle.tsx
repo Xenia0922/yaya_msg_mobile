@@ -22,7 +22,7 @@ export function SectionTitle({
   const palette = usePalette();
   return (
     <View style={[styles.head, style]}>
-      <View style={styles.left}>
+      <View style={[styles.left, styles.titleWrap]}>
         {icon ? (
           <View style={[styles.iconChip, { backgroundColor: palette.tintSoft }]}>
             <MaterialCommunityIcons name={icon} size={11} color={palette.tint} />
@@ -30,7 +30,11 @@ export function SectionTitle({
         ) : (
           <View style={[styles.dot, { backgroundColor: palette.tint }]} />
         )}
-        <Text accessibilityRole="header" style={[styles.title, { color: palette.label }]}>
+        <Text
+          accessibilityRole="header"
+          numberOfLines={1}
+          style={[styles.title, { color: palette.label }]}
+        >
           {title}
         </Text>
       </View>
@@ -41,6 +45,7 @@ export function SectionTitle({
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           accessibilityRole="button"
           accessibilityLabel={actionLabel}
+          style={styles.actionWrap}
         >
           <View style={styles.left}>
             <Text style={[styles.action, { color: palette.tint }]}>{actionLabel}</Text>
@@ -60,6 +65,8 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   left: { flexDirection: 'row', alignItems: 'center' },
+  titleWrap: { flexShrink: 1, minWidth: 0, marginRight: 8 },
+  actionWrap: { flexShrink: 0 },
   iconChip: {
     width: 20,
     height: 20,
@@ -71,6 +78,8 @@ const styles = StyleSheet.create({
   },
   dot: { width: 3, height: 16, borderRadius: 1.5, borderCurve: 'continuous', marginRight: 8 },
   title: {
+    flexShrink: 1,
+    minWidth: 0,
     fontSize: 14,
     fontFamily: fontFamily.system,
     fontWeight: '700',

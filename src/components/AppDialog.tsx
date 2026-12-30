@@ -51,6 +51,28 @@ export function hideDialog() {
   notify();
 }
 
+function visualTextWidth(s: string): number {
+  let width = 0;
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe10 && code <= 0xfe19) ||
+      (code >= 0xfe30 && code <= 0xfe6f) ||
+      (code >= 0xff00 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6)
+    ) {
+      width += 2;
+    } else {
+      width += 1;
+    }
+  }
+  return width;
+}
+
 function DialogActionButton({
   label,
   color,
@@ -81,7 +103,12 @@ function DialogActionButton({
       accessibilityRole="button"
       accessibilityLabel={label}
     >
-      <Text style={[styles.btnText, { color }, strong && styles.btnTextStrong]} numberOfLines={1}>
+      <Text
+        style={[styles.btnText, { color }, strong && styles.btnTextStrong]}
+        numberOfLines={isRow ? 1 : 2}
+        adjustsFontSizeToFit={isRow}
+        minimumFontScale={isRow ? 0.8 : undefined}
+      >
         {label}
       </Text>
     </Pressable>
@@ -252,7 +279,8 @@ export function AppDialogHost() {
   if (!mounted || !displayState) return null;
 
   const buttons = displayState.buttons || [];
-  const isRow = buttons.length === 2 && buttons.every((b) => (b.text || t('好的')).length <= 6);
+  const isRow =
+    buttons.length === 2 && buttons.every((b) => visualTextWidth(b.text || t('好的')) <= 13);
 
   return (
     <Modal
@@ -403,7 +431,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnRow: { flex: 1 },
-  btnText: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '600' },
+  btnRow: { flex: 1, minWidth: 0 },
+  btnText: { fontSize: 16, fontFamily: fontFamily.system, fontWeight: '600', textAlign: 'center' },
   btnTextStrong: { fontWeight: '700' },
 });

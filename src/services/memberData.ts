@@ -212,6 +212,17 @@ export async function loadCachedMemberData(): Promise<Member[] | null> {
   }
 }
 
+async function loadBundledMemberData(): Promise<Member[] | null> {
+  try {
+    // 仅在全部远端源失败且本地无缓存（首装离线/被拦）时懒加载内置成员库底座
+    const raw = require('../../assets/members.json');
+    const members = await loadMembers(raw);
+    return members.length ? members : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getMemberDataMeta(): Promise<MemberDataMeta | null> {
   try {
     const metaRaw = await AsyncStorage.getItem(MEMBER_META_KEY);
@@ -374,6 +385,15 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
     if (cached?.length) {
       dbMembers = cached;
       logInfo(`[memberData] 使用本地缓存成员库 ${cached.length} 位（远端不可达）`, 'memberData');
+    } else {
+      const bundled = await loadBundledMemberData().catch(() => null);
+      if (bundled?.length) {
+        dbMembers = bundled;
+        logInfo(
+          `[memberData] 使用内置离线成员库兜底 ${bundled.length} 位（首装远端不可达）`,
+          'memberData',
+        );
+      }
     }
   }
   if (dbSettled.status === 'rejected') {

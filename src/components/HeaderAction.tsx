@@ -87,6 +87,9 @@ export function HeaderAction({ label, onPress, disabled, loading, icon }: Header
         <ActivityIndicator size="small" color={palette.tint} />
       ) : (
         <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.82}
           style={[
             typography.footnote,
             {

@@ -11916,7 +11916,10 @@ export default function FollowedRoomsScreen() {
                       activeOpacity={0.72}
                     >
                       <MaterialCommunityIcons name="microphone" size={18} color={palette.tint} />
-                      <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
+                      <Text
+                        style={[styles.roomMenuItemText, { color: palette.tint }]}
+                        numberOfLines={2}
+                      >
                         {t('收听房间连麦')}
                       </Text>
                     </ScalePressable>
@@ -11933,7 +11936,10 @@ export default function FollowedRoomsScreen() {
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons name="star-outline" size={18} color={palette.tint} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {t('精华消息')}
                     </Text>
                     {roomEssences.length > 0 ? (
@@ -11959,7 +11965,10 @@ export default function FollowedRoomsScreen() {
                       size={18}
                       color={palette.label}
                     />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {t('房间相册')}
                     </Text>
                   </ScalePressable>
@@ -11974,7 +11983,10 @@ export default function FollowedRoomsScreen() {
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons name="text-to-speech" size={18} color={palette.label} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {t('批量转写本房语音')}
                     </Text>
                   </ScalePressable>
@@ -11993,7 +12005,10 @@ export default function FollowedRoomsScreen() {
                       size={18}
                       color={palette.label}
                     />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {t('导出本房记录')}
                     </Text>
                   </ScalePressable>
@@ -12008,7 +12023,10 @@ export default function FollowedRoomsScreen() {
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons name="star-outline" size={18} color={palette.label} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {t('收藏夹')}
                     </Text>
                   </ScalePressable>
@@ -12023,7 +12041,10 @@ export default function FollowedRoomsScreen() {
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons name="filter-variant" size={18} color={palette.label} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {roomFilterOpen ? t('收起消息筛选') : t('按类型筛选消息')}
                     </Text>
                   </ScalePressable>
@@ -12043,7 +12064,10 @@ export default function FollowedRoomsScreen() {
                         size={18}
                         color={palette.label}
                       />
-                      <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                      <Text
+                        style={[styles.roomMenuItemText, { color: palette.label }]}
+                        numberOfLines={2}
+                      >
                         {t('实时提醒管理')}
                       </Text>
                     </ScalePressable>
@@ -12063,7 +12087,10 @@ export default function FollowedRoomsScreen() {
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons name="refresh" size={18} color={palette.label} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.label }]}
+                      numberOfLines={2}
+                    >
                       {t('刷新本房消息')}
                     </Text>
                   </ScalePressable>
@@ -12103,7 +12130,10 @@ export default function FollowedRoomsScreen() {
                     activeOpacity={0.72}
                   >
                     <MaterialCommunityIcons name="broom" size={18} color={palette.labelSecondary} />
-                    <Text style={[styles.roomMenuItemText, { color: palette.labelSecondary }]}>
+                    <Text
+                      style={[styles.roomMenuItemText, { color: palette.labelSecondary }]}
+                      numberOfLines={2}
+                    >
                       {t('清除本房本地缓存')}
                     </Text>
                   </ScalePressable>
@@ -12393,13 +12423,14 @@ export default function FollowedRoomsScreen() {
                         </>
                       ) : (
                         <>
-                          <GlassSegmented
+                          <GlassSegmentedScroll
                             options={roomModeOptions}
                             value={roomMode}
                             onChange={handleRoomModeChange}
                             height={36}
-                            labelFontSize={13}
-                            style={{ width: 144, flexShrink: 0 }}
+                            labelFontSize={12.5}
+                            cellPaddingHorizontal={10}
+                            style={{ flex: 1, minWidth: 104, maxWidth: 200 }}
                           />
                           <View style={styles.chatToolsRight}>
                             <ScalePressable
@@ -12419,6 +12450,7 @@ export default function FollowedRoomsScreen() {
                               }}
                               hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                               activeOpacity={0.72}
+                              accessibilityLabel={showFanMessages ? t('含粉丝') : t('只看成员')}
                             >
                               <MaterialCommunityIcons
                                 name={showFanMessages ? 'account-group' : 'account'}
@@ -12427,6 +12459,8 @@ export default function FollowedRoomsScreen() {
                               />
                               <Text
                                 numberOfLines={1}
+                                adjustsFontSizeToFit
+                                minimumFontScale={0.82}
                                 ellipsizeMode="tail"
                                 maxFontSizeMultiplier={1.15}
                                 style={[
@@ -12871,7 +12905,10 @@ export default function FollowedRoomsScreen() {
                         activeOpacity={0.72}
                       >
                         <MaterialCommunityIcons name="reply" size={18} color={palette.label} />
-                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                        <Text
+                          style={[styles.roomMenuItemText, { color: palette.label }]}
+                          numberOfLines={2}
+                        >
                           {t('回复')}
                         </Text>
                       </ScalePressable>
@@ -12889,7 +12926,10 @@ export default function FollowedRoomsScreen() {
                         activeOpacity={0.72}
                       >
                         <MaterialCommunityIcons name="download" size={18} color={palette.label} />
-                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                        <Text
+                          style={[styles.roomMenuItemText, { color: palette.label }]}
+                          numberOfLines={2}
+                        >
                           {t('下载')}
                         </Text>
                       </ScalePressable>
@@ -12906,7 +12946,10 @@ export default function FollowedRoomsScreen() {
                         activeOpacity={0.72}
                       >
                         <MaterialCommunityIcons name="reply" size={18} color={palette.label} />
-                        <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                        <Text
+                          style={[styles.roomMenuItemText, { color: palette.label }]}
+                          numberOfLines={2}
+                        >
                           {t('回复')}
                         </Text>
                       </ScalePressable>
@@ -12925,7 +12968,10 @@ export default function FollowedRoomsScreen() {
                             size={18}
                             color={palette.label}
                           />
-                          <Text style={[styles.roomMenuItemText, { color: palette.label }]}>
+                          <Text
+                            style={[styles.roomMenuItemText, { color: palette.label }]}
+                            numberOfLines={2}
+                          >
                             {t('复制')}
                           </Text>
                         </ScalePressable>
@@ -12958,6 +13004,7 @@ export default function FollowedRoomsScreen() {
                             styles.roomMenuItemText,
                             { color: isMsgStarred ? palette.tint : palette.label },
                           ]}
+                          numberOfLines={2}
                         >
                           {isMsgStarred ? t('取消收藏') : t('收藏')}
                         </Text>
@@ -12986,7 +13033,10 @@ export default function FollowedRoomsScreen() {
                       activeOpacity={0.72}
                     >
                       <MaterialCommunityIcons name="link-variant" size={18} color={palette.tint} />
-                      <Text style={[styles.roomMenuItemText, { color: palette.tint }]}>
+                      <Text
+                        style={[styles.roomMenuItemText, { color: palette.tint }]}
+                        numberOfLines={2}
+                      >
                         {t('复制删帖参数')}
                       </Text>
                     </ScalePressable>
@@ -13008,7 +13058,10 @@ export default function FollowedRoomsScreen() {
                         size={18}
                         color={palette.danger}
                       />
-                      <Text style={[styles.roomMenuItemText, { color: palette.danger }]}>
+                      <Text
+                        style={[styles.roomMenuItemText, { color: palette.danger }]}
+                        numberOfLines={2}
+                      >
                         {t('删除')}
                       </Text>
                     </ScalePressable>
@@ -13093,6 +13146,7 @@ export default function FollowedRoomsScreen() {
                         styles.roomMenuItemText,
                         { color: act.danger ? palette.danger : palette.label },
                       ]}
+                      numberOfLines={2}
                     >
                       {act.label}
                     </Text>

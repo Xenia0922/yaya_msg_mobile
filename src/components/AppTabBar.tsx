@@ -244,6 +244,8 @@ const TabCell = React.memo(function TabCell({
         </Reanimated.View>
         <Text
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
           style={[
             typography.caption2,
             styles.cellLabel,
@@ -268,6 +270,8 @@ const TabCell = React.memo(function TabCell({
         </Reanimated.View>
         <Text
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
           style={[
             typography.caption2,
             styles.cellLabel,
@@ -920,7 +924,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 3,
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
     borderRadius: INNER_RADIUS,
     borderCurve: 'continuous',
   },
@@ -928,13 +932,14 @@ const styles = StyleSheet.create({
   cellStack: {
     alignItems: 'center',
     justifyContent: 'center',
+    maxWidth: '100%',
   },
   cellStackOverlay: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 3,
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
   },
   cellLabel: {
     includeFontPadding: false,

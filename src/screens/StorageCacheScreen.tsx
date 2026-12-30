@@ -285,7 +285,11 @@ export default function StorageCacheScreen() {
               <View style={styles.innerPad}>
                 <View style={styles.cacheHeaderRow}>
                   <Text
-                    style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}
+                    style={[
+                      styles.rowLabel,
+                      styles.cacheHeaderLabel,
+                      { color: palette.labelSecondary, marginBottom: 0 },
+                    ]}
                   >
                     {t('音乐自动缓存上限')}
                   </Text>
@@ -366,7 +370,13 @@ export default function StorageCacheScreen() {
           ) : null}
           <View style={styles.innerPad}>
             <View style={styles.cacheHeaderRow}>
-              <Text style={[styles.rowLabel, { color: palette.labelSecondary, marginBottom: 0 }]}>
+              <Text
+                style={[
+                  styles.rowLabel,
+                  styles.cacheHeaderLabel,
+                  { color: palette.labelSecondary, marginBottom: 0 },
+                ]}
+              >
                 {t('房间消息本地缓存')}
               </Text>
               <Text style={[styles.cacheUsageText, { color: palette.tint }]}>
@@ -586,14 +596,22 @@ const styles = StyleSheet.create({
   inlineNote: { marginTop: 8, fontSize: 11, fontFamily: fontFamily.system, lineHeight: 16 },
   cacheHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    columnGap: 8,
+    rowGap: 4,
+  },
+  cacheHeaderLabel: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   cacheUsageText: {
     fontSize: 12,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+    flexShrink: 1,
+    minWidth: 0,
   },
   cacheActionRow: {
     marginTop: 12,

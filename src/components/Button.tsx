@@ -152,6 +152,8 @@ export function Button({
       <Text
         style={[styles.label, { color: labelColor, fontSize: s.font }, textStyle]}
         numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.78}
       >
         {title}
       </Text>
@@ -264,8 +266,9 @@ const styles = StyleSheet.create({
   full: { alignSelf: 'stretch' },
   dim: { opacity: 0.45 },
   pressed: { opacity: 0.76 },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minWidth: 0 },
   label: {
+    flexShrink: 1,
     fontFamily: fontFamily.system,
     fontWeight: '600',
     includeFontPadding: false,

@@ -80,7 +80,7 @@ function Row({
       <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
         <MaterialCommunityIcons name={icon} size={16} color={palette.tint} />
       </View>
-      <Text style={[styles.rowTitle, { color: palette.label }]} numberOfLines={1}>
+      <Text style={[styles.rowTitle, { color: palette.label }]} numberOfLines={2}>
         {title}
       </Text>
       {value ? (
@@ -200,7 +200,12 @@ export default function AboutScreen() {
             {hasUpdate && !IS_PLUS_BUILD ? (
               <View style={[styles.updatePill, { backgroundColor: palette.dangerSoft }]}>
                 <View style={[styles.updateDot, { backgroundColor: palette.danger }]} />
-                <Text style={[styles.updateHint, { color: palette.danger }]}>
+                <Text
+                  style={[styles.updateHint, { color: palette.danger }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
                   {latestVersion
                     ? t('有新版本 {version}', { version: latestVersion })
                     : t('有新版本')}
@@ -399,8 +404,20 @@ export default function AboutScreen() {
           <MaterialCommunityIcons name="open-in-new" size={16} color={palette.tint} />
         </ScalePressable>
         <View style={styles.actions}>
-          <Button title={t('复制反馈内容')} variant="tinted" size="md" onPress={copyFeedback} />
-          <Button title={t('GitHub 提交')} variant="filled" size="md" onPress={openFeedbackIssue} />
+          <Button
+            title={t('复制反馈内容')}
+            variant="tinted"
+            size="md"
+            onPress={copyFeedback}
+            style={styles.actionBtn}
+          />
+          <Button
+            title={t('GitHub 提交')}
+            variant="filled"
+            size="md"
+            onPress={openFeedbackIssue}
+            style={styles.actionBtn}
+          />
         </View>
       </AppleBottomSheet>
 
@@ -517,11 +534,19 @@ const styles = StyleSheet.create({
   logo: { width: '100%', height: '100%' },
   appName: { fontSize: 22, fontFamily: fontFamily.system, fontWeight: '800', marginTop: 12 },
   appSub: { fontSize: 12, marginTop: 4 },
-  versionRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
+  versionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
   versionText: { fontSize: 12, fontWeight: '700' },
   updatePill: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 1,
     gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -534,7 +559,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     borderCurve: 'continuous',
   },
-  updateHint: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
+  updateHint: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700', flexShrink: 1 },
   checkBtn: { marginTop: 10 },
   sectionTitleRow: {
     flexDirection: 'row',
@@ -643,7 +668,14 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     marginTop: 2,
   },
-  actions: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginTop: 16 },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 16,
+  },
+  actionBtn: { flexGrow: 1, flexShrink: 1, minWidth: 120 },
   qr: {
     width: 220,
     height: 220,

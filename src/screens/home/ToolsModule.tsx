@@ -94,7 +94,7 @@ export default React.memo(function ToolsModule({
                   pressedScale={0.94}
                   accessibilityRole="button"
                   accessibilityLabel={item.title}
-                  style={{ width: quickCellW }}
+                  style={{ width: quickCellW, alignSelf: 'stretch' }}
                 >
                   <GlassSurface
                     radius={18}
@@ -114,7 +114,9 @@ export default React.memo(function ToolsModule({
                     </View>
                     <Text
                       style={[styles.toolTileText, { color: palette.label }]}
-                      numberOfLines={1}
+                      numberOfLines={2}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
                       ellipsizeMode="tail"
                       maxFontSizeMultiplier={1.15}
                     >

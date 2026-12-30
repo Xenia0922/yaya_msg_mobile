@@ -413,7 +413,7 @@ const DownloadTaskRow = React.memo(function DownloadTaskRow({
                         color: task.status === 'failed' ? palette.danger : palette.labelSecondary,
                       },
                     ]}
-                    numberOfLines={1}
+                    numberOfLines={2}
                   >
                     {task.status === 'failed'
                       ? t('失败：{msg}', { msg: task.error || '' })
@@ -721,7 +721,7 @@ const DownloadTaskRow = React.memo(function DownloadTaskRow({
                       color: task.status === 'failed' ? palette.danger : palette.labelSecondary,
                     },
                   ]}
-                  numberOfLines={1}
+                  numberOfLines={2}
                 >
                   {task.status === 'failed'
                     ? t('失败：{msg}', { msg: task.error || '' })
@@ -1873,7 +1873,7 @@ export default function DownloadScreen() {
               ]}
             >
               <ActivityIndicator size="small" color={palette.tint} />
-              <Text style={[styles.crossNoticeText, { color: palette.label }]} numberOfLines={1}>
+              <Text style={[styles.crossNoticeText, { color: palette.label }]} numberOfLines={2}>
                 {t('{name} 正在下载 ({pct}%) · 点击查看', {
                   name: stripMediaExtension(otherActiveDownload.name),
                   pct: Math.round((otherActiveDownload.progress || 0) * 100),
@@ -1925,7 +1925,7 @@ export default function DownloadScreen() {
                   size={15}
                   color={palette.warning}
                 />
-                <Text style={[styles.crossNoticeText, { color: palette.label }]} numberOfLines={1}>
+                <Text style={[styles.crossNoticeText, { color: palette.label }]} numberOfLines={2}>
                   {t('切后台易中断下载 · 点此加入电池白名单')}
                 </Text>
               </ScalePressable>
@@ -1999,7 +1999,14 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  crossNoticeText: { flex: 1, fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
+  crossNoticeText: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
   batteryBannerWrap: { paddingHorizontal: 14, paddingBottom: 6 },
   batteryBannerTap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
   batteryBannerClose: {
@@ -2010,12 +2017,26 @@ const styles = StyleSheet.create({
   },
   summaryRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    columnGap: 8,
+    rowGap: 4,
     paddingHorizontal: 4,
   },
-  summaryText: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
-  summaryHint: { fontSize: 11, fontFamily: fontFamily.system },
+  summaryText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  summaryHint: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    flexShrink: 1,
+    minWidth: 0,
+  },
 
   list: { paddingHorizontal: 12, paddingTop: 4 },
   imageGridList: { paddingHorizontal: 10, paddingTop: 4 },

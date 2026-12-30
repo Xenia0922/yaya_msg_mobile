@@ -1201,7 +1201,11 @@ export default function MediaScreen() {
         if (seq !== fetchSeqRef.current) return;
 
         const shellList = (res?.content ?? res?.data ?? res)?.liveList;
-        if (!Array.isArray(shellList)) throw new Error('直播列表参数错误：缺少 liveList');
+        if (!Array.isArray(shellList)) {
+          const paramErr = new Error(tRef.current('直播列表加载失败'));
+          paramErr.name = 'LiveListParamError';
+          throw paramErr;
+        }
         const next = normalizeLiveList(res);
         if (cursor === 0 && !hasMemberId) {
           lastFocusFetchAtRef.current.set(mode, Date.now());
@@ -1227,7 +1231,9 @@ export default function MediaScreen() {
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         const message = errorMessage(err);
-        const isParamErr = /参数|param|invalid|illegal|400|422|缺少|必填/i.test(message);
+        const isParamErr =
+          (err instanceof Error && err.name === 'LiveListParamError') ||
+          /参数|param|invalid|illegal|400|422|缺少|必填/i.test(message);
         if (isParamErr) {
           liveParamErrorStreakRef.current += 1;
 
@@ -2555,7 +2561,10 @@ export default function MediaScreen() {
   const gridCardSize = Math.max(120, Math.floor((gridWidth - 16) / 2) - 8);
   const headerSegStyle = useMemo(
     () => ({
-      width: screen.width < 360 ? 112 : screen.width < 390 ? 124 : 134,
+      width: Math.min(
+        148,
+        Math.max(120, screen.width < 360 ? 120 : screen.width < 390 ? 134 : 148),
+      ),
       alignSelf: 'auto' as const,
     }),
     [screen.width],
@@ -3521,7 +3530,10 @@ export default function MediaScreen() {
                     style={[styles.memberChip, { backgroundColor: palette.tint }]}
                     activeOpacity={0.85}
                   >
-                    <Text style={[styles.memberChipText, { color: palette.onTint }]}>
+                    <Text
+                      style={[styles.memberChipText, { color: palette.onTint }]}
+                      numberOfLines={1}
+                    >
                       {selectedMember.ownerName}
                     </Text>
                     <MaterialCommunityIcons
@@ -3912,7 +3924,12 @@ const LiveGiftGrid = React.memo(function LiveGiftGrid({
               <Text style={[styles.giftName, { color: palette.label }]} numberOfLines={1}>
                 {giftName(gift)}
               </Text>
-              <Text style={[styles.giftCost, { color: palette.tint }]}>
+              <Text
+                style={[styles.giftCost, { color: palette.tint }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
                 {t('{count} 鸡腿', { count: giftCost(gift) })}
               </Text>
             </Pressable>
@@ -3991,7 +4008,9 @@ const MediaGridCard = React.memo(function MediaGridCard({
               color="#FFFFFF"
               style={{ marginRight: 3 }}
             />
-            <Text style={styles.v2BadgeText}>{item.liveType === 2 ? t('电台') : t('视频')}</Text>
+            <Text style={styles.v2BadgeText} numberOfLines={1}>
+              {item.liveType === 2 ? t('电台') : t('视频')}
+            </Text>
           </View>
 
           <View style={styles.vodBadgeRow}>
@@ -3999,7 +4018,7 @@ const MediaGridCard = React.memo(function MediaGridCard({
               <>
                 {item.endTime && item.startTime ? (
                   <View style={[styles.v2Badge, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
-                    <Text style={styles.v2BadgeText}>
+                    <Text style={styles.v2BadgeText} numberOfLines={1}>
                       {formatDuration((item.endTime - item.startTime) / 1000)}
                     </Text>
                   </View>
@@ -4031,7 +4050,9 @@ const MediaGridCard = React.memo(function MediaGridCard({
             ) : (
               <View style={[styles.v2Badge, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
                 <LivePulseDot />
-                <Text style={styles.v2BadgeText}>{t('直播中')}</Text>
+                <Text style={styles.v2BadgeText} numberOfLines={1}>
+                  {t('直播中')}
+                </Text>
               </View>
             )}
           </View>

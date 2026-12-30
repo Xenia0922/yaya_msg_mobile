@@ -141,6 +141,7 @@ const flipUnreadMod = loadTs('src/services/flipUnread.ts', {
 const {
   FLIP_UNREAD_MAX_SEEN_IDS,
   computeFlipUnreadUpdate,
+  consumeUnseenFlipIds,
   markFlipsSeen,
   markFlipQuestionsSeen,
   resetFlipUnreadState,
@@ -376,6 +377,41 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
   fakeSettingsStore.setSettings({ p48Token: 'tok-user-1', yaya_pm_unread_badge: true });
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(uiFlipUnread, 1, '恢复 token 后全局同步应立即检测未读翻牌');
+
+  // 13. consumeUnseenFlipIds returns newly-replied IDs once and clears badge
+  const consumed = await consumeUnseenFlipIds('tok-user-1', [
+    { questionId: 'q-204', status: 2, answerContent: '全局轮询发现新翻牌' },
+    { questionId: 'q-203', status: 2, answerContent: '最新翻牌C' },
+  ]);
+  assert.deepEqual(plain(consumed), ['q-204'], 'consumeUnseenFlipIds 应返回本次新回复的翻牌 ID');
+  assert.equal(uiFlipUnread, 0, 'consumeUnseenFlipIds 后全局未读应归零');
+  const consumedAgain = await consumeUnseenFlipIds('tok-user-1', [
+    { questionId: 'q-204', status: 2, answerContent: '全局轮询发现新翻牌' },
+  ]);
+  assert.deepEqual(plain(consumedAgain), [], '二次进入同一翻牌列表不得重复返回已看 ID');
+
+  // 14. consumeUnseenFlipIds ignores ancient historical replies (rank > 20 or answerTime < seededAt)
+  const ancientList = [
+    ...Array.from({ length: 20 }, () => ({
+      questionId: 'q-204',
+      status: 2,
+      answerContent: 'seen',
+      answerTime: Date.now(),
+    })),
+    { questionId: 'q-page2-old', status: 2, answerContent: '第二页历史旧翻牌', answerTime: 1000 },
+  ];
+  const consumedPage2 = await consumeUnseenFlipIds('tok-user-1', ancientList);
+  assert.deepEqual(plain(consumedPage2), [], '第2页以后历史旧翻牌不得误标新回复');
+
+  const consumedBeforeSeed = await consumeUnseenFlipIds('tok-user-1', [
+    {
+      questionId: 'q-ancient-untracked',
+      status: 2,
+      answerContent: '建档前旧翻牌',
+      answerTime: 1000,
+    },
+  ]);
+  assert.deepEqual(plain(consumedBeforeSeed), [], '早于基线建档时间的旧翻牌不得误标新回复');
 
   stopGlobal();
   assert.equal(appStateListeners.size, 0, '卸载全局同步应清理 AppState 监听');

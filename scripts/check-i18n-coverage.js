@@ -9,7 +9,7 @@
  *   node scripts/check-i18n-coverage.js           # 报告
  *   node scripts/check-i18n-coverage.js --fail    # 有缺失时 exit 1（供 CI 用）
  *
- * 说明：zh-Hans 以中文原文为 key（无词典），因此只比对 zh-Hant/en/ja/ko。
+ * 说明：zh-Hans 以中文原文为 key（无词典），因此只比对 zh-TW/zh-HK/en/ja/ko。
  * 缺失不代表报错——`t()` 会回退中文原文；这里用于量化「还需补哪些翻译」。
  */
 'use strict';
@@ -18,7 +18,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
-const LANGS = ['zh-Hant', 'en', 'ja', 'ko'];
+const LANGS = ['zh-TW', 'zh-HK', 'en', 'ja', 'ko'];
 
 function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out;

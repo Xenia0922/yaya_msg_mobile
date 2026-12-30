@@ -298,22 +298,48 @@ export function resetFlipUnreadState(): void {
   lastSyncToken = '';
 }
 
-export async function markFlipsSeen(token: string, items?: unknown[]): Promise<void> {
+const CONSUME_UNSEEN_WINDOW = 20;
+
+export async function consumeUnseenFlipIds(token: string, items?: unknown[]): Promise<string[]> {
   const trimmed = String(token || '').trim();
-  if (!trimmed) return;
+  if (!trimmed) return [];
   const epoch = stateEpoch;
-  const itemAnsweredIds = extractAnsweredFlipIds(items);
+  const topWindowItems = Array.isArray(items) ? items.slice(0, CONSUME_UNSEEN_WINDOW) : [];
+  const itemAnsweredIds = extractAnsweredFlipIds(topWindowItems);
+  const answerTimeById = new Map<string, number>();
+  for (const item of topWindowItems) {
+    if (!isAnsweredFlip(item)) continue;
+    const id = extractAnsweredFlipId(item);
+    if (!id) continue;
+    const ansMs = extractFlipAnswerTimeMs(item);
+    if (ansMs > 0) answerTimeById.set(id, ansMs);
+  }
 
   const currentBefore = getCurrentToken();
   if (!currentBefore || currentBefore === trimmed) {
     useUiStore.getState().setFlipUnread(0);
   }
 
-  await enqueuePersist(async () => {
+  return await enqueuePersist(async () => {
     const prevState = await loadSeenState(trimmed, epoch);
     const trackedIds = lastAnsweredIdsToken === trimmed ? lastAnsweredIds : [];
+    const trackedSet = new Set(trackedIds);
+    const candidateIds = trimSeenIds([...itemAnsweredIds, ...trackedIds], FLIP_UNREAD_MAX_SEEN_IDS);
+    let unseenIds: string[] = [];
+    if (prevState !== null) {
+      const prevSeenSet = new Set(prevState.seenIds);
+      const seededAt = Number(prevState.seededAt) || 0;
+      unseenIds = candidateIds.filter((id) => {
+        if (prevSeenSet.has(id)) return false;
+        if (trackedSet.has(id)) return true;
+        const ansMs = answerTimeById.get(id) || 0;
+        // 避免历史上早于基线建档时间的旧翻牌被误标「新回复」
+        if (ansMs > 0 && seededAt > 0 && ansMs < seededAt) return false;
+        return true;
+      });
+    }
     const mergedSeenIds = trimSeenIds(
-      [...itemAnsweredIds, ...trackedIds, ...(prevState?.seenIds ?? [])],
+      [...candidateIds, ...(prevState?.seenIds ?? [])],
       FLIP_UNREAD_MAX_SEEN_IDS,
     );
     await saveSeenState(
@@ -328,7 +354,12 @@ export async function markFlipsSeen(token: string, items?: unknown[]): Promise<v
     if (epoch === stateEpoch && (!currentAfter || currentAfter === trimmed)) {
       useUiStore.getState().setFlipUnread(0);
     }
+    return epoch === stateEpoch ? unseenIds : [];
   });
+}
+
+export async function markFlipsSeen(token: string, items?: unknown[]): Promise<void> {
+  await consumeUnseenFlipIds(token, items);
 }
 
 export async function markFlipQuestionsSeen(token: string, questionIds: string[]): Promise<void> {
