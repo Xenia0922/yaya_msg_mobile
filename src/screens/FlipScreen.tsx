@@ -3221,37 +3221,163 @@ export default function FlipScreen() {
                   </Text>
                 ) : null}
               </View>
-              {minCost ? (
-                <View style={[styles.costRow, { backgroundColor: palette.tintSoft }]}>
-                  <Text style={[styles.costLabel, { color: palette.tint }]}>{t('鸡腿数')}</Text>
-                  <TextInput
-                    style={[styles.costInput, { color: palette.label }]}
-                    keyboardType="numeric"
-                    keyboardAppearance={palette.name}
-                    inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
-                    value={cost}
-                    onChangeText={setCost}
-                    placeholder={minCost ? t('最低 {min}', { min: minCost }) : t('先选择翻牌配置')}
-                    placeholderTextColor={palette.labelTertiary}
-                  />
-                  <ScalePressable
-                    style={styles.rechargeBtn}
-                    onPress={() => {
+              {minCost
+                ? (() => {
+                    const parsedSendCost =
+                      parseInt(String(cost || '').replace(/[^0-9]/g, ''), 10) || 0;
+                    const effectiveSendCost = Math.max(minCost, parsedSendCost || minCost);
+                    const sendExtra = effectiveSendCost > minCost ? effectiveSendCost - minCost : 0;
+                    const sendStep = minCost >= 100 ? 20 : 10;
+                    const canDec = effectiveSendCost > minCost;
+                    const boostColor = palette.name === 'dark' ? '#FFB340' : '#B45309';
+                    const boostSoft =
+                      palette.name === 'dark'
+                        ? 'rgba(255, 179, 64, 0.16)'
+                        : 'rgba(180, 83, 9, 0.10)';
+                    const bumpSendCost = (delta: number) => {
                       hapticSelection();
-                      navigation.navigate('RechargeScreen');
-                    }}
-                    activeOpacity={0.7}
-                    pressedScale={0.97}
-                  >
-                    <MaterialCommunityIcons
-                      name="credit-card-outline"
-                      size={16}
-                      color={palette.tint}
-                    />
-                    <Text style={[styles.rechargeText, { color: palette.tint }]}>{t('充值')}</Text>
-                  </ScalePressable>
-                </View>
-              ) : null}
+                      const base = parsedSendCost > 0 ? Math.max(minCost, parsedSendCost) : minCost;
+                      setCost(String(Math.min(999999, Math.max(minCost, base + delta))));
+                    };
+                    return (
+                      <View style={styles.costBlock}>
+                        <View style={[styles.costRow, { backgroundColor: palette.tintSoft }]}>
+                          <View style={styles.costLabelGroup}>
+                            <Text style={[styles.costLabel, { color: palette.tint }]}>
+                              {t('鸡腿数')}
+                            </Text>
+                            {sendExtra > 0 ? (
+                              <View style={[styles.costBoostPill, { backgroundColor: boostSoft }]}>
+                                <Text style={[styles.costBoostText, { color: boostColor }]}>
+                                  +{sendExtra}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <View
+                            style={[
+                              styles.costStepper,
+                              {
+                                backgroundColor: palette.surfaceElevated,
+                                borderColor: palette.innerStroke,
+                              },
+                            ]}
+                          >
+                            <ScalePressable
+                              hitSlop={{ top: 7, bottom: 7, left: 4, right: 2 }}
+                              pressedScale={0.9}
+                              disabled={!canDec}
+                              onPress={() => bumpSendCost(-sendStep)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`-${sendStep}`}
+                              style={[styles.costStepBtn, !canDec && styles.costStepBtnDim]}
+                            >
+                              <MaterialCommunityIcons
+                                name="minus"
+                                size={15}
+                                color={canDec ? palette.label : palette.labelTertiary}
+                              />
+                            </ScalePressable>
+                            <TextInput
+                              style={[
+                                styles.costInput,
+                                { color: sendExtra > 0 ? boostColor : palette.label },
+                              ]}
+                              keyboardType="number-pad"
+                              keyboardAppearance={palette.name}
+                              inputAccessoryViewID={
+                                Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined
+                              }
+                              value={cost}
+                              onChangeText={(txt) =>
+                                setCost(txt.replace(/[^0-9]/g, '').slice(0, 6))
+                              }
+                              onBlur={() => {
+                                if (!parsedSendCost || parsedSendCost < minCost) {
+                                  setCost(String(minCost));
+                                }
+                              }}
+                              selectTextOnFocus
+                              maxLength={6}
+                              placeholder={t('最低 {min}', { min: minCost })}
+                              placeholderTextColor={palette.labelTertiary}
+                            />
+                            <ScalePressable
+                              hitSlop={{ top: 7, bottom: 7, left: 2, right: 4 }}
+                              pressedScale={0.9}
+                              onPress={() => bumpSendCost(sendStep)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`+${sendStep}`}
+                              style={styles.costStepBtn}
+                            >
+                              <MaterialCommunityIcons name="plus" size={15} color={palette.tint} />
+                            </ScalePressable>
+                          </View>
+                          <ScalePressable
+                            style={styles.rechargeBtn}
+                            onPress={() => {
+                              hapticSelection();
+                              navigation.navigate('RechargeScreen');
+                            }}
+                            activeOpacity={0.7}
+                            pressedScale={0.97}
+                          >
+                            <MaterialCommunityIcons
+                              name="credit-card-outline"
+                              size={16}
+                              color={palette.tint}
+                            />
+                            <Text style={[styles.rechargeText, { color: palette.tint }]}>
+                              {t('充值')}
+                            </Text>
+                          </ScalePressable>
+                        </View>
+                        <View style={styles.costQuickRow}>
+                          {[10, 50, 100].map((delta) => (
+                            <ScalePressable
+                              key={delta}
+                              hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                              pressedScale={0.93}
+                              onPress={() => bumpSendCost(delta)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`+${delta}`}
+                              style={[styles.costQuickChip, { backgroundColor: palette.fill2 }]}
+                            >
+                              <Text style={[styles.costQuickText, { color: palette.tint }]}>
+                                +{delta}
+                              </Text>
+                            </ScalePressable>
+                          ))}
+                          {sendExtra > 0 ? (
+                            <ScalePressable
+                              hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                              pressedScale={0.93}
+                              onPress={() => {
+                                hapticSelection();
+                                setCost(String(minCost));
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel={t('恢复默认')}
+                              style={[styles.costQuickChip, { backgroundColor: palette.fill2 }]}
+                            >
+                              <MaterialCommunityIcons
+                                name="restore"
+                                size={12}
+                                color={palette.labelSecondary}
+                              />
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.costQuickText, { color: palette.labelSecondary }]}
+                              >
+                                {t('恢复默认')}
+                              </Text>
+                            </ScalePressable>
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })()
+                : null}
               <Text style={[styles.costHint, { color: palette.labelTertiary }]}>
                 {t('当前最低：{min} 鸡腿', { min: minCost || 0 })}
               </Text>
@@ -3552,25 +3678,98 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginTop: 8,
   },
+  costBlock: {
+    marginTop: 12,
+    gap: 8,
+  },
   costRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 12,
+    justifyContent: 'space-between',
+    gap: 8,
     borderRadius: radiiAlias.input,
     borderCurve: 'continuous',
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
   },
-  costLabel: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700', marginRight: 8 },
-  costInput: { flex: 1, paddingVertical: 6, fontSize: 14 },
+  costLabelGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  costLabel: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700' },
+  costBoostPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+  },
+  costBoostText: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  costStepper: {
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 17,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 3,
+  },
+  costStepBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  costStepBtnDim: { opacity: 0.38 },
+  costInput: {
+    minWidth: 52,
+    maxWidth: 84,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    textAlign: 'center',
+    fontSize: 14,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  costQuickRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
+  costQuickChip: {
+    height: 28,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
+  costQuickText: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
   costHint: { marginTop: 8, fontSize: 12 },
   rechargeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    minHeight: 40,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    minHeight: 34,
   },
   rechargeText: { fontSize: 13, fontFamily: fontFamily.system, fontWeight: '700' },
   hint: { marginTop: 8, fontSize: 12 },

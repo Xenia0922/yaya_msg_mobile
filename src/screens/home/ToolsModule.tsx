@@ -114,9 +114,9 @@ export default React.memo(function ToolsModule({
                     </View>
                     <Text
                       style={[styles.toolTileText, { color: palette.label }]}
-                      numberOfLines={2}
+                      numberOfLines={1}
                       adjustsFontSizeToFit
-                      minimumFontScale={0.85}
+                      minimumFontScale={0.78}
                       ellipsizeMode="tail"
                       maxFontSizeMultiplier={1.15}
                     >

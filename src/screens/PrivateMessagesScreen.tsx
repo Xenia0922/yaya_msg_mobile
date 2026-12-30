@@ -78,6 +78,7 @@ import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 import { NetworkImage } from '../components/NetworkImage';
 import ZoomImageModal from '../components/ZoomImageModal';
 import { AppleBottomSheet, AppleModalCard } from '../components/AppleSheet';
+import { IOS_KB_DONE_ID } from '../components/IosKeyboardDoneAccessory';
 import { hapticSelection } from '../utils/haptics';
 import { runWhenIdle } from '../utils/idle';
 import { recordFlipRecentTarget } from '../services/flipRecentTargets';
@@ -571,6 +572,14 @@ const DM_LIST_PROPS = {
   windowSize: 9,
 };
 
+function flipTypeIconName(value: unknown): string {
+  const id = Number(value);
+  if (id === 1) return 'message-text-outline';
+  if (id === 2) return 'microphone-outline';
+  if (id === 3) return 'video-outline';
+  return 'cards-outline';
+}
+
 const PrivateComposerBar = React.memo(function PrivateComposerBar({
   isMember,
   loading,
@@ -584,6 +593,7 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
   onRecharge,
   onPickImage,
   onSendText,
+  onBelowMinCost,
 }: {
   isMember: boolean;
   loading: boolean;
@@ -596,13 +606,50 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
   composerBorder: string;
   onRecharge: () => void;
   onPickImage: () => void;
-  onSendText: (text: string) => Promise<boolean>;
+  onSendText: (text: string, customCost?: number) => Promise<boolean>;
+  onBelowMinCost: (minCost: number) => void;
 }) {
   const palette = usePalette();
   const { t } = useI18n();
   const [draft, setDraft] = useState('');
+  const [costText, setCostText] = useState(() =>
+    activeFlipCost > 0 ? String(activeFlipCost) : '',
+  );
 
   const submitting = useRef(false);
+
+  useEffect(() => {
+    setCostText(activeFlipCost > 0 ? String(activeFlipCost) : '');
+  }, [activeFlipCost, flipType]);
+
+  const parsedCost = parseInt(costText.replace(/[^0-9]/g, ''), 10) || 0;
+  const effectiveCost =
+    activeFlipCost > 0 ? Math.max(activeFlipCost, parsedCost || activeFlipCost) : 0;
+  const extraCost =
+    activeFlipCost > 0 && effectiveCost > activeFlipCost ? effectiveCost - activeFlipCost : 0;
+  const canDecrement = activeFlipCost > 0 && effectiveCost > activeFlipCost;
+  const stepUnit = activeFlipCost >= 100 ? 20 : 10;
+  const boostAccent = palette.name === 'dark' ? '#FFB340' : '#B45309';
+  const boostBg = palette.name === 'dark' ? 'rgba(255, 179, 64, 0.16)' : 'rgba(180, 83, 9, 0.10)';
+  const boostBorder =
+    palette.name === 'dark' ? 'rgba(255, 179, 64, 0.34)' : 'rgba(180, 83, 9, 0.24)';
+
+  const bumpCost = useCallback(
+    (delta: number) => {
+      if (activeFlipCost <= 0 || loading) return;
+      hapticSelection();
+      const base = parsedCost > 0 ? Math.max(activeFlipCost, parsedCost) : activeFlipCost;
+      const next = Math.min(999999, Math.max(activeFlipCost, base + delta));
+      setCostText(String(next));
+    },
+    [activeFlipCost, loading, parsedCost],
+  );
+
+  const resetCost = useCallback(() => {
+    if (activeFlipCost <= 0 || loading) return;
+    hapticSelection();
+    setCostText(String(activeFlipCost));
+  }, [activeFlipCost, loading]);
 
   const trimmed = draft.trim();
   const memberSendDisabled = loading || !trimmed || activeFlipCost <= 0;
@@ -610,10 +657,25 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
 
   const submit = async () => {
     if (submitting.current || (isMember ? memberSendDisabled : dmSendDisabled)) return;
+    if (
+      isMember &&
+      activeFlipCost > 0 &&
+      costText.trim().length > 0 &&
+      parsedCost < activeFlipCost
+    ) {
+      setCostText(String(activeFlipCost));
+      onBelowMinCost(activeFlipCost);
+      return;
+    }
     submitting.current = true;
     try {
-      const ok = await onSendText(draft);
-      if (ok) setDraft((current) => (current === draft ? '' : current));
+      const ok = await onSendText(draft, isMember ? effectiveCost : undefined);
+      if (ok) {
+        setDraft((current) => (current === draft ? '' : current));
+        if (isMember && activeFlipCost > 0) {
+          setCostText(String(activeFlipCost));
+        }
+      }
     } finally {
       submitting.current = false;
     }
@@ -652,6 +714,7 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                   <ScalePressable
                     key={p.answerType}
                     disabled={!open || loading}
+                    hitSlop={{ top: 7, bottom: 7, left: 2, right: 2 }}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: active, disabled: !open || loading }}
                     pressedScale={0.94}
@@ -670,6 +733,11 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
                       onSelectFlipType(Number(p.answerType) || 0);
                     }}
                   >
+                    <MaterialCommunityIcons
+                      name={flipTypeIconName(p.answerType)}
+                      size={12}
+                      color={active ? palette.onTint : palette.labelSecondary}
+                    />
                     <Text
                       numberOfLines={1}
                       style={[
@@ -692,12 +760,15 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
             )}
           </ScrollView>
           <ScalePressable
+            hitSlop={{ top: 7, bottom: 7, left: 2, right: 2 }}
             pressedScale={0.94}
             onPress={() => {
               hapticSelection();
               onRecharge();
             }}
             style={[styles.flipRechargePill, { backgroundColor: palette.tintSoft }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('充值')}
           >
             <Text
               numberOfLines={1}
@@ -709,6 +780,137 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
             </Text>
           </ScalePressable>
         </View>
+
+        {activeFlipCost > 0 ? (
+          <View style={styles.flipPriceBar}>
+            <View style={styles.flipPriceMeta}>
+              <Text
+                numberOfLines={1}
+                style={[styles.flipPriceLabel, { color: palette.labelSecondary }]}
+              >
+                {t('鸡腿数')}
+              </Text>
+              {extraCost > 0 ? (
+                <View style={styles.flipBoostWrap}>
+                  <View
+                    style={[
+                      styles.flipBoostBadge,
+                      { backgroundColor: boostBg, borderColor: boostBorder },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.flipBoostBadgeText, { color: boostAccent }]}
+                    >
+                      +{extraCost}
+                    </Text>
+                  </View>
+                  <ScalePressable
+                    hitSlop={{ top: 9, bottom: 9, left: 6, right: 6 }}
+                    pressedScale={0.92}
+                    onPress={resetCost}
+                    disabled={loading}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('恢复默认')}
+                    style={[styles.flipResetBtn, { backgroundColor: palette.fill2 }]}
+                  >
+                    <MaterialCommunityIcons
+                      name="restore"
+                      size={13}
+                      color={palette.labelSecondary}
+                    />
+                  </ScalePressable>
+                </View>
+              ) : (
+                <Text
+                  numberOfLines={1}
+                  style={[styles.flipFloorHint, { color: palette.labelTertiary }]}
+                >
+                  {t('最低 {min}', { min: activeFlipCost })}
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.flipPriceControls}>
+              <View
+                style={[
+                  styles.flipStepper,
+                  {
+                    backgroundColor: palette.fill2,
+                    borderColor: extraCost > 0 ? boostBorder : composerBorder,
+                  },
+                ]}
+              >
+                <ScalePressable
+                  hitSlop={{ top: 7, bottom: 7, left: 4, right: 2 }}
+                  pressedScale={0.9}
+                  disabled={!canDecrement || loading}
+                  onPress={() => bumpCost(-stepUnit)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`-${stepUnit}`}
+                  style={[styles.flipStepperBtn, !canDecrement && styles.flipStepperBtnDisabled]}
+                >
+                  <MaterialCommunityIcons
+                    name="minus"
+                    size={14}
+                    color={canDecrement ? palette.label : palette.labelTertiary}
+                  />
+                </ScalePressable>
+                <TextInput
+                  style={[
+                    styles.flipStepperInput,
+                    { color: extraCost > 0 ? boostAccent : palette.label },
+                  ]}
+                  keyboardType="number-pad"
+                  keyboardAppearance={palette.name}
+                  inputAccessoryViewID={Platform.OS === 'ios' ? IOS_KB_DONE_ID : undefined}
+                  value={costText}
+                  onChangeText={(txt) => setCostText(txt.replace(/[^0-9]/g, '').slice(0, 6))}
+                  onBlur={() => {
+                    if (!parsedCost || parsedCost < activeFlipCost) {
+                      setCostText(String(activeFlipCost));
+                    }
+                  }}
+                  selectTextOnFocus
+                  maxLength={6}
+                  editable={!loading}
+                  accessibilityLabel={t('鸡腿数')}
+                />
+                <ScalePressable
+                  hitSlop={{ top: 7, bottom: 7, left: 2, right: 4 }}
+                  pressedScale={0.9}
+                  disabled={loading}
+                  onPress={() => bumpCost(stepUnit)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`+${stepUnit}`}
+                  style={styles.flipStepperBtn}
+                >
+                  <MaterialCommunityIcons name="plus" size={14} color={palette.tint} />
+                </ScalePressable>
+              </View>
+
+              {[10, 50].map((delta) => (
+                <ScalePressable
+                  key={delta}
+                  hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
+                  pressedScale={0.92}
+                  disabled={loading}
+                  onPress={() => bumpCost(delta)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`+${delta}`}
+                  style={[styles.flipQuickBump, { backgroundColor: palette.tintSoft }]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.flipQuickBumpText, { color: palette.tint }]}
+                  >
+                    +{delta}
+                  </Text>
+                </ScalePressable>
+              ))}
+            </View>
+          </View>
+        ) : null}
 
         <View style={[styles.composerDivider, { backgroundColor: composerBorder }]} />
 
@@ -740,8 +942,13 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
               }}
               disabled={memberSendDisabled}
               pressedScale={0.95}
+              accessibilityRole="button"
+              accessibilityLabel={effectiveCost > 0 ? `${effectiveCost} ${t('翻牌')}` : t('翻牌')}
             >
               <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
                 style={[
                   styles.composerSendText,
                   { color: memberSendDisabled ? palette.labelTertiary : palette.onTint },
@@ -749,8 +956,8 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
               >
                 {loading
                   ? t('发送中')
-                  : activeFlipCost > 0
-                    ? `${activeFlipCost} ${t('翻牌')}`
+                  : effectiveCost > 0
+                    ? `${effectiveCost} ${t('翻牌')}`
                     : t('翻牌')}
               </Text>
             </ScalePressable>
@@ -2255,7 +2462,7 @@ export default function PrivateMessagesScreen() {
     [showToast, t],
   );
 
-  const doSend = async (rawText: string): Promise<boolean> => {
+  const doSend = async (rawText: string, customCost?: number): Promise<boolean> => {
     const txt = String(rawText || '').trim();
     if (!txt || !sel || loading || convClosingRef.current) return false;
     const selectedConv = sel;
@@ -2264,12 +2471,22 @@ export default function PrivateMessagesScreen() {
     try {
       if (member) {
         const p = prices.find((x) => x.answerType === flipType);
-        const cost = p ? Number(p.privateCost) || 0 : 0;
-        if (!p || cost <= 0) {
+        const minCost = p ? Number(p.privateCost) || 0 : 0;
+        if (!p || minCost <= 0) {
           showToast(t('该成员暂未开放私密翻牌'));
           setLoading(false);
           return false;
         }
+        const rawCost =
+          customCost !== undefined && Number.isFinite(customCost)
+            ? Math.floor(customCost)
+            : minCost;
+        if (rawCost < minCost) {
+          showToast(t('鸡腿数不能低于官方底价 {min}', { min: minCost }));
+          setLoading(false);
+          return false;
+        }
+        const cost = rawCost;
         const submitToken = String(useSettingsStore.getState().settings.p48Token || '').trim();
         await pocketApi.sendFlipQuestion({
           memberId: parseInt(String(member.id), 10) || 0,
@@ -2334,7 +2551,16 @@ export default function PrivateMessagesScreen() {
   };
   const doSendRef = useRef(doSend);
   doSendRef.current = doSend;
-  const handleSendText = useCallback((rawText: string) => doSendRef.current(rawText), []);
+  const handleSendText = useCallback(
+    (rawText: string, customCost?: number) => doSendRef.current(rawText, customCost),
+    [],
+  );
+  const handleBelowMinCost = useCallback(
+    (minCost: number) => {
+      showToast(t('鸡腿数不能低于官方底价 {min}', { min: minCost }));
+    },
+    [showToast, t],
+  );
   const handleChatSend = useCallback((sentMsgs: any[]) => {
     const outgoing = String(sentMsgs?.[0]?.text ?? '').trim();
     if (outgoing) void doSendRef.current(outgoing);
@@ -3739,6 +3965,7 @@ export default function PrivateMessagesScreen() {
                 onRecharge={handleRecharge}
                 onPickImage={handlePickImage}
                 onSendText={handleSendText}
+                onBelowMinCost={handleBelowMinCost}
               />
             </View>
             <ZoomImageModal
@@ -4656,13 +4883,13 @@ const styles = StyleSheet.create({
 
   memberComposerCard: {
     marginHorizontal: 12,
-    borderRadius: 24,
+    borderRadius: 22,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,
     paddingTop: 8,
     paddingBottom: 8,
-    gap: 6,
+    gap: 7,
   },
   flipTierBar: {
     flexDirection: 'row',
@@ -4673,34 +4900,144 @@ const styles = StyleSheet.create({
   flipTierScroll: { flex: 1, minWidth: 0 },
   flipTierGroup: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   flipTierChip: {
-    minHeight: 44,
+    height: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 14,
+    gap: 4,
+    paddingHorizontal: 10,
+    borderRadius: 15,
     borderCurve: 'continuous',
   },
   flipTierText: {
     fontSize: 11.5,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     includeFontPadding: false,
   },
   flipEmptyText: { fontSize: 12, fontFamily: fontFamily.system },
   flipRechargePill: {
-    maxWidth: '48%',
-    minHeight: 44,
+    maxWidth: '46%',
+    height: 30,
     justifyContent: 'center',
     flexShrink: 0,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 14,
+    paddingHorizontal: 10,
+    borderRadius: 15,
     borderCurve: 'continuous',
   },
   flipRechargeText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
+  flipPriceBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  flipPriceMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  flipPriceLabel: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  flipFloorHint: {
+    fontSize: 11,
+    fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+    includeFontPadding: false,
+  },
+  flipBoostWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  flipBoostBadge: {
+    height: 22,
+    paddingHorizontal: 6,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flipBoostBadgeText: {
+    fontSize: 10.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
+  flipResetBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flipPriceControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  flipStepper: {
+    height: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 15,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 2,
+  },
+  flipStepperBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flipStepperBtnDisabled: {
+    opacity: 0.4,
+  },
+  flipStepperInput: {
+    minWidth: 42,
+    maxWidth: 66,
+    paddingHorizontal: 4,
+    paddingVertical: 0,
+    textAlign: 'center',
+    fontSize: 13,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
+  flipQuickBump: {
+    height: 28,
+    paddingHorizontal: 8,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flipQuickBumpText: {
     fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     includeFontPadding: false,
   },
   composerDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: 2 },
@@ -4713,10 +5050,11 @@ const styles = StyleSheet.create({
     paddingRight: 4,
   },
   memberSendBtn: {
-    height: 38,
-    minWidth: 72,
-    paddingHorizontal: 14,
-    borderRadius: 19,
+    height: 36,
+    minWidth: 76,
+    maxWidth: 114,
+    paddingHorizontal: 13,
+    borderRadius: 18,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
