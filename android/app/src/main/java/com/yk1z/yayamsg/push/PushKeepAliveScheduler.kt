@@ -15,7 +15,7 @@ object PushKeepAliveScheduler {
   private const val TAG = "PushKeepAliveScheduler"
 
   const val HEARTBEAT_INTERVAL_MS = 12L * 60L * 1000L
-  const val REALTIME_HEARTBEAT_INTERVAL_MS = 4L * 60L * 1000L
+  const val REALTIME_HEARTBEAT_INTERVAL_MS = 3L * 60L * 1000L
   const val JOB_ID_REVIVE = 914801
   const val JOB_INTERVAL_MS = 15L * 60L * 1000L
   const val REQ_CODE_HEARTBEAT = 914810
@@ -49,6 +49,41 @@ object PushKeepAliveScheduler {
     }
   }
 
+  fun canScheduleExactAlarms(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    return try {
+      val am = context.applicationContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+      am?.canScheduleExactAlarms() == true
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun scheduleWakeupAlarm(
+    am: AlarmManager,
+    context: Context,
+    triggerAt: Long,
+    pi: PendingIntent,
+  ) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      if (canScheduleExactAlarms(context)) {
+        try {
+          am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+          return
+        } catch (_: SecurityException) {
+          // Fall back to idle-safe inexact alarm when exact permission is revoked mid-flight.
+        }
+      }
+      am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+    } else {
+      try {
+        am.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+      } catch (_: SecurityException) {
+        am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+      }
+    }
+  }
+
   fun ensureScheduled(context: Context) {
     val appCtx = context.applicationContext
     val cfg = try {
@@ -75,11 +110,7 @@ object PushKeepAliveScheduler {
             cfg.roomNotifyEnabled && cfg.watchedRooms.isNotEmpty() && cfg.nimToken.isNotBlank()
           val intervalMs = if (wantsRealtimeRoom) REALTIME_HEARTBEAT_INTERVAL_MS else HEARTBEAT_INTERVAL_MS
           val triggerAt = SystemClock.elapsedRealtime() + intervalMs
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, heartbeatPi)
-          } else {
-            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, heartbeatPi)
-          }
+          scheduleWakeupAlarm(am, appCtx, triggerAt, heartbeatPi)
         }
       } catch (t: Throwable) {
         Log.w(TAG, "Failed to schedule heartbeat alarm: ${t.message}")
@@ -114,11 +145,7 @@ object PushKeepAliveScheduler {
         REQ_CODE_RESURRECT,
       ) ?: return
       val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(1_000L)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, resurrectPi)
-      } else {
-        am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, resurrectPi)
-      }
+      scheduleWakeupAlarm(am, appCtx, triggerAt, resurrectPi)
     } catch (t: Throwable) {
       Log.w(TAG, "Failed to schedule immediate resurrection: ${t.message}")
     }

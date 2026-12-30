@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
@@ -49,11 +50,16 @@ class PushKeepAliveService : Service() {
     const val EXTRA_DISABLE_IN_CONFIG = "extra_disable_in_config"
 
     private const val HEARTBEAT_WAKELOCK_TAG = "yaya:push-heartbeat-wake"
+    private const val DOZE_WAKE_WAKELOCK_TAG = "yaya:push-doze-wake"
+    private const val DOZE_WAKE_WAKELOCK_TIMEOUT_MS = 8_000L
     private const val MSG_WAKELOCK_TAG = "yaya:push-msg-dispatch"
     private const val MSG_WAKELOCK_TIMEOUT_MS = 4_000L
     private const val POLL_WAKELOCK_TAG = "yaya:push-poll"
     private const val WAKE_LOCK_TIMEOUT_MS = 15_000L
     private const val SCREEN_WAKE_THROTTLE_MS = 20_000L
+    private const val DOZE_WAKE_THROTTLE_MS = 5_000L
+    private const val NETWORK_WAKE_THROTTLE_MS = 8_000L
+    private const val STALE_PROBE_THRESHOLD_MS = 60_000L
 
     private const val KEEPALIVE_NOTIFY_ID = 4100
     private const val AUTH_WARN_NOTIFY_ID = 4101
@@ -346,6 +352,9 @@ class PushKeepAliveService : Service() {
   @Volatile private var explicitStopRequested: Boolean = false
   @Volatile private var foregroundPromotionFailed: Boolean = false
   @Volatile private var lastScreenWakeAt: Long = 0L
+  @Volatile private var lastDozeWakeAt: Long = 0L
+  @Volatile private var lastNetworkValidated: Boolean = false
+  @Volatile private var lastNetWakeAt: Long = 0L
   private val globalFeedLock = Any()
   private var globalFeedCredSig: String = ""
   private var globalFeedHadConnectedOnce: Boolean = false
@@ -436,9 +445,45 @@ class PushKeepAliveService : Service() {
 
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
-      NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
+      if (globalFeedAttached) {
+        NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
+      }
       if (nimAttached && !isAuthExpiredFor(currentConfig)) {
         NimQChatHub.nudgeReconnect(resetBackoff = true)
+      }
+      watchdogExecutor?.let { exec ->
+        try {
+          exec.execute { runConnectionWatchdog(fromWakeAlarm = true) }
+        } catch (t: Throwable) {
+          Log.w(TAG, "network available watchdog dispatch failed: ${t.message}")
+        }
+      }
+    }
+
+    override fun onLost(network: Network) {
+      lastNetworkValidated = false
+    }
+
+    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+      val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+      val wasValidated = lastNetworkValidated
+      lastNetworkValidated = validated
+      if (!validated || wasValidated) return
+      val now = System.currentTimeMillis()
+      if (now - lastNetWakeAt < NETWORK_WAKE_THROTTLE_MS) return
+      lastNetWakeAt = now
+      if (globalFeedAttached) {
+        NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
+      }
+      if (nimAttached && !isAuthExpiredFor(currentConfig)) {
+        NimQChatHub.nudgeReconnect(resetBackoff = true)
+      }
+      watchdogExecutor?.let { exec ->
+        try {
+          exec.execute { runConnectionWatchdog(fromWakeAlarm = true) }
+        } catch (t: Throwable) {
+          Log.w(TAG, "network validated watchdog dispatch failed: ${t.message}")
+        }
       }
     }
   }
@@ -446,8 +491,76 @@ class PushKeepAliveService : Service() {
   private val screenWakeReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
       val action = intent?.action ?: return
-      if (action != Intent.ACTION_USER_PRESENT && action != Intent.ACTION_SCREEN_ON) return
       val now = System.currentTimeMillis()
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && action == PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED) {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm?.isDeviceIdleMode == true) return
+        if (now - lastDozeWakeAt < DOZE_WAKE_THROTTLE_MS) return
+        lastDozeWakeAt = now
+        val wakeLock = PushReviveReceiver.acquireTimedWakeLock(
+          this@PushKeepAliveService,
+          DOZE_WAKE_WAKELOCK_TAG,
+          DOZE_WAKE_WAKELOCK_TIMEOUT_MS,
+        )
+        if (globalFeedAttached) {
+          NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
+        }
+        if (nimAttached && !isAuthExpiredFor(currentConfig)) {
+          NimQChatHub.nudgeReconnect(resetBackoff = true)
+        }
+        val exec = watchdogExecutor
+        if (exec != null) {
+          try {
+            exec.execute {
+              try {
+                runConnectionWatchdog(fromWakeAlarm = true)
+              } finally {
+                PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
+              }
+            }
+          } catch (t: Throwable) {
+            PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
+            Log.w(TAG, "doze wake watchdog dispatch failed: ${t.message}")
+          }
+        } else {
+          PushReviveReceiver.releaseWakeLockQuietly(wakeLock)
+        }
+        scheduleOneShotFlipAndPmCheck(manualTrigger = false)
+        return
+      }
+
+      if (
+        action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED ||
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && action == ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED)
+      ) {
+        if (action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) {
+          val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+          if (pm?.isPowerSaveMode == true) return
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+          if (cm?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) return
+        }
+        if (now - lastDozeWakeAt < DOZE_WAKE_THROTTLE_MS) return
+        lastDozeWakeAt = now
+        if (globalFeedAttached) {
+          NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
+        }
+        if (nimAttached && !isAuthExpiredFor(currentConfig)) {
+          NimQChatHub.nudgeReconnect(resetBackoff = true)
+        }
+        watchdogExecutor?.let { exec ->
+          try {
+            exec.execute { runConnectionWatchdog(fromWakeAlarm = true) }
+          } catch (t: Throwable) {
+            Log.w(TAG, "power/data state watchdog dispatch failed: ${t.message}")
+          }
+        }
+        scheduleOneShotFlipAndPmCheck(manualTrigger = false)
+        return
+      }
+
+      if (action != Intent.ACTION_USER_PRESENT && action != Intent.ACTION_SCREEN_ON) return
       if (now - lastScreenWakeAt < SCREEN_WAKE_THROTTLE_MS) return
       lastScreenWakeAt = now
       if (globalFeedAttached) {
@@ -1155,8 +1268,8 @@ class PushKeepAliveService : Service() {
         }
       } else if (fromWakeAlarm && needsGlobalFeed && NimGlobalFeedHub.isConnected()) {
         val rxAge = NimGlobalFeedHub.lastRxAgeMs()
-        val alive = NimGlobalFeedHub.probeAlive(90_000L)
-        if (alive && rxAge > 90_000L) {
+        val alive = NimGlobalFeedHub.probeAlive(STALE_PROBE_THRESHOLD_MS)
+        if (alive && rxAge > STALE_PROBE_THRESHOLD_MS) {
           triggerGlobalFeedCatchUp()
         } else if (!alive) {
           NimGlobalFeedHub.nudgeReconnect(resetBackoff = true)
@@ -1207,7 +1320,7 @@ class PushKeepAliveService : Service() {
           NimQChatHub.nudgeReconnect(resetBackoff = false)
         }
       } else if (fromWakeAlarm && needsNim && !isAuthExpiredFor(cfg) && NimQChatHub.isQChatConnected()) {
-        val qAlive = NimQChatHub.probeAlive(90_000L)
+        val qAlive = NimQChatHub.probeAlive(STALE_PROBE_THRESHOLD_MS)
         if (!qAlive) {
           NimQChatHub.nudgeReconnect(resetBackoff = false)
         }
@@ -2282,6 +2395,13 @@ class PushKeepAliveService : Service() {
     val filter = IntentFilter().apply {
       addAction(Intent.ACTION_USER_PRESENT)
       addAction(Intent.ACTION_SCREEN_ON)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+      }
+      addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        addAction(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED)
+      }
     }
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

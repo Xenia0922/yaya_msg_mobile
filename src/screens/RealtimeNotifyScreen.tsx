@@ -37,14 +37,17 @@ import {
   getPushDiagnostics,
   isPushNotifyAvailable,
   onPushStatus,
+  openExactAlarmSettings,
   openOemAutostartSettings,
   openOemBatterySettings,
+  openOemPowerDetailSettings,
   openPushNotificationSettings,
   reconnectPushChannels,
   sendTestPushNotification,
   setExcludeFromRecents,
   triggerFlipCheckNow,
   type PushDiagnostics,
+  type PushOemBrandKey,
   type PushRuntimeStatus,
 } from '../native/PushNotify';
 import { RootStackParamList } from '../navigation/types';
@@ -90,6 +93,86 @@ function formatCheckTime(ts: number, emptyLabel: string): string {
 function isValidServerId(value: unknown): boolean {
   const s = String(value ?? '').trim();
   return /^\d+$/.test(s) && s !== '0';
+}
+
+function inferPushBrandKey(diag: PushDiagnostics | null): PushOemBrandKey {
+  const rawKey = diag?.brandKey;
+  if (
+    rawKey === 'xiaomi' ||
+    rawKey === 'coloros' ||
+    rawKey === 'vivo' ||
+    rawKey === 'huawei' ||
+    rawKey === 'honor' ||
+    rawKey === 'samsung' ||
+    rawKey === 'meizu' ||
+    rawKey === 'generic'
+  ) {
+    return rawKey;
+  }
+  const hint = `${diag?.manufacturer ?? ''} ${diag?.brandLabel ?? ''}`.toLowerCase();
+  if (/xiaomi|redmi|poco|miui|hyperos|小米|红米/.test(hint)) return 'xiaomi';
+  if (/oppo|oneplus|realme|coloros|一加|真我/.test(hint)) return 'coloros';
+  if (/vivo|iqoo|originos/.test(hint)) return 'vivo';
+  if (/huawei|harmonyos|emui|华为/.test(hint)) return 'huawei';
+  if (/honor|magicos|荣耀/.test(hint)) return 'honor';
+  if (/samsung|oneui|三星/.test(hint)) return 'samsung';
+  if (/meizu|flyme|魅族/.test(hint)) return 'meizu';
+  return 'generic';
+}
+
+function getOemKeepaliveSteps(
+  brandKey: PushOemBrandKey,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string[] {
+  switch (brandKey) {
+    case 'xiaomi':
+      return [
+        t('① 应用信息 → 开启「自启动」，并在「省电策略」选择「无限制」（切勿选智能限制）'),
+        t('② 点击上方「精确唤醒闹钟」允许闹钟和提醒，防止系统合并休眠导致延迟十几分钟'),
+        t('③ 手机管家 → 电池 → 更多设置：关闭「锁屏后断开数据」与「锁屏后清理内存」'),
+        t('④ 最近任务长按「牙牙消息」卡片点锁图标加锁，并确保悬浮/锁屏通知已开'),
+      ];
+    case 'coloros':
+      return [
+        t('① 耗电管理 → 开启「允许自启动」与「允许完全后台行为」'),
+        t('② 电池 → 更多设置：关闭「睡眠待机优化」或将本应用移出深度休眠'),
+        t('③ 点上方「房间发言横幅弹窗」手动开启「横幅通知」与锁屏显示，并在最近任务锁卡'),
+      ];
+    case 'vivo':
+      return [
+        t('① 点击「允许后台高耗电」将牙牙消息设为允许，并开启「允许自启动」'),
+        t('② 电池 → 后台耗电管理 → 选择「允许后台高耗电」，关闭系统睡眠模式断网'),
+        t('③ 最近任务下拉卡片加锁，并允许精确唤醒闹钟与悬浮通知'),
+      ];
+    case 'huawei':
+      return [
+        t('① 应用启动管理 → 找到牙牙消息，关闭「自动管理」'),
+        t('② 手动全开「允许自启动」「允许关联启动」「允许后台活动」三项开关'),
+        t('③ 电池 → 更多电池设置 → 开启「休眠时始终保持网络连接」，并在最近任务下拉锁卡'),
+      ];
+    case 'honor':
+      return [
+        t('① 应用启动管理 → 关闭牙牙消息「自动管理」，全开自启动 / 关联启动 / 后台活动'),
+        t('② 电池 → 更多电池设置 → 开启「休眠时始终保持网络连接」并允许精确唤醒闹钟'),
+        t('③ 最近任务下拉卡片加锁，确保各消息渠道悬浮通知与提示音已开启'),
+      ];
+    case 'samsung':
+      return [
+        t('① 应用信息 → 电池 → 选择「不受限制」'),
+        t('② 设备维护 → 电池 → 后台使用限制：将牙牙消息加入「永不自动休眠的应用」'),
+        t('③ 允许精确唤醒闹钟与通知权限，防止 Doze 休眠合并延迟推送'),
+      ];
+    case 'meizu':
+      return [
+        t('① 手机管家 → 权限管理 → 后台管理：将牙牙消息设为「保持后台运行」'),
+        t('② 电池管理中将本应用设为不受省电限制，并在最近任务下拉加锁'),
+      ];
+    default:
+      return [
+        t('① 将牙牙消息加入电池优化白名单（设为不受限制）并允许精确唤醒闹钟'),
+        t('② 在系统管家中开启自启动与后台运行权限，并在最近任务锁定卡片'),
+      ];
+  }
 }
 
 function Section({
@@ -782,6 +865,24 @@ export default function RealtimeNotifyScreen() {
     t,
   ]);
 
+  const handleExactAlarmPress = useCallback(async () => {
+    if (!isNativeReady) return;
+    const ok = await openExactAlarmSettings();
+    if (!ok) showToast(t('未能打开精确闹钟设置，请在系统应用信息中手动开启'));
+  }, [isNativeReady, showToast, t]);
+
+  const handleAutostartPress = useCallback(async () => {
+    if (!isNativeReady) return;
+    const ok = await openOemAutostartSettings();
+    if (!ok) showToast(t('未能直达自启动设置，请在系统手机管家中手动开启'));
+  }, [isNativeReady, showToast, t]);
+
+  const handleOemPowerDetailPress = useCallback(async () => {
+    if (!isNativeReady) return;
+    const ok = await openOemPowerDetailSettings();
+    if (!ok) showToast(t('未能打开更多省电设置，请在系统手机管家中手动查找'));
+  }, [isNativeReady, showToast, t]);
+
   const groupCoveredIdSet = useMemo(() => {
     const set = new Set<string>();
     for (const id of groupCoveredMemberIds) {
@@ -902,6 +1003,27 @@ export default function RealtimeNotifyScreen() {
   const pmChannelReady = Boolean(diag && (diag.pmChannelImportance ?? 0) >= 4);
   const liveChannelReady = Boolean(diag && (diag.liveChannelImportance ?? 0) >= 4);
   const batteryReady = Boolean(diag && diag.ignoringBatteryOptimizations);
+  const showExactAlarmRow = (diag?.sdkInt ?? 0) >= 31;
+  const exactAlarmReady = Boolean(diag?.canScheduleExactAlarms);
+  const brandKey = useMemo(() => inferPushBrandKey(diag), [diag]);
+  const showMiuiAutostartRow =
+    brandKey === 'xiaomi' &&
+    Boolean(diag?.miuiAutostartState && diag.miuiAutostartState !== 'unknown');
+  const miuiAutostartReady = diag?.miuiAutostartState === 'allowed';
+  const showOemPowerDetailBtn =
+    brandKey === 'xiaomi' ||
+    brandKey === 'vivo' ||
+    brandKey === 'coloros' ||
+    brandKey === 'huawei' ||
+    brandKey === 'honor' ||
+    Boolean(diag?.hasOemPowerDetailEntry);
+  const oemPowerDetailLabel =
+    brandKey === 'xiaomi'
+      ? t('关闭锁屏断网 / 省电设置')
+      : brandKey === 'vivo'
+        ? t('允许后台高耗电')
+        : t('更多省电与启动管理');
+  const oemSteps = useMemo(() => getOemKeepaliveSteps(brandKey, t), [brandKey, t]);
   const brandLabel = diag?.brandLabel || t('本机');
   const pollSegmentOptions = useMemo(
     () => POLL_OPTIONS.map((o) => ({ key: o.key, label: t(o.label) })),
@@ -1746,23 +1868,43 @@ export default function RealtimeNotifyScreen() {
                 pendingLabel={t('待开启')}
                 onPress={() => void handleBatteryPress()}
               />
+              {showExactAlarmRow ? (
+                <>
+                  <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+                  <CheckRow
+                    title={t('精确唤醒闹钟（防休眠延迟）')}
+                    subtitle={t('允许后台定时准点探活连接，解决小米等系统锁屏十几分钟才推送的问题')}
+                    ready={exactAlarmReady}
+                    readyLabel={t('已就绪')}
+                    pendingLabel={t('待开启')}
+                    onPress={() => void handleExactAlarmPress()}
+                  />
+                </>
+              ) : null}
+              {showMiuiAutostartRow ? (
+                <>
+                  <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
+                  <CheckRow
+                    title={t('小米自启动权限')}
+                    subtitle={t('点击直达系统自启动管理，确保牙牙消息已允许自启动')}
+                    ready={miuiAutostartReady}
+                    readyLabel={t('已就绪')}
+                    pendingLabel={t('待开启')}
+                    onPress={() => void handleAutostartPress()}
+                  />
+                </>
+              ) : null}
               <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
 
               <View style={styles.innerPad}>
                 <Text style={[styles.checkTitle, { color: palette.label }]}>
-                  {t('厂商自启动 / 后台运行设置（{brand}）', { brand: brandLabel })}
-                </Text>
-                <Text style={[styles.checkSubtitle, { color: palette.labelSecondary }]}>
-                  {t(
-                    '不同手机品牌需额外开启「自启动」并设为「无限制后台运行」，防止切后台被杀进程。',
-                  )}
+                  {t('厂商防杀后台设置（{brand}）', { brand: brandLabel })}
                 </Text>
                 <View style={styles.oemBtnRow}>
                   <ScalePressable
-                    onPress={async () => {
+                    onPress={() => {
                       hapticSelection();
-                      const ok = await openOemAutostartSettings();
-                      if (!ok) showToast(t('未能直达自启动设置，请在系统手机管家中手动开启'));
+                      void handleAutostartPress();
                     }}
                     disabled={!isNativeReady}
                     pressedScale={0.96}
@@ -1820,11 +1962,56 @@ export default function RealtimeNotifyScreen() {
                       {t('打开后台耗电设置')}
                     </Text>
                   </ScalePressable>
+                  {showOemPowerDetailBtn ? (
+                    <ScalePressable
+                      onPress={() => {
+                        hapticSelection();
+                        void handleOemPowerDetailPress();
+                      }}
+                      disabled={!isNativeReady}
+                      pressedScale={0.96}
+                      style={[
+                        styles.actionBtn,
+                        {
+                          backgroundColor: palette.fill2,
+                          borderColor: palette.hairline,
+                          opacity: !isNativeReady ? 0.55 : 1,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="shield-lightning-outline"
+                        size={15}
+                        color={palette.label}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                        style={[styles.actionBtnText, { color: palette.label }]}
+                      >
+                        {oemPowerDetailLabel}
+                      </Text>
+                    </ScalePressable>
+                  ) : null}
+                </View>
+                <View
+                  style={[
+                    styles.oemChecklistCard,
+                    { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
+                  ]}
+                >
+                  {oemSteps.map((step) => (
+                    <Text
+                      key={step}
+                      style={[styles.oemChecklistStep, { color: palette.labelSecondary }]}
+                    >
+                      {step}
+                    </Text>
+                  ))}
                 </View>
                 <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
-                  {t(
-                    '提示：ColorOS / HyperOS / OriginOS 杀后台较严。小米/红米请设置「省电策略设为无限制 + 自启动 + 最近任务锁卡」；一加/OPPO 请「点上方“房间发言横幅弹窗”手动开启“横幅通知” + 耗电管理允许完全后台行为」。开启房间提醒后已自动内置 4 分钟防休眠心跳与 15 分钟系统持久化守护。',
-                  )}
+                  {t('已内置 3 分钟精确防休眠探活、Doze 唤醒自动补拉与 15 分钟系统持久化守护。')}
                 </Text>
               </View>
 
@@ -2289,6 +2476,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
+  },
+  oemChecklistCard: {
+    marginTop: 12,
+    padding: 12,
+    gap: 6,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  oemChecklistStep: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    lineHeight: 17,
   },
   testBtnWrap: {
     marginTop: 12,

@@ -1533,11 +1533,20 @@ final class LocalAsrModule: RCTEventEmitter {
     let maxSamples = max(5, maxChunkSec) * sr
     let maxGapSamples = sr / 2
 
-    let clamped = rawSegments
-      .map { (start: max(0, min(samples.count, $0.start)), end: max(0, min(samples.count, $0.end))) }
-      .filter { $0.end > $0.start }
-      .sorted { a, b in a.start != b.start ? a.start < b.start : a.end < b.end }
+    var clamped: [(start: Int, end: Int)] = []
+    clamped.reserveCapacity(rawSegments.count)
+    for seg in rawSegments {
+      let s = max(0, min(samples.count, seg.start))
+      let e = max(0, min(samples.count, seg.end))
+      if e > s {
+        clamped.append((start: s, end: e))
+      }
+    }
     guard !clamped.isEmpty else { return [] }
+    clamped.sort { a, b in
+      if a.start != b.start { return a.start < b.start }
+      return a.end < b.end
+    }
 
     var chunks: [[Float]] = []
     var current: [Float] = []
@@ -1609,7 +1618,9 @@ final class LocalAsrModule: RCTEventEmitter {
     if samples.count > max(5, maxChunkSec) * sr,
        let vad = Self.findInstalledVadModel(pluginsRoot: pluginsRoot())
     {
-      let mtime = ((try? FileManager.default.attributesOfItem(atPath: vad.file.path)[.modificationDate] as? Date)?.timeIntervalSince1970) ?? 0
+      let attrs = try? FileManager.default.attributesOfItem(atPath: vad.file.path)
+      let modDate = attrs?[.modificationDate] as? Date
+      let mtime: Double = modDate?.timeIntervalSince1970 ?? 0
       let rawResult: [[String: NSNumber]]? = samples.withUnsafeBufferPointer { ptr in
         guard let base = ptr.baseAddress else { return nil }
         return runner.detectSpeechSegments(

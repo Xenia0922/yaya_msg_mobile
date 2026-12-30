@@ -1274,11 +1274,21 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
   assert.match(qchatHubKt3, /fun probeAlive\(/);
 
   const schedulerKt = fs.readFileSync(new URL('PushKeepAliveScheduler.kt', pushKtDir), 'utf8');
-  assert.match(schedulerKt, /REALTIME_HEARTBEAT_INTERVAL_MS = 4L \* 60L \* 1000L/);
+  assert.match(schedulerKt, /REALTIME_HEARTBEAT_INTERVAL_MS = 3L \* 60L \* 1000L/);
+  assert.match(schedulerKt, /fun canScheduleExactAlarms\(/);
+  assert.match(schedulerKt, /setExactAndAllowWhileIdle\(/);
 
   const pushSvcKt3 = fs.readFileSync(new URL('PushKeepAliveService.kt', pushKtDir), 'utf8');
   assert.match(pushSvcKt3, /MSG_WAKELOCK_TAG/);
   assert.match(pushSvcKt3, /NimGlobalFeedHub\.probeAlive\(/);
+  assert.match(pushSvcKt3, /ACTION_DEVICE_IDLE_MODE_CHANGED/);
+  assert.match(pushSvcKt3, /NET_CAPABILITY_VALIDATED/);
+
+  const oemHelperKt = fs.readFileSync(new URL('PushOemHelper.kt', pushKtDir), 'utf8');
+  assert.match(oemHelperKt, /fun resolveBrandKey\(/);
+  assert.match(oemHelperKt, /fun getMiuiAutostartState\(/);
+  assert.match(oemHelperKt, /fun openOemPowerDetailSettings\(/);
+  assert.match(oemHelperKt, /fun openExactAlarmSettings\(/);
 }
 
 // 15. Profile/empty-deviceId retry, persisted seenMsgIds, semantic dedup, and Android 11+ <queries>
@@ -1319,20 +1329,28 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
   assert.match(pushSvcKt4, /msgTypeStr == "AUDIO" \|\| msg\.type == 2 -> "\[语音\]"/);
   assert.match(pushSvcKt4, /msgTypeStr == "VIDEO" \|\| msg\.type == 3 -> "\[视频\]"/);
 
-  // AndroidManifest: Android 11+ OEM package visibility <queries>
+  // AndroidManifest: Android 11+ OEM package visibility <queries> & exact alarm permission
   const manifestXml = fs.readFileSync(
     new URL('../android/app/src/main/AndroidManifest.xml', import.meta.url),
     'utf8',
   );
+  assert.ok(
+    manifestXml.includes('android.permission.SCHEDULE_EXACT_ALARM'),
+    'AndroidManifest.xml missing SCHEDULE_EXACT_ALARM',
+  );
   for (const pkg of [
     'com.miui.securitycenter',
     'com.miui.powerkeeper',
+    'com.xiaomi.misettings',
     'com.oplus.battery',
+    'com.oplus.safecenter',
     'com.coloros.safecenter',
     'com.coloros.oppoguardelf',
     'com.heytap.market',
     'com.iqoo.secure',
+    'com.iqoo.powersaving',
     'com.vivo.permissionmanager',
+    'com.vivo.abe',
     'com.huawei.systemmanager',
     'com.hihonor.systemmanager',
     'com.samsung.android.lool',

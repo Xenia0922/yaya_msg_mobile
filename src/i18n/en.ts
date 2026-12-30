@@ -3144,4 +3144,65 @@ export const en: Record<string, string> = {
   '带「已由分组包含」标记的成员来自自定义分组，如需整体移除请取消对应分组':
     'Members marked "Included by group" come from custom groups; deselect the group to remove them together.',
   '查看全部已选（共 {count} 人）': 'View all {count} selected members',
+  '精确唤醒闹钟（防休眠延迟）': 'Exact wakeup alarm (anti-sleep delay)',
+  '允许后台定时准点探活连接，解决小米等系统锁屏十几分钟才推送的问题':
+    'Allows on-time background keepalive checks to prevent 10+ minute lock-screen delays on Xiaomi and similar ROMs',
+  '未能打开精确闹钟设置，请在系统应用信息中手动开启':
+    'Could not open Exact Alarm settings; enable it manually in App Info',
+  小米自启动权限: 'Xiaomi Auto-start permission',
+  '点击直达系统自启动管理，确保牙牙消息已允许自启动':
+    'Tap to open system Auto-start manager and make sure Yaya Message is allowed',
+  '厂商防杀后台设置（{brand}）': 'Background protection settings ({brand})',
+  '关闭锁屏断网 / 省电设置': 'Lock-screen network / battery',
+  允许后台高耗电: 'Allow high background power',
+  更多省电与启动管理: 'More battery & launch settings',
+  '未能打开更多省电设置，请在系统手机管家中手动查找':
+    'Could not open additional battery settings; check your system Phone Manager manually',
+  '① 应用信息 → 开启「自启动」，并在「省电策略」选择「无限制」（切勿选智能限制）':
+    '① App Info → Enable "Autostart" and set Battery Saver to "No restrictions" (not Smart restrictions)',
+  '② 点击上方「精确唤醒闹钟」允许闹钟和提醒，防止系统合并休眠导致延迟十几分钟':
+    '② Tap "Exact wakeup alarm" above and allow Alarms & reminders to prevent 10+ minute sleep batching delays',
+  '③ 手机管家 → 电池 → 更多设置：关闭「锁屏后断开数据」与「锁屏后清理内存」':
+    '③ Security → Battery → Additional features: turn off "Turn off mobile data when device is locked" and "Clear cache when device is locked"',
+  '④ 最近任务长按「牙牙消息」卡片点锁图标加锁，并确保悬浮/锁屏通知已开':
+    '④ In Recent Apps, long-press the Yaya Message card, tap the lock icon, and ensure floating/lock-screen notifications are on',
+  '① 耗电管理 → 开启「允许自启动」与「允许完全后台行为」':
+    '① Battery / Power Management → Enable "Allow auto-launch" and "Allow background activity"',
+  '② 电池 → 更多设置：关闭「睡眠待机优化」或将本应用移出深度休眠':
+    '② Battery → More settings: turn off "Sleep standby optimization" or remove this app from deep sleep',
+  '③ 点上方「房间发言横幅弹窗」手动开启「横幅通知」与锁屏显示，并在最近任务锁卡':
+    '③ Tap "Room message banner" above to enable Banners and Lock Screen display, and lock the card in Recent Apps',
+  '① 点击「允许后台高耗电」将牙牙消息设为允许，并开启「允许自启动」':
+    '① Tap "Allow high background power", allow Yaya Message, and enable "Autostart"',
+  '② 电池 → 后台耗电管理 → 选择「允许后台高耗电」，关闭系统睡眠模式断网':
+    '② Battery → Background power consumption management → Choose "High background power usage" and disable sleep network cut-off',
+  '③ 最近任务下拉卡片加锁，并允许精确唤醒闹钟与悬浮通知':
+    '③ Pull down the card in Recent Apps to lock it, and allow exact alarms and floating notifications',
+  '① 应用启动管理 → 找到牙牙消息，关闭「自动管理」':
+    '① App launch → Find Yaya Message and turn off "Manage automatically"',
+  '② 手动全开「允许自启动」「允许关联启动」「允许后台活动」三项开关':
+    '② Manually enable all three: "Auto-launch", "Secondary launch", and "Run in background"',
+  '③ 电池 → 更多电池设置 → 开启「休眠时始终保持网络连接」，并在最近任务下拉锁卡':
+    '③ Battery → More battery settings → Enable "Stay connected when device sleeps", and lock the card in Recent Apps',
+  '① 应用启动管理 → 关闭牙牙消息「自动管理」，全开自启动 / 关联启动 / 后台活动':
+    '① App launch → Turn off "Manage automatically" for Yaya Message and enable Auto-launch, Secondary launch, and Run in background',
+  '② 电池 → 更多电池设置 → 开启「休眠时始终保持网络连接」并允许精确唤醒闹钟':
+    '② Battery → More battery settings → Enable "Stay connected when device sleeps" and allow exact wakeup alarms',
+  '③ 最近任务下拉卡片加锁，确保各消息渠道悬浮通知与提示音已开启':
+    '③ Pull down the card in Recent Apps to lock it, and confirm banner notifications and sound are enabled for each channel',
+  '① 应用信息 → 电池 → 选择「不受限制」': '① App Info → Battery → Select "Unrestricted"',
+  '② 设备维护 → 电池 → 后台使用限制：将牙牙消息加入「永不自动休眠的应用」':
+    '② Device Care → Battery → Background usage limits: add Yaya Message to "Never sleeping apps"',
+  '③ 允许精确唤醒闹钟与通知权限，防止 Doze 休眠合并延迟推送':
+    '③ Allow exact wakeup alarms and notifications to prevent Doze batching delays',
+  '① 手机管家 → 权限管理 → 后台管理：将牙牙消息设为「保持后台运行」':
+    '① Phone Manager → Permissions → Background management: set Yaya Message to "Keep running in background"',
+  '② 电池管理中将本应用设为不受省电限制，并在最近任务下拉加锁':
+    '② Set this app to unrestricted in Battery Management and lock the card in Recent Apps',
+  '① 将牙牙消息加入电池优化白名单（设为不受限制）并允许精确唤醒闹钟':
+    '① Add Yaya Message to the battery optimization whitelist (Unrestricted) and allow exact wakeup alarms',
+  '② 在系统管家中开启自启动与后台运行权限，并在最近任务锁定卡片':
+    '② Enable Auto-start and background running in your system manager, and lock the card in Recent Apps',
+  '已内置 3 分钟精确防休眠探活、Doze 唤醒自动补拉与 15 分钟系统持久化守护。':
+    'Includes a built-in 3-minute exact keepalive check, Doze wakeup catch-up sync, and 15-minute system persistence guard.',
 };

@@ -77,9 +77,13 @@ export interface PushRuntimeStatus {
   stoppedByNotification?: boolean;
 }
 
+export type PushOemBrandKey =
+  'xiaomi' | 'coloros' | 'vivo' | 'huawei' | 'honor' | 'samsung' | 'meizu' | 'generic';
+
 export interface PushDiagnostics extends PushRuntimeStatus {
   manufacturer: string;
   brandLabel: string;
+  brandKey?: PushOemBrandKey;
   sdkInt: number;
   notificationsEnabled: boolean;
   postNotificationsGranted: boolean;
@@ -88,8 +92,11 @@ export interface PushDiagnostics extends PushRuntimeStatus {
   pmChannelImportance?: number;
   liveChannelImportance?: number;
   ignoringBatteryOptimizations: boolean;
+  canScheduleExactAlarms?: boolean;
+  miuiAutostartState?: 'allowed' | 'denied' | 'unknown';
   hasOemAutostartEntry: boolean;
   hasOemBatteryEntry: boolean;
+  hasOemPowerDetailEntry?: boolean;
 }
 
 export interface PushFlipCheckResult {
@@ -148,6 +155,8 @@ interface PushNotifyNative {
   openNotificationSettings(channelId: string | null): Promise<boolean>;
   openOemAutostartSettings(): Promise<boolean>;
   openOemBatterySettings(): Promise<boolean>;
+  openExactAlarmSettings?(): Promise<boolean>;
+  openOemPowerDetailSettings?(): Promise<boolean>;
   sendTestNotification(): Promise<boolean>;
   consumePendingNavigation(): Promise<PushNavigationPayload | null>;
   drainGlobalFeedSpool?(): Promise<unknown[]>;
@@ -368,6 +377,24 @@ export async function openOemBatterySettings(): Promise<boolean> {
   if (!isPushNotifyAvailable || !nativeMod?.openOemBatterySettings) return false;
   try {
     return Boolean(await nativeMod.openOemBatterySettings());
+  } catch {
+    return false;
+  }
+}
+
+export async function openExactAlarmSettings(): Promise<boolean> {
+  if (!isPushNotifyAvailable || !nativeMod?.openExactAlarmSettings) return false;
+  try {
+    return Boolean(await nativeMod.openExactAlarmSettings());
+  } catch {
+    return false;
+  }
+}
+
+export async function openOemPowerDetailSettings(): Promise<boolean> {
+  if (!isPushNotifyAvailable || !nativeMod?.openOemPowerDetailSettings) return false;
+  try {
+    return Boolean(await nativeMod.openOemPowerDetailSettings());
   } catch {
     return false;
   }

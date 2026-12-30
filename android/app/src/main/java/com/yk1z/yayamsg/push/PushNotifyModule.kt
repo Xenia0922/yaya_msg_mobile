@@ -418,6 +418,7 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
       val cfg = PushConfigStore.load(reactContext)
       val map = Arguments.createMap().apply {
         putString("manufacturer", diag["manufacturer"] as? String ?: "")
+        putString("brandKey", diag["brandKey"] as? String ?: "generic")
         putString("brandLabel", diag["brandLabel"] as? String ?: "")
         putInt("sdkInt", diag["sdkInt"] as? Int ?: 0)
         putBoolean("notificationsEnabled", diag["notificationsEnabled"] as? Boolean ?: false)
@@ -427,8 +428,11 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
         putInt("pmChannelImportance", diag["pmChannelImportance"] as? Int ?: 0)
         putInt("liveChannelImportance", diag["liveChannelImportance"] as? Int ?: 0)
         putBoolean("ignoringBatteryOptimizations", diag["ignoringBatteryOptimizations"] as? Boolean ?: false)
+        putBoolean("canScheduleExactAlarms", diag["canScheduleExactAlarms"] as? Boolean ?: true)
+        putString("miuiAutostartState", diag["miuiAutostartState"] as? String ?: "unknown")
         putBoolean("hasOemAutostartEntry", diag["hasOemAutostartEntry"] as? Boolean ?: false)
         putBoolean("hasOemBatteryEntry", diag["hasOemBatteryEntry"] as? Boolean ?: false)
+        putBoolean("hasOemPowerDetailEntry", diag["hasOemPowerDetailEntry"] as? Boolean ?: false)
         // Merged live status
         putBoolean("running", PushKeepAliveService.isRunning)
         putBoolean("globalFeedConnected", PushKeepAliveService.isGlobalFeedConnected)
@@ -485,6 +489,24 @@ class PushNotifyModule(private val reactContext: ReactApplicationContext) :
       promise.resolve(PushOemHelper.openOemBatterySettings(reactContext))
     } catch (t: Throwable) {
       promise.reject("E_PUSH_BATTERY", t)
+    }
+  }
+
+  @ReactMethod
+  fun openExactAlarmSettings(promise: Promise) {
+    try {
+      promise.resolve(PushOemHelper.openExactAlarmSettings(reactContext))
+    } catch (t: Throwable) {
+      promise.reject("E_PUSH_EXACT_ALARM", t)
+    }
+  }
+
+  @ReactMethod
+  fun openOemPowerDetailSettings(promise: Promise) {
+    try {
+      promise.resolve(PushOemHelper.openOemPowerDetailSettings(reactContext))
+    } catch (t: Throwable) {
+      promise.reject("E_PUSH_POWER_DETAIL", t)
     }
   }
 
