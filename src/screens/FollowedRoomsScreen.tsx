@@ -162,7 +162,7 @@ import { shareRemoteImage } from '../services/shareImage';
 import { useSettingsStore, useMemberStore, useUiStore } from '../store';
 import { CenterSpinner } from '../components/Loaders';
 import { EmptyState, ErrorState } from '../components/StateViews';
-import { FadeInView, ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable, SpringDisclosure } from '../components/Motion';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { AppRefreshControl } from '../components/AppRefreshControl';
 import {
@@ -12529,23 +12529,25 @@ export default function FollowedRoomsScreen() {
                   </View>
 
                   {roomFilterOpen ? (
-                    <RoomFilterPanel
-                      typeOptions={roomTypeFilterOptions}
-                      dateOptions={roomDateFilterOptions}
-                      availableDates={roomAvailableDates}
-                      selectedTypes={roomMsgTypeFilters}
-                      selectedDate={roomDateFilter}
-                      typeCounts={roomTypeCounts}
-                      isSpecificDateActive={isSpecificDateActive}
-                      customDateChipLabel={customDateChipLabel}
-                      hasActiveFilters={hasActiveRoomFilters}
-                      palette={palette}
-                      resetLabel={t('重置')}
-                      onToggleType={toggleRoomMsgTypeFilter}
-                      onSelectDate={selectRoomDateFilter}
-                      onOpenCalendar={handleOpenDateJump}
-                      onReset={resetRoomFilters}
-                    />
+                    <SpringDisclosure>
+                      <RoomFilterPanel
+                        typeOptions={roomTypeFilterOptions}
+                        dateOptions={roomDateFilterOptions}
+                        availableDates={roomAvailableDates}
+                        selectedTypes={roomMsgTypeFilters}
+                        selectedDate={roomDateFilter}
+                        typeCounts={roomTypeCounts}
+                        isSpecificDateActive={isSpecificDateActive}
+                        customDateChipLabel={customDateChipLabel}
+                        hasActiveFilters={hasActiveRoomFilters}
+                        palette={palette}
+                        resetLabel={t('重置')}
+                        onToggleType={toggleRoomMsgTypeFilter}
+                        onSelectDate={selectRoomDateFilter}
+                        onOpenCalendar={handleOpenDateJump}
+                        onReset={resetRoomFilters}
+                      />
+                    </SpringDisclosure>
                   ) : null}
                 </View>
 

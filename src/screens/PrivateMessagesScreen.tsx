@@ -41,7 +41,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../navigation/types';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
-import { FadeInView, ScalePressable } from '../components/Motion';
+import { FadeInView, ScalePressable, SpringDisclosure } from '../components/Motion';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { CenterSpinner } from '../components/Loaders';
 import { EmptyState, ErrorState } from '../components/StateViews';
@@ -3865,7 +3865,7 @@ export default function PrivateMessagesScreen() {
               />
 
               {chatSearchOpen ? (
-                <View
+                <SpringDisclosure
                   style={[
                     styles.chatSearchBar,
                     { backgroundColor: palette.fill2, borderColor: palette.innerStroke },
@@ -3904,7 +3904,7 @@ export default function PrivateMessagesScreen() {
                       />
                     </ScalePressable>
                   ) : null}
-                </View>
+                </SpringDisclosure>
               ) : null}
 
               <View style={styles.screen}>

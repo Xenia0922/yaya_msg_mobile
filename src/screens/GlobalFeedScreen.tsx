@@ -24,6 +24,7 @@ import { GlassSegmented } from '../components/GlassSegmented';
 import { SearchBar } from '../components/SearchBar';
 import { NetworkImage } from '../components/NetworkImage';
 import { EmptyState } from '../components/StateViews';
+import { SpringDisclosure } from '../components/Motion';
 import { ListBottomSpacer } from '../components/ListBottomSpacer';
 import { showDialog } from '../components/AppDialog';
 import { useMemberStore, useSettingsStore, useUiStore } from '../store';
@@ -1094,7 +1095,7 @@ export default function GlobalFeedScreen() {
         </View>
 
         {filtersExpanded ? (
-          <View style={styles.filterDrawer}>
+          <SpringDisclosure style={styles.filterDrawer}>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -1132,38 +1133,40 @@ export default function GlobalFeedScreen() {
             </ScrollView>
 
             {selectedGroup !== 'ALL' && activeTeamTabs.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={styles.chipRow}
-              >
-                {['ALL', ...activeTeamTabs].map((team) => {
-                  const active = selectedTeam === team;
-                  return (
-                    <Pressable
-                      key={team}
-                      onPress={() => setSelectedTeam(team)}
-                      style={[
-                        styles.typeFilterChip,
-                        {
-                          backgroundColor: active ? palette.tintSoft : palette.fill2,
-                          borderColor: active ? palette.tintBorder : palette.hairline,
-                        },
-                      ]}
-                    >
-                      <Text
+              <SpringDisclosure>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={styles.chipRow}
+                >
+                  {['ALL', ...activeTeamTabs].map((team) => {
+                    const active = selectedTeam === team;
+                    return (
+                      <Pressable
+                        key={team}
+                        onPress={() => setSelectedTeam(team)}
                         style={[
-                          styles.filterChipText,
-                          { color: active ? palette.tint : palette.labelSecondary },
+                          styles.typeFilterChip,
+                          {
+                            backgroundColor: active ? palette.tintSoft : palette.fill2,
+                            borderColor: active ? palette.tintBorder : palette.hairline,
+                          },
                         ]}
                       >
-                        {team === 'ALL' ? t('全部队伍') : team}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+                        <Text
+                          style={[
+                            styles.filterChipText,
+                            { color: active ? palette.tint : palette.labelSecondary },
+                          ]}
+                        >
+                          {team === 'ALL' ? t('全部队伍') : team}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </SpringDisclosure>
             ) : null}
 
             {roomGroups.length > 0 ? (
@@ -1246,7 +1249,7 @@ export default function GlobalFeedScreen() {
                 );
               })}
             </ScrollView>
-          </View>
+          </SpringDisclosure>
         ) : null}
       </View>
     ),
@@ -1520,7 +1523,9 @@ const styles = StyleSheet.create({
   filterToggleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
+    minWidth: 78,
     height: 38,
     paddingHorizontal: 11,
     borderRadius: radii.pill,
@@ -1532,6 +1537,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
   },
   filterDrawer: {
     gap: 8,

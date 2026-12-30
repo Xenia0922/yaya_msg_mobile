@@ -702,10 +702,7 @@ export default function OnMicScreen() {
   );
 
   const progressTotal = scanTotal || scanMemberTotal;
-  const hasDualRoom = useMemo(
-    () => visibleEntries.some((e) => e.bigVoice && e.smallVoice),
-    [visibleEntries],
-  );
+  const hasDualRoom = useMemo(() => entries.some((e) => e.bigVoice && e.smallVoice), [entries]);
 
   return (
     <View style={[styles.container, { backgroundColor: 'transparent' }]}>

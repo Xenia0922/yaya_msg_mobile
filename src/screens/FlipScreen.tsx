@@ -1381,16 +1381,21 @@ export default function FlipScreen() {
       map.get(key)!.push(f);
     }
     const flat: { type: 'header' | 'item'; key: string; title?: string; item?: any }[] = [];
+    const seenKeyCounts = new Map<string, number>();
     for (const k of order) {
       flat.push({ type: 'header', key: `h-${k}`, title: k });
 
-      map.get(k)!.forEach((it, idx) =>
+      for (const it of map.get(k)!) {
+        const rawId = String(it.questionId || it.id || '').trim();
+        const baseKey = rawId ? `i-${rawId}` : `i-missing-${k}`;
+        const seen = seenKeyCounts.get(baseKey) || 0;
+        seenKeyCounts.set(baseKey, seen + 1);
         flat.push({
           type: 'item',
-          key: `i-${String(it.questionId || it.id || 'x')}-${idx}`,
+          key: seen === 0 ? baseKey : `${baseKey}-dup${seen}`,
           item: it,
-        }),
-      );
+        });
+      }
     }
     return flat;
   }, [filteredFlips, t]);
@@ -1419,7 +1424,7 @@ export default function FlipScreen() {
       string,
       { name: string; count: number; cost: number; avatar: string }
     >();
-    for (const f of typeScopedFlips) {
+    for (const f of flips) {
       const rec = f as any;
       const mn = memberName(rec, t('成员'));
       const cur = memberMap.get(mn) || {
@@ -1453,7 +1458,7 @@ export default function FlipScreen() {
       memberCostByName: new Map(memberRank.map((m) => [m.name, m.cost])),
       avgStr: fmtDur(answered > 0 ? durSum / answered : 0),
     };
-  }, [filteredFlips, memberScopedFlips, typeScopedFlips, resolveFlipMemberAvatar, t]);
+  }, [filteredFlips, flips, memberScopedFlips, resolveFlipMemberAvatar, t]);
 
   const activeMemberAvatar = memberFilter ? resolveFlipMemberAvatar(memberFilter) : '';
 
@@ -1867,16 +1872,17 @@ export default function FlipScreen() {
           </View>
         </View>
 
-        {filteredFlips.length > 0 ? (
+        {flips.length > 0 ? (
           <>
             <View style={[styles.funEntryDivider, { backgroundColor: palette.hairline }]} />
             <ScalePressable
               pressedScale={0.98}
+              disabled={filteredFlips.length === 0}
               onPress={() => {
                 hapticSelection();
                 setFunReportOpen(true);
               }}
-              style={styles.funEntryRow}
+              style={[styles.funEntryRow, { opacity: filteredFlips.length === 0 ? 0.45 : 1 }]}
             >
               <View style={styles.funEntryLeft}>
                 <MaterialCommunityIcons name="chart-box-outline" size={16} color={palette.tint} />
@@ -2247,6 +2253,8 @@ export default function FlipScreen() {
                     { color: active ? palette.onTint : palette.label },
                   ]}
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
                 >
                   {opt.label}
                 </Text>
@@ -3462,7 +3470,7 @@ export default function FlipScreen() {
           keyExtractor={flipRowKeyExtractor}
           ListHeaderComponent={statsHeader}
 
-          contentContainerStyle={{ paddingBottom: listBottomInset }}
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: listBottomInset }}
           keyboardDismissMode="on-drag"
           initialNumToRender={12}
           maxToRenderPerBatch={12}
@@ -3480,42 +3488,44 @@ export default function FlipScreen() {
           }}
           onEndReachedThreshold={0.5}
           ListEmptyComponent={
-            !useSettingsStore.getState().settings.p48Token ? (
-              <LoginPrompt hint={t('查看翻牌记录需要登录')} />
-            ) : loading && flips.length === 0 ? (
-              <FadeInView duration={180} distance={4}>
-                <CenterSpinner />
-              </FadeInView>
-            ) : statusError ? (
-              <ErrorState
-                title={t('加载失败')}
-                hint={status}
-                onAction={() => {
-                  pageRef.current = 1;
-                  nextOffsetRef.current = 0;
-                  void loadFlips(1, true);
-                }}
-              />
-            ) : flips.length > 0 && (!!memberFilter || typeFilter > 0 || unansweredOnly) ? (
-              <EmptyState
-                icon="filter-off-outline"
-                title={t('当前筛选暂无翻牌记录')}
-                hint={t('可切换翻牌类型或成员筛选')}
-                actionLabel={t('重置筛选')}
-                onAction={() => {
-                  hapticSelection();
-                  setMemberFilter('');
-                  setTypeFilter(0);
-                  setUnansweredOnly(false);
-                }}
-              />
-            ) : (
-              <EmptyState
-                icon="card-text-outline"
-                title={t('暂无翻牌记录')}
-                hint={t('去发送翻牌查询历史记录')}
-              />
-            )
+            <View style={styles.listEmptyWrap}>
+              {!useSettingsStore.getState().settings.p48Token ? (
+                <LoginPrompt hint={t('查看翻牌记录需要登录')} />
+              ) : loading && flips.length === 0 ? (
+                <FadeInView duration={180} distance={4}>
+                  <CenterSpinner />
+                </FadeInView>
+              ) : statusError ? (
+                <ErrorState
+                  title={t('加载失败')}
+                  hint={status}
+                  onAction={() => {
+                    pageRef.current = 1;
+                    nextOffsetRef.current = 0;
+                    void loadFlips(1, true);
+                  }}
+                />
+              ) : flips.length > 0 && (!!memberFilter || typeFilter > 0 || unansweredOnly) ? (
+                <EmptyState
+                  icon="filter-off-outline"
+                  title={t('当前筛选暂无翻牌记录')}
+                  hint={t('可切换翻牌类型或成员筛选')}
+                  actionLabel={t('重置筛选')}
+                  onAction={() => {
+                    hapticSelection();
+                    setMemberFilter('');
+                    setTypeFilter(0);
+                    setUnansweredOnly(false);
+                  }}
+                />
+              ) : (
+                <EmptyState
+                  icon="card-text-outline"
+                  title={t('暂无翻牌记录')}
+                  hint={t('去发送翻牌查询历史记录')}
+                />
+              )}
+            </View>
           }
         />
       </FadeInView>
@@ -3791,7 +3801,12 @@ const styles = StyleSheet.create({
   },
   statCell: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
   statDivider: { width: StyleSheet.hairlineWidth, height: 28 },
-  statValue: { fontSize: 18, fontFamily: fontFamily.system, fontWeight: '900' },
+  statValue: {
+    fontSize: 18,
+    fontFamily: fontFamily.system,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
   statLabel: { fontSize: 11, fontFamily: fontFamily.system, marginTop: 2 },
   distDivider: { height: StyleSheet.hairlineWidth, marginVertical: 12 },
   distSection: { gap: 8 },
@@ -3821,7 +3836,12 @@ const styles = StyleSheet.create({
   },
   distDot: { width: 7, height: 7, borderRadius: 3.5, borderCurve: 'continuous' },
   distLegendLabel: { fontSize: 12, fontFamily: fontFamily.system },
-  distLegendCount: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '700' },
+  distLegendCount: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   funEntryDivider: { height: StyleSheet.hairlineWidth, marginTop: 12, marginBottom: 10 },
   funEntryRow: {
     flexDirection: 'row',
@@ -3902,11 +3922,11 @@ const styles = StyleSheet.create({
   rankBarFill: { height: '100%', borderRadius: 2, borderCurve: 'continuous' },
   sectionHeaderRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    columnGap: 10,
-    rowGap: 8,
+    gap: 8,
+    minHeight: 34,
     marginHorizontal: 16,
     marginTop: 10,
     marginBottom: 6,
@@ -3914,17 +3934,20 @@ const styles = StyleSheet.create({
   typeFilterRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 8,
     marginHorizontal: 16,
     marginBottom: 6,
   },
   typeFilterChip: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
-    height: 30,
-    paddingHorizontal: 11,
+    height: 34,
+    paddingHorizontal: 6,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
@@ -3952,22 +3975,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: fontFamily.system,
     fontWeight: '600',
-    flexShrink: 1,
-    minWidth: 120,
+    fontVariant: ['tabular-nums'],
+    flex: 1,
+    minWidth: 0,
   },
   sectionFilterActions: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     gap: 6,
-    flexShrink: 1,
-    maxWidth: '100%',
+    flexShrink: 0,
   },
   statusFilterPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    height: 32,
+    height: 30,
     paddingHorizontal: 10,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
@@ -3977,7 +4000,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    height: 32,
+    height: 30,
     paddingHorizontal: 12,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
@@ -3986,8 +4009,8 @@ const styles = StyleSheet.create({
   memberFilterActiveWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    height: 32,
-    maxWidth: 184,
+    height: 30,
+    maxWidth: 132,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
@@ -4070,6 +4093,10 @@ const styles = StyleSheet.create({
   },
   sheetRowName: { flex: 1, fontSize: 14, fontFamily: fontFamily.system, fontWeight: '600' },
   sheetRowCount: { fontSize: 12, fontFamily: fontFamily.system, fontWeight: '600' },
+  listEmptyWrap: {
+    minHeight: 220,
+    justifyContent: 'center',
+  },
   statusText: { margin: 12, textAlign: 'center', fontSize: 13, fontFamily: fontFamily.system },
 
   card: {

@@ -506,6 +506,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: '600',
     fontFamily: fontFamily.system,
+    fontVariant: ['tabular-nums'],
     includeFontPadding: false,
     textAlignVertical: 'center',
     ...Platform.select({ android: { paddingTop: 1 }, default: null }),

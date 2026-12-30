@@ -24,7 +24,7 @@ import { Button } from '../components/Button';
 import { SearchBar } from '../components/SearchBar';
 import { Skeleton } from '../components/Skeleton';
 import { PerfFlatList } from '../components/PerfFlatList';
-import { ScalePressable } from '../components/Motion';
+import { ScalePressable, SpringDisclosure } from '../components/Motion';
 import { EmptyState, ErrorState } from '../components/StateViews';
 import pocketApi from '../api/pocket48';
 import { errorMessage, unwrapList } from '../utils/data';
@@ -1424,7 +1424,7 @@ export default function InvoiceScreen() {
               />
 
               {monthMode === 'month' ? (
-                <View style={styles.monthStepper}>
+                <SpringDisclosure style={styles.monthStepper}>
                   <Pressable
                     onPress={() => shiftSelectedMonth(-1)}
                     disabled={!canShiftPrev}
@@ -1481,7 +1481,7 @@ export default function InvoiceScreen() {
                   >
                     <MaterialCommunityIcons name="chevron-right" size={18} color={palette.label} />
                   </Pressable>
-                </View>
+                </SpringDisclosure>
               ) : null}
 
               <SearchBar
@@ -2362,6 +2362,7 @@ const styles = StyleSheet.create({
   metaNoteText: {
     fontSize: 11,
     lineHeight: 15,
+    minHeight: 30,
     fontFamily: fontFamily.system,
   },
   listContent: { paddingHorizontal: 16, paddingTop: 2, gap: 8 },

@@ -3679,7 +3679,7 @@ export default function MediaScreen() {
         <View style={{ paddingTop: hasTopControls ? 2 : headerOffset }}>
           {filterBarNode}
           {tab === 'fav' ? (
-            <FadeInView duration={180} distance={3} style={styles.favSubFilterRow}>
+            <SpringDisclosure style={styles.favSubFilterRow}>
               <View style={styles.favTypePillGroup}>
                 {(
                   [
@@ -3727,7 +3727,7 @@ export default function MediaScreen() {
                   ? `${vodFavorites.length}`
                   : `${list.length}/${vodFavorites.length}`}
               </Text>
-            </FadeInView>
+            </SpringDisclosure>
           ) : null}
         </View>
 
