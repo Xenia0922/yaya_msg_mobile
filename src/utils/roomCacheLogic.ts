@@ -254,25 +254,18 @@ export function mergeIncrementalRoomMessages<T extends RoomMessageWire>(
           hasGap = true;
         }
       } else if (hasOlderCached) {
-        const cachedIds = new Set<string>();
         let newestUnmatchedCached = 0;
         for (const m of cleanCached) {
-          const k = roomMessageStableKey(m);
-          if (k) cachedIds.add(k);
-          for (const id of collectStableIds(m)) cachedIds.add(id);
           if (!matchesIdSet(m, incomingIds)) {
             const ts = extractRoomMessageTimeMs(m);
             if (ts > newestUnmatchedCached) newestUnmatchedCached = ts;
           }
         }
-        const bottomIncomingMatchesCache =
-          Number.isFinite(oldestIncoming) &&
-          filteredIncoming.some(
-            (m) => extractRoomMessageTimeMs(m) === oldestIncoming && matchesIdSet(m, cachedIds),
-          );
+        // 无 contiguousNewestMs 的旧缓存可能内部已含断层（如顶部 20:03 重叠但中间缺 19:xx，下方仍是 16:41）：
+        // 只有新窗口下界真正覆盖到了旧缓存未重叠部分（windowFloor <= newestUnmatchedCached）才视作无断层，
+        // 否则触发一次干净自愈重建并重置翻页游标。
         const coveredByWindow = newestUnmatchedCached > 0 && windowFloor <= newestUnmatchedCached;
-        const bridgedAtBottom = bottomIncomingMatchesCache && windowFloor >= oldestIncoming;
-        if (!coveredByWindow && !bridgedAtBottom) {
+        if (!coveredByWindow) {
           hasGap = true;
         }
       }

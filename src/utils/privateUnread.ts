@@ -1,12 +1,40 @@
+const CONVERSATION_UNREAD_KEYS = ['noreadNum', 'unreadNum', 'unreadCount', 'unread'] as const;
+
+export function getConversationUnreadCount(item: unknown): number {
+  if (!item || typeof item !== 'object') return 0;
+  const conv = item as Record<string, unknown>;
+  for (const key of CONVERSATION_UNREAD_KEYS) {
+    const raw = conv[key];
+    if (raw === null || raw === undefined) continue;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) {
+        return n > 0 ? Math.floor(n) : 0;
+      }
+      continue;
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw > 0 ? Math.floor(raw) : 0;
+    }
+  }
+  return 0;
+}
+
+export function clearConversationUnread<T extends Record<string, unknown>>(item: T): T {
+  const next: Record<string, unknown> = { ...item, noreadNum: 0 };
+  if (Object.prototype.hasOwnProperty.call(item, 'unreadNum')) next.unreadNum = 0;
+  if (Object.prototype.hasOwnProperty.call(item, 'unreadCount')) next.unreadCount = 0;
+  if (Object.prototype.hasOwnProperty.call(item, 'unread')) next.unread = 0;
+  return next as T;
+}
+
 export function sumPrivateConversationUnread(list: unknown): number | null {
   if (!Array.isArray(list)) return null;
   let total = 0;
   for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const conv = item as Record<string, unknown>;
-    const raw = conv.noreadNum ?? conv.unreadNum ?? conv.unreadCount ?? conv.unread ?? 0;
-    const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) total += Math.floor(n);
+    total += getConversationUnreadCount(item);
   }
   return total;
 }

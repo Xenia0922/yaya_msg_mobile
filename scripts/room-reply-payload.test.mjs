@@ -206,6 +206,11 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     msgType: 'TEAM_VOICE',
     bodys: { messageType: 'TEAM_VOICE', operateType: 'openVoice' },
   };
+  const personalVoice = {
+    msgType: 'PERSONAL_VOICE',
+    fromAccount: '20260917212815_ggut1bmq27vx7kj',
+    bodys: { messageType: 'PERSONAL_VOICE', personalVoiceInfo: { operateType: 'close' } },
+  };
   const voiceOp = {
     msgType: 'VOICE_OPERATE',
     bodys: { messageType: 'VOICE_OPERATE' },
@@ -222,6 +227,10 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
   assert.equal(dataMod.isDeletedMessage(teamVoice), false);
   assert.equal(dataMod.isHiddenControlMessage(teamVoice), true);
   assert.equal(dataMod.messageText(teamVoice), '');
+  assert.equal(dataMod.isDeletedMessage(personalVoice), false);
+  assert.equal(dataMod.isHiddenControlMessage(personalVoice), true);
+  assert.equal(dataMod.messageText(personalVoice), '');
+  assert.equal(dataMod.messagePreviewText(personalVoice), '');
   assert.equal(dataMod.isDeletedMessage(voiceOp), false);
   assert.equal(dataMod.isHiddenControlMessage(voiceOp), true);
   assert.equal(dataMod.messageText(voiceOp), '');

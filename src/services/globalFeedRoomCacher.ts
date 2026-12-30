@@ -141,7 +141,40 @@ async function syncSingleFollowedRoom(
   if (queueGeneration !== startGen || readCurrentToken() !== token) return;
   const cachedContiguousMs = Number(existingSnapshot?.contiguousNewestMs || 0);
 
-  if (isValidQChatIdPair(cleanSid, channelId)) {
+  // 后台缓存固定只缓存成员本人消息（scope='idol'），优先走口袋官方 /homeowner 服务端直滤接口，
+  // 彻底避免热闹大房 QChat 40 条原始窗被粉丝消息刷满截断；仅在 HTTP 不可用时降级 QChat。
+  try {
+    const res = await pocketApi.getRoomMessages({
+      channelId,
+      serverId: cleanSid,
+      nextTime: 0,
+      fetchAll: false,
+    });
+    if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+    const list = unwrapList(res, [
+      'content.messageList',
+      'content.message',
+      'content.messages',
+      'content.list',
+      'data.messageList',
+      'data.message',
+      'messageList',
+      'message',
+      'messages',
+      'list',
+    ]);
+    const { visible } = filterVisibleRoomMessages(list.filter(Boolean) as RoomMessage[]);
+    if (visible.length) {
+      sorted = tagChannel(sortMessagesNewestFirst(visible), channelId);
+      freshNextTime = getNextTime(res, sorted);
+      sourceTruncated = freshNextTime > 0;
+      rawWindowOldestMs = 0;
+    }
+  } catch {
+    // HTTP 不可用时降级 QChat
+  }
+
+  if (!sorted.length && isValidQChatIdPair(cleanSid, channelId)) {
     try {
       const rawList = await fetchQChatRoomHistory({
         serverId: cleanSid,
@@ -152,7 +185,6 @@ async function syncSingleFollowedRoom(
         reverse: false,
       });
       if (queueGeneration !== startGen || readCurrentToken() !== token) return;
-      usedQChat = true;
       if (!rawList.length) return;
       const mapped = rawList.map((raw) => qchatToRoomMessage(raw)) as RoomMessage[];
       const { visible } = filterVisibleRoomMessages(mapped);
@@ -194,56 +226,25 @@ async function syncSingleFollowedRoom(
       const memberOnly = visible.filter((m) =>
         isQChatMemberMessage(m as RoomMessageWire, ownerIds, allMemberIds, fallbackRoom),
       );
+      if (!memberOnly.length) return;
       const oldest = rawList[rawList.length - 1];
       const oldestTs =
         Number(oldest?.time || 0) || getMessageTime(memberOnly[memberOnly.length - 1]);
       const qchatTruncated = rawList.length >= 40 && oldestTs > 0;
-      const sparseOrUnbridged =
-        qchatTruncated &&
-        (memberOnly.length < 12 || (cachedContiguousMs > 0 && oldestTs > cachedContiguousMs));
-      if (!memberOnly.length || sparseOrUnbridged) {
-        // 40 条原始 QChat 消息被粉丝刷满截断且成员消息稀疏或未衔接旧连续水位时，回退口袋官方房主接口避免吞中间消息
-        usedQChat = false;
-      } else {
-        sorted = tagChannel(sortMessagesNewestFirst(memberOnly), channelId);
-        rawWindowOldestMs = oldestTs;
-        freshNextTime = qchatTruncated ? oldestTs : 0;
-        sourceTruncated = qchatTruncated;
+      if (qchatTruncated && cachedContiguousMs > 0 && oldestTs > cachedContiguousMs) {
+        // 降级 QChat 仍被截断且未触达旧水位，标记为截断交由 mergeIncrementalRoomMessages 处理
       }
+      usedQChat = true;
+      sorted = tagChannel(sortMessagesNewestFirst(memberOnly), channelId);
+      rawWindowOldestMs = oldestTs;
+      freshNextTime = qchatTruncated ? oldestTs : 0;
+      sourceTruncated = qchatTruncated;
     } catch {
-      // QChat 不可用时回退 HTTP
-      usedQChat = false;
+      return;
     }
   }
 
-  if (!usedQChat) {
-    const res = await pocketApi.getRoomMessages({
-      channelId,
-      serverId: cleanSid,
-      nextTime: 0,
-      fetchAll: false,
-    });
-    if (queueGeneration !== startGen || readCurrentToken() !== token) return;
-    const list = unwrapList(res, [
-      'content.messageList',
-      'content.message',
-      'content.messages',
-      'content.list',
-      'data.messageList',
-      'data.message',
-      'messageList',
-      'message',
-      'messages',
-      'list',
-    ]);
-    const { visible } = filterVisibleRoomMessages(list.filter(Boolean) as RoomMessage[]);
-    if (!visible.length) return;
-
-    sorted = tagChannel(sortMessagesNewestFirst(visible), channelId);
-    freshNextTime = getNextTime(res, sorted);
-    sourceTruncated = freshNextTime > 0;
-    rawWindowOldestMs = 0;
-  }
+  if (!sorted.length) return;
 
   if (queueGeneration !== startGen || readCurrentToken() !== token) return;
   const fetchedNewestMs = sorted.length ? getMessageTime(sorted[0]) : 0;

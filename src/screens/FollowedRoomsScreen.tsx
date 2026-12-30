@@ -872,8 +872,18 @@ function computeRoomMedia(item: RoomMessageWire): RoomMedia | null {
     return null;
   }
 
-  if (msgType === 'EXPRESSIMAGE' || msgType === 'EXPRESS') {
-    const exprUrl = normalizeUrl(body?.expressImgInfo?.emotionRemote || body?.url || '');
+  const exprInfo = (body?.expressImgInfo || ext?.expressImgInfo) as WireRecord | undefined;
+  const bodyMsgType = String(body?.messageType || body?.msgType || '').toUpperCase();
+  if (
+    msgType === 'EXPRESSIMAGE' ||
+    msgType === 'EXPRESS' ||
+    bodyMsgType === 'EXPRESSIMAGE' ||
+    bodyMsgType === 'EXPRESS' ||
+    Boolean(exprInfo)
+  ) {
+    const exprUrl = normalizeUrl(
+      String(exprInfo?.emotionRemote || exprInfo?.emotionPattern || body?.url || ''),
+    );
     if (exprUrl) return { type: 'image' as const, url: exprUrl, title: t('表情') };
   }
 
@@ -6492,8 +6502,12 @@ export default function FollowedRoomsScreen() {
           ? pocketApi.getNimLoginInfo().catch(() => null)
           : Promise.resolve(null);
         const canUseQChat = isValidQChatIdPair(room.serverId, channelId);
+        // 「只看成员」优先走口袋官方 /homeowner 服务端直滤接口（避免热闹大房 QChat 被粉丝消息刷屏截断），
+        // HTTP 异常时再自动降级 QChat；「含粉丝」模式优先走 QChat 完整流。
         const useQChatDirect =
-          canUseQChat && !(nextMode === 'small' && smallRoomQuestionEnabledRef.current);
+          canUseQChat &&
+          includeFans &&
+          !(nextMode === 'small' && smallRoomQuestionEnabledRef.current);
         let usedQChatSource = false;
         let qchatMeta: {
           nextTime: number;
@@ -6974,7 +6988,9 @@ export default function FollowedRoomsScreen() {
             ? qchatHistoryCursorRef.current
             : null;
         const useQChatPaging =
-          canUseQChat && !(modeNow === 'small' && smallRoomQuestionEnabledRef.current);
+          canUseQChat &&
+          includeFans &&
+          !(modeNow === 'small' && smallRoomQuestionEnabledRef.current);
 
         const commitPage = (
           visible: RoomMessage[],
@@ -7612,7 +7628,9 @@ export default function FollowedRoomsScreen() {
     const seq = roomSeqRef.current;
     const canUseQChat = isValidQChatIdPair(selectedRoom.serverId, channelId);
     const useQChatRefresh =
-      canUseQChat && !(roomMode === 'small' && smallRoomQuestionEnabledRef.current);
+      canUseQChat &&
+      showFanMessages &&
+      !(roomMode === 'small' && smallRoomQuestionEnabledRef.current);
     refreshingRef.current = true;
     try {
       const cacheKey = `${channelId}_${showFanMessages ? 'all' : 'idol'}`;
@@ -11928,13 +11946,29 @@ export default function FollowedRoomsScreen() {
                       hapticSelection();
                       setRoomToolsSheetOpen(false);
                       const cid = activeChannelRef.current;
+                      const roomSnapshot = selectedRoom;
+                      const modeSnapshot = roomMode;
+                      const fansSnapshot = showFanMessages;
                       if (token && cid) {
+                        delete roomMessagesCache.current[`${cid}_all`];
+                        delete roomMessagesCache.current[`${cid}_idol`];
                         delete contiguousSyncedNewestRef.current[`${cid}_all`];
                         delete contiguousSyncedNewestRef.current[`${cid}_idol`];
                         delete lastPersistedCacheSigRef.current[`${cid}_all`];
                         delete lastPersistedCacheSigRef.current[`${cid}_idol`];
+                        roomMessagesChannelRef.current = '';
+                        roomMessagesRef.current = [];
+                        roomNextTimeRef.current = 0;
+                        hasMoreMessagesRef.current = true;
+                        setRoomLoadedOnce(false);
+                        setRoomMessages([]);
+                        setRoomNextTime(0);
+                        setHasMoreMessages(true);
                         void clearRoomCache(token, cid).then(() => {
                           showToast(t('已清除本房本地缓存'));
+                          if (roomSnapshot && activeChannelRef.current === cid) {
+                            void openRoom(roomSnapshot, modeSnapshot, fansSnapshot, 'internal');
+                          }
                         });
                       }
                     }}

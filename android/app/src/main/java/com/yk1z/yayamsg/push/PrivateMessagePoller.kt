@@ -253,7 +253,13 @@ object PrivateMessagePoller {
         setRequestProperty("pa", FlipReplyPoller.generatePa())
       }
 
-      val bodyBytes = JSONObject().apply { put("lastTime", now) }.toString().toByteArray(Charsets.UTF_8)
+      val bodyBytes = JSONObject()
+        .apply {
+          put("lastTime", 0L)
+          put("limit", 20)
+        }
+        .toString()
+        .toByteArray(Charsets.UTF_8)
       conn.outputStream.use { it.write(bodyBytes) }
 
       val httpCode = conn.responseCode

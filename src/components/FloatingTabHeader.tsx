@@ -217,6 +217,7 @@ export const FloatingHeaderAction = React.memo(function FloatingHeaderAction({
           style={[styles.badgePill, { backgroundColor: palette.danger }, badgeAnimStyle]}
         >
           <Text
+            allowFontScaling={false}
             style={[
               styles.badgeText,
               { color: palette.name === 'dark' ? palette.onTint : '#FFFFFF' },

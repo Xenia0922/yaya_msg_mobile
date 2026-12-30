@@ -234,6 +234,34 @@ assert.equal(untruncatedNoGap.messages.length, 4);
     true,
     '中间缺失的 19:55 消息应被合并恢复',
   );
+
+  // 3e-6. 复现 23:18 升级后场景：旧毒缓存 [20:03 x3, 16:41]（无 contiguousNewestMs）遇新拉一页 [23:15, 20:03 x3]，
+  // 尽管新页最底一条 20:03 恰好命中旧缓存，但下面仍有未覆盖的 16:41 -> 必判 hasGap=true 自愈
+  const T2315 = T2003 + 192 * 60_000;
+  const legacyBottomMatchHeal = mergeIncrementalRoomMessages(
+    poisonedLegacyCache,
+    [
+      { msgId: 'm-2315', msgTime: T2315, bodys: '23:15' },
+      { msgId: 'sticker-3', msgTime: T2003 + 2000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-2', msgTime: T2003 + 1000, bodys: '吃鸡腿~' },
+      { msgId: 'sticker-1', msgTime: T2003, bodys: '吃鸡腿~' },
+    ],
+    {
+      isTopRefresh: true,
+      pageLimit: 20,
+      sourceTruncated: true,
+    },
+  );
+  assert.equal(
+    legacyBottomMatchHeal.hasGap,
+    true,
+    '无连续水位的旧毒缓存遇底部 20:03 重叠但下方仍有 16:41 时，必须判 hasGap=true 强制干净重建',
+  );
+  assert.equal(
+    legacyBottomMatchHeal.messages.some((m) => m.msgId === 'old-1641'),
+    false,
+    '应丢弃断层旧尾巴 16:41，让翻页从 20:03 正常拉出 19:xx',
+  );
 }
 
 // 4. LRU 容量淘汰与保护键

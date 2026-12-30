@@ -130,14 +130,16 @@ export function isIdolMessage(
     .filter((v) => v && v !== '0');
   if (profile.id && ownerIds.includes(String(profile.id))) return true;
 
-  if (profile.id) return false;
-
-  if (!includeFans) return true;
   const role = firstTextFrom(
     [item, ext, body],
     ['roleId', 'user.roleId', 'sender.roleId', 'message.roleId'],
   );
   if (role && ['2', '3', '4', 'star', 'idol'].includes(String(role).toLowerCase())) return true;
+  if (ext?.user?.isStar === true || body?.user?.isStar === true) return true;
+
+  if (profile.id) return false;
+
+  if (!includeFans) return true;
   return false;
 }
 

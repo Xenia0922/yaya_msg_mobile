@@ -15,6 +15,8 @@ const INDEX_FILE = 'index.json';
 const MAX_MESSAGES_PER_ROOM = 400;
 const PAYLOAD_CACHE_MAX = 12;
 const INDEX_TOUCH_FLUSH_MS = 5_000;
+// v2 起仅在经由无断层校验写入时才签发连续水位，旧版（含 v2.15 / v2.15.0.1）缓存首次进房自动触发一次干净重建自愈
+const CONTIGUOUS_WATERMARK_VERSION = 2;
 
 export type RoomCacheScope = 'idol' | 'all';
 
@@ -26,6 +28,7 @@ export interface CachedRoomPayload {
   nextTime: number;
   hasMore: boolean;
   contiguousNewestMs?: number;
+  contiguousVersion?: number;
   messages: RoomMessageWire[];
 }
 
@@ -252,8 +255,12 @@ async function readCachedPayloadUnlocked(
     updatedAt: Number(parsed.updatedAt) || Date.now(),
     nextTime: Number(parsed.nextTime) || 0,
     hasMore: Boolean(parsed.hasMore),
-    ...(Number(parsed.contiguousNewestMs) > 0
-      ? { contiguousNewestMs: Number(parsed.contiguousNewestMs) }
+    ...(Number(parsed.contiguousVersion) >= CONTIGUOUS_WATERMARK_VERSION &&
+    Number(parsed.contiguousNewestMs) > 0
+      ? {
+          contiguousNewestMs: Number(parsed.contiguousNewestMs),
+          contiguousVersion: Number(parsed.contiguousVersion),
+        }
       : null),
     messages: parsed.messages.filter(Boolean) as RoomMessageWire[],
   };
@@ -294,7 +301,10 @@ async function writeCachedPayloadUnlocked(
     nextTime: Number(payload.nextTime) || 0,
     hasMore: Boolean(payload.hasMore),
     ...(Number(payload.contiguousNewestMs) > 0
-      ? { contiguousNewestMs: Number(payload.contiguousNewestMs) }
+      ? {
+          contiguousNewestMs: Number(payload.contiguousNewestMs),
+          contiguousVersion: CONTIGUOUS_WATERMARK_VERSION,
+        }
       : null),
     messages: clipped,
   };

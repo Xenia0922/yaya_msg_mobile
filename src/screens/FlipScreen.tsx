@@ -84,6 +84,7 @@ import {
   clearFlipCache,
   type FlipCacheSnapshot,
 } from '../services/flipCache';
+import { markFlipsSeen } from '../services/flipUnread';
 import {
   peekFlipRecentTargets,
   readFlipRecentTargets,
@@ -377,6 +378,9 @@ export default function FlipScreen() {
     [showToast, t],
   );
   const mode = route.params?.mode || 'view';
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const focusedRef = useRef(false);
   const [posterData, setPosterData] = useState<FlipPosterData | null>(null);
   const asrTranscripts = useVoiceAsrStore((s) => s.transcriptsByUrl);
 
@@ -596,6 +600,9 @@ export default function FlipScreen() {
           setFlips(filteredItems);
           setHasMore(merged.hasMore);
           setStatus('');
+          if (startToken && focusedRef.current && mode === 'view') {
+            void markFlipsSeen(startToken, filteredItems);
+          }
           if (startToken) {
             if (filteredItems.length > 0) {
               void writeFlipCache(startToken, {
@@ -624,6 +631,9 @@ export default function FlipScreen() {
           loadedTokenRef.current = startToken;
           setFlips(nextItems);
           setHasMore(nextHasMore);
+          if (startToken && focusedRef.current && mode === 'view' && nextItems.length > 0) {
+            void markFlipsSeen(startToken, nextItems);
+          }
           if (startToken && nextItems.length > 0) {
             void writeFlipCache(startToken, {
               items: nextItems,
@@ -753,18 +763,24 @@ export default function FlipScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      focusedRef.current = true;
+      const trimmed = String(tokenRef.current || '').trim();
       if (mode === 'send') {
-        const trimmed = String(tokenRef.current || '').trim();
         if (trimmed) {
           void loadSendRecentFlips();
           void fetchFollowedIdsShared(trimmed).catch(() => {});
         }
         return () => {
+          focusedRef.current = false;
           stopInlineMedia();
         };
       }
+      if (trimmed && flipsRef.current.length > 0) {
+        void markFlipsSeen(trimmed, flipsRef.current);
+      }
       void loadFlips(1, true);
       return () => {
+        focusedRef.current = false;
         stopInlineMedia();
       };
     }, [loadFlips, loadSendRecentFlips, mode, stopInlineMedia]),
@@ -880,6 +896,9 @@ export default function FlipScreen() {
           loadedTokenRef.current = trimmed;
           setFlips(filteredItems);
           setHasMore(cached.hasMore);
+          if (focusedRef.current && modeRef.current === 'view') {
+            void markFlipsSeen(trimmed, filteredItems);
+          }
         }
         return { ...cached, items: filteredItems };
       },

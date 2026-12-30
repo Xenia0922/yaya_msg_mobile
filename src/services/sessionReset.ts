@@ -8,9 +8,11 @@ import { clearPocketAccountSummaryCache } from '../hooks/usePocketAccountSummary
 import { clearAccountCenterCache } from '../screens/AccountCenterScreen';
 import { clearSocialRelationsCache } from '../screens/SocialRelationsScreen';
 import { stopAllAudio } from './audioFocus';
+import { resetFlipUnreadState } from './flipUnread';
 import { clearGlobalFeedRoomCacheQueue } from './globalFeedRoomCacher';
 import { clearLiveDecorationsCache } from './liveDecorations';
 import { MusicEngine } from './musicPlayer';
+import { resetPmUnreadSyncState } from './pmUnreadSync';
 import { resetNimSession } from './pocketNim/session';
 import { resetSharedPocketData } from './pocketSharedData';
 import { clearQChatDeletedMessageIds } from './qchatRoomCache';
@@ -31,6 +33,15 @@ export function resetAccountSession(reason: string, opts?: { stopMusic?: boolean
   } catch {}
   try {
     useUiStore.getState().setPmUnread(0);
+  } catch {}
+  try {
+    useUiStore.getState().setFlipUnread(0);
+  } catch {}
+  try {
+    resetPmUnreadSyncState();
+  } catch {}
+  try {
+    resetFlipUnreadState();
   } catch {}
   try {
     useOnMicStore.getState().clear();

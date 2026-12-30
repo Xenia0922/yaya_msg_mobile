@@ -1517,11 +1517,15 @@ export const pocketApi = {
     );
   },
 
-  async getPrivateMessageList(lastTime?: number) {
+  async getPrivateMessageList(lastTime = 0, limit = 20) {
+    const parsedLastTime = Number(lastTime);
+    const parsedLimit = Number(limit);
     return pocketPost(
       `${BASE}/message/api/v1/user/message/list`,
       {
-        lastTime: Number(lastTime) || Date.now(),
+        lastTime:
+          Number.isFinite(parsedLastTime) && parsedLastTime > 0 ? Math.floor(parsedLastTime) : 0,
+        limit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : 20,
       },
       { modern: true, fallback: '获取私信列表失败' },
     );
@@ -1538,11 +1542,15 @@ export const pocketApi = {
     );
   },
 
-  async getPrivateMessageDetail(targetUserId: string, lastTime = 0) {
+  async getPrivateMessageDetail(targetUserId: string, lastTime = 0, limit = 20) {
+    const parsedLastTime = Number(lastTime);
+    const parsedLimit = Number(limit);
     return pocketPost(
       `${BASE}/message/api/v1/user/message/info`,
       {
-        lastTime: Number(lastTime) || 0,
+        lastTime:
+          Number.isFinite(parsedLastTime) && parsedLastTime > 0 ? Math.floor(parsedLastTime) : 0,
+        limit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : 20,
         targetUserId: String(targetUserId),
       },
       { modern: true, fallback: '获取私信详情失败' },

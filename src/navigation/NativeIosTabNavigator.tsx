@@ -17,7 +17,7 @@ import { setBottomDockState } from '../components/DockPortal';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { useI18n } from '../i18n';
 import { notifyTransitionStart } from '../services/perfScheduler';
-import { useUiStore, useUpdateStore } from '../store';
+import { useSettingsStore, useUiStore, useUpdateStore } from '../store';
 import { usePalette } from '../theme';
 import { shouldHideTabBar } from './tabBarVisibility';
 
@@ -75,6 +75,9 @@ function NativeIosTabNavigatorImpl({
   const palette = usePalette();
   const theme = palette.name;
   const hasUpdate = useUpdateStore((s) => s.hasUpdate);
+  const pmUnread = useUiStore((s) => s.pmUnread);
+  const flipUnread = useUiStore((s) => s.flipUnread);
+  const pmUnreadBadgeEnabled = useSettingsStore((s) => s.settings.yaya_pm_unread_badge !== false);
   const hiddenByRoute = useUiStore((s) => s.tabBarHiddenByRoute);
   const mainFocused = useIsFocused();
 
@@ -82,6 +85,8 @@ function NativeIosTabNavigatorImpl({
   stateRef.current = state;
 
   const activeRouteName = state.routes[state.index]?.name || 'Home';
+  const showHomeUnreadBadge =
+    pmUnreadBadgeEnabled && (pmUnread > 0 || flipUnread > 0) && activeRouteName !== 'Home';
   const hidden = shouldHideTabBar(activeRouteName, mainFocused, hiddenByRoute);
 
   const handleSelectByName = useCallback(
@@ -165,6 +170,7 @@ function NativeIosTabNavigatorImpl({
           const sfIcon = opts.sfSymbol || defaults.icon;
           const sfSelected = opts.sfSymbolSelected || defaults.selected;
           const showUpdateBadge = route.name === 'Settings' && hasUpdate && !IS_PLUS_BUILD;
+          const showBadge = showUpdateBadge || (route.name === 'Home' && showHomeUnreadBadge);
 
           return (
             <Tabs.Screen
@@ -174,7 +180,7 @@ function NativeIosTabNavigatorImpl({
               title={title}
               icon={{ ios: { type: 'sfSymbol', name: sfIcon } }}
               selectedIcon={{ type: 'sfSymbol', name: sfSelected }}
-              badgeValue={showUpdateBadge ? '•' : undefined}
+              badgeValue={showBadge ? '•' : undefined}
               freezeContents={false}
               style={screenStyle}
               overrideScrollViewContentInsetAdjustmentBehavior={false}

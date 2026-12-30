@@ -170,7 +170,7 @@ export default function UsagePreferencesScreen() {
           <ToggleRow
             title={t('顶栏私信图标显示未读红点')}
             note={t('关闭后首页不再拉取私信未读数，也不显示红点角标')}
-            value={Boolean(settings.yaya_pm_unread_badge)}
+            value={settings.yaya_pm_unread_badge !== false}
             onValueChange={(v) => void update('yaya_pm_unread_badge', v)}
           />
           <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
