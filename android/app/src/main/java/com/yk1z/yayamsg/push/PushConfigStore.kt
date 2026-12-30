@@ -98,6 +98,7 @@ object PushConfigStore {
   private const val KEY_LAST_REVIVE_AT = "last_revive_at"
   private const val KEY_EXCLUDE_FROM_RECENTS = "exclude_from_recents"
   private const val KEY_LAST_GLOBAL_FEED_TIME = "last_global_feed_time"
+  private const val KEY_SEEN_ROOM_MSG_IDS = "seen_room_msg_ids"
 
   private const val KEY_PM_BASELINE_READY = "pm_baseline_ready"
   private const val KEY_PM_BASELINE_ACCOUNT = "pm_baseline_account"
@@ -124,6 +125,7 @@ object PushConfigStore {
   const val MAX_PENDING_IDS = 200
   const val MAX_PM_LAST_SEEN = 200
   const val MAX_KNOWN_LIVE_IDS = 300
+  const val MAX_PERSISTED_SEEN_MSG_IDS = 100
   const val MAX_SPOOL_ITEMS = 200
   private const val SPOOL_FILE_NAME = "yaya_global_feed_spool.json"
 
@@ -271,7 +273,14 @@ object PushConfigStore {
     val cleanNimToken = config.nimToken.trim()
     if (cleanNimToken.isEmpty()) editor.remove(KEY_NIM_TOKEN) else editor.putString(KEY_NIM_TOKEN, cleanNimToken)
     val cleanPocketToken = config.pocketToken.trim()
+    val prevPocketToken = (p.getString(KEY_POCKET_TOKEN, "") ?: "").trim()
+    val pocketTokenChanged = cleanPocketToken != prevPocketToken
     if (cleanPocketToken.isEmpty()) editor.remove(KEY_POCKET_TOKEN) else editor.putString(KEY_POCKET_TOKEN, cleanPocketToken)
+    if (pocketTokenChanged) {
+      editor
+        .remove(KEY_LAST_GLOBAL_FEED_TIME)
+        .putString(KEY_SEEN_ROOM_MSG_IDS, "[]")
+    }
     val prevExpiredToken = p.getString(KEY_AUTH_EXPIRED_TOKEN, "") ?: ""
     if (prevExpiredToken.isNotEmpty() && prevExpiredToken != cleanPocketToken) {
       editor.remove(KEY_AUTH_EXPIRED_TOKEN)
@@ -417,6 +426,8 @@ object PushConfigStore {
       .remove(KEY_NIM_TOKEN)
       .remove(KEY_POCKET_TOKEN)
       .remove(KEY_AUTH_EXPIRED_TOKEN)
+      .remove(KEY_LAST_GLOBAL_FEED_TIME)
+      .putString(KEY_SEEN_ROOM_MSG_IDS, "[]")
       .apply()
   }
 
@@ -471,6 +482,16 @@ object PushConfigStore {
     if (ts > prev) {
       p.edit().putLong(KEY_LAST_GLOBAL_FEED_TIME, ts).apply()
     }
+  }
+
+  fun getSeenRoomMsgIds(context: Context): LinkedHashSet<String> = synchronized(storeLock) {
+    readIdSet(prefs(context).getString(KEY_SEEN_ROOM_MSG_IDS, "[]"))
+  }
+
+  fun saveSeenRoomMsgIds(context: Context, ids: Collection<String>) = synchronized(storeLock) {
+    prefs(context).edit()
+      .putString(KEY_SEEN_ROOM_MSG_IDS, writeBoundedIdSet(ids, MAX_PERSISTED_SEEN_MSG_IDS))
+      .apply()
   }
 
   fun getLastFlipCheckAt(context: Context): Long = synchronized(storeLock) {

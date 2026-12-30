@@ -229,16 +229,12 @@ export function PlayerScreen({
   }, [activeLiveId, flushLiveTransition, liveTransitionKey, source.kind]);
 
   useEffect(() => {
-    if (!pendingTransitionRef.current || source.kind !== 'live') return undefined;
-    const tryFlush = () => {
+    if (source.kind !== 'live') return undefined;
+    const tryFlush = (nextAppState?: string) => {
       if (!pendingTransitionRef.current) return;
       const state = usePlayerStore.getState().state;
-      if (
-        state === 'paused' ||
-        state === 'idle' ||
-        inPipRef.current ||
-        AppState.currentState !== 'active'
-      ) {
+      const appState = typeof nextAppState === 'string' ? nextAppState : AppState.currentState;
+      if (state === 'paused' || state === 'idle' || inPipRef.current || appState !== 'active') {
         return;
       }
       flushLiveTransition();

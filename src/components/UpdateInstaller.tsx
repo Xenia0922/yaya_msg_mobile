@@ -128,7 +128,7 @@ export default function UpdateInstaller({
       if (state !== 'active') return;
       const ok = await canInstallApk();
       setGranted(ok);
-      if (ok && apkPathRef.current) {
+      if (ok && phase === 'perm' && apkPathRef.current) {
         try {
           await installDownloadedApk(apkPathRef.current);
           setPhase('installing');

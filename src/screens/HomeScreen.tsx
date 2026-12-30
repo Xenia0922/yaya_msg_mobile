@@ -814,9 +814,20 @@ export default function HomeScreen() {
         const rawList = (res?.content ?? res?.data ?? res)?.liveList;
         if (!Array.isArray(rawList)) throw new Error('live list empty shell');
         const allLives = normalizeLiveList(res);
-        allLivesRef.current = allLives;
+        const discoveredNow = useDiscoveredLivesStore.getState().items;
+        const seenLiveIds = new Set(allLives.map((it) => String(it.liveId)));
+        const extraLives: LiveCardItem[] = discoveredNow
+          .filter((it) => it.liveId && !seenLiveIds.has(String(it.liveId)))
+          .map((it) => ({
+            liveId: String(it.liveId),
+            title: it.title || it.nickname || '',
+            nickname: it.nickname || '',
+            cover: it.liveCover || it.coverPath || '',
+            userId: String(it.userId || ''),
+          }));
+        const mergedAllLives = extraLives.length ? [...allLives, ...extraLives] : allLives;
         const list = sortLivesByPreference(
-          allLives,
+          mergedAllLives,
           followedIdsRef.current,
           pinnedIdsRef.current,
           followedNamesRef.current,
@@ -834,6 +845,9 @@ export default function HomeScreen() {
         setLivesOk(true);
         setLivesError('');
         livesRetryRef.current = 0;
+        if (decision.action !== 'keep') {
+          allLivesRef.current = allLives;
+        }
         if (decision.action === 'replace') {
           setLives(list);
           AsyncStorage.setItem(LIVES_CACHE_KEY, JSON.stringify(list)).catch(() => {});

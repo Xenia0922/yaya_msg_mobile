@@ -205,6 +205,8 @@ final class LocalAsrModule: RCTEventEmitter {
 
   private let asrQueue = DispatchQueue(label: "com.yk1z.yayamsg.asr.infer", qos: .userInitiated)
   private let downloadQueue = DispatchQueue(label: "com.yk1z.yayamsg.asr.download", qos: .utility)
+  private let transferQueue = DispatchQueue(label: "com.yk1z.yayamsg.asr.transfer", qos: .utility)
+  private let cloudPrepQueue = DispatchQueue(label: "com.yk1z.yayamsg.asr.cloudprep", qos: .userInitiated)
   private let runnerLock = NSLock()
   private let runner = YayaSherpaOnnxRunner()
   private var idleReleaseWorkItem: DispatchWorkItem?
@@ -741,7 +743,7 @@ final class LocalAsrModule: RCTEventEmitter {
     downloadCancelled = false
     stateLock.unlock()
 
-    downloadQueue.async { [weak self] in
+    transferQueue.async { [weak self] in
       guard let self else {
         reject("ASR_CANCELLED", "模块已销毁", nil)
         return
@@ -889,6 +891,9 @@ final class LocalAsrModule: RCTEventEmitter {
           self.runnerLock.unlock()
         }
 
+        if self.isDownloadCancelled() {
+          throw NSError(domain: "LocalAsr", code: -99, userInfo: [NSLocalizedDescriptionKey: "已取消下载"])
+        }
         if FileManager.default.fileExists(atPath: destDir.path) {
           try FileManager.default.removeItem(at: destDir)
         }
@@ -1800,7 +1805,7 @@ final class LocalAsrModule: RCTEventEmitter {
     let hdrMap = (headers as? [String: String]) ?? [:]
     let cleanUrl = audioUrl.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    downloadQueue.async { [weak self] in
+    cloudPrepQueue.async { [weak self] in
       guard let self else {
         reject("ASR_CANCELLED", "模块已销毁", nil)
         return

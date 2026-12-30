@@ -4,8 +4,6 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
 object LiveStartPoller {
@@ -189,7 +187,6 @@ object LiveStartPoller {
     }
 
     return try {
-      val url = URL(LIST_URL)
       val items = JSONArray()
       val seenLiveIds = HashSet<String>()
       val usedCursors = HashSet<String>()
@@ -197,29 +194,16 @@ object LiveStartPoller {
 
       for (page in 0 until MAX_PAGES) {
         if (!usedCursors.add(nextCursor)) break
-        var conn: HttpURLConnection? = null
         try {
-          conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = connectTimeoutMs.coerceIn(1_000, 15_000)
-            readTimeout = readTimeoutMs.coerceIn(1_000, 15_000)
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json;charset=utf-8")
-            setRequestProperty("User-Agent", FlipReplyPoller.UA_ANDROID)
-            setRequestProperty("Accept-Language", "zh-Hans-CN;q=1")
-            setRequestProperty("Accept", "*/*")
-            setRequestProperty("appInfo", FlipReplyPoller.buildAppInfoHeader(config.pocketDeviceId))
-            if (token.isNotEmpty()) {
-              setRequestProperty("token", token)
-            }
-            setRequestProperty("pa", FlipReplyPoller.generatePa())
-          }
-
-          conn.outputStream.use { it.write(buildRequestBody(nextCursor).toByteArray(Charsets.UTF_8)) }
-
-          val httpCode = conn.responseCode
-          val stream = if (httpCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-          val responseText = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+          val res = FlipReplyPoller.postPocketJsonWithRetry(
+            url = LIST_URL,
+            bodyBytes = buildRequestBody(nextCursor).toByteArray(Charsets.UTF_8),
+            config = config,
+            includeToken = token.isNotEmpty(),
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+          )
+          val httpCode = res.httpCode
 
           if (httpCode == 401) {
             if (page > 0) {
@@ -238,10 +222,10 @@ object LiveStartPoller {
             return LivePollResult(ok = false, authExpired = expired, error = err, checkedAt = now)
           }
 
-          val root = JSONObject(responseText)
-          val jsonStatus = root.optInt("status", httpCode)
-          val message = root.optString("message", "").trim()
-          val success = root.optBoolean("success", jsonStatus == 200)
+          val root = res.root ?: throw IllegalStateException("直播列表响应格式无效")
+          val jsonStatus = res.jsonStatus
+          val message = res.message
+          val success = res.success
 
           if (!success || jsonStatus != 200) {
             if (page > 0) {
@@ -278,8 +262,6 @@ object LiveStartPoller {
             break
           }
           throw t
-        } finally {
-          try { conn?.disconnect() } catch (_: Throwable) {}
         }
       }
 

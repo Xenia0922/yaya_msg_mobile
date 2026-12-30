@@ -11,6 +11,7 @@ final class RadioServiceModule: RCTEventEmitter {
   private var commandsRegistered = false
   private var observersRegistered = false
   private var isSessionActive = false
+  private var isInterrupted = false
   private var nowPlayingInfo: [String: Any] = [:]
   private var lastCoverUrl: String = ""
   private var currentRate: Double = 1.0
@@ -69,12 +70,23 @@ final class RadioServiceModule: RCTEventEmitter {
     sendEvent(withName: "RadioControlRequested", body: ["action": action, "value": value])
   }
 
-  private func ensureAudioSessionAndCommands() {
-    let session = AVAudioSession.sharedInstance()
+  private func activateAudioSessionIfNeeded(_ session: AVAudioSession) {
+    guard !isInterrupted else { return }
     if !isSessionActive || session.category != .playback || session.mode != .default {
-      try? session.setCategory(.playback, mode: .default, options: [])
-      try? session.setActive(true)
-      isSessionActive = true
+      do {
+        try session.setCategory(.playback, mode: .default, options: [])
+        try session.setActive(true)
+        isSessionActive = true
+      } catch {
+        isSessionActive = false
+      }
+    }
+  }
+
+  private func ensureAudioSessionAndCommands(shouldActivate: Bool) {
+    let session = AVAudioSession.sharedInstance()
+    if shouldActivate {
+      activateAudioSessionIfNeeded(session)
     }
 
     if !observersRegistered {
@@ -90,9 +102,11 @@ final class RadioServiceModule: RCTEventEmitter {
         let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         let intType = typeVal.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
         if intType == .began {
+          self.isInterrupted = true
           self.isSessionActive = false
           self.emitControl("pause")
         } else if intType == .ended {
+          self.isInterrupted = false
           let optVal = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
           let options = AVAudioSession.InterruptionOptions(rawValue: optVal)
           if options.contains(.shouldResume) && !self.nowPlayingInfo.isEmpty && self.lastIsPlaying {
@@ -122,10 +136,16 @@ final class RadioServiceModule: RCTEventEmitter {
         queue: .main
       ) { [weak self] _ in
         guard let self else { return }
-        if self.isSessionActive || !self.nowPlayingInfo.isEmpty {
-          let s = AVAudioSession.sharedInstance()
-          try? s.setCategory(.playback, mode: .default, options: [])
-          try? s.setActive(true)
+        self.isSessionActive = false
+        self.isInterrupted = false
+        self.commandsRegistered = false
+        for (cmd, token) in self.commandTargets {
+          cmd.removeTarget(token)
+        }
+        self.commandTargets.removeAll()
+        if !self.nowPlayingInfo.isEmpty {
+          self.ensureAudioSessionAndCommands(shouldActivate: self.lastIsPlaying)
+          MPNowPlayingInfoCenter.default().nowPlayingInfo = self.nowPlayingInfo
         }
       }
       notificationObservers.append(resetObs)
@@ -314,9 +334,9 @@ final class RadioServiceModule: RCTEventEmitter {
     duration: Double
   ) {
     DispatchQueue.main.async {
-      self.ensureAudioSessionAndCommands()
       self.lastIsPlaying = isPlaying
       self.lastDuration = duration
+      self.ensureAudioSessionAndCommands(shouldActivate: isPlaying)
 
       var info: [String: Any] = [:]
       info[MPMediaItemPropertyTitle] = title
@@ -397,6 +417,7 @@ final class RadioServiceModule: RCTEventEmitter {
       self.lastIsPlaying = false
       self.lastDuration = 0
       self.isSessionActive = false
+      self.isInterrupted = false
       MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }

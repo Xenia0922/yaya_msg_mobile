@@ -46,6 +46,20 @@
       <action android:name="android.intent.action.VIEW"/>
       <data android:scheme="weixin"/>
     </intent>
+    <!-- Android 11+ OEM 自启动/电池优化设置页包名可见性 -->
+    <package android:name="com.miui.securitycenter"/>
+    <package android:name="com.miui.powerkeeper"/>
+    <package android:name="com.oplus.battery"/>
+    <package android:name="com.coloros.safecenter"/>
+    <package android:name="com.coloros.oppoguardelf"/>
+    <package android:name="com.oppo.safe"/>
+    <package android:name="com.heytap.market"/>
+    <package android:name="com.iqoo.secure"/>
+    <package android:name="com.vivo.permissionmanager"/>
+    <package android:name="com.huawei.systemmanager"/>
+    <package android:name="com.hihonor.systemmanager"/>
+    <package android:name="com.samsung.android.lool"/>
+    <package android:name="com.meizu.safe"/>
   </queries>
   <application android:name=".MainApplication" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false" android:theme="@style/AppTheme" android:supportsRtl="true" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security_config" android:enableOnBackInvokedCallback="false">
     <!-- 应用内更新：cacheDir/updates 下的 APK 通过 content:// 交给系统安装器 -->

@@ -1694,18 +1694,21 @@ export const pocketApi = {
     const id = String(liveId || '').trim();
     if (!id) throw new Error('缺少公演 ID');
     const protocol = streamProtocol || (isIosRuntime() ? 'HLS' : 'FLV');
-    return pocketPost(
-      `${BASE}/live/api/v1/live/getlivestream`,
-      {
-        liveId: id,
-        streamType: Number(streamType),
-        streamProtocol: protocol,
-      },
-      {
-        token: tokenFromStore(),
-        tokenRequired: false,
-        fallback: '获取公演直播流失败',
-      },
+    return tryPocketPost(
+      [
+        {
+          url: `${BASE}/live/api/v1/live/getlivestream`,
+          payload: {
+            liveId: id,
+            streamType: Number(streamType),
+            streamProtocol: protocol,
+          },
+          tokenRequired: false,
+          label: 'open live stream',
+        },
+      ],
+      '获取公演直播流失败',
+      { withViewerSession: true },
     );
   },
 

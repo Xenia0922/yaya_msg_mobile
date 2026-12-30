@@ -476,4 +476,220 @@ assert.equal(readA.entries[0].lastMessage.bodys, 'big-0');
 assert.equal(readA.entries[0].lastSmallMessage.bodys, 'small-0');
 assert.equal(readB.cached, false, '不同账号 token 快照应隔离');
 
+// 5. Test globalFeedRoomCacher forwards deletedIdsFound (HTTP & QChat) and updates previewMsg
+const messageUtilsMock = {
+  getMessageTime: (m) => Number(m?.msgTime || m?.time || 0),
+  getNextTime: (res) => Number(res?.content?.nextTime || 0),
+  qchatToRoomMessage: (raw) => ({
+    msgIdClient: raw.msgIdClient || raw.uuid || raw.msgIdServer,
+    msgIdServer: raw.msgIdServer,
+    channelId: String(raw.channelId || ''),
+    msgTime: Number(raw.time || 0),
+    msgType: raw.messageType === 'DELETE' ? 'DELETE' : 'TEXT',
+    deleteMsgId: raw.deleteMsgId,
+    bodys: raw.text || '',
+    extInfo: raw.ext || {},
+  }),
+  sortMessagesNewestFirst: (list) =>
+    list
+      .slice()
+      .sort((a, b) => Number(b?.msgTime || b?.time || 0) - Number(a?.msgTime || a?.time || 0)),
+};
+const roomDomainMock = {
+  filterVisibleRoomMessages: (list) => {
+    const deletedIdsFound = [];
+    const delSet = new Set();
+    for (const item of list) {
+      if (item?.msgType === 'DELETE' && item?.deleteMsgId) {
+        const id = String(item.deleteMsgId);
+        if (!delSet.has(id)) {
+          delSet.add(id);
+          deletedIdsFound.push(id);
+        }
+      }
+    }
+    const visible = list.filter(
+      (item) =>
+        item &&
+        item.msgType !== 'DELETE' &&
+        !delSet.has(String(item.msgIdClient || item.msgIdServer || '')),
+    );
+    return { visible, deletedIdsFound };
+  },
+  senderProfile: (msg) => ({
+    id: String(msg?.extInfo?.user?.userId || msg?.userId || ''),
+    name: '',
+    avatar: '',
+  }),
+};
+
+const roomCacheDb = new Map();
+/** @type {() => Promise<any>} */
+let httpRoomMessagesHandler = async () => ({ content: { message: [] } });
+/** @type {() => Promise<any[]>} */
+let qchatRoomHistoryHandler = async () => [];
+const cacherMod = loadTs('../src/services/globalFeedRoomCacher.ts', {
+  '../api/pocket48': {
+    __esModule: true,
+    default: { getRoomMessages: () => httpRoomMessagesHandler() },
+  },
+  './pocketNim/qchat': {
+    fetchQChatRoomHistory: () => qchatRoomHistoryHandler(),
+  },
+  './roomMessageCache': {
+    readCachedRoomMessages: async (_tok, cid, scope) => roomCacheDb.get(`${cid}_${scope}`) || null,
+    mutateCachedRoomMessages: async (_tok, cid, scope, _limit, updater) => {
+      const key = `${cid}_${scope}`;
+      const existing = roomCacheDb.get(key) || null;
+      const next = updater(existing);
+      if (next) roomCacheDb.set(key, { channelId: cid, scope, ...next });
+    },
+  },
+  '../utils/data': dataUtils,
+  '../utils/runtimeLog': { logInfo: () => {} },
+  '../screens/followedRooms/messageUtils': messageUtilsMock,
+  '../screens/followedRooms/roomDomain': roomDomainMock,
+  '../store': {
+    useMemberStore: {
+      getState: () => ({
+        members: [{ id: '101', userId: '101', channelId: '777', serverId: '888' }],
+        updateMemberRoomIds: () => {},
+      }),
+    },
+    useSettingsStore: { getState: () => ({ settings: { p48Token: 'tok-cacher' } }) },
+  },
+  '../utils/roomCacheLogic': roomCacheLogic,
+});
+
+const waitFlush = () => new Promise((r) => setTimeout(r, 30));
+
+// HTTP path with recall + new message
+roomCacheDb.set('777_idol', {
+  channelId: '777',
+  scope: 'idol',
+  nextTime: 1000,
+  hasMore: true,
+  contiguousNewestMs: 2000,
+  messages: [
+    { msgIdClient: 'msg-del', msgTime: 2000, bodys: 'will recall' },
+    { msgIdClient: 'msg-keep', msgTime: 1000, bodys: 'keep me' },
+  ],
+  previewMsg: { msgIdClient: 'msg-del', msgTime: 2000, bodys: 'will recall' },
+});
+httpRoomMessagesHandler = async () => ({
+  content: {
+    message: [
+      { msgIdClient: 'msg-new', msgTime: 3000, bodys: 'latest' },
+      { msgType: 'DELETE', deleteMsgId: 'msg-del', msgTime: 3001 },
+    ],
+  },
+});
+cacherMod.clearGlobalFeedRoomCacheQueue();
+cacherMod.enqueueGlobalFeedRoomCache(
+  { token: 'tok-cacher', limitMb: 50, channelId: '777', serverId: '888', memberId: '101' },
+  { immediate: true, minCooldownMs: 0 },
+);
+await waitFlush();
+const afterHttp = roomCacheDb.get('777_idol');
+assert.deepEqual(
+  Array.from(afterHttp.messages, (m) => m.msgIdClient),
+  ['msg-new', 'msg-keep'],
+  'HTTP 路径撤回消息应从磁盘缓存剔除',
+);
+assert.equal(afterHttp.previewMsg?.msgIdClient, 'msg-new', 'HTTP 路径 previewMsg 应同步更新');
+
+// HTTP delete-only path updates previewMsg back to msg-keep
+httpRoomMessagesHandler = async () => ({
+  content: {
+    message: [{ msgType: 'DELETE', deleteMsgId: 'msg-new', msgTime: 4000 }],
+  },
+});
+cacherMod.clearGlobalFeedRoomCacheQueue();
+cacherMod.enqueueGlobalFeedRoomCache(
+  { token: 'tok-cacher', limitMb: 50, channelId: '777', serverId: '888', memberId: '101' },
+  { immediate: true, minCooldownMs: 0 },
+);
+await waitFlush();
+const afterHttpDelOnly = roomCacheDb.get('777_idol');
+assert.deepEqual(
+  Array.from(afterHttpDelOnly.messages, (m) => m.msgIdClient),
+  ['msg-keep'],
+  'HTTP 仅含撤回记录时也应从缓存剔除被撤回消息',
+);
+assert.equal(afterHttpDelOnly.previewMsg?.msgIdClient, 'msg-keep');
+
+// QChat fallback path with recall + new member message
+roomCacheDb.set('777_idol', {
+  channelId: '777',
+  scope: 'idol',
+  nextTime: 1000,
+  hasMore: true,
+  contiguousNewestMs: 2000,
+  messages: [
+    { msgIdClient: 'qc-del', msgTime: 2000, bodys: 'qc recall' },
+    { msgIdClient: 'qc-keep', msgTime: 1000, bodys: 'qc keep' },
+  ],
+  previewMsg: { msgIdClient: 'qc-del', msgTime: 2000, bodys: 'qc recall' },
+});
+httpRoomMessagesHandler = async () => {
+  throw new Error('http down');
+};
+qchatRoomHistoryHandler = async () => [
+  {
+    msgIdClient: 'qc-new',
+    channelId: '777',
+    time: 3000,
+    text: 'qc latest',
+    messageType: 'TEXT',
+    ext: { user: { userId: '101', roleId: 3 } },
+  },
+  {
+    msgIdClient: 'qc-recall-evt',
+    channelId: '777',
+    time: 3001,
+    messageType: 'DELETE',
+    deleteMsgId: 'qc-del',
+  },
+];
+cacherMod.clearGlobalFeedRoomCacheQueue();
+cacherMod.enqueueGlobalFeedRoomCache(
+  { token: 'tok-cacher', limitMb: 50, channelId: '777', serverId: '888', memberId: '101' },
+  { immediate: true, minCooldownMs: 0 },
+);
+await waitFlush();
+const afterQChat = roomCacheDb.get('777_idol');
+assert.deepEqual(
+  Array.from(afterQChat.messages, (m) => m.msgIdClient),
+  ['qc-new', 'qc-keep'],
+  'QChat 路径撤回消息应从磁盘缓存剔除',
+);
+assert.equal(afterQChat.previewMsg?.msgIdClient, 'qc-new', 'QChat 路径 previewMsg 应同步更新');
+
+// QChat delete-only clears last remaining message & previewMsg
+qchatRoomHistoryHandler = async () => [
+  {
+    msgIdClient: 'qc-recall-1',
+    channelId: '777',
+    time: 4001,
+    messageType: 'DELETE',
+    deleteMsgId: 'qc-new',
+  },
+  {
+    msgIdClient: 'qc-recall-2',
+    channelId: '777',
+    time: 4002,
+    messageType: 'DELETE',
+    deleteMsgId: 'qc-keep',
+  },
+];
+cacherMod.clearGlobalFeedRoomCacheQueue();
+cacherMod.enqueueGlobalFeedRoomCache(
+  { token: 'tok-cacher', limitMb: 50, channelId: '777', serverId: '888', memberId: '101' },
+  { immediate: true, minCooldownMs: 0 },
+);
+await waitFlush();
+const afterQChatEmpty = roomCacheDb.get('777_idol');
+assert.deepEqual(Array.from(afterQChatEmpty.messages), []);
+assert.equal(afterQChatEmpty.previewMsg, null);
+
 console.log('房间背景缓存与大小房间元数据测试通过');

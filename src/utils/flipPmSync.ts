@@ -145,15 +145,13 @@ function isFlipSyncMatchTarget(
 ): boolean {
   const msgA = String(a.msgId || '').trim();
   const msgB = String(b.msgId || '').trim();
-  if (msgA && msgB && !msgA.startsWith('local-') && !msgB.startsWith('local-') && msgA === msgB) {
-    return true;
-  }
-  if (msgA && msgB && msgA === msgB) {
-    return true;
+  if (msgA && msgB) {
+    if (msgA === msgB) return true;
+    if (!msgA.startsWith('local-') && !msgB.startsWith('local-')) return false;
   }
   const qidA = String(a.questionId || '').trim();
   const qidB = String(b.questionId || '').trim();
-  if (qidA && qidB && qidA === qidB) return true;
+  if (qidA && qidB) return qidA === qidB;
 
   const memberA = String(a.memberId || '').trim();
   const memberB = String(b.memberId || '').trim();

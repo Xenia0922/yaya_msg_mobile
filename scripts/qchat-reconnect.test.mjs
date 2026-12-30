@@ -17,9 +17,11 @@ function loadQChatWithMock() {
   const state = {
     accid: 'acc-1',
     token: 'tok-1',
+    hasCreds: true,
     connected: false,
     nimConnected: false,
     nativeState: 'idle',
+    loadNimCredentialsHandler: /** @type {null | (() => Promise<any>)} */ (null),
     connectHandler: async (..._args) => {
       state.nativeState = 'connected';
       state.connected = true;
@@ -119,8 +121,12 @@ function loadQChatWithMock() {
     '../../constants/identityFeatures': { ALLOW_VIP_STICKERS: false },
     '../../native/PocketNimQChat': qchatNativeMock,
     './credentials': {
-      loadNimCredentials: async () => ({ accid: state.accid, token: state.token }),
-      peekNimCredentials: () => ({ accid: state.accid, token: state.token }),
+      loadNimCredentials: async () => {
+        if (state.loadNimCredentialsHandler) return state.loadNimCredentialsHandler();
+        return state.hasCreds ? { accid: state.accid, token: state.token } : null;
+      },
+      peekNimCredentials: () =>
+        state.hasCreds ? { accid: state.accid, token: state.token } : null,
       loadSelfProfile: async () => ({
         userId: '9001',
         nickName: '测试粉丝',
@@ -500,6 +506,85 @@ function loadQChatWithMock() {
       logs.some((l) => l.level === 'warn' && l.msg.includes('403 forbidden')),
       '非瞬态建连失败应保持 warn',
     );
+  }
+
+  // 10. 登出/切号后在途 qchatConnect 完成：必须调用 qchatDisconnect 并丢弃连接，且不得设 connected
+  {
+    const { qchat, state, calls } = loadQChatWithMock();
+    let resolveConnect = /** @type {(value?: any) => void} */ (() => {});
+    state.connectHandler = () =>
+      new Promise((resolve) => {
+        resolveConnect = resolve;
+      });
+    const pending = qchat.ensureGlobalQChatConnection(true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(calls.filter((c) => c.op === 'connect').length, 1);
+    calls.length = 0;
+
+    // 模拟登出：resetQChatSession + 清空凭证
+    state.hasCreds = false;
+    qchat.resetQChatSession('logout');
+    const disconnectsAfterReset = calls.filter((c) => c.op === 'disconnect').length;
+    assert.equal(disconnectsAfterReset, 1);
+
+    // 延迟的旧连接此时才 resolve
+    resolveConnect();
+    const ok = await pending;
+    assert.equal(ok, false, '登出后的旧建连完成必须返回 false');
+    assert.equal(qchat.isQChatConnected(), false, '登出后的旧建连不得将状态置为 connected');
+    assert.ok(
+      calls.filter((c) => c.op === 'disconnect').length >= 2,
+      '登出后旧 qchatConnect resolve 必须再次调用 qchatDisconnect',
+    );
+  }
+
+  // 11. 登出发生在 await loadNimCredentials() 期间：不得继续发起 qchatConnect
+  {
+    const { qchat, state, calls } = loadQChatWithMock();
+    let resolveCreds = /** @type {(value?: any) => void} */ (() => {});
+    state.loadNimCredentialsHandler = () =>
+      new Promise((resolve) => {
+        resolveCreds = resolve;
+      });
+    const pending = qchat.ensureGlobalQChatConnection(true);
+    await new Promise((r) => setTimeout(r, 10));
+    state.hasCreds = false;
+    qchat.resetQChatSession('logout-during-creds');
+    resolveCreds({ accid: 'acc-stale', token: 'tok-stale' });
+    const ok = await pending;
+    assert.equal(ok, false);
+    assert.equal(calls.filter((c) => c.op === 'connect').length, 0, '旧凭证返回不得发起建连');
+  }
+
+  // 12. 切号/登出中断 waitForNativeNimReady 必须立即返回，且旧失败不得写入全局错误或污染冷却期
+  {
+    const { qchat, state } = loadQChatWithMock();
+    state.connectHandler = async () => {
+      state.nativeState = 'connected';
+      state.connected = true;
+      state.nimConnected = false; // 触发 waitForNativeNimReady(8_000)
+    };
+    const started = Date.now();
+    const pending = qchat.ensureGlobalQChatConnection({ requireNim: true });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 切换到账号 B 并重置会话
+    state.accid = 'acc-b';
+    state.token = 'tok-b';
+    state.connectHandler = async () => {
+      state.nativeState = 'connected';
+      state.connected = true;
+      state.nimConnected = true;
+    };
+    qchat.resetQChatSession('switch-to-b');
+    const okA = await pending;
+    const elapsed = Date.now() - started;
+    assert.equal(okA, false);
+    assert.ok(elapsed < 1000, `waitForNativeNimReady 应在切号后立即中断，实际耗时 ${elapsed}ms`);
+    assert.equal(qchat.getLastQChatConnectError(), '', '旧会话中断不得污染 lastConnectError');
+
+    const okB = await qchat.ensureGlobalQChatConnection(false);
+    assert.equal(okB, true, '账号 A 被中断不得导致账号 B 进入 10s 登录冷却期');
   }
 
   console.log('QChat 断线恢复与成员房间连接防竞态测试通过');

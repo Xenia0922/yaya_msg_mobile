@@ -18,9 +18,14 @@ object FlipReplyPoller {
   private const val LIST_URL = "https://pocketapi.48.cn/idolanswer/api/idolanswer/v1/user/question/list"
   private const val PA_SALT = "ejrw9u345h32u@#&%^#G"
   private const val PA_SUFFIX = "2021060901"
-  internal const val UA_ANDROID =
-    "PocketFans201807/7.1.43_26070701 (SM-G9730:Android 12;Samsung V417IR release-keys)"
+  internal const val UA_ANDROID_POCKET48 =
+    "PocketFans201807/7.1.45_26102701 (SM-G9730:Android 12;Samsung V417IR release-keys)"
+  internal const val UA_ANDROID_SEINE48 =
+    "PocketFans201807/1.3.5_26102601 (SM-G9730:Android 12;Samsung V417IR release-keys)"
+  internal const val UA_ANDROID = UA_ANDROID_POCKET48
   private const val DEFAULT_HEX_DEVICE_ID = "7b93dfd0472f4736a628e85fae086486"
+  private const val MAX_EMPTY_DEVICE_TOKENS = 16
+  private val TOKEN_PARSE_ERROR_RE = Regex("token.*(解析|parse)", RegexOption.IGNORE_CASE)
   private const val MAX_FLIP_NOTIFY_AGE_MS = 24L * 60L * 60L * 1000L
   private const val MAX_PENDING_TRANSITION_AGE_MS = 48L * 60L * 60L * 1000L
   private const val MAX_QUESTION_AGE_FOR_UNKNOWN_ATIME_MS = 8L * 24L * 60L * 60L * 1000L
@@ -29,6 +34,16 @@ object FlipReplyPoller {
 
   private val secureRandom = SecureRandom()
   private val pollInFlight = AtomicBoolean(false)
+  private val emptyDeviceTokens = LinkedHashSet<String>()
+
+  internal data class PocketHttpResponse(
+    val httpCode: Int,
+    val responseText: String,
+    val root: JSONObject?,
+    val jsonStatus: Int,
+    val message: String,
+    val success: Boolean,
+  )
 
   data class AnsweredFlipItem(
     val questionId: String,
@@ -73,6 +88,35 @@ object FlipReplyPoller {
     return Base64.encodeToString(payload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
   }
 
+  internal fun normalizeClientProfile(raw: String?): String {
+    return if (raw?.trim()?.equals("seine48", ignoreCase = true) == true) "seine48" else "pocket48"
+  }
+
+  internal fun buildUserAgent(clientProfile: String = "pocket48"): String {
+    return if (normalizeClientProfile(clientProfile) == "seine48") {
+      UA_ANDROID_SEINE48
+    } else {
+      UA_ANDROID_POCKET48
+    }
+  }
+
+  private fun isRememberedEmptyDeviceToken(token: String): Boolean = synchronized(emptyDeviceTokens) {
+    emptyDeviceTokens.contains(token)
+  }
+
+  private fun rememberEmptyDeviceToken(token: String) {
+    val clean = token.trim()
+    if (clean.isEmpty()) return
+    synchronized(emptyDeviceTokens) {
+      emptyDeviceTokens.remove(clean)
+      while (emptyDeviceTokens.size >= MAX_EMPTY_DEVICE_TOKENS) {
+        val oldest = emptyDeviceTokens.iterator().next()
+        emptyDeviceTokens.remove(oldest)
+      }
+      emptyDeviceTokens.add(clean)
+    }
+  }
+
   private fun resolveHexDeviceId(raw: String): String {
     val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9]"), "")
     if (cleaned.isEmpty()) return DEFAULT_HEX_DEVICE_ID
@@ -88,18 +132,175 @@ object FlipReplyPoller {
     return sb.toString()
   }
 
-  internal fun buildAppInfoHeader(pocketDeviceId: String): String {
-    val hexId = resolveHexDeviceId(pocketDeviceId)
+  internal fun buildAppInfoHeader(
+    pocketDeviceId: String,
+    clientProfile: String = "pocket48",
+    allowEmptyDeviceId: Boolean = false,
+  ): String {
+    val isSeine = normalizeClientProfile(clientProfile) == "seine48"
+    val hexId = if (allowEmptyDeviceId) "" else resolveHexDeviceId(pocketDeviceId)
     return JSONObject().apply {
-      put("vendor", "Samsung")
+      put("IMEI", hexId)
       put("deviceId", hexId)
-      put("appVersion", "7.1.43")
-      put("appBuild", "26070701")
-      put("osVersion", "12")
-      put("osType", "android")
+      put("appName", if (isSeine) "seine48" else "pocket48")
+      put("appVersion", if (isSeine) "1.3.5" else "7.1.45")
+      if (isSeine) {
+        put("appBuild", 26102601)
+      } else {
+        put("appBuild", "26102701")
+      }
       put("deviceName", "SM-G9730")
-      put("appName", "pocket48")
+      put("osType", "android")
+      put("osVersion", "12")
+      put("phoneName", "SM-G9730")
+      put("phoneSystemVersion", "12")
+      put("vendor", "Samsung")
     }.toString()
+  }
+
+  internal fun isDeviceMismatchTokenError(message: String): Boolean {
+    val trimmed = message.trim()
+    if (trimmed.isEmpty()) return false
+    return TOKEN_PARSE_ERROR_RE.containsMatchIn(trimmed)
+  }
+
+  internal fun applyPocketProfileHeaders(
+    conn: HttpURLConnection,
+    token: String,
+    pocketDeviceId: String,
+    clientProfile: String,
+    emptyDeviceId: Boolean = false,
+  ) {
+    val normalizedProfile = normalizeClientProfile(clientProfile)
+    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+    conn.setRequestProperty("User-Agent", buildUserAgent(normalizedProfile))
+    conn.setRequestProperty("Accept-Language", "zh-Hans-CN;q=1")
+    conn.setRequestProperty("Accept", "*/*")
+    conn.setRequestProperty(
+      "appInfo",
+      buildAppInfoHeader(pocketDeviceId, normalizedProfile, allowEmptyDeviceId = emptyDeviceId),
+    )
+    if (normalizedProfile == "seine48") {
+      conn.setRequestProperty("X-Custom-Device-Type", "ANDROID")
+    }
+    if (token.isNotEmpty()) {
+      conn.setRequestProperty("token", token)
+    }
+    conn.setRequestProperty("pa", generatePa())
+  }
+
+  private fun executePocketPostOnce(
+    url: String,
+    bodyBytes: ByteArray,
+    token: String,
+    pocketDeviceId: String,
+    clientProfile: String,
+    emptyDeviceId: Boolean,
+    connectTimeoutMs: Int,
+    readTimeoutMs: Int,
+  ): PocketHttpResponse {
+    var conn: HttpURLConnection? = null
+    return try {
+      conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = connectTimeoutMs.coerceIn(1_000, 15_000)
+        readTimeout = readTimeoutMs.coerceIn(1_000, 15_000)
+        doOutput = true
+        applyPocketProfileHeaders(
+          conn = this,
+          token = token,
+          pocketDeviceId = pocketDeviceId,
+          clientProfile = clientProfile,
+          emptyDeviceId = emptyDeviceId,
+        )
+      }
+      conn.outputStream.use { it.write(bodyBytes) }
+      val httpCode = conn.responseCode
+      val stream = if (httpCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+      val responseText = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+      if (httpCode == 401) {
+        return PocketHttpResponse(httpCode, responseText, null, 401, "", false)
+      }
+      val root = JSONObject(responseText)
+      val jsonStatus = root.optInt("status", httpCode)
+      val message = root.optString("message", "").trim()
+      val success = root.optBoolean("success", jsonStatus == 200)
+      PocketHttpResponse(httpCode, responseText, root, jsonStatus, message, success)
+    } finally {
+      try { conn?.disconnect() } catch (_: Throwable) {}
+    }
+  }
+
+  internal fun postPocketJsonWithRetry(
+    url: String,
+    bodyBytes: ByteArray,
+    config: PushConfig,
+    includeToken: Boolean = true,
+    connectTimeoutMs: Int = 12_000,
+    readTimeoutMs: Int = 12_000,
+  ): PocketHttpResponse {
+    val token = if (includeToken) config.pocketToken.trim() else ""
+    val baseProfile = normalizeClientProfile(config.pocketClientProfile)
+    val initialEmptyDevice = token.isNotEmpty() && isRememberedEmptyDeviceToken(token)
+    val first = executePocketPostOnce(
+      url = url,
+      bodyBytes = bodyBytes,
+      token = token,
+      pocketDeviceId = config.pocketDeviceId,
+      clientProfile = baseProfile,
+      emptyDeviceId = initialEmptyDevice,
+      connectTimeoutMs = connectTimeoutMs,
+      readTimeoutMs = readTimeoutMs,
+    )
+    if (
+      token.isEmpty() ||
+      first.httpCode == 401 ||
+      (first.success && first.jsonStatus == 200) ||
+      !isDeviceMismatchTokenError(first.message)
+    ) {
+      return first
+    }
+
+    var latest = first
+    if (!initialEmptyDevice) {
+      val retryEmpty = runCatching {
+        executePocketPostOnce(
+          url = url,
+          bodyBytes = bodyBytes,
+          token = token,
+          pocketDeviceId = config.pocketDeviceId,
+          clientProfile = baseProfile,
+          emptyDeviceId = true,
+          connectTimeoutMs = connectTimeoutMs,
+          readTimeoutMs = readTimeoutMs,
+        )
+      }.getOrNull() ?: return first
+      if (retryEmpty.success && retryEmpty.jsonStatus == 200) {
+        rememberEmptyDeviceToken(token)
+        return retryEmpty
+      }
+      latest = retryEmpty
+    }
+
+    if (baseProfile == "pocket48" && isDeviceMismatchTokenError(latest.message)) {
+      val retrySeine = runCatching {
+        executePocketPostOnce(
+          url = url,
+          bodyBytes = bodyBytes,
+          token = token,
+          pocketDeviceId = config.pocketDeviceId,
+          clientProfile = "seine48",
+          emptyDeviceId = true,
+          connectTimeoutMs = connectTimeoutMs,
+          readTimeoutMs = readTimeoutMs,
+        )
+      }.getOrNull() ?: return latest
+      if (retrySeine.success && retrySeine.jsonStatus == 200) {
+        rememberEmptyDeviceToken(token)
+      }
+      return retrySeine
+    }
+    return latest
   }
 
   private fun extractListArray(root: JSONObject): JSONArray? {
@@ -122,6 +323,7 @@ object FlipReplyPoller {
 
   internal fun isAuthExpiredError(httpCode: Int, jsonStatus: Int, message: String): Boolean {
     if (httpCode == 401 || jsonStatus == 401 || jsonStatus in 401000..401999) return true
+    if (isDeviceMismatchTokenError(message)) return false
     val lower = message.lowercase(Locale.US)
     val hasAuthSubject =
       lower.contains("token") ||
@@ -132,7 +334,6 @@ object FlipReplyPoller {
       message.contains("过期") ||
       message.contains("无效") ||
       message.contains("重新登录") ||
-      lower.contains("parse") ||
       lower.contains("invalid") ||
       lower.contains("expired") ||
       lower.contains("unauthorized")
@@ -141,42 +342,25 @@ object FlipReplyPoller {
   internal fun probePocketTokenExpired(config: PushConfig, timeoutMs: Int = 6_000): Boolean {
     val token = config.pocketToken.trim()
     if (token.isEmpty()) return false
-    var conn: HttpURLConnection? = null
     return try {
       val safeTimeout = timeoutMs.coerceIn(1_000, 15_000)
-      conn = (URL(LIST_URL).openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = safeTimeout
-        readTimeout = safeTimeout
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json;charset=utf-8")
-        setRequestProperty("User-Agent", UA_ANDROID)
-        setRequestProperty("Accept-Language", "zh-Hans-CN;q=1")
-        setRequestProperty("Accept", "*/*")
-        setRequestProperty("appInfo", buildAppInfoHeader(config.pocketDeviceId))
-        setRequestProperty("token", token)
-        setRequestProperty("pa", generatePa())
-      }
       val bodyBytes = """{"status":0,"beginLimit":0,"limit":1,"memberId":""}""".toByteArray(Charsets.UTF_8)
-      conn.outputStream.use { it.write(bodyBytes) }
-
-      val httpCode = conn.responseCode
-      if (httpCode == 401) return true
-      val stream = if (httpCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-      val responseText = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-      val root = JSONObject(responseText)
-      val jsonStatus = root.optInt("status", httpCode)
-      val message = root.optString("message", "").trim()
-      val success = root.optBoolean("success", jsonStatus == 200)
-      if (!success || jsonStatus != 200) {
-        isAuthExpiredError(httpCode, jsonStatus, message)
+      val res = postPocketJsonWithRetry(
+        url = LIST_URL,
+        bodyBytes = bodyBytes,
+        config = config,
+        includeToken = true,
+        connectTimeoutMs = safeTimeout,
+        readTimeoutMs = safeTimeout,
+      )
+      if (res.httpCode == 401) return true
+      if (!res.success || res.jsonStatus != 200) {
+        isAuthExpiredError(res.httpCode, res.jsonStatus, res.message)
       } else {
         false
       }
     } catch (_: Throwable) {
       false
-    } finally {
-      try { conn?.disconnect() } catch (_: Throwable) {}
     }
   }
 
@@ -384,30 +568,17 @@ object FlipReplyPoller {
       )
     }
 
-    var conn: HttpURLConnection? = null
     return try {
-      val url = URL(LIST_URL)
-      conn = (url.openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = connectTimeoutMs.coerceIn(1_000, 15_000)
-        readTimeout = readTimeoutMs.coerceIn(1_000, 15_000)
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json;charset=utf-8")
-        setRequestProperty("User-Agent", UA_ANDROID)
-        setRequestProperty("Accept-Language", "zh-Hans-CN;q=1")
-        setRequestProperty("Accept", "*/*")
-        setRequestProperty("appInfo", buildAppInfoHeader(config.pocketDeviceId))
-        setRequestProperty("token", token)
-        setRequestProperty("pa", generatePa())
-      }
-
       val bodyBytes = """{"status":0,"beginLimit":0,"limit":40,"memberId":""}""".toByteArray(Charsets.UTF_8)
-      conn.outputStream.use { it.write(bodyBytes) }
-
-      val httpCode = conn.responseCode
-      val stream = if (httpCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-      val responseText = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-
+      val res = postPocketJsonWithRetry(
+        url = LIST_URL,
+        bodyBytes = bodyBytes,
+        config = config,
+        includeToken = true,
+        connectTimeoutMs = connectTimeoutMs,
+        readTimeoutMs = readTimeoutMs,
+      )
+      val httpCode = res.httpCode
       if (httpCode == 401) {
         val err = "口袋登录已过期，请打开应用重新同步凭据"
         if (PushConfigStore.isCurrentAccountFingerprint(context, startFingerprint)) {
@@ -416,10 +587,10 @@ object FlipReplyPoller {
         return PollResult(ok = false, authExpired = true, error = err, checkedAt = now)
       }
 
-      val root = JSONObject(responseText)
-      val jsonStatus = root.optInt("status", httpCode)
-      val message = root.optString("message", "").trim()
-      val success = root.optBoolean("success", jsonStatus == 200)
+      val root = res.root ?: throw IllegalStateException("翻牌响应格式无效")
+      val jsonStatus = res.jsonStatus
+      val message = res.message
+      val success = res.success
 
       if (!success || jsonStatus != 200) {
         val expired = isAuthExpiredError(httpCode, jsonStatus, message)
@@ -542,7 +713,6 @@ object FlipReplyPoller {
       }
       PollResult(ok = false, error = err, checkedAt = now)
     } finally {
-      try { conn?.disconnect() } catch (_: Throwable) {}
       pollInFlight.set(false)
     }
   }

@@ -67,6 +67,15 @@ assert.equal(isNewerVersion('v2.11.0', '2.11'), false);
 assert.equal(isNewerVersion('v2.11.1', '2.11'), true);
 assert.equal(isNewerVersion('v2.9.0', '2.9.0'), false);
 assert.equal(isNewerVersion('2.8.9', '2.9.0'), false);
+assert.equal(isNewerVersion('2.15.0.2', '2.15'), true);
+assert.equal(isNewerVersion('2.15.1', '2.15.0.2'), true);
+assert.equal(isNewerVersion('2.15.1', '2.15.1-beta.1'), true);
+assert.equal(isNewerVersion('2.15.1-beta.1', '2.15.1'), false);
+assert.equal(isNewerVersion('2.15.1', '2.15.1-rc1'), true);
+assert.equal(isNewerVersion('2.15.1-beta.10', '2.15.1-beta.2'), true);
+assert.equal(isNewerVersion('2.15.1+build.1', '2.15.1'), false);
+assert.equal(isSameVersion('v2.15.1-rc1', '2.15.1'), false);
+assert.equal(isSameVersion('v2.15.1+build.1', '2.15.1'), true);
 
 const legacy = parseUpdateCache('1732200000000');
 assert.equal(legacy.checkedDate, '');

@@ -833,7 +833,10 @@ export default function LoginScreen() {
         ]) || extractPocketToken(res);
       if (!token) throw new Error(t('切换失败没有拿到登录凭证'));
       const done = t('已切换到{name}', { name: accountName(user) });
-      await savePocketToken(token, done);
+      const preservedDeviceId = normalizePocketDeviceId(
+        useSettingsStore.getState().settings.p48DeviceId || settings.p48DeviceId,
+      );
+      await savePocketToken(token, done, preservedDeviceId);
       await refreshAccountInfo();
       showToast(done);
     } catch (error) {

@@ -75,6 +75,7 @@ const {
 const {
   isPrivateFlipQuestionMessage,
   extractPmFlipQuestionMeta,
+  upsertSyncedFlipEntry,
   filterSyncedFlips,
   resolvePmFlipStates,
 } = flipPmSyncMod;
@@ -727,6 +728,49 @@ const {
     assert.equal(exhaustedRes.get('m-old-answered-by-bubble').statusKind, 'answered');
     assert.equal(exhaustedRes.get('m-old-answered-by-bubble').actionMode, null);
     assert.equal(exhaustedRes.get('m-just-sent').actionMode, null);
+
+    // 回归：questionId 或服务端 msgId 冲突时不得回退到 memberId+文本+时间窗模糊合并
+    const distinctByQid = upsertSyncedFlipEntry(
+      [
+        {
+          questionId: 'q-101',
+          memberId: '1001',
+          questionText: '同样的提问内容',
+          qtimeMs: baseT,
+          state: 'withdrawn',
+        },
+      ],
+      {
+        questionId: 'q-102',
+        memberId: '1001',
+        questionText: '同样的提问内容',
+        qtimeMs: baseT + 1000,
+        state: 'deleted',
+      },
+    );
+    assert.equal(distinctByQid.length, 2, '不同 questionId 不应模糊合并');
+
+    const distinctByMsgId = upsertSyncedFlipEntry(
+      [
+        {
+          questionId: '',
+          msgId: 'srv-msg-1',
+          memberId: '1001',
+          questionText: '同样的提问内容',
+          qtimeMs: baseT,
+          state: 'withdrawn',
+        },
+      ],
+      {
+        questionId: '',
+        msgId: 'srv-msg-2',
+        memberId: '1001',
+        questionText: '同样的提问内容',
+        qtimeMs: baseT + 1000,
+        state: 'deleted',
+      },
+    );
+    assert.equal(distinctByMsgId.length, 2, '不同服务端 msgId 不应模糊合并');
 
     off();
     await recordSyncedFlipOperation({

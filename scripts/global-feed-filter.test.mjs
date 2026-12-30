@@ -226,6 +226,9 @@ assert.equal(matchesGlobalFeedMsgType(enrichedRealtime.msgType, 'video'), true);
 // 5. globalRoomFeed: immediate refresh notify, metadata preservation, >300 pagination & cap termination, QChat backfill & semantic dedup
 /** @type {(key: string, limit: number, anchor: number) => Promise<any[]>} */
 let fetchHistoryHandler = async (_key, _limit, _anchor) => [];
+/** @type {() => Promise<void>} */
+let connectAutoHandler = async () => {};
+let disconnectCount = 0;
 /** @type {(params: any) => Promise<any[]>} */
 let qchatHistoryHandler = async (_params) => [];
 const stored = new Map();
@@ -262,8 +265,10 @@ vm.runInNewContext(transpile('src/services/globalRoomFeed.ts'), {
     }
     if (id === '../native/PocketNimChatroom') {
       return {
-        chatroomConnectChannelAuto: async () => {},
-        chatroomDisconnectChannel: () => {},
+        chatroomConnectChannelAuto: () => connectAutoHandler(),
+        chatroomDisconnectChannel: () => {
+          disconnectCount += 1;
+        },
         chatroomFetchChannelHistory: (key, limit, anchor) =>
           fetchHistoryHandler(key, limit, anchor),
         isPocketNimChatroomAvailable: () => true,
@@ -428,6 +433,140 @@ const qchatAdded = await feedApi.backfillFollowedGlobalFeedFromQChat(['105710061
 });
 assert.equal(qchatAdded, 1, 'QChat backfill should add only the distinct member message');
 assert.equal(feedApi.getGlobalFeedSnapshot().items.length, 2);
+
+// Bug 6: loadMoreGlobalRoomFeedHistory computes anchorTime only from non-qchat: items
+const capturedAnchors = [];
+fetchHistoryHandler = async (_key, _limit, anchor) => {
+  capturedAnchors.push(anchor);
+  return [];
+};
+await feedApi.clearGlobalFeedHistory();
+feedApi.ingestExternalGlobalFeedItems(
+  [
+    {
+      uuid: 'bc-anchor',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '广播锚点',
+      msgType: 0,
+      time: baseTs - 10_000,
+    },
+    {
+      uuid: 'qchat:old-backfill',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '旧回填',
+      msgType: 0,
+      time: baseTs - 5_000_000,
+    },
+  ],
+  { emitRealtime: false },
+);
+await feedApi.loadMoreGlobalRoomFeedHistory();
+assert.equal(
+  capturedAnchors[0],
+  baseTs - 10_000,
+  'loadMoreGlobalRoomFeedHistory must ignore qchat: items when computing 13/9 anchorTime',
+);
+
+capturedAnchors.length = 0;
+await feedApi.clearGlobalFeedHistory();
+feedApi.ingestExternalGlobalFeedItems(
+  [
+    {
+      uuid: 'qchat:only-backfill',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '唯一旧回填',
+      msgType: 0,
+      time: baseTs - 5_000_000,
+    },
+  ],
+  { emitRealtime: false },
+);
+await feedApi.loadMoreGlobalRoomFeedHistory();
+assert.equal(
+  capturedAnchors[0],
+  0,
+  'when only qchat: items exist, anchorTime must fall back to 0 cleanly',
+);
+
+// Bug 8: distinct non-placeholder messages with same msgType > 0 within 2s must NOT collapse
+await feedApi.clearGlobalFeedHistory();
+feedApi.ingestExternalGlobalFeedItems(
+  [
+    {
+      uuid: 'flip-1',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '谢谢宝宝',
+      msgType: 10,
+      time: baseTs,
+    },
+    {
+      uuid: 'flip-2',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '晚上见呀',
+      msgType: 10,
+      time: baseTs + 800,
+    },
+    {
+      uuid: 'flip-placeholder',
+      serverId: '5001',
+      channelId: '7079249',
+      ownerId: '105710061',
+      starName: 'CKG48-陈韵佳',
+      msg: '[翻牌回复]',
+      msgType: 10,
+      time: baseTs + 1000,
+    },
+  ],
+  { emitRealtime: false },
+);
+assert.equal(
+  feedApi.getGlobalFeedSnapshot().items.length,
+  2,
+  'distinct non-placeholder texts with same msgType > 0 within 2s must be kept, placeholder collapses',
+);
+
+// Bug 7: refreshGlobalRoomFeed replaces hanging connectInFlight instead of awaiting aborted promise
+feedApi.stopGlobalRoomFeed();
+let connectCalls = 0;
+/** @type {() => void} */
+let releaseFirstConnect = () => {};
+connectAutoHandler = () => {
+  connectCalls += 1;
+  if (connectCalls === 1) {
+    return new Promise((resolve) => {
+      releaseFirstConnect = resolve;
+    });
+  }
+  return Promise.resolve();
+};
+const firstStart = feedApi.startGlobalRoomFeed();
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(connectCalls, 1);
+const disconnectsBefore = disconnectCount;
+const refreshPromise = feedApi.refreshGlobalRoomFeed();
+await refreshPromise;
+assert.equal(connectCalls, 2, 'refreshGlobalRoomFeed must start a fresh connection');
+assert.ok(disconnectCount > disconnectsBefore);
+assert.equal(feedApi.getGlobalFeedSnapshot().status, 'connected');
+releaseFirstConnect();
+await firstStart;
+assert.equal(feedApi.getGlobalFeedSnapshot().status, 'connected');
+connectAutoHandler = async () => {};
 
 // 6. Contract checks across screens & native headroom
 const globalFeedScreenSrc = fs.readFileSync(

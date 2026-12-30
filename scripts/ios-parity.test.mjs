@@ -735,4 +735,38 @@ assert.match(
   'downloads finalizeDownload 必须在异步导出和弹幕收尾后复检暂停/取消标记',
 );
 
+// 15. iOS 原生竞态、HLS 回退、ASR 队列隔离、心跳/DoH 对齐、AudioSession 恢复回归
+assert.ok(
+  swChatroom.includes('if slot.client === active {') &&
+    swChatroom.includes('staleClient = true') &&
+    swChatroom.includes('reject("E_CANCELLED", "聊天室连接已变更", nil)'),
+  'PocketNimChatroomModule.swift send() 必须在 beforeWrite 校验 slot.client === active 防挂起/泄漏',
+);
+const swHls = readRel('../ios-native/YayaNative/HlsDownloaderModule.swift');
+assert.ok(
+  swHls.includes('loadValuesAsynchronously') &&
+    swHls.includes('shouldRetryFallback') &&
+    swHls.includes('presetName: AVAssetExportPresetHighestQuality'),
+  'HlsDownloaderModule.swift 必须异步预加载并在 Passthrough 失败后回退 HighestQuality',
+);
+assert.ok(
+  swAsr.includes('transferQueue') &&
+    swAsr.includes('cloudPrepQueue') &&
+    swAsr.includes('transferQueue.async'),
+  'LocalAsrModule.swift 必须将阻塞下载与状态/云端预处理队列隔离',
+);
+assert.ok(
+  swCommonlink.includes('minHeartbeatTimeoutMs: Int64 = 90_000') &&
+    swCommonlink.includes('max(hbInterval * 3, Self.minHeartbeatTimeoutMs)') &&
+    !swCommonlink.includes('realIp != sysIp'),
+  'NimCommonlinkSession.swift 必须对齐 90s 心跳超时并在系统 DNS 有效时跳过阻塞 DoH',
+);
+assert.ok(
+  swRadio.includes('isInterrupted') &&
+    swRadio.includes('shouldActivate: isPlaying') &&
+    swRadio.includes('self.commandsRegistered = false') &&
+    swRadio.includes('self.isSessionActive = false'),
+  'RadioServiceModule.swift 必须正确处理激活失败、中断期间跳过激活及媒体服务重置恢复',
+);
+
 console.log('✅ iOS 原生模块契约、协议一致性和运行时桥接回归单测全部通过');

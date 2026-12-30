@@ -18,6 +18,8 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 
 let token = 'MOCK_ACCOUNT_A';
+let vaultAvailable = true;
+let vaultEncryptFail = false;
 const requests = [];
 const warnLogs = [];
 const checkTokensSeen = [];
@@ -34,6 +36,24 @@ const imports = {
       removeItem: async (k) => {
         asyncStore.delete(k);
       },
+    },
+  },
+  '../../native/SecureVault': {
+    __esModule: true,
+    get isSecureVaultAvailable() {
+      return vaultAvailable;
+    },
+    encryptSecret: async (plain) => {
+      if (!vaultAvailable || vaultEncryptFail) return null;
+      return Buffer.from(plain, 'utf8').toString('base64');
+    },
+    decryptSecret: async (payload) => {
+      if (!vaultAvailable) return null;
+      try {
+        return Buffer.from(payload, 'base64').toString('utf8');
+      } catch {
+        return null;
+      }
     },
   },
   '../../api/pocket48': {
@@ -145,6 +165,14 @@ token = 'MOCK_NETWORK_FLAKY_TOKEN';
 const goodReq = api.loadNimCredentials();
 requests[7].resolve({ accid: 'MOCK_USER_NET', token: 'MOCK_CRED_NET' });
 assert.equal((await goodReq)?.accid, 'MOCK_USER_NET');
+await new Promise((r) => setTimeout(r, 0));
+const persistedRaw = asyncStore.get('yaya_nim_creds_cache_v1');
+assert.ok(persistedRaw?.startsWith('v1:'), '持久化云信凭证必须使用 v1: 加密前缀');
+assert.equal(
+  persistedRaw.includes('MOCK_CRED_NET') || persistedRaw.includes('MOCK_USER_NET'),
+  false,
+  'AsyncStorage 中不得包含明文云信凭证',
+);
 // 模拟进程重启（仅内存清空，保留 AsyncStorage 持久化）
 const freshMod = { exports: {} };
 vm.runInNewContext(compiled, {
@@ -175,5 +203,25 @@ assert.equal(
 requests[10].reject(new Error('Network request failed'));
 assert.equal(await refetchAfterAuthErr, null, '401 失效后重新拉取失败不得返回旧缓存凭证');
 assert.equal(freshMod.exports.peekNimCredentials(), null, '401 失效后内存凭证缓存仍应为空');
+
+// 旧版明文缓存条目必须被忽略并清理，防止明文残留
+asyncStore.set(
+  'yaya_nim_creds_cache_v1',
+  JSON.stringify({ tokenFp: 'legacy', creds: { accid: 'LEGACY_USER', token: 'LEGACY_PWD' } }),
+);
+const legacyReq = freshMod.exports.loadNimCredentials(true);
+requests[11].reject(new Error('Network request failed'));
+assert.equal(await legacyReq, null, '旧版明文持久化缓存不得被信任');
+assert.equal(asyncStore.size, 0, '发现旧版明文持久化缓存后必须立即清除');
+
+// SecureVault 不可用或加密失败时必须拒绝明文回退
+vaultEncryptFail = true;
+token = 'MOCK_NO_VAULT_TOKEN';
+const noVaultReq = freshMod.exports.loadNimCredentials(true);
+requests[12].resolve({ accid: 'NO_VAULT_USER', token: 'NO_VAULT_PWD' });
+assert.equal((await noVaultReq)?.accid, 'NO_VAULT_USER');
+await new Promise((r) => setTimeout(r, 0));
+assert.equal(asyncStore.size, 0, '加密失败时严禁将云信凭证以明文写入 AsyncStorage');
+vaultEncryptFail = false;
 
 console.log('  ✓ 云信凭证切号、登出隔离与弱网持久化兜底正确');

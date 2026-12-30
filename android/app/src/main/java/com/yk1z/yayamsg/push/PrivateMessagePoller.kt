@@ -4,8 +4,6 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -236,23 +234,7 @@ object PrivateMessagePoller {
       )
     }
 
-    var conn: HttpURLConnection? = null
     return try {
-      val url = URL(LIST_URL)
-      conn = (url.openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = connectTimeoutMs.coerceIn(1_000, 15_000)
-        readTimeout = readTimeoutMs.coerceIn(1_000, 15_000)
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json;charset=utf-8")
-        setRequestProperty("User-Agent", FlipReplyPoller.UA_ANDROID)
-        setRequestProperty("Accept-Language", "zh-Hans-CN;q=1")
-        setRequestProperty("Accept", "*/*")
-        setRequestProperty("appInfo", FlipReplyPoller.buildAppInfoHeader(config.pocketDeviceId))
-        setRequestProperty("token", token)
-        setRequestProperty("pa", FlipReplyPoller.generatePa())
-      }
-
       val bodyBytes = JSONObject()
         .apply {
           put("lastTime", 0L)
@@ -260,12 +242,15 @@ object PrivateMessagePoller {
         }
         .toString()
         .toByteArray(Charsets.UTF_8)
-      conn.outputStream.use { it.write(bodyBytes) }
-
-      val httpCode = conn.responseCode
-      val stream = if (httpCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-      val responseText = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-
+      val res = FlipReplyPoller.postPocketJsonWithRetry(
+        url = LIST_URL,
+        bodyBytes = bodyBytes,
+        config = config,
+        includeToken = true,
+        connectTimeoutMs = connectTimeoutMs,
+        readTimeoutMs = readTimeoutMs,
+      )
+      val httpCode = res.httpCode
       if (httpCode == 401) {
         val err = "口袋登录已过期，请打开应用重新同步凭据"
         if (PushConfigStore.isCurrentAccountFingerprint(context, startFingerprint)) {
@@ -274,10 +259,10 @@ object PrivateMessagePoller {
         return PmPollResult(ok = false, authExpired = true, error = err, checkedAt = now)
       }
 
-      val root = JSONObject(responseText)
-      val jsonStatus = root.optInt("status", httpCode)
-      val message = root.optString("message", "").trim()
-      val success = root.optBoolean("success", jsonStatus == 200)
+      val root = res.root ?: throw IllegalStateException("私信响应格式无效")
+      val jsonStatus = res.jsonStatus
+      val message = res.message
+      val success = res.success
 
       if (!success || jsonStatus != 200) {
         val expired = FlipReplyPoller.isAuthExpiredError(httpCode, jsonStatus, message)
@@ -404,7 +389,6 @@ object PrivateMessagePoller {
       }
       PmPollResult(ok = false, error = err, checkedAt = now)
     } finally {
-      try { conn?.disconnect() } catch (_: Throwable) {}
       pollInFlight.set(false)
     }
   }

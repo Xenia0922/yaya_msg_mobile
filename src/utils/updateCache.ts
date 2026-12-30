@@ -40,36 +40,83 @@ export function parseUpdateCache(raw: string | null): UpdateCache {
   return { ...empty, checkedAt: legacyTs };
 }
 
-function parseVersion(v: string): number[] {
-  return String(v || '')
+interface ParsedVersion {
+  core: number[];
+  prerelease: string[];
+}
+
+function parseVersion(v: string): ParsedVersion {
+  const cleaned = String(v || '')
+    .trim()
     .replace(/^v/i, '')
-    .split(/[.\-+]/)
-    .map((seg) => parseInt(seg, 10))
+    .split('+')[0]
+    .trim();
+  if (!cleaned) return { core: [], prerelease: [] };
+  const dashIdx = cleaned.indexOf('-');
+  const corePart = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned;
+  const prePart = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : '';
+  const core = corePart
+    .split('.')
+    .map((seg) => (/^\d+$/.test(seg) ? parseInt(seg, 10) : NaN))
     .filter((n) => !Number.isNaN(n));
+  const prerelease = prePart
+    ? prePart
+        .split('.')
+        .map((seg) => seg.trim())
+        .filter(Boolean)
+    : [];
+  return { core, prerelease };
+}
+
+function comparePreSegment(a: string, b: string): number {
+  const aNum = /^\d+$/.test(a);
+  const bNum = /^\d+$/.test(b);
+  if (aNum && bNum) {
+    const na = parseInt(a, 10);
+    const nb = parseInt(b, 10);
+    return na === nb ? 0 : na > nb ? 1 : -1;
+  }
+  if (aNum !== bNum) {
+    return aNum ? -1 : 1;
+  }
+  if (a === b) return 0;
+  return a > b ? 1 : -1;
+}
+
+function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
+  const coreLen = Math.max(a.core.length, b.core.length);
+  for (let i = 0; i < coreLen; i += 1) {
+    const x = a.core[i] || 0;
+    const y = b.core[i] || 0;
+    if (x > y) return 1;
+    if (x < y) return -1;
+  }
+  const aPre = a.prerelease;
+  const bPre = b.prerelease;
+  if (!aPre.length && !bPre.length) return 0;
+  if (!aPre.length) return 1;
+  if (!bPre.length) return -1;
+  const preLen = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < preLen; i += 1) {
+    const diff = comparePreSegment(aPre[i], bPre[i]);
+    if (diff !== 0) return diff;
+  }
+  if (aPre.length === bPre.length) return 0;
+  return aPre.length > bPre.length ? 1 : -1;
 }
 
 export function isSameVersion(aVersion: string, bVersion: string): boolean {
   const a = parseVersion(aVersion);
   const b = parseVersion(bVersion);
-  if (!a.length || !b.length) return false;
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i += 1) {
-    if ((a[i] || 0) !== (b[i] || 0)) return false;
-  }
-  return true;
+  if (!a.core.length || !b.core.length) return false;
+  return compareVersions(a, b) === 0;
 }
 
 export function isNewerVersion(candidate: string, current: string): boolean {
   const a = parseVersion(candidate);
   const b = parseVersion(current);
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i += 1) {
-    const x = a[i] || 0;
-    const y = b[i] || 0;
-    if (x > y) return true;
-    if (x < y) return false;
-  }
-  return false;
+  if (!a.core.length) return false;
+  return compareVersions(a, b) > 0;
 }
 
 export function formatReleaseNotesForDisplay(notes: string): string {

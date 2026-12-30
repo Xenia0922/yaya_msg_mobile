@@ -1,5 +1,6 @@
 import pocketApi from '../../api/pocket48';
 import { ALLOW_CUSTOM_SENDER_PROFILE } from '../../constants/identityFeatures';
+import { decryptSecret, encryptSecret, isSecureVaultAvailable } from '../../native/SecureVault';
 import { getSetting } from '../settings';
 import { useSettingsStore } from '../../store';
 import { logInfo, logWarn } from '../../utils/runtimeLog';
@@ -24,6 +25,7 @@ let selfProfileInflightToken = '';
 
 const SELF_PROFILE_FALLBACK_TTL_MS = 60_000;
 const PERSISTED_CREDS_STORAGE_KEY = 'yaya_nim_creds_cache_v1';
+const PERSISTED_CREDS_ENC_PREFIX = 'v1:';
 
 type AsyncStorageLike = {
   getItem: (key: string) => Promise<string | null>;
@@ -65,7 +67,14 @@ async function readPersistedCredentials(tokenNow: string): Promise<NimCredential
   try {
     const raw = await storage.getItem(PERSISTED_CREDS_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { tokenFp?: string; creds?: NimCredentials } | null;
+    if (!raw.startsWith(PERSISTED_CREDS_ENC_PREFIX)) {
+      removePersistedCredentials();
+      return null;
+    }
+    if (!isSecureVaultAvailable) return null;
+    const plain = await decryptSecret(raw.slice(PERSISTED_CREDS_ENC_PREFIX.length));
+    if (plain == null || !plain) return null;
+    const parsed = JSON.parse(plain) as { tokenFp?: string; creds?: NimCredentials } | null;
     if (!parsed || parsed.tokenFp !== tokenFingerprint(tokenNow) || !parsed.creds) return null;
     const { accid, token } = parsed.creds;
     if (!accid || !token) return null;
@@ -75,15 +84,31 @@ async function readPersistedCredentials(tokenNow: string): Promise<NimCredential
   }
 }
 
-async function writePersistedCredentials(tokenNow: string, creds: NimCredentials): Promise<void> {
+async function writePersistedCredentials(
+  tokenNow: string,
+  creds: NimCredentials,
+  requestGeneration: number,
+): Promise<void> {
   if (!tokenNow) return;
   const storage = getAsyncStorage();
   if (!storage) return;
+  if (!isSecureVaultAvailable) {
+    try {
+      logWarn('[nim] 安全存储不可用，已拒绝明文缓存云信凭证', 'nim');
+    } catch {}
+    return;
+  }
   try {
-    await storage.setItem(
-      PERSISTED_CREDS_STORAGE_KEY,
-      JSON.stringify({ tokenFp: tokenFingerprint(tokenNow), creds }),
-    );
+    const plain = JSON.stringify({ tokenFp: tokenFingerprint(tokenNow), creds });
+    const enc = await encryptSecret(plain);
+    if (enc == null) {
+      try {
+        logWarn('[nim] 安全存储加密失败，已拒绝明文缓存云信凭证', 'nim');
+      } catch {}
+      return;
+    }
+    if (requestGeneration !== generation || tokenNow !== currentPocketToken()) return;
+    await storage.setItem(PERSISTED_CREDS_STORAGE_KEY, `${PERSISTED_CREDS_ENC_PREFIX}${enc}`);
   } catch {}
 }
 
@@ -189,7 +214,7 @@ export async function loadNimCredentials(force = false): Promise<NimCredentials 
         cachedToken = tokenNow;
         lastLoadErrText = '';
         lastLoadErrLoggedAt = 0;
-        void writePersistedCredentials(tokenNow, creds);
+        void writePersistedCredentials(tokenNow, creds, requestGeneration);
       } else {
         recordLoadCredentialError('接口返回中缺少 accid 或 token');
       }

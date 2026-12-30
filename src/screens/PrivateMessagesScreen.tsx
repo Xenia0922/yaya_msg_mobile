@@ -1175,6 +1175,7 @@ export default function PrivateMessagesScreen() {
   const effectiveUid = uid || myAccount?.userId || '';
   const msgCursorRef = useRef(0);
   const msgLoadMoreRef = useRef(false);
+  const msgLoadMoreSeqRef = useRef(0);
   const [hasMoreMsgs, setHasMoreMsgs] = useState(false);
   const [loadingEarlierMsgs, setLoadingEarlierMsgs] = useState(false);
 
@@ -1798,6 +1799,7 @@ export default function PrivateMessagesScreen() {
       convEnter.value = 0;
       msgCursorRef.current = 0;
       msgLoadMoreRef.current = false;
+      msgLoadMoreSeqRef.current += 1;
       setHasMoreMsgs(false);
       setLoadingEarlierMsgs(false);
       setLoading(false);
@@ -1871,6 +1873,7 @@ export default function PrivateMessagesScreen() {
       }
       msgCursorRef.current = 0;
       msgLoadMoreRef.current = false;
+      msgLoadMoreSeqRef.current += 1;
       setHasMoreMsgs(false);
       setLoadingEarlierMsgs(false);
       setSel(c);
@@ -2017,13 +2020,14 @@ export default function PrivateMessagesScreen() {
     const activeConv = selRef.current;
     const sentCursor = msgCursorRef.current;
     if (!activeConv || msgLoadMoreRef.current || !hasMoreMsgs || !sentCursor) return;
-    const requestId = convRequestIdRef.current;
+    const loadEarlierSeq = ++msgLoadMoreSeqRef.current;
+    const targetId = convTargetId(activeConv);
     msgLoadMoreRef.current = true;
     setLoadingEarlierMsgs(true);
     try {
-      const targetId = convTargetId(activeConv);
       const res = await pocketApi.getPrivateMessageDetail(targetId, sentCursor);
-      if (requestId !== convRequestIdRef.current) return;
+      if (loadEarlierSeq !== msgLoadMoreSeqRef.current || convTargetId(selRef.current) !== targetId)
+        return;
       const list = unwrapList(res, [
         'content.messageList',
         'content.messages',
@@ -2047,11 +2051,14 @@ export default function PrivateMessagesScreen() {
       msgCursorRef.current = advanced ? validNext : 0;
       setHasMoreMsgs(list.length > 0 && advanced);
     } catch (e) {
-      if (requestId === convRequestIdRef.current) {
+      if (
+        loadEarlierSeq === msgLoadMoreSeqRef.current &&
+        convTargetId(selRef.current) === targetId
+      ) {
         showToast(t('加载失败：{msg}', { msg: errorMessage(e) }));
       }
     } finally {
-      if (requestId === convRequestIdRef.current) {
+      if (loadEarlierSeq === msgLoadMoreSeqRef.current) {
         msgLoadMoreRef.current = false;
         setLoadingEarlierMsgs(false);
       }
@@ -2071,6 +2078,7 @@ export default function PrivateMessagesScreen() {
     }
     Keyboard.dismiss();
     ++convRequestIdRef.current;
+    msgLoadMoreSeqRef.current += 1;
     const closeToken = ++convCloseSeqRef.current;
     convClosingRef.current = true;
     cancelAnimation(convEnter);

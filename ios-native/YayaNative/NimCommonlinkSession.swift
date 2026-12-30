@@ -163,6 +163,7 @@ final class NimCommonlinkSession {
   private static let maxFrameSize = 4 * 1024 * 1024
   private static let maxBufferSize = 8 * 1024 * 1024
   private static let defaultHeartbeatIntervalMs: Int64 = 15_000
+  private static let minHeartbeatTimeoutMs: Int64 = 90_000
 
   private struct PendingKey: Hashable {
     let serviceId: UInt8
@@ -438,10 +439,8 @@ final class NimCommonlinkSession {
         }
         addUnique(epHost, epPort)
       } else {
+        // System DNS already resolved a valid public IPv4; skip blocking DoH queries.
         addUnique(epHost, epPort)
-        if let realIp = NimProtocol.resolveRealIpv4(epHost), !realIp.isEmpty, realIp != sysIp {
-          addUnique(realIp, epPort)
-        }
       }
     }
     return ordered
@@ -598,7 +597,7 @@ final class NimCommonlinkSession {
     while !isStopped() {
       let now = NimProtocol.nowMs()
       let hbInterval = currentHeartbeatIntervalMs()
-      let hbTimeoutMs = Int64(Double(hbInterval) * 2.5)
+      let hbTimeoutMs = max(hbInterval * 3, Self.minHeartbeatTimeoutMs)
       lock.lock()
       let isLoggedIn = loggedIn
       let rxAt = lastRxAtMs

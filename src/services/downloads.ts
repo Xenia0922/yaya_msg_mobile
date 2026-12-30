@@ -968,10 +968,17 @@ function executeDownloadTask(
       const createDownloadResumable = (FileSystem as any).createDownloadResumable;
       if (typeof createDownloadResumable === 'function') {
         const diskBytes = await inspectPartialFileBytes(localUri);
-        let effectiveResumeData =
-          diskBytes > 0 && (item.resumeData || item.status === 'paused' || item.status === 'failed')
-            ? String(diskBytes)
+        const savedResumeData =
+          typeof item.resumeData === 'string' && item.resumeData.trim().length > 0
+            ? item.resumeData
             : undefined;
+        let effectiveResumeData =
+          Platform.OS === 'ios'
+            ? savedResumeData
+            : diskBytes > 0 &&
+                (savedResumeData || item.status === 'paused' || item.status === 'failed')
+              ? String(diskBytes)
+              : undefined;
 
         const runResumableOnce = async (resumeToken?: string) => {
           if (pauseRequested || cancelled) return null;
@@ -1247,45 +1254,95 @@ export async function resumeDownloadItem(
     return (await inflight) as DownloadItem;
   }
 
-  let target: DownloadItem | undefined;
-  let replacedDone: DownloadItem[] = [];
-  await withDownloadWrite(async () => {
-    const items = await loadDownloadItemsForWrite();
-    target = items.find((entry) => entry.id === id);
-    if (!target) throw new Error('下载记录不存在');
-    if (target.status === 'done') return;
-    if (isHlsStreamUrl(target.url) && !NativeModules.HlsDownloader?.downloadToMp4) {
-      throw new Error('当前平台暂不支持 HLS 录播流（m3u8）直接下载');
+  const snapshot = await loadDownloadItemsForWrite();
+  const initial = snapshot.find((entry) => entry.id === id);
+  if (!initial) throw new Error('下载记录不存在');
+  const lockUrl = normalizeReplayStreamUrl(String(initial.url || '')) || initial.url;
+
+  const { promise } = await withUrlEnqueueLock(lockUrl, async () => {
+    const existingInflight = activeTaskPromises.get(id);
+    if (existingInflight) {
+      return { promise: existingInflight as Promise<DownloadItem> };
     }
-    // 暂停阶段可能恢复过同 URL 的旧 done 记录；继续下载时必须重新接管为 replaced，成功后清理旧文件与旧记录。
-    replacedDone = items.filter(
-      (entry) => entry.id !== target!.id && entry.url === target!.url && entry.status === 'done',
-    );
-    const replacedIds = new Set(replacedDone.map((entry) => entry.id));
-    const next = items
-      .filter((entry) => !replacedIds.has(entry.id))
-      .map((entry) =>
-        entry.id === id ? { ...entry, status: 'queued' as const, error: undefined } : entry,
+
+    let resolvePlaceholder!: (value: DownloadItem) => void;
+    let rejectPlaceholder!: (err: unknown) => void;
+    const placeholderPromise = new Promise<DownloadItem>((resolve, reject) => {
+      resolvePlaceholder = resolve;
+      rejectPlaceholder = reject;
+    });
+    void placeholderPromise.catch(() => undefined);
+
+    let preCancelled = false;
+    const preCancel = () => {
+      preCancelled = true;
+    };
+    activeTaskPromises.set(id, placeholderPromise);
+    activeCancelHandlers.set(id, preCancel);
+
+    try {
+      let target: DownloadItem | undefined;
+      let replacedDone: DownloadItem[] = [];
+      await withDownloadWrite(async () => {
+        const items = await loadDownloadItemsForWrite();
+        target = items.find((entry) => entry.id === id);
+        if (!target) throw new Error('下载记录不存在');
+        if (target.status === 'done') return;
+        if (isHlsStreamUrl(target.url) && !NativeModules.HlsDownloader?.downloadToMp4) {
+          throw new Error('当前平台暂不支持 HLS 录播流（m3u8）直接下载');
+        }
+        // 暂停阶段可能恢复过同 URL 的旧 done 记录；继续下载时必须重新接管为 replaced，成功后清理旧文件与旧记录。
+        replacedDone = items.filter(
+          (entry) =>
+            entry.id !== target!.id && entry.url === target!.url && entry.status === 'done',
+        );
+        const replacedIds = new Set(replacedDone.map((entry) => entry.id));
+        const next = items
+          .filter((entry) => !replacedIds.has(entry.id))
+          .map((entry) =>
+            entry.id === id ? { ...entry, status: 'queued' as const, error: undefined } : entry,
+          );
+        target = next.find((entry) => entry.id === id);
+        await saveDownloadItems(next);
+      });
+
+      if (!target) throw new Error('下载记录不存在');
+      if (target.status === 'done') {
+        const playable = await resolveDownloadItemUri(target);
+        if (playable) {
+          resolvePlaceholder(target);
+          return { promise: placeholderPromise };
+        }
+      }
+
+      if (preCancelled) throw new Error('下载已取消');
+      await FileSystem.makeDirectoryAsync(DOWNLOAD_DIR, { intermediates: true }).catch(
+        () => undefined,
       );
-    target = next.find((entry) => entry.id === id);
-    await saveDownloadItems(next);
+      if (preCancelled) throw new Error('下载已取消');
+      const localUri = target.localUri || `${DOWNLOAD_DIR}${target.id}-${target.name}`;
+      const runPromise = executeDownloadTask(target, {
+        localUri,
+        replaced: replacedDone,
+        danmakuItems: options?.danmakuItems,
+        resolveDanmaku: options?.resolveDanmaku,
+        onProgress: options?.onProgress,
+      });
+      runPromise.then(resolvePlaceholder, rejectPlaceholder);
+      return { promise: runPromise };
+    } catch (err) {
+      rejectPlaceholder(err);
+      throw err;
+    } finally {
+      if (activeTaskPromises.get(id) === placeholderPromise) {
+        activeTaskPromises.delete(id);
+      }
+      if (activeCancelHandlers.get(id) === preCancel) {
+        activeCancelHandlers.delete(id);
+      }
+    }
   });
-
-  if (!target) throw new Error('下载记录不存在');
-  if (target.status === 'done') {
-    const playable = await resolveDownloadItemUri(target);
-    if (playable) return target;
-  }
-
-  await FileSystem.makeDirectoryAsync(DOWNLOAD_DIR, { intermediates: true }).catch(() => undefined);
-  const localUri = target.localUri || `${DOWNLOAD_DIR}${target.id}-${target.name}`;
-  return executeDownloadTask(target, {
-    localUri,
-    replaced: replacedDone,
-    danmakuItems: options?.danmakuItems,
-    resolveDanmaku: options?.resolveDanmaku,
-    onProgress: options?.onProgress,
-  });
+  return promise;
 }
 
 export async function deleteDownloadItem(id: string) {

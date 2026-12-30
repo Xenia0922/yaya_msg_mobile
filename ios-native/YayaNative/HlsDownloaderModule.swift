@@ -7,6 +7,7 @@ final class HlsDownloaderModule: RCTEventEmitter {
   private let lock = NSLock()
   private var activeSessions: [String: AVAssetExportSession] = [:]
   private var activeTimers: [String: DispatchSourceTimer] = [:]
+  private var activeTokens: [String: UUID] = [:]
   private var cancelledTasks = Set<String>()
   private var pausedTasks = Set<String>()
   private var hasListeners = false
@@ -71,31 +72,127 @@ final class HlsDownloaderModule: RCTEventEmitter {
       options["AVURLAssetHTTPHeaderFieldsKey"] = hdrs
     }
     let asset = AVURLAsset(url: url, options: options)
-    let passthrough = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
-    let chosenExporter: AVAssetExportSession?
-    if let p = passthrough, p.supportedFileTypes.contains(.mp4) {
-      chosenExporter = p
-    } else if let hq = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality),
-              hq.supportedFileTypes.contains(.mp4) {
-      chosenExporter = hq
-    } else {
-      chosenExporter = nil
+    let outURL = resolveOutputURL(outputUri, taskId: taskId)
+    let token = UUID()
+
+    lock.lock()
+    let previousExporter = activeSessions.removeValue(forKey: taskId)
+    let previousTimer = activeTimers.removeValue(forKey: taskId)
+    cancelledTasks.remove(taskId)
+    pausedTasks.remove(taskId)
+    activeTokens[taskId] = token
+    lock.unlock()
+    previousTimer?.cancel()
+    previousExporter?.cancelExport()
+
+    try? FileManager.default.removeItem(at: outURL)
+
+    // Preload asset metadata asynchronously before initializing AVAssetExportSession.
+    asset.loadValuesAsynchronously(forKeys: ["playable"]) { [weak self] in
+      guard let self else {
+        reject("ECANCEL", "模块已销毁", nil)
+        return
+      }
+      self.lock.lock()
+      let currentToken = self.activeTokens[taskId]
+      let wasPaused = (currentToken == nil || currentToken == token) && (self.pausedTasks.remove(taskId) != nil)
+      let wasCancelled = (currentToken == nil || currentToken == token) && (self.cancelledTasks.remove(taskId) != nil)
+      let isCurrent = currentToken == token
+      if isCurrent && (wasPaused || wasCancelled) {
+        self.activeTokens.removeValue(forKey: taskId)
+      }
+      self.lock.unlock()
+
+      if wasPaused {
+        reject("EPAUSED", "下载已暂停", nil)
+        return
+      }
+      if wasCancelled || !isCurrent {
+        reject("ECANCEL", "下载已取消", nil)
+        return
+      }
+
+      self.startExport(
+        taskId: taskId,
+        token: token,
+        asset: asset,
+        outURL: outURL,
+        presetName: AVAssetExportPresetPassthrough,
+        allowFallback: true,
+        resolve: resolve,
+        reject: reject
+      )
     }
-    guard let exporter = chosenExporter else {
+  }
+
+  private func startExport(
+    taskId: String,
+    token: UUID,
+    asset: AVURLAsset,
+    outURL: URL,
+    presetName: String,
+    allowFallback: Bool,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    guard let exporter = AVAssetExportSession(asset: asset, presetName: presetName),
+          exporter.supportedFileTypes.contains(.mp4) else {
+      if allowFallback && presetName != AVAssetExportPresetHighestQuality {
+        startExport(
+          taskId: taskId,
+          token: token,
+          asset: asset,
+          outURL: outURL,
+          presetName: AVAssetExportPresetHighestQuality,
+          allowFallback: false,
+          resolve: resolve,
+          reject: reject
+        )
+        return
+      }
+      lock.lock()
+      if activeTokens[taskId] == token {
+        activeTokens.removeValue(forKey: taskId)
+      }
+      lock.unlock()
       reject("E_EXPORT", "无法初始化 HLS MP4 导出器", nil)
       return
     }
 
-    let outURL = resolveOutputURL(outputUri, taskId: taskId)
     lock.lock()
-    let previousExporter = activeSessions[taskId]
+    let currentToken = activeTokens[taskId]
+    if currentToken == nil {
+      let wasPaused = pausedTasks.remove(taskId) != nil
+      cancelledTasks.remove(taskId)
+      lock.unlock()
+      if wasPaused {
+        reject("EPAUSED", "下载已暂停", nil)
+      } else {
+        reject("ECANCEL", "下载已取消", nil)
+      }
+      return
+    }
+    guard currentToken == token else {
+      lock.unlock()
+      reject("ECANCEL", "下载已取消", nil)
+      return
+    }
+    if pausedTasks.remove(taskId) != nil {
+      activeTokens.removeValue(forKey: taskId)
+      lock.unlock()
+      reject("EPAUSED", "下载已暂停", nil)
+      return
+    }
+    if cancelledTasks.remove(taskId) != nil {
+      activeTokens.removeValue(forKey: taskId)
+      lock.unlock()
+      reject("ECANCEL", "下载已取消", nil)
+      return
+    }
     let previousTimer = activeTimers.removeValue(forKey: taskId)
-    cancelledTasks.remove(taskId)
-    pausedTasks.remove(taskId)
     activeSessions[taskId] = exporter
     lock.unlock()
     previousTimer?.cancel()
-    previousExporter?.cancelExport()
 
     try? FileManager.default.removeItem(at: outURL)
 
@@ -122,7 +219,7 @@ final class HlsDownloaderModule: RCTEventEmitter {
       }
     }
     lock.lock()
-    if activeSessions[taskId] === exporter {
+    if activeSessions[taskId] === exporter && activeTokens[taskId] == token {
       activeTimers[taskId] = timer
       lock.unlock()
       timer.resume()
@@ -140,7 +237,7 @@ final class HlsDownloaderModule: RCTEventEmitter {
         return
       }
       self.lock.lock()
-      let isCurrentSession = self.activeSessions[taskId] === exporter
+      let isCurrentSession = self.activeSessions[taskId] === exporter && self.activeTokens[taskId] == token
       var wasPaused = false
       var wasCancelled = false
       if isCurrentSession {
@@ -150,6 +247,17 @@ final class HlsDownloaderModule: RCTEventEmitter {
         wasCancelled = self.cancelledTasks.remove(taskId) != nil
       }
       let listening = self.hasListeners
+      let shouldRetryFallback =
+        isCurrentSession &&
+        !wasPaused &&
+        !wasCancelled &&
+        exporter.status != .cancelled &&
+        exporter.status != .completed &&
+        allowFallback &&
+        presetName == AVAssetExportPresetPassthrough
+      if isCurrentSession && !shouldRetryFallback {
+        self.activeTokens.removeValue(forKey: taskId)
+      }
       self.lock.unlock()
       timer.cancel()
 
@@ -182,6 +290,18 @@ final class HlsDownloaderModule: RCTEventEmitter {
           "ext": ".mp4",
           "sizeBytes": size,
         ])
+      } else if shouldRetryFallback {
+        try? FileManager.default.removeItem(at: outURL)
+        self.startExport(
+          taskId: taskId,
+          token: token,
+          asset: asset,
+          outURL: outURL,
+          presetName: AVAssetExportPresetHighestQuality,
+          allowFallback: false,
+          resolve: resolve,
+          reject: reject
+        )
       } else {
         if isCurrentSession {
           try? FileManager.default.removeItem(at: outURL)
@@ -198,6 +318,9 @@ final class HlsDownloaderModule: RCTEventEmitter {
     cancelledTasks.insert(taskId)
     let session = activeSessions[taskId]
     let timer = activeTimers.removeValue(forKey: taskId)
+    if session == nil {
+      activeTokens.removeValue(forKey: taskId)
+    }
     lock.unlock()
     timer?.cancel()
     session?.cancelExport()
@@ -210,6 +333,9 @@ final class HlsDownloaderModule: RCTEventEmitter {
     pausedTasks.insert(taskId)
     let session = activeSessions[taskId]
     let timer = activeTimers.removeValue(forKey: taskId)
+    if session == nil {
+      activeTokens.removeValue(forKey: taskId)
+    }
     lock.unlock()
     timer?.cancel()
     session?.cancelExport()
@@ -226,6 +352,7 @@ final class HlsDownloaderModule: RCTEventEmitter {
     let timers = Array(activeTimers.values)
     activeSessions.removeAll()
     activeTimers.removeAll()
+    activeTokens.removeAll()
     cancelledTasks.removeAll()
     pausedTasks.removeAll()
     lock.unlock()

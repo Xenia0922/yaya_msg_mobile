@@ -353,10 +353,12 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     set((s) => {
       if (!s.source || s.candidateIndex + 1 >= s.candidateUrls.length) return {};
       const nextIdx = s.candidateIndex + 1;
+      const nextSource: PlayerSource = { ...s.source, url: s.candidateUrls[nextIdx] };
       switched = true;
       return {
         candidateIndex: nextIdx,
-        source: { ...s.source, url: s.candidateUrls[nextIdx] },
+        source: nextSource,
+        activeKernel: kernelForSource(nextSource),
         state: 'loading',
         error: '',
         errorMeta: null,

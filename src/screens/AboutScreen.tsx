@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { openExternalUrl } from '../utils/externalBrowser';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -147,7 +147,7 @@ export default function AboutScreen() {
 
   const feedbackBody = () => {
     const head = feedbackKind === 'bug' ? '[问题]' : '[建议]';
-    return `${head} ${feedbackText.trim()}\n\n---\n应用版本：${APP_VERSION}\n平台：android`;
+    return `${head} ${feedbackText.trim()}\n\n---\n应用版本：${APP_VERSION}\n平台：${Platform.OS}`;
   };
 
   const copyFeedback = () => {

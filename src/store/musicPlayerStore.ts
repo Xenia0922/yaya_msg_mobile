@@ -47,8 +47,32 @@ export function pruneLyricOffsets(
 
 type PersistedMusicState = Pick<
   MusicPlayerState,
-  'queue' | 'currentIndex' | 'playMode' | 'favorites' | 'speed' | 'recentIds' | 'duration'
+  | 'queue'
+  | 'currentIndex'
+  | 'playMode'
+  | 'favorites'
+  | 'speed'
+  | 'recentIds'
+  | 'duration'
+  | 'lyricOffsets'
 >;
+
+function lyricOffsetsEqual(
+  a: Record<string, number> | undefined,
+  b: Record<string, number> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function persistedMusicSliceEqual(
   a: PersistedMusicState | undefined,
@@ -63,7 +87,8 @@ function persistedMusicSliceEqual(
     a.favorites === b.favorites &&
     a.speed === b.speed &&
     a.recentIds === b.recentIds &&
-    a.duration === b.duration
+    a.duration === b.duration &&
+    lyricOffsetsEqual(a.lyricOffsets, b.lyricOffsets)
   );
 }
 

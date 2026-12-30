@@ -1281,4 +1281,68 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
   assert.match(pushSvcKt3, /NimGlobalFeedHub\.probeAlive\(/);
 }
 
+// 15. Profile/empty-deviceId retry, persisted seenMsgIds, semantic dedup, and Android 11+ <queries>
+{
+  // FlipReplyPoller: seine48 profile, empty-deviceId retry, no false token-parse lockout
+  assert.match(pollerKt, /UA_ANDROID_SEINE48/);
+  assert.match(pollerKt, /X-Custom-Device-Type/);
+  assert.match(pollerKt, /allowEmptyDeviceId/);
+  assert.match(pollerKt, /isDeviceMismatchTokenError/);
+  assert.match(pollerKt, /postPocketJsonWithRetry/);
+  assert.match(pollerKt, /put\("appBuild", 26102601\)/);
+  assert.match(pollerKt, /put\("appBuild", "26102701"\)/);
+  assert.doesNotMatch(
+    pollerKt,
+    /lower\.contains\("parse"\)/,
+    'isAuthExpiredError must not lock out on token parse/deviceId mismatch',
+  );
+
+  const pmPollerKt2 = fs.readFileSync(new URL('PrivateMessagePoller.kt', pushKtDir), 'utf8');
+  const livePollerKt2 = fs.readFileSync(new URL('LiveStartPoller.kt', pushKtDir), 'utf8');
+  assert.match(pmPollerKt2, /postPocketJsonWithRetry/);
+  assert.match(livePollerKt2, /postPocketJsonWithRetry/);
+
+  // PushConfigStore + PushKeepAliveService: persisted seenMsgIds + reset on p48Token change
+  const storeKt = fs.readFileSync(new URL('PushConfigStore.kt', pushKtDir), 'utf8');
+  assert.match(storeKt, /KEY_SEEN_ROOM_MSG_IDS/);
+  assert.match(storeKt, /MAX_PERSISTED_SEEN_MSG_IDS = 100/);
+  assert.match(storeKt, /fun getSeenRoomMsgIds\(/);
+  assert.match(storeKt, /fun saveSeenRoomMsgIds\(/);
+  assert.match(storeKt, /if \(pocketTokenChanged\)/);
+
+  const pushSvcKt4 = fs.readFileSync(new URL('PushKeepAliveService.kt', pushKtDir), 'utf8');
+  assert.match(pushSvcKt4, /seenMsgIds\.addAll\(PushConfigStore\.getSeenRoomMsgIds\(this\)\)/);
+  assert.match(pushSvcKt4, /\(lastFeedTime \+ 1L\)\.coerceAtLeast/);
+  assert.match(pushSvcKt4, /SEMANTIC_DEDUPE_WINDOW_MS = 90_000L/);
+  assert.match(pushSvcKt4, /handleRoomMessage\(msg, isCatchUp = true\)/);
+  assert.match(pushSvcKt4, /if \(!isCatchUp && isOwner && NimGlobalFeedHub\.isConnected\(\)\)/);
+  assert.match(pushSvcKt4, /msgTypeStr == "AUDIO" \|\| msg\.type == 2 -> "\[语音\]"/);
+  assert.match(pushSvcKt4, /msgTypeStr == "VIDEO" \|\| msg\.type == 3 -> "\[视频\]"/);
+
+  // AndroidManifest: Android 11+ OEM package visibility <queries>
+  const manifestXml = fs.readFileSync(
+    new URL('../android/app/src/main/AndroidManifest.xml', import.meta.url),
+    'utf8',
+  );
+  for (const pkg of [
+    'com.miui.securitycenter',
+    'com.miui.powerkeeper',
+    'com.oplus.battery',
+    'com.coloros.safecenter',
+    'com.coloros.oppoguardelf',
+    'com.heytap.market',
+    'com.iqoo.secure',
+    'com.vivo.permissionmanager',
+    'com.huawei.systemmanager',
+    'com.hihonor.systemmanager',
+    'com.samsung.android.lool',
+    'com.meizu.safe',
+  ]) {
+    assert.ok(
+      manifestXml.includes(`<package android:name="${pkg}"/>`),
+      `AndroidManifest.xml <queries> missing ${pkg}`,
+    );
+  }
+}
+
 console.log('✅ realtime-push.test.mjs passed');
