@@ -1116,6 +1116,7 @@ function ZoomImageModal({
               extraData={activeIndex}
               horizontal
               pagingEnabled
+              removeClippedSubviews={false}
               scrollEnabled={!isZoomed}
               showsHorizontalScrollIndicator={false}
               keyExtractor={pagerKeyExtractor}
@@ -1231,6 +1232,7 @@ function ZoomImageModal({
                   extraData={activeIndex}
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  removeClippedSubviews={false}
                   keyExtractor={thumbKeyExtractor}
                   getItemLayout={getThumbLayout}
                   onLayout={handleThumbLayout}

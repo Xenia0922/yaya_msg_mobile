@@ -212,6 +212,7 @@ export default function RoomStickerPanel({
         keyExtractor={stickerKeyExtractor}
         keyboardShouldPersistTaps="always"
         nestedScrollEnabled
+        removeClippedSubviews={false}
         initialNumToRender={20}
         windowSize={3}
         renderItem={renderStickerItem}

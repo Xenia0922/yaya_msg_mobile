@@ -1824,6 +1824,7 @@ function FullScreenPlayerInner({
           data={queue}
           extraData={`${currentIndex}:${cacheRevision}:${activeCacheUrl}`}
           keyExtractor={(item, i) => String(item.musicId || item.id || i)}
+          removeClippedSubviews={false}
           initialNumToRender={14}
           maxToRenderPerBatch={14}
           getItemLayout={(_, index) => ({

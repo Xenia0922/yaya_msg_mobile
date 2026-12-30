@@ -16,7 +16,6 @@ import {
   Image,
   Keyboard,
   Platform,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -193,6 +192,12 @@ function convTimeNumber(conv: PrivateConversationWire | null | undefined): numbe
       0,
   );
 }
+function stripGroupPrefix(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  return clean.replace(/^(?:SNH48|GNZ48|BEJ48|CKG48|CGT48|SHY48|IDFT)[-\s]+/i, '').trim() || clean;
+}
+
 function convName(conv: PrivateConversationWire): string {
   return pickText(
     conv,
@@ -698,87 +703,61 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
         ]}
       >
         <View style={styles.flipTierBar}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            style={styles.flipTierScroll}
-            contentContainerStyle={styles.flipTierGroup}
-          >
-            {prices.length > 0 ? (
-              prices.map((p) => {
-                const costVal = Number(p.privateCost);
-                const open = costVal > 0;
-                const active = open && flipType === p.answerType;
-                return (
-                  <ScalePressable
-                    key={p.answerType}
-                    disabled={!open || loading}
-                    hitSlop={{ top: 7, bottom: 7, left: 2, right: 2 }}
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: active, disabled: !open || loading }}
-                    pressedScale={0.94}
+          {prices.length > 0 ? (
+            prices.map((p) => {
+              const costVal = Number(p.privateCost);
+              const open = costVal > 0;
+              const active = open && flipType === p.answerType;
+              return (
+                <ScalePressable
+                  key={p.answerType}
+                  disabled={!open || loading}
+                  hitSlop={{ top: 7, bottom: 7, left: 2, right: 2 }}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: active, disabled: !open || loading }}
+                  pressedScale={0.95}
+                  style={[
+                    styles.flipTierChip,
+                    active
+                      ? { backgroundColor: palette.tint }
+                      : {
+                          backgroundColor: open ? palette.fill2 : palette.fill3,
+                          opacity: open ? 1 : 0.48,
+                        },
+                  ]}
+                  onPress={() => {
+                    if (!open) return;
+                    hapticSelection();
+                    onSelectFlipType(Number(p.answerType) || 0);
+                  }}
+                >
+                  <MaterialCommunityIcons
+                    name={flipTypeIconName(p.answerType)}
+                    size={12}
+                    color={active ? palette.onTint : palette.labelSecondary}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
                     style={[
-                      styles.flipTierChip,
-                      active
-                        ? { backgroundColor: palette.tint }
-                        : {
-                            backgroundColor: open ? palette.fill2 : palette.fill3,
-                            opacity: open ? 1 : 0.48,
-                          },
+                      styles.flipTierText,
+                      { color: active ? palette.onTint : palette.labelSecondary },
                     ]}
-                    onPress={() => {
-                      if (!open) return;
-                      hapticSelection();
-                      onSelectFlipType(Number(p.answerType) || 0);
-                    }}
                   >
-                    <MaterialCommunityIcons
-                      name={flipTypeIconName(p.answerType)}
-                      size={12}
-                      color={active ? palette.onTint : palette.labelSecondary}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.flipTierText,
-                        { color: active ? palette.onTint : palette.labelSecondary },
-                      ]}
-                    >
-                      {flipTypeName(p.answerType)}·{open ? costVal : t('未开放')}
-                    </Text>
-                  </ScalePressable>
-                );
-              })
-            ) : (
-              <Text
-                numberOfLines={1}
-                style={[styles.flipEmptyText, { color: palette.labelSecondary }]}
-              >
-                {t('该成员暂未开放私密翻牌')}
-              </Text>
-            )}
-          </ScrollView>
-          <ScalePressable
-            hitSlop={{ top: 7, bottom: 7, left: 2, right: 2 }}
-            pressedScale={0.94}
-            onPress={() => {
-              hapticSelection();
-              onRecharge();
-            }}
-            style={[styles.flipRechargePill, { backgroundColor: palette.tintSoft }]}
-            accessibilityRole="button"
-            accessibilityLabel={t('充值')}
-          >
+                    {flipTypeName(p.answerType)}·{open ? costVal : t('未开放')}
+                  </Text>
+                </ScalePressable>
+              );
+            })
+          ) : (
             <Text
               numberOfLines={1}
-              ellipsizeMode="middle"
-              style={[styles.flipRechargeText, { color: palette.tint }]}
+              style={[styles.flipEmptyText, { color: palette.labelSecondary }]}
             >
-              {money ? `${t('余额 {money}', { money })} · ` : ''}
-              {t('充值')}
+              {t('该成员暂未开放私密翻牌')}
             </Text>
-          </ScalePressable>
+          )}
         </View>
 
         {activeFlipCost > 0 ? (
@@ -924,44 +903,65 @@ const PrivateComposerBar = React.memo(function PrivateComposerBar({
             multiline
             maxLength={200}
           />
-          <View style={styles.memberSendCol}>
+          <ScalePressable
+            style={[
+              styles.memberSendBtn,
+              { backgroundColor: memberSendDisabled ? palette.fill3 : palette.tint },
+            ]}
+            onPress={() => {
+              hapticSelection();
+              void submit();
+            }}
+            disabled={memberSendDisabled}
+            pressedScale={0.95}
+            accessibilityRole="button"
+            accessibilityLabel={effectiveCost > 0 ? `${effectiveCost} ${t('翻牌')}` : t('翻牌')}
+          >
             <Text
-              style={[styles.charCountText, { color: palette.labelSecondary }]}
-              allowFontScaling={false}
-            >
-              {draft.length}/200
-            </Text>
-            <ScalePressable
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
               style={[
-                styles.memberSendBtn,
-                { backgroundColor: memberSendDisabled ? palette.fill3 : palette.tint },
+                styles.composerSendText,
+                { color: memberSendDisabled ? palette.labelTertiary : palette.onTint },
               ]}
-              onPress={() => {
-                hapticSelection();
-                void submit();
-              }}
-              disabled={memberSendDisabled}
-              pressedScale={0.95}
-              accessibilityRole="button"
-              accessibilityLabel={effectiveCost > 0 ? `${effectiveCost} ${t('翻牌')}` : t('翻牌')}
             >
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.8}
-                style={[
-                  styles.composerSendText,
-                  { color: memberSendDisabled ? palette.labelTertiary : palette.onTint },
-                ]}
-              >
-                {loading
-                  ? t('发送中')
-                  : effectiveCost > 0
-                    ? `${effectiveCost} ${t('翻牌')}`
-                    : t('翻牌')}
-              </Text>
-            </ScalePressable>
-          </View>
+              {loading
+                ? t('发送中')
+                : effectiveCost > 0
+                  ? `${effectiveCost} ${t('翻牌')}`
+                  : t('翻牌')}
+            </Text>
+          </ScalePressable>
+        </View>
+
+        <View style={styles.memberMetaRow}>
+          <ScalePressable
+            hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+            pressedScale={0.94}
+            onPress={() => {
+              hapticSelection();
+              onRecharge();
+            }}
+            style={[styles.flipRechargePill, { backgroundColor: palette.tintSoft }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('充值')}
+          >
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              style={[styles.flipRechargeText, { color: palette.tint }]}
+            >
+              {money ? `${t('余额 {money}', { money })} · ` : ''}
+              {t('充值')}
+            </Text>
+          </ScalePressable>
+          <Text
+            style={[styles.charCountText, { color: palette.labelSecondary }]}
+            allowFontScaling={false}
+          >
+            {draft.length}/200
+          </Text>
         </View>
       </GlassSurface>
     );
@@ -3777,7 +3777,7 @@ export default function PrivateMessagesScreen() {
               ]}
             >
               <ScreenHeader
-                title={dmPeerName}
+                title={stripGroupPrefix(dmPeerName)}
                 onBack={closeConv}
                 leading={
                   dmPeerAvatar ? (
@@ -4894,18 +4894,17 @@ const styles = StyleSheet.create({
   flipTierBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 6,
   },
-  flipTierScroll: { flex: 1, minWidth: 0 },
-  flipTierGroup: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   flipTierChip: {
+    flex: 1,
+    minWidth: 0,
     height: 30,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 6,
     borderRadius: 15,
     borderCurve: 'continuous',
   },
@@ -4915,19 +4914,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
     includeFontPadding: false,
+    flexShrink: 1,
   },
   flipEmptyText: { fontSize: 12, fontFamily: fontFamily.system },
   flipRechargePill: {
-    maxWidth: '46%',
-    height: 30,
+    maxWidth: '72%',
+    height: 24,
     justifyContent: 'center',
-    flexShrink: 0,
-    paddingHorizontal: 10,
-    borderRadius: 15,
+    flexShrink: 1,
+    paddingHorizontal: 9,
+    borderRadius: 12,
     borderCurve: 'continuous',
   },
   flipRechargeText: {
-    fontSize: 11.5,
+    fontSize: 11,
     fontFamily: fontFamily.system,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
@@ -5042,7 +5042,13 @@ const styles = StyleSheet.create({
   },
   composerDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: 2 },
   memberInputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingLeft: 4 },
-  memberSendCol: { alignItems: 'flex-end', gap: 4 },
+  memberMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
   charCountText: {
     fontSize: 10,
     fontFamily: fontFamily.system,

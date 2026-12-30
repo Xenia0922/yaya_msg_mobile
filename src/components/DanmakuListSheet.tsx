@@ -502,6 +502,7 @@ export function DanmakuListSheet({
             renderItem={renderRow}
             keyExtractor={(item) => item.id}
             extraData={activeIndex}
+            removeClippedSubviews={false}
             style={{ flex: 1 }}
             contentContainerStyle={styles.listContent}
             initialNumToRender={16}
@@ -557,6 +558,7 @@ export function DanmakuListSheet({
           data={users}
           renderItem={renderUserRow}
           keyExtractor={(item) => item.nick}
+          removeClippedSubviews={false}
           style={{ flex: 1 }}
           contentContainerStyle={styles.listContent}
           initialNumToRender={16}

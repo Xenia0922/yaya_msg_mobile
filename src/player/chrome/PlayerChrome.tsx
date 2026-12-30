@@ -3053,6 +3053,7 @@ export function PlayerChrome({
         <FlatList
           data={danmakuSearchResults}
           keyExtractor={(item, idx) => `${idx}-${item.time}-${item.userId || item.nick || ''}`}
+          removeClippedSubviews={false}
           style={{ maxHeight: Math.max(100, Math.round((screenH - kbHeight) * 0.42)) }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}

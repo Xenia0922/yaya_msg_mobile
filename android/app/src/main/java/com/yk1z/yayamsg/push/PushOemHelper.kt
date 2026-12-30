@@ -167,11 +167,12 @@ object PushOemHelper {
       components.add("com.miui.securitycenter" to "com.miui.permcenter.permissions.PermissionsEditorActivity")
     }
     fun addColorOs() {
+      components.add("com.oplus.battery" to "com.oplus.startupapp.view.StartupAppListActivity")
       components.add("com.oplus.safecenter" to "com.oplus.safecenter.startupapp.StartupAppListActivity")
       components.add("com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity")
       components.add("com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity")
       components.add("com.oppo.safe" to "com.oppo.safe.permission.startup.StartupAppListActivity")
-      components.add("com.oplus.battery" to "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity")
+      components.add("com.oplus.battery" to "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity")
     }
     fun addVivo() {
       components.add("com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")
@@ -253,6 +254,7 @@ object PushOemHelper {
       addIntent("com.miui.securitycenter", "com.miui.powercenter.PowerMainActivity")
     }
     fun addColorOs() {
+      addIntent("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity")
       addIntent("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity")
       addIntent("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerControlActivity")
       addIntent("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity")

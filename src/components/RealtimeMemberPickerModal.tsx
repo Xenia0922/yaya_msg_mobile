@@ -452,7 +452,7 @@ export function RealtimeMemberPickerModal({
         initialNumToRender={16}
         maxToRenderPerBatch={16}
         windowSize={9}
-        removeClippedSubviews={Platform.OS === 'android'}
+        removeClippedSubviews={false}
         contentContainerStyle={[
           styles.listContent,
           { paddingBottom: bottomPad },

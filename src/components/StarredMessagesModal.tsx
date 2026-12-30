@@ -458,6 +458,7 @@ export function StarredMessagesModal({
             keyExtractor={starredKeyExtractor}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
+            removeClippedSubviews={false}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.listContent}
             renderItem={renderStarredItem}

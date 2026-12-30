@@ -533,6 +533,7 @@ export function RoomGroupsModal({
             <FlatList
               data={sortedManageMembers}
               keyExtractor={manageMemberKeyExtractor}
+              removeClippedSubviews={false}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               contentContainerStyle={styles.listContent}
@@ -583,6 +584,7 @@ export function RoomGroupsModal({
             <FlatList
               data={groups}
               keyExtractor={groupKeyExtractor}
+              removeClippedSubviews={false}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               contentContainerStyle={styles.listContent}
