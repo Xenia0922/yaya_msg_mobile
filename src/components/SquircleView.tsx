@@ -24,12 +24,13 @@ export function SquircleView({
   const r = radius ?? (typeof incoming?.borderRadius === 'number' ? incoming.borderRadius : 0);
 
   // Only mount NativeContinuousCornerView on Android when descendant SurfaceView outline
-  // clipping or explicit static-modal G2 smoothCurve is requested.
+  // clipping or explicit static-modal G2 smoothCurve is requested. When clipOutline is
+  // explicitly controlled (e.g. MiniPlayer toggling PiP cover), keep the native host
+  // mounted even at radius=0 so child video surfaces are never unmounted/recreated.
   if (
     Platform.OS === 'android' &&
-    (clipOutline || smoothCurve) &&
-    r > 0 &&
-    NativeContinuousCornerView
+    NativeContinuousCornerView &&
+    (clipOutline !== undefined || (smoothCurve && r > 0))
   ) {
     const strokeWidth = typeof incoming?.borderWidth === 'number' ? incoming.borderWidth : 0;
     const strokeColor =

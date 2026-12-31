@@ -192,7 +192,9 @@ async function syncSingleFollowedRoom(
       if (!rawList.length) {
         if (!deletedIdsFound.size) return;
       } else {
-        const mapped = rawList.map((raw) => qchatToRoomMessage(raw)) as RoomMessage[];
+        const mapped = rawList.map((raw) =>
+          qchatToRoomMessage(raw, { live: false }),
+        ) as RoomMessage[];
         const { visible, deletedIdsFound: qchatDeleted } = filterVisibleRoomMessages(mapped);
         for (const did of qchatDeleted) deletedIdsFound.add(did);
 

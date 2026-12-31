@@ -209,7 +209,10 @@ export function sortMessagesNewestFirst<T>(list: T[]): T[] {
   return list.slice().sort((a, b) => getMessageTime(b) - getMessageTime(a));
 }
 
-export function qchatToRoomMessage(msg: RoomLiveMessage): RoomMessageWire {
+export function qchatToRoomMessage(
+  msg: RoomLiveMessage,
+  options?: { live?: boolean },
+): RoomMessageWire {
   const user = (
     msg.ext?.user && typeof msg.ext.user === 'object' ? msg.ext.user : {}
   ) as WireRecord;
@@ -218,6 +221,7 @@ export function qchatToRoomMessage(msg: RoomLiveMessage): RoomMessageWire {
   const serverIdVal = String(msg.msgIdServer || '').trim();
   const resolvedUserId = Number(user.userId || msg.attachment?.user?.userId || 0) || 0;
   const fromAccountStr = String(msg.fromAccount || '').trim();
+  const isLive = options?.live !== false;
   return {
     uuid: clientId || serverIdVal || msg.uuid,
     msgId: clientId || serverIdVal || msg.uuid,
@@ -247,7 +251,7 @@ export function qchatToRoomMessage(msg: RoomLiveMessage): RoomMessageWire {
     channelId: msg.channelId,
     serverId: msg.serverId,
 
-    __live: true,
+    ...(isLive ? { __live: true } : {}),
   };
 }
 

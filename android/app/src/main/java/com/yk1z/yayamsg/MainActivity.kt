@@ -17,6 +17,14 @@ class MainActivity : ReactActivity() {
   private var compactPlayerWindow = false
   private var pipTransitionActive = false
   private var hostPauseDeferredForPip = false
+  private var pipLeaveSeq = 0L
+  private var wasInSystemPip = false
+  private var pendingPipExpandRestore = false
+  private var systemPipTransitionInFlight = false
+  private var pendingPipEnterRunnable: Runnable? = null
+  private var pendingPipRetryRunnable: Runnable? = null
+  private var pendingPipTimeoutRunnable: Runnable? = null
+  private val pendingPipRelayoutRunnables = mutableListOf<Runnable>()
   private val deferredPauseSafetyCheck = Runnable {
     if (hostPauseDeferredForPip && !isInPictureInPictureModeNow() && !isCompactPlayerWindow() && !hasWindowFocus()) {
       pipTransitionActive = false
@@ -31,6 +39,10 @@ class MainActivity : ReactActivity() {
       PipModule.setCompactWindowMode(compact)
       PipOverlayController.setHidden(this, compact)
       PipModule.emitPipChanged(compact)
+      if (!compact) {
+        forceRelayoutTree(window.decorView)
+        window.decorView.invalidate()
+      }
     } else if (compact) {
 
       PipModule.setCompactWindowMode(true)
@@ -197,14 +209,49 @@ class MainActivity : ReactActivity() {
     PipModule.applyResolvedWindowTheme(this)
     ViewCompat.requestApplyInsets(window.decorView)
     window.decorView.post { PipModule.notifySystemInsetsChanged(this, null) }
+    val compactNow = isInPictureInPictureModeNow() || isCompactPlayerWindow()
+    if (compactNow != compactPlayerWindow) {
+      compactPlayerWindow = compactNow
+      PipModule.setCompactWindowMode(compactNow)
+      PipOverlayController.setHidden(this, compactNow)
+      PipModule.emitPipChanged(compactNow)
+    }
+    if (!compactNow) {
+      forceRelayoutTree(window.decorView)
+      window.decorView.invalidate()
+    }
   }
 
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    cancelPendingPipTransitions(clearTransitionFlag = !isInPictureInPictureModeNow())
     com.yk1z.yayamsg.push.PushConfigStore.applyExcludeFromRecents(this)
     handleMusicIntent(intent)
     handlePushIntent(intent)
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && !isInPictureInPictureModeNow() && !isCompactPlayerWindow()) {
+      val hadStalePip =
+        pipTransitionActive ||
+          systemPipTransitionInFlight ||
+          pendingPipEnterRunnable != null ||
+          pendingPipRetryRunnable != null ||
+          pendingPipTimeoutRunnable != null ||
+          compactPlayerWindow
+      if (hadStalePip) {
+        cancelPendingPipTransitions(clearTransitionFlag = true)
+        cancelPendingPipRelayouts()
+        compactPlayerWindow = false
+        PipModule.setCompactWindowMode(false)
+        PipOverlayController.setHidden(this, false)
+        PipModule.emitPipChanged(false)
+        forceRelayoutTree(window.decorView)
+        window.decorView.invalidate()
+      }
+    }
   }
 
   private fun handlePushIntent(intent: android.content.Intent?) {
@@ -343,25 +390,108 @@ class MainActivity : ReactActivity() {
     }
   }
 
+  private fun cancelPendingPipTransitions(clearTransitionFlag: Boolean = true) {
+    pipLeaveSeq += 1L
+    pendingPipEnterRunnable?.let { reassertHandler.removeCallbacks(it) }
+    pendingPipEnterRunnable = null
+    pendingPipRetryRunnable?.let { reassertHandler.removeCallbacks(it) }
+    pendingPipRetryRunnable = null
+    pendingPipTimeoutRunnable?.let { reassertHandler.removeCallbacks(it) }
+    pendingPipTimeoutRunnable = null
+    systemPipTransitionInFlight = false
+    if (clearTransitionFlag) {
+      pipTransitionActive = false
+      PipModule.clearPipAttempt()
+    } else {
+      PipModule.cancelPendingManualPipTimeout()
+    }
+  }
+
+  private fun cancelPendingPipRelayouts() {
+    val decor = window?.decorView
+    for (r in pendingPipRelayoutRunnables) {
+      decor?.removeCallbacks(r)
+    }
+    pendingPipRelayoutRunnables.clear()
+  }
+
+  private fun postTrackedDecorRelayout(delayMs: Long, action: () -> Unit) {
+    val decor = window?.decorView ?: return
+    val runnable = object : Runnable {
+      override fun run() {
+        pendingPipRelayoutRunnables.remove(this)
+        if (isFinishing || isDestroyed) return
+        action()
+      }
+    }
+    pendingPipRelayoutRunnables.add(runnable)
+    decor.postDelayed(runnable, delayMs)
+  }
+
+  private fun canStillEnterPipFromLeave(seq: Long): Boolean {
+    if (seq != pipLeaveSeq) return false
+    if (!pipTransitionActive) return false
+    if (isFinishing || isDestroyed) return false
+    if (isInPictureInPictureModeNow()) return false
+    if (hasWindowFocus()) return false
+    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
+    if (!PipModule.videoPlaying || !PipModule.pipEnabled || PipModule.netfaceActive) return false
+    return true
+  }
+
+  private fun rollbackFailedPipTransition(denyReason: String?) {
+    cancelPendingPipTransitions(clearTransitionFlag = true)
+    compactPlayerWindow = false
+    PipModule.setCompactWindowMode(false)
+    PipOverlayController.setHidden(this, false)
+    PipModule.emitPipChanged(false)
+    if (!denyReason.isNullOrEmpty()) {
+      PipModule.emitPipDenied(denyReason)
+    }
+    forceRelayoutTree(window.decorView)
+    window.decorView.invalidate()
+    reassertExoSession()
+    if (!hasWindowFocus()) flushDeferredHostPause()
+  }
+
   override fun onResume() {
     super.onResume()
 
     ViewCompat.requestApplyInsets(window.decorView)
     PipModule.notifySystemInsetsChanged(this, null)
 
-    pipTransitionActive = false
+    val inPipNow = isInPictureInPictureModeNow()
+    val hadCompactOrPip = compactPlayerWindow || pipTransitionActive || pendingPipExpandRestore
+    cancelPendingPipTransitions(clearTransitionFlag = !inPipNow)
+    cancelPendingPipRelayouts()
     hostPauseDeferredForPip = false
-    PipModule.clearPipAttempt()
     reassertHandler.removeCallbacks(deferredPauseSafetyCheck)
     reassertHandler.removeCallbacks(delayedReassert)
     if (!PipModule.videoPlaying) {
       reassertExoSession()
     }
 
-    compactPlayerWindow = isCompactPlayerWindow()
-    PipModule.setCompactWindowMode(compactPlayerWindow)
-    PipModule.emitPipChanged(compactPlayerWindow)
-    PipOverlayController.setHidden(this, compactPlayerWindow)
+    val compactNow = inPipNow || isCompactPlayerWindow()
+    compactPlayerWindow = compactNow
+    PipModule.setCompactWindowMode(compactNow)
+    PipModule.emitPipChanged(compactNow)
+    PipOverlayController.setHidden(this, compactNow)
+    if (!inPipNow && pendingPipExpandRestore) {
+      pendingPipExpandRestore = false
+      PipModule.emitPipRestored()
+    }
+    if (!compactNow) {
+      forceRelayoutTree(window.decorView)
+      window.decorView.invalidate()
+      if (hadCompactOrPip) {
+        postTrackedDecorRelayout(120L) {
+          if (!isInPictureInPictureModeNow() && !isCompactPlayerWindow()) {
+            forceRelayoutTree(window.decorView)
+            window.decorView.invalidate()
+          }
+        }
+      }
+    }
     PipModule.refreshPipActions()
 
     try {
@@ -381,9 +511,11 @@ class MainActivity : ReactActivity() {
 
   override fun onStop() {
     super.onStop()
-    pipTransitionActive = false
-    if (!isInPictureInPictureModeNow()) {
-      PipModule.clearPipAttempt()
+    pendingPipExpandRestore = false
+    val inPipNow = isInPictureInPictureModeNow()
+    cancelPendingPipTransitions(clearTransitionFlag = !inPipNow)
+    if (!inPipNow) {
+      wasInSystemPip = false
     }
     reassertHandler.removeCallbacks(deferredPauseSafetyCheck)
     flushDeferredHostPause()
@@ -394,6 +526,8 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onDestroy() {
+    cancelPendingPipTransitions(clearTransitionFlag = true)
+    cancelPendingPipRelayouts()
     reassertHandler.removeCallbacks(splashTimeoutRunnable)
     keepSplashOnScreen = false
     val content = findViewById<android.view.View>(android.R.id.content)
@@ -482,6 +616,9 @@ class MainActivity : ReactActivity() {
         PipModule.emitPipDenied("appops")
         return
       }
+      val osAutoEntering = systemPipTransitionInFlight
+      cancelPendingPipTransitions(clearTransitionFlag = false)
+      val seq = pipLeaveSeq
       PipOverlayController.setHidden(this, true)
       pipTransitionActive = true
       PipModule.markPipAttempt()
@@ -491,142 +628,132 @@ class MainActivity : ReactActivity() {
         stopMusicIfIdle()
         try {
           if (!isInPictureInPictureMode && !isFinishing && !isDestroyed) {
-            val params = PipModule.buildPipParams(false)
-            PipModule.diag("INFO", "手动进入 PiP：autoEnter=false aspect=${params.aspectRatio}")
-            if (!enterPipSafely(params)) {
-              android.util.Log.w("YayaPip", "enterPictureInPictureMode(autoEnter=false) 返回 false")
-              PipModule.diag("WARN", "enterPictureInPictureMode(autoEnter=false) 返回 false")
-
-              reassertHandler.postDelayed({
-                try {
-                  if (isInPictureInPictureMode || isFinishing || isDestroyed) return@postDelayed
-                  val retry = PipModule.buildPipParams(false)
-                  val ok2 = enterPipSafely(retry)
-                  android.util.Log.i("YayaPip", "第 2 次 enterPictureInPictureMode(+150ms)=$ok2")
-                  PipModule.diag(if (ok2) "INFO" else "WARN", "第 2 次 enterPictureInPictureMode(+150ms)=$ok2")
-                  if (ok2) return@postDelayed
-                  reassertHandler.postDelayed({
-                    try {
-                      if (isInPictureInPictureMode || isFinishing || isDestroyed) return@postDelayed
-                      val minimal = android.app.PictureInPictureParams.Builder().build()
-                      val ok3 = enterPipSafely(minimal)
-                      android.util.Log.i("YayaPip", "第 3 次（最小参数）enterPictureInPictureMode=$ok3")
-                      PipModule.diag(if (ok3) "INFO" else "ERROR", "第 3 次（最小参数）enterPictureInPictureMode=$ok3")
-                      if (!ok3) {
-                        pipTransitionActive = false
-                        PipModule.clearPipAttempt()
-                        PipModule.setCompactWindowMode(false)
-                        PipOverlayController.setHidden(this, false)
-                        PipModule.emitPipChanged(false)
-                        PipModule.emitPipDenied("enter-failed")
-                        reassertExoSession()
-                      }
-                    } catch (e: Exception) {
-                      android.util.Log.w("YayaPip", "第 3 次 enterPictureInPictureMode 抛异常: " + e, e)
-                      pipTransitionActive = false
-                      PipModule.clearPipAttempt()
-                      PipModule.setCompactWindowMode(false)
-                      PipOverlayController.setHidden(this, false)
-                      PipModule.emitPipChanged(false)
-                      PipModule.emitPipDenied(PipModule.classifyPipError(e))
-                      reassertExoSession()
-                    }
-                  }, 300)
-                } catch (e: Exception) {
-                  android.util.Log.w("YayaPip", "第 2 次 enterPictureInPictureMode 抛异常: " + e, e)
-                  pipTransitionActive = false
-                  PipModule.clearPipAttempt()
-                  PipModule.setCompactWindowMode(false)
-                  PipOverlayController.setHidden(this, false)
-                  PipModule.emitPipChanged(false)
-                  PipModule.emitPipDenied(PipModule.classifyPipError(e))
-                  reassertExoSession()
+            if (osAutoEntering) {
+              PipModule.diag("INFO", "系统 autoEnter PiP 过渡中，延后兜底检查")
+              val fallbackTask = object : Runnable {
+                override fun run() {
+                  if (pendingPipEnterRunnable === this) pendingPipEnterRunnable = null
+                  if (!canStillEnterPipFromLeave(seq)) return
+                  try {
+                    val ok = enterPipSafely(PipModule.buildPipParams(false))
+                    PipModule.diag(if (ok) "INFO" else "WARN", "autoEnter 兜底 enterPictureInPictureMode(+220ms)=$ok")
+                  } catch (e: Exception) {
+                    android.util.Log.w("YayaPip", "autoEnter 兜底 enterPictureInPictureMode 抛异常: " + e, e)
+                    rollbackFailedPipTransition(PipModule.classifyPipError(e))
+                  }
                 }
-              }, 150)
+              }
+              pendingPipEnterRunnable = fallbackTask
+              reassertHandler.postDelayed(fallbackTask, 220L)
+            } else {
+              val params = PipModule.buildPipParams(false)
+              PipModule.diag("INFO", "手动进入 PiP：autoEnter=false aspect=${params.aspectRatio}")
+              if (!enterPipSafely(params)) {
+                android.util.Log.w("YayaPip", "enterPictureInPictureMode(autoEnter=false) 返回 false")
+                PipModule.diag("WARN", "enterPictureInPictureMode(autoEnter=false) 返回 false")
+
+                val retry1 = object : Runnable {
+                  override fun run() {
+                    if (pendingPipEnterRunnable === this) pendingPipEnterRunnable = null
+                    if (!canStillEnterPipFromLeave(seq)) return
+                    try {
+                      val retry = PipModule.buildPipParams(false)
+                      val ok2 = enterPipSafely(retry)
+                      android.util.Log.i("YayaPip", "第 2 次 enterPictureInPictureMode(+150ms)=$ok2")
+                      PipModule.diag(if (ok2) "INFO" else "WARN", "第 2 次 enterPictureInPictureMode(+150ms)=$ok2")
+                      if (ok2) return
+                      val retry2 = object : Runnable {
+                        override fun run() {
+                          if (pendingPipRetryRunnable === this) pendingPipRetryRunnable = null
+                          if (!canStillEnterPipFromLeave(seq)) return
+                          try {
+                            val minimal = android.app.PictureInPictureParams.Builder().build()
+                            val ok3 = enterPipSafely(minimal)
+                            android.util.Log.i("YayaPip", "第 3 次（最小参数）enterPictureInPictureMode=$ok3")
+                            PipModule.diag(if (ok3) "INFO" else "ERROR", "第 3 次（最小参数）enterPictureInPictureMode=$ok3")
+                            if (!ok3) {
+                              rollbackFailedPipTransition("enter-failed")
+                            }
+                          } catch (e: Exception) {
+                            android.util.Log.w("YayaPip", "第 3 次 enterPictureInPictureMode 抛异常: " + e, e)
+                            rollbackFailedPipTransition(PipModule.classifyPipError(e))
+                          }
+                        }
+                      }
+                      pendingPipRetryRunnable = retry2
+                      reassertHandler.postDelayed(retry2, 300L)
+                    } catch (e: Exception) {
+                      android.util.Log.w("YayaPip", "第 2 次 enterPictureInPictureMode 抛异常: " + e, e)
+                      rollbackFailedPipTransition(PipModule.classifyPipError(e))
+                    }
+                  }
+                }
+                pendingPipEnterRunnable = retry1
+                reassertHandler.postDelayed(retry1, 150L)
+              }
             }
           }
         } catch (e: Exception) {
           android.util.Log.w("YayaPip", "enterPictureInPictureMode 抛异常: " + e, e)
-          pipTransitionActive = false
-          PipModule.clearPipAttempt()
-          PipModule.setCompactWindowMode(false)
-          PipOverlayController.setHidden(this, false)
-          PipModule.emitPipChanged(false)
-          PipModule.emitPipDenied(PipModule.classifyPipError(e))
-          reassertExoSession()
+          rollbackFailedPipTransition(PipModule.classifyPipError(e))
+          return
         }
 
-        reassertHandler.postDelayed({
-          if (pipTransitionActive && !isCompactPlayerWindow() && !isInPictureInPictureModeNow() && !isFinishing && !isDestroyed) {
-            android.util.Log.w("YayaPip", "PiP 未生效（1.2s 后仍不在 PiP）→ 回滚盖层")
-            PipModule.diag("ERROR", "PiP 未生效（1.2s 后仍不在 PiP）→ 回滚盖层")
-            pipTransitionActive = false
-            PipModule.clearPipAttempt()
-            PipModule.setCompactWindowMode(false)
-            PipOverlayController.setHidden(this, false)
-            PipModule.emitPipChanged(false)
-            PipModule.emitPipDenied("timeout")
-            reassertExoSession()
-            if (!hasWindowFocus()) flushDeferredHostPause()
+        val timeoutTask = object : Runnable {
+          override fun run() {
+            if (pendingPipTimeoutRunnable === this) pendingPipTimeoutRunnable = null
+            if (seq != pipLeaveSeq || !pipTransitionActive || isFinishing || isDestroyed) return
+            if (!isCompactPlayerWindow() && !isInPictureInPictureModeNow()) {
+              android.util.Log.w("YayaPip", "PiP 未生效（1.2s 后仍不在 PiP）→ 回滚盖层")
+              PipModule.diag("ERROR", "PiP 未生效（1.2s 后仍不在 PiP）→ 回滚盖层")
+              rollbackFailedPipTransition("timeout")
+            }
           }
-        }, 1200)
+        }
+        pendingPipTimeoutRunnable = timeoutTask
+        reassertHandler.postDelayed(timeoutTask, 1200L)
         return
       }
       try {
 
         PipModule.emitPipChanged(true)
 
-        reassertHandler.postDelayed({
-          if (isFinishing || isDestroyed) return@postDelayed
-          try {
-            if (!isInPictureInPictureMode) {
-              val ok = enterPipSafely(PipModule.buildPipParams())
-              if (!ok) {
-                pipTransitionActive = false
-                PipModule.clearPipAttempt()
-                PipModule.setCompactWindowMode(false)
-                PipOverlayController.setHidden(this, false)
-                PipModule.emitPipChanged(false)
-                PipModule.emitPipDenied("enter-failed")
-                reassertExoSession()
-                return@postDelayed
+        val enterLegacy = object : Runnable {
+          override fun run() {
+            if (pendingPipEnterRunnable === this) pendingPipEnterRunnable = null
+            if (!canStillEnterPipFromLeave(seq)) return
+            try {
+              if (!isInPictureInPictureMode) {
+                val ok = enterPipSafely(PipModule.buildPipParams())
+                if (!ok) {
+                  rollbackFailedPipTransition("enter-failed")
+                  return
+                }
+              }
+            } catch (e: Exception) {
+              android.util.Log.w("YayaPip", "enterPictureInPictureMode(O-R) 抛异常: " + e, e)
+              rollbackFailedPipTransition(PipModule.classifyPipError(e))
+              return
+            }
+
+            val legacyTimeout = object : Runnable {
+              override fun run() {
+                if (pendingPipTimeoutRunnable === this) pendingPipTimeoutRunnable = null
+                if (seq != pipLeaveSeq || !pipTransitionActive || isFinishing || isDestroyed) return
+                if (!isCompactPlayerWindow() && !isInPictureInPictureModeNow()) {
+                  rollbackFailedPipTransition("timeout")
+                }
               }
             }
-          } catch (e: Exception) {
-            android.util.Log.w("YayaPip", "enterPictureInPictureMode(O-R) 抛异常: " + e, e)
-            pipTransitionActive = false
-            PipModule.clearPipAttempt()
-            PipModule.setCompactWindowMode(false)
-            PipOverlayController.setHidden(this, false)
-            PipModule.emitPipChanged(false)
-            PipModule.emitPipDenied(PipModule.classifyPipError(e))
-            reassertExoSession()
-            return@postDelayed
+            pendingPipTimeoutRunnable = legacyTimeout
+            reassertHandler.postDelayed(legacyTimeout, 900L)
           }
-
-          reassertHandler.postDelayed({
-            if (isFinishing || isDestroyed) return@postDelayed
-            if (pipTransitionActive && !isCompactPlayerWindow() && !isInPictureInPictureModeNow()) {
-              pipTransitionActive = false
-              PipModule.clearPipAttempt()
-              PipModule.setCompactWindowMode(false)
-              PipOverlayController.setHidden(this, false)
-              PipModule.emitPipChanged(false)
-              PipModule.emitPipDenied("timeout")
-              reassertExoSession()
-              if (!hasWindowFocus()) flushDeferredHostPause()
-            }
-          }, 900)
-        }, PIP_ENTER_DELAY_MS)
+        }
+        pendingPipEnterRunnable = enterLegacy
+        reassertHandler.postDelayed(enterLegacy, PIP_ENTER_DELAY_MS)
       } catch (e: Exception) {
         android.util.Log.w("YayaPip", "onUserLeaveHint(O-R) 调度失败: " + e, e)
-        pipTransitionActive = false
-        PipModule.clearPipAttempt()
-        PipModule.setCompactWindowMode(false)
-        PipOverlayController.setHidden(this, false)
-        PipModule.emitPipChanged(false)
-        PipModule.emitPipDenied(PipModule.classifyPipError(e))
-        reassertExoSession()
+        rollbackFailedPipTransition(PipModule.classifyPipError(e))
       }
 
       stopMusicIfIdle()
@@ -656,53 +783,93 @@ class MainActivity : ReactActivity() {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     android.util.Log.i("YayaPip", "onPipModeChanged inPip=$isInPictureInPictureMode vp=${PipModule.videoPlaying} pe=${PipModule.pipEnabled}")
     PipModule.diag(if (isInPictureInPictureMode) "INFO" else "WARN", "onPipModeChanged inPip=$isInPictureInPictureMode")
+    cancelPendingPipTransitions(clearTransitionFlag = false)
+    cancelPendingPipRelayouts()
+    PipModule.clearPipAttempt()
     pipTransitionActive = isInPictureInPictureMode
     if (isInPictureInPictureMode) {
+      wasInSystemPip = true
+      pendingPipExpandRestore = false
       hostPauseDeferredForPip = true
       reassertHandler.removeCallbacks(deferredPauseSafetyCheck)
       try {
         reactDelegate?.onHostResume()
       } catch (_: Throwable) {}
-    }
-    compactPlayerWindow = isInPictureInPictureMode || isCompactPlayerWindow()
-    PipModule.setCompactWindowMode(compactPlayerWindow)
-    PipOverlayController.setHidden(this, compactPlayerWindow)
-    PipModule.emitPipChanged(compactPlayerWindow)
-    forceRelayoutTree(window.decorView)
-    window.decorView.invalidate()
-    if (isInPictureInPictureMode) {
-      window.decorView.postDelayed({
+      compactPlayerWindow = true
+      PipModule.setCompactWindowMode(true)
+      PipOverlayController.setHidden(this, true)
+      PipModule.emitPipChanged(true)
+      forceRelayoutTree(window.decorView)
+      window.decorView.invalidate()
+      postTrackedDecorRelayout(60L) {
         if (isInPictureInPictureModeNow()) {
           forceRelayoutTree(window.decorView)
           window.decorView.invalidate()
         }
-      }, 60L)
-      window.decorView.postDelayed({
+      }
+      postTrackedDecorRelayout(180L) {
         if (isInPictureInPictureModeNow()) {
           forceRelayoutTree(window.decorView)
           window.decorView.invalidate()
         }
-      }, 180L)
+      }
     } else {
-      window.decorView.postDelayed({
-        val stillCompact = isCompactPlayerWindow()
-        compactPlayerWindow = stillCompact
-        PipModule.setCompactWindowMode(stillCompact)
-        PipOverlayController.setHidden(this, stillCompact)
-        PipModule.emitPipChanged(stillCompact)
-        forceRelayoutTree(window.decorView)
-      }, 220L)
+      val shouldRestore = wasInSystemPip && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+      wasInSystemPip = false
+      if (shouldRestore) {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          pendingPipExpandRestore = false
+          PipModule.emitPipRestored()
+        } else {
+          pendingPipExpandRestore = true
+        }
+      } else {
+        pendingPipExpandRestore = false
+      }
+      compactPlayerWindow = false
+      PipModule.setCompactWindowMode(false)
+      PipOverlayController.setHidden(this, false)
+      PipModule.emitPipChanged(false)
+      forceRelayoutTree(window.decorView)
+      window.decorView.invalidate()
+      postTrackedDecorRelayout(80L) {
+        if (!isInPictureInPictureModeNow()) {
+          compactPlayerWindow = false
+          PipModule.setCompactWindowMode(false)
+          PipOverlayController.setHidden(this, false)
+          forceRelayoutTree(window.decorView)
+          window.decorView.invalidate()
+        }
+      }
+      postTrackedDecorRelayout(220L) {
+        if (!isInPictureInPictureModeNow()) {
+          val stillCompact = isCompactPlayerWindow()
+          compactPlayerWindow = stillCompact
+          PipModule.setCompactWindowMode(stillCompact)
+          PipOverlayController.setHidden(this, stillCompact)
+          PipModule.emitPipChanged(stillCompact)
+          forceRelayoutTree(window.decorView)
+          window.decorView.invalidate()
+        }
+      }
+      PipModule.refreshPipActions()
     }
   }
 
   override fun onPictureInPictureUiStateChanged(pipState: android.app.PictureInPictureUiState) {
     pruneThirdPartyPipListeners()
     super.onPictureInPictureUiStateChanged(pipState)
-    if (Build.VERSION.SDK_INT >= 35 && pipState.isTransitioningToPip) {
-      pipTransitionActive = true
-      PipModule.setCompactWindowMode(true)
-      PipOverlayController.setHidden(this, true)
-      PipModule.emitPipChanged(true)
+    if (Build.VERSION.SDK_INT >= 35) {
+      if (pipState.isTransitioningToPip) {
+        systemPipTransitionInFlight = true
+        pipTransitionActive = true
+        PipModule.markPipAttempt()
+        PipModule.setCompactWindowMode(true)
+        PipOverlayController.setHidden(this, true)
+        PipModule.emitPipChanged(true)
+      } else if (!isInPictureInPictureModeNow()) {
+        systemPipTransitionInFlight = false
+      }
     }
   }
 

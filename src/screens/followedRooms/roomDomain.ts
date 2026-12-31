@@ -421,13 +421,16 @@ export function buildRoomMetaSearchHaystack(room?: Member | null): string {
 
 const GIFT_LIVE_MATCH_WINDOW_MS = 8000;
 const PLACEHOLDER_SENDER_RE = /^用户\s+\d+$/;
+const NUMERIC_ID_RE = /^\d+$/;
 
 interface GiftDedupSig {
-  senderId: string;
+  userId: string;
+  accountId: string;
   senderName: string;
   giftName: string;
   giftNum: number;
   timeMs: number;
+  msgType: string;
 }
 
 function cleanGiftSenderName(raw: string): string {
@@ -437,7 +440,8 @@ function cleanGiftSenderName(raw: string): string {
 }
 
 function sameGiftSender(a: GiftDedupSig, b: GiftDedupSig): boolean {
-  if (a.senderId && b.senderId) return a.senderId === b.senderId;
+  if (a.userId && b.userId) return a.userId === b.userId;
+  if (a.accountId && b.accountId) return a.accountId === b.accountId;
   if (a.senderName && b.senderName) return a.senderName === b.senderName;
   return false;
 }
@@ -446,11 +450,31 @@ function extractGiftDedupSig(item: RoomMessageWire): GiftDedupSig | null {
   const gift = roomGiftInfo(item);
   if (!gift || !gift.name) return null;
   const profile = senderProfile(item, {} as Member);
-  const senderId = profile.id;
+  const body = messageBody(item);
+  const ext = extraInfo(item);
+  const rawProfileId = String(profile.id || '').trim();
+  const userId = NUMERIC_ID_RE.test(rawProfileId) ? rawProfileId : '';
+  const explicitAccount = String(
+    (item as WireRecord)?.fromAccount ||
+      (ext?.user as WireRecord | undefined)?.accId ||
+      (ext?.user as WireRecord | undefined)?.accid ||
+      '',
+  ).trim();
+  const accountId =
+    explicitAccount && explicitAccount !== '0'
+      ? explicitAccount
+      : rawProfileId && !NUMERIC_ID_RE.test(rawProfileId)
+        ? rawProfileId
+        : '';
   const senderName = cleanGiftSenderName(profile.name);
   const timeMs = getMessageTime(item);
-  if ((!senderId && !senderName) || !timeMs) return null;
-  return { senderId, senderName, giftName: gift.name, giftNum: gift.num, timeMs };
+  if ((!userId && !accountId && !senderName) || !timeMs) return null;
+  const msgType = String(
+    item.msgType || item.extMsgType || body.msgType || body.extMsgType || body.messageType || '',
+  )
+    .trim()
+    .toUpperCase();
+  return { userId, accountId, senderName, giftName: gift.name, giftNum: gift.num, timeMs, msgType };
 }
 
 export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMessageWire[]): T[] {
@@ -480,6 +504,7 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
   const slotMeta: Array<{
     isLive: boolean;
     paired: boolean;
+    dualTypePaired: boolean;
     sig: GiftDedupSig | null;
   }> = [];
   const idToIndex = new Map<string, number>();
@@ -514,6 +539,7 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
         slotMeta[existingIdx] = {
           isLive: false,
           paired: true,
+          dualTypePaired: slotMeta[existingIdx].dualTypePaired,
           sig: extractGiftDedupSig(item),
         };
         registerIds(ids, existingIdx);
@@ -532,6 +558,7 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
     if (sig) {
       let bestIdx = -1;
       let bestScore = Number.POSITIVE_INFINITY;
+      let bestKind: 'cross' | 'dual' | 'exact' | null = null;
       for (let j = 0; j < slotMeta.length; j += 1) {
         const meta = slotMeta[j];
         if (!meta.sig) continue;
@@ -545,28 +572,47 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
         const diff = Math.abs(meta.sig.timeMs - sig.timeMs);
         const crossSourceMatch =
           !meta.paired && meta.isLive !== incomingLive && diff <= GIFT_LIVE_MATCH_WINDOW_MS;
-        const exactSameSourceEcho =
-          meta.isLive === incomingLive && diff === 0 && sig.timeMs % 1000 !== 0;
-        if (!crossSourceMatch && !exactSameSourceEcho) continue;
-        const score = diff + (meta.isLive === incomingLive ? 0.5 : 0);
+        const dualTypeSameSourceEcho =
+          !meta.dualTypePaired &&
+          meta.isLive === incomingLive &&
+          Boolean(meta.sig.msgType && sig.msgType && meta.sig.msgType !== sig.msgType) &&
+          diff <= GIFT_LIVE_MATCH_WINDOW_MS;
+        const exactSameSourceEcho = meta.isLive === incomingLive && diff === 0;
+        if (!crossSourceMatch && !dualTypeSameSourceEcho && !exactSameSourceEcho) continue;
+        const kind: 'cross' | 'dual' | 'exact' = crossSourceMatch
+          ? 'cross'
+          : exactSameSourceEcho
+            ? 'exact'
+            : 'dual';
+        const score = diff + (kind === 'cross' ? 0 : kind === 'exact' ? 0.25 : 0.5);
         if (score < bestScore) {
           bestScore = score;
           bestIdx = j;
+          bestKind = kind;
         }
       }
       if (bestIdx >= 0) {
-        if (!incomingLive && slotMeta[bestIdx].isLive) {
+        const existingMeta = slotMeta[bestIdx];
+        const preferIncomingOverGlobal =
+          bestKind === 'dual' &&
+          existingMeta.sig?.msgType === 'PRESENT_GLOBAL' &&
+          sig.msgType !== 'PRESENT_GLOBAL';
+        if ((!incomingLive && existingMeta.isLive) || preferIncomingOverGlobal) {
           merged[bestIdx] = item as T;
           slotMeta[bestIdx] = {
-            isLive: false,
-            paired: true,
+            isLive: incomingLive,
+            paired: existingMeta.paired || existingMeta.isLive !== incomingLive,
+            dualTypePaired: existingMeta.dualTypePaired || bestKind === 'dual',
             sig,
           };
           registerIds(ids, bestIdx);
           changed = true;
         } else {
-          if (slotMeta[bestIdx].isLive !== incomingLive) {
-            slotMeta[bestIdx].paired = true;
+          if (existingMeta.isLive !== incomingLive) {
+            existingMeta.paired = true;
+          }
+          if (bestKind === 'dual') {
+            existingMeta.dualTypePaired = true;
           }
           registerIds(ids, bestIdx);
           if (!isIncomingBatch) changed = true;
@@ -580,6 +626,7 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
     slotMeta.push({
       isLive: incomingLive,
       paired: false,
+      dualTypePaired: false,
       sig,
     });
     registerIds(ids, nextIdx);
