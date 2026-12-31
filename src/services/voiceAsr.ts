@@ -60,8 +60,8 @@ export interface AsrManifest {
 }
 
 export const FALLBACK_ASR_MANIFEST: AsrManifest = {
-  version: 2,
-  updatedAt: '2026-12-01',
+  version: 3,
+  updatedAt: '2026-12-31',
   models: [
     {
       id: 'qwen3-asr-0.6b-int8',
@@ -76,7 +76,22 @@ export const FALLBACK_ASR_MANIFEST: AsrManifest = {
       modelFile: 'encoder.int8.onnx',
       tokensFile: 'tokenizer',
       description:
-        '30 语种 + 22 种中文方言，原生流畅标点 + 大模型上下文语义纠错（建议 ≥12GB 内存旗舰机使用）',
+        '30 语种 + 22 种中文方言，原生流畅标点 + 大模型上下文语义纠错与成员热词（建议 ≥12GB 内存旗舰机使用）',
+    },
+    {
+      id: 'funasr-nano-int8',
+      name: '语义大模型 (FunASR-Nano)',
+      engine: 'funasr-nano',
+      tier: 'flagship',
+      role: 'asr',
+      url: 'https://dl.seine48.com/plugins/asr/funasr-nano-int8-20251230.zip',
+      sha256: '19bf069a215f1c5d51ac8a1ce860e47529b36a9a1268a83915edeb880ae6795e',
+      sizeBytes: 821541863,
+      minRamMb: 10240,
+      modelFile: 'llm.int8.onnx',
+      tokensFile: 'tokenizer',
+      description:
+        '阿里 FunASR 大模型，支持中/英/日与方言、原生标点、数字规整 (ITN) 与成员热词（建议 ≥12GB 内存旗舰机使用）',
     },
     {
       id: 'firered-asr2-ctc-int8',
@@ -137,6 +152,21 @@ export const FALLBACK_ASR_MANIFEST: AsrManifest = {
       tokensFile: '',
       description:
         '自动为 FireRedASR2 / SenseVoice / Zipformer 离线转写结果补全中文标点（，。！？），独立轻巧易安装',
+    },
+    {
+      id: 'vad-ten',
+      name: '智能语音切分插件 (TEN-VAD)',
+      engine: 'ten-vad',
+      tier: 'vad',
+      role: 'vad',
+      url: 'https://dl.seine48.com/plugins/asr/ten-vad-v1.zip',
+      sha256: '081084c8c2eda860cdb2444477738f95bbba31ab8ec978808a901592519b980d',
+      sizeBytes: 288002,
+      minRamMb: 2048,
+      modelFile: 'ten-vad.onnx',
+      tokensFile: '',
+      description:
+        '极轻约 300 KB · 替代长语音固定秒数硬切，按成员换气停顿精准分片并过滤静音，提升长语音转写准确率',
     },
   ],
 };

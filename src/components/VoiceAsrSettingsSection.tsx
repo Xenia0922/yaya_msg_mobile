@@ -637,7 +637,9 @@ export function VoiceAsrSettingsSection({
                 })}
               </View>
               <Text style={[styles.inlineNote, { color: palette.labelTertiary, marginTop: 6 }]}>
-                {t('对 SenseVoice 与云端接口生效，可避免短语音误判语种（如粤语/普通话）')}
+                {t(
+                  '对 FunASR-Nano / SenseVoice 与云端接口生效，可避免短语音误判语种（如粤语/普通话）',
+                )}
               </Text>
             </View>
           ) : null}

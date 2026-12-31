@@ -2166,8 +2166,8 @@ export const en: Record<string, string> = {
   '转写中...': 'Transcribing...',
   '当前所选模型不含内置标点，建议安装下方插件自动补全长句标点':
     'Selected model omits punctuation; install plugin below to auto-punctuate',
-  '对 SenseVoice 与云端接口生效，可避免短语音误判语种（如粤语/普通话）':
-    'Applies to SenseVoice & Cloud APIs to avoid short-clip language misdetection',
+  '对 FunASR-Nano / SenseVoice 与云端接口生效，可避免短语音误判语种（如粤语/普通话）':
+    'Applies to FunASR-Nano, SenseVoice & Cloud APIs to avoid short-clip language misdetection',
   韩语: 'Korean',
   日语: 'Japanese',
   识别语言偏好: 'Recognition Language',
