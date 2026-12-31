@@ -29,6 +29,10 @@ const imports = {
   'react-native': { Platform: { OS: 'test', Version: '0' } },
   '../constants': { APP_VERSION: 'test' },
   '../constants/buildChannel': { BUILD_CHANNEL: 'plus', BUILD_TAG: 'test-build' },
+  '../native/NativeCrash': {
+    consumeNativeCrashReports: async () => [],
+    getNativeDeviceSummary: async () => '',
+  },
 };
 const fakeConsole = { debug() {}, error() {}, warn() {}, info() {}, log() {} };
 vm.runInNewContext(compiled, {
