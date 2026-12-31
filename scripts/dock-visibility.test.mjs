@@ -90,13 +90,18 @@ assert.match(
   /<FloatingTabHeader[\s\S]{0,200}hidden=\{playerOverlayVisible\}/,
   'MediaScreen 播放覆盖层开启时必须向 FloatingTabHeader 传入 hidden={playerOverlayVisible}',
 );
-const mediaStylesSource = readFileSync(
-  new URL('../src/screens/media/styles.ts', import.meta.url),
+assert.match(
+  mediaScreenSource,
+  /headerSegStyle\s*=\s*useMemo\([\s\S]{0,160}width:\s*getFloatingTwoTabSegmentWidth\(/,
+  'MediaScreen headerSegStyle 必须通过 getFloatingTwoTabSegmentWidth 显式给宽，避免 GlassSegmented(bare) 塌成 0 宽细线',
+);
+const roomsScreenSource = readFileSync(
+  new URL('../src/screens/FollowedRoomsScreen.tsx', import.meta.url),
   'utf8',
 );
 assert.match(
-  mediaStylesSource,
-  /headerSeg:\s*\{[^}]*\bwidth:\s*\d+/,
-  'MediaScreen headerSeg 必须保留显式 width，避免 GlassSegmented(bare) 在 FloatingTabHeader 中塌成 0 宽细线',
+  roomsScreenSource,
+  /roomsHeaderSegStyle\s*=\s*useMemo\([\s\S]{0,160}width:\s*getFloatingTwoTabSegmentWidth\(/,
+  'FollowedRoomsScreen roomsHeaderSegStyle 必须与 MediaScreen 共用 getFloatingTwoTabSegmentWidth 统一宽度',
 );
 console.log('底栏与顶栏 DockPortal 状态切换测试通过');
