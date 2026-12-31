@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
 import { APP_VERSION } from '../constants';
 import { BUILD_CHANNEL, BUILD_TAG } from '../constants/buildChannel';
+import { consumeNativeCrashReports, getNativeDeviceSummary } from '../native/NativeCrash';
 
 export function buildLabel(): string {
   return BUILD_TAG || BUILD_CHANNEL;
@@ -30,6 +31,8 @@ let dirty = false;
 let flushWhenLoaded = false;
 let appStateInstalled = false;
 let consoleInstalled = false;
+let nativeDeviceSummary = '';
+let nativeIngestPromise: Promise<number> | null = null;
 
 const BENIGN_CONSOLE_WARN_RULES: Array<{ key: string; pattern: RegExp }> = [
   { key: 'rn-interaction-manager-deprecated', pattern: /InteractionManager has been deprecated/i },
@@ -215,7 +218,7 @@ export async function clearLog() {
 
 export function exportLogText(entries?: LogEntry[]): string {
   const src = (entries ?? buffer).slice().reverse().map(redactEntry);
-  const os = `${Platform.OS} ${String(Platform.Version)}`;
+  const os = nativeDeviceSummary || `${Platform.OS} ${String(Platform.Version)}`;
   const header = `牙牙消息 v${APP_VERSION} · ${buildLabel()} · ${os} · 日志导出 ${new Date().toLocaleString()}\n${'='.repeat(40)}`;
   const body = src
     .map((e) => {
@@ -229,14 +232,66 @@ export function exportLogText(entries?: LogEntry[]): string {
   return `${header}\n${body}\n`;
 }
 
+export async function ingestNativeCrashReports(): Promise<number> {
+  if (Platform.OS !== 'android') return 0;
+  if (nativeIngestPromise) return nativeIngestPromise;
+  nativeIngestPromise = (async () => {
+    try {
+      const reports = await consumeNativeCrashReports();
+      if (!reports.length) return 0;
+      const seenIds = new Set(buffer.map((e) => e.id));
+      let added = 0;
+      for (const r of reports) {
+        if (seenIds.has(r.id)) continue;
+        seenIds.add(r.id);
+        const entry = redactEntry({
+          id: r.id,
+          t: r.t,
+          level: r.level,
+          msg: r.msg,
+          stack: r.stack,
+          ctx: r.ctx,
+        });
+        if (!loaded) {
+          pending.push(entry);
+          if (pending.length > MAX_ENTRIES) pending = trim(pending);
+        } else {
+          buffer.push(entry);
+        }
+        added += 1;
+      }
+      if (added > 0 && loaded) {
+        buffer.sort((a, b) => a.t - b.t);
+        buffer = trim(buffer);
+        dirty = true;
+        persist(true);
+      }
+      return added;
+    } catch {
+      return 0;
+    } finally {
+      nativeIngestPromise = null;
+    }
+  })();
+  return nativeIngestPromise;
+}
+
 export async function initRuntimeLog() {
   if (loaded) {
-    const os = `${Platform.OS} ${String(Platform.Version)}`;
+    const os = nativeDeviceSummary || `${Platform.OS} ${String(Platform.Version)}`;
     logInfo(`会话恢复 · 牙牙消息 v${APP_VERSION} · ${buildLabel()} · ${os}`);
+    void ingestNativeCrashReports();
     return;
   }
+  const [rawRes, summaryRes] = await Promise.allSettled([
+    AsyncStorage.getItem(STORAGE_KEY),
+    getNativeDeviceSummary(),
+  ]);
+  if (summaryRes.status === 'fulfilled' && summaryRes.value) {
+    nativeDeviceSummary = summaryRes.value;
+  }
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const raw = rawRes.status === 'fulfilled' ? rawRes.value : null;
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) buffer = trim((parsed as LogEntry[]).map(redactEntry));
@@ -257,9 +312,10 @@ export async function initRuntimeLog() {
     if (dirty) persist(true);
   }
   installAppStateFlush();
-  const os = `${Platform.OS} ${String(Platform.Version)}`;
+  const os = nativeDeviceSummary || `${Platform.OS} ${String(Platform.Version)}`;
   logInfo(`会话开始 · 牙牙消息 v${APP_VERSION} · ${buildLabel()} · ${os}`);
   installConsoleCapture();
+  await ingestNativeCrashReports();
 }
 
 function installConsoleCapture() {

@@ -69,6 +69,8 @@ class MainApplication : Application(), ReactApplication {
 
       add(YayaRefreshFixPackage())
 
+      add(NativeCrashPackage())
+
       add(com.yk1z.yayamsg.nim.PocketNimChatroomPackage())
 
       add(com.yk1z.yayamsg.rtc.NetfaceRtcPackage())
@@ -96,6 +98,7 @@ class MainApplication : Application(), ReactApplication {
 
     installDesktopUaForBilibili()
     super.onCreate()
+    NativeCrashReporter.install(this)
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
       ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
     } catch (e: IllegalArgumentException) {

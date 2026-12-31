@@ -17,6 +17,7 @@ import {
   clearLog,
   exportLogText,
   getLogEntries,
+  ingestNativeCrashReports,
   type LogEntry,
   type LogLevel,
 } from '../utils/runtimeLog';
@@ -121,10 +122,16 @@ export default function RuntimeLogViewer({
   const [filter, setFilter] = useState<FilterKey>('all');
 
   useEffect(() => {
-    if (visible) {
-      setEntries(getLogEntries());
-      setFilter('all');
-    }
+    if (!visible) return;
+    let alive = true;
+    setEntries(getLogEntries());
+    setFilter('all');
+    void ingestNativeCrashReports().then((added) => {
+      if (alive && added > 0) setEntries(getLogEntries());
+    });
+    return () => {
+      alive = false;
+    };
   }, [visible]);
 
   const counts = useMemo<Record<LogLevel, number>>(() => {
@@ -142,7 +149,9 @@ export default function RuntimeLogViewer({
 
   const refresh = () => {
     hapticSelection();
-    setEntries(getLogEntries());
+    void ingestNativeCrashReports().finally(() => {
+      setEntries(getLogEntries());
+    });
   };
 
   const onCopy = () => {
