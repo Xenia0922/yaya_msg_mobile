@@ -1323,11 +1323,18 @@ assert.match(pollerKt, /status == 1 \|\| status == 5/);
   const pushSvcKt4 = fs.readFileSync(new URL('PushKeepAliveService.kt', pushKtDir), 'utf8');
   assert.match(pushSvcKt4, /seenMsgIds\.addAll\(PushConfigStore\.getSeenRoomMsgIds\(this\)\)/);
   assert.match(pushSvcKt4, /\(lastFeedTime \+ 1L\)\.coerceAtLeast/);
-  assert.match(pushSvcKt4, /SEMANTIC_DEDUPE_WINDOW_MS = 90_000L/);
+  assert.match(pushSvcKt4, /PushNotificationDeduplicator/);
+  assert.match(pushSvcKt4, /isLiveCoveredByLivePoller/);
+  assert.match(pushSvcKt4, /recentPostedLiveIds/);
   assert.match(pushSvcKt4, /handleRoomMessage\(msg, isCatchUp = true\)/);
   assert.match(pushSvcKt4, /if \(!isCatchUp && isOwner && NimGlobalFeedHub\.isConnected\(\)\)/);
   assert.match(pushSvcKt4, /msgTypeStr == "AUDIO" \|\| msg\.type == 2 -> "\[语音\]"/);
   assert.match(pushSvcKt4, /msgTypeStr == "VIDEO" \|\| msg\.type == 3 -> "\[视频\]"/);
+
+  const deduperKt = fs.readFileSync(new URL('PushNotificationDeduplicator.kt', pushKtDir), 'utf8');
+  assert.match(deduperKt, /SEMANTIC_DEDUPE_TTL_MS = 30L \* 60L \* 1000L/);
+  assert.match(deduperKt, /LIVE_ROOM_DEDUPE_WINDOW_MS = 10L \* 60L \* 1000L/);
+  assert.match(deduperKt, /p\.startsWith\("\[开播"\) \|\| p\.startsWith\("\[直播"\)/);
 
   // AndroidManifest: Android 11+ OEM package visibility <queries> & exact alarm permission
   const manifestXml = fs.readFileSync(

@@ -64,10 +64,7 @@ class PushKeepAliveService : Service() {
     private const val KEEPALIVE_NOTIFY_ID = 4100
     private const val AUTH_WARN_NOTIFY_ID = 4101
     private const val MAX_SEEN_MSG_IDS = 200
-    private const val MAX_SEMANTIC_KEYS = 200
-    private const val SEMANTIC_DEDUPE_WINDOW_MS = 90_000L
-    private const val SEMANTIC_ADJACENT_BUCKET_SKEW_MS = 15_000L
-    private const val SEMANTIC_BUCKET_MS = 60_000L
+    private const val LIVE_FAST_POLL_THROTTLE_MS = 10_000L
     private const val QCHAT_CATCHUP_COOLDOWN_MS = 5_000L
     private const val QCHAT_CATCHUP_LIMIT = 30
     private const val QCHAT_CATCHUP_MAX_PAGES = 4
@@ -256,8 +253,20 @@ class PushKeepAliveService : Service() {
         .setAutoCancel(true)
         .setContentIntent(contentIntent)
         .build()
+      val cleanLiveId = item.liveId.trim()
+      if (cleanLiveId.isNotEmpty()) {
+        synchronized(liveNotifyLock) {
+          if (recentPostedLiveIds.contains(cleanLiveId)) return false
+          recentPostedLiveIds.add(cleanLiveId)
+          while (recentPostedLiveIds.size > 120) {
+            val first = recentPostedLiveIds.iterator().next()
+            recentPostedLiveIds.remove(first)
+          }
+        }
+      }
       return try {
         NotificationManagerCompat.from(context).notify(notifyId, notification)
+        activeInstance?.recordLivePollerNotified(item.memberId)
         true
       } catch (_: SecurityException) {
         false
@@ -266,6 +275,9 @@ class PushKeepAliveService : Service() {
         false
       }
     }
+
+    private val liveNotifyLock = Any()
+    private val recentPostedLiveIds = LinkedHashSet<String>()
 
     val isGlobalFeedConnected: Boolean
       get() = NimGlobalFeedHub.isConnected()
@@ -373,10 +385,10 @@ class PushKeepAliveService : Service() {
   private val qchatChannelCursors = HashMap<String, Long>()
   private var networkCallbackRegistered: Boolean = false
   private var screenReceiverRegistered: Boolean = false
-  private data class SemanticEntry(val recordedAtMs: Long, val msgTimeMs: Long)
+  @Volatile private var lastLiveFastPollAt: Long = 0L
 
   private val seenMsgIds = LinkedHashSet<String>()
-  private val recentSemanticKeys = LinkedHashMap<String, SemanticEntry>()
+  private val deduplicator = PushNotificationDeduplicator()
   private var lastObservedPocketToken: String = ""
   private val msgDedupeLock = Any()
   private val pollScheduleLock = Any()
@@ -857,7 +869,7 @@ class PushKeepAliveService : Service() {
         lastObservedPocketToken = cleanToken
         seenMsgIds.clear()
         seenMsgIds.addAll(PushConfigStore.getSeenRoomMsgIds(this))
-        recentSemanticKeys.clear()
+        deduplicator.clear()
       }
     }
     if (authExpiredToken.isEmpty()) {
@@ -1485,7 +1497,7 @@ class PushKeepAliveService : Service() {
   private fun handleGlobalFeedMessage(
     msg: NimChatroomMessage,
     config: PushConfig,
-    @Suppress("UNUSED_PARAMETER") isCatchUp: Boolean = false,
+    isCatchUp: Boolean = false,
   ) {
     if (Looper.myLooper() == Looper.getMainLooper()) {
       dispatchGlobalFeedWork { handleGlobalFeedMessage(msg, config, isCatchUp) }
@@ -1576,14 +1588,45 @@ class PushKeepAliveService : Service() {
       4 -> "flip"
       5 -> "emoji"
       6 -> "live"
-      else -> normalizeSemanticKind("", snippet)
+      else -> PushNotificationDeduplicator.normalizeSemanticKind("", snippet)
     }
     val effectiveChannelId = channelId.ifBlank { watched.channelId }
     val semanticSenderId = watched.ownerId.ifBlank { watched.memberId }.ifBlank { ownerId }
+    if (msgTime > 0L) {
+      recordQChatChannelCursor(watched.serverId, effectiveChannelId, msgTime)
+    }
 
     val dedupeKey = msg.uuid.trim().ifBlank { "$serverId-$channelId-$msgTime-${snippet.take(24)}" }
     if (!recordSeenMsgId(dedupeKey)) return
-    if (!recordSemanticKey(watched.serverId, effectiveChannelId, semanticSenderId, semanticKind, snippet, msgTime)) return
+
+    if (
+      semanticKind == "live" &&
+      (
+        PushNotificationDeduplicator.isLiveCoveredByLivePoller(config, watched) ||
+          wasLivePollerRecentlyNotified(watched.ownerId, watched.memberId)
+        )
+    ) {
+      if (config.liveNotifyEnabled) {
+        triggerLiveFastPoll()
+      }
+      return
+    }
+
+    if (
+      !recordSemanticKey(
+        serverId = watched.serverId,
+        isSmallRoom = isSmallRoom,
+        isOwner = true,
+        senderId = semanticSenderId,
+        msgKind = semanticKind,
+        snippet = snippet,
+        msgTimeMs = msgTime,
+        source = "globalfeed",
+        isCatchUp = isCatchUp,
+      )
+    ) {
+      return
+    }
 
     if (PushNotifyModule.isViewingRoom(watched.memberId, watched.serverId, watched.ownerId, channelId)) return
     if (isInQuietHours(config)) return
@@ -1907,7 +1950,7 @@ class PushKeepAliveService : Service() {
 
     val preview = formatRoomMessagePreview(msg, att, ext, msgTypeStr)
     if (preview.isBlank()) return
-    val effectiveChannelId = msg.channelId.ifBlank { watched.channelId }
+    val isSmallRoom = isSmallRoomChannel(watched, msg.channelId)
     val semanticSenderId = if (isOwner) {
       watched.ownerId.ifBlank { watched.memberId }.ifBlank { userId.ifBlank { msg.fromAccount } }
     } else {
@@ -1920,15 +1963,40 @@ class PushKeepAliveService : Service() {
       msgTypeStr.startsWith("FLIPCARD") -> "flip"
       msgTypeStr == "EXPRESSIMAGE" || msgTypeStr == "EMOJI" -> "emoji"
       msgTypeStr == "LIVEPUSH" -> "live"
-      else -> normalizeSemanticKind("", preview)
+      else -> PushNotificationDeduplicator.normalizeSemanticKind("", preview)
     }
-    if (!recordSemanticKey(watched.serverId, effectiveChannelId, semanticSenderId, semanticKind, preview, msg.time)) return
+    if (
+      semanticKind == "live" &&
+      (
+        PushNotificationDeduplicator.isLiveCoveredByLivePoller(config, watched) ||
+          wasLivePollerRecentlyNotified(watched.ownerId, watched.memberId)
+        )
+    ) {
+      if (config.liveNotifyEnabled) {
+        triggerLiveFastPoll()
+      }
+      return
+    }
+    if (
+      !recordSemanticKey(
+        serverId = watched.serverId,
+        isSmallRoom = isSmallRoom,
+        isOwner = isOwner,
+        senderId = semanticSenderId,
+        msgKind = semanticKind,
+        snippet = preview,
+        msgTimeMs = msg.time,
+        source = "qchat",
+        isCatchUp = isCatchUp,
+      )
+    ) {
+      return
+    }
 
     val guestNick = stripGroupPrefix(
       userObj?.optString("nickName", "")?.trim().orEmpty()
         .ifBlank { msg.fromNick.trim() },
     )
-    val isSmallRoom = isSmallRoomChannel(watched, msg.channelId)
     val title = if (isGuestIdol) {
       "${guestNick.ifBlank { "成员" }}（串门 ${watched.memberName.ifBlank { "房间" }}）"
     } else {
@@ -2194,72 +2262,47 @@ class PushKeepAliveService : Service() {
     return true
   }
 
-  private fun normalizeSemanticKind(msgKind: String, preview: String): String {
-    val k = msgKind.trim().lowercase(Locale.US)
-    if (k.isNotEmpty()) return k
-    val p = preview.trim()
-    return when {
-      p == "[图片]" || p == "[图片消息]" -> "image"
-      p == "[语音]" || p == "[语音消息]" -> "audio"
-      p == "[视频]" || p == "[视频消息]" -> "video"
-      p == "[表情]" -> "emoji"
-      p.startsWith("[翻牌回复]") -> "flip"
-      p.startsWith("[开播提醒]") -> "live"
-      else -> "text"
+  private fun recordLivePollerNotified(memberId: String) {
+    synchronized(msgDedupeLock) {
+      deduplicator.recordLivePollerNotified(memberId)
     }
   }
 
-  private fun normalizeSemanticPreview(raw: String): String {
-    val s = raw.trim()
-    return when {
-      s == "[语音消息]" || s == "[语音]" -> "[语音]"
-      s == "[视频消息]" || s == "[视频]" -> "[视频]"
-      s == "[图片消息]" || s == "[图片]" -> "[图片]"
-      s == "[表情]" -> "[表情]"
-      s.startsWith("[翻牌回复]") -> "[翻牌回复]"
-      s.startsWith("[开播提醒]") -> "[开播提醒]"
-      else -> s.take(32)
+  private fun wasLivePollerRecentlyNotified(ownerId: String, memberId: String): Boolean {
+    return synchronized(msgDedupeLock) {
+      deduplicator.wasLivePollerRecentlyNotified(ownerId, memberId)
     }
+  }
+
+  private fun triggerLiveFastPoll() {
+    val now = System.currentTimeMillis()
+    if (now - lastLiveFastPollAt < LIVE_FAST_POLL_THROTTLE_MS) return
+    lastLiveFastPollAt = now
+    scheduleOneShotFlipAndPmCheck(manualTrigger = false)
   }
 
   private fun recordSemanticKey(
     serverId: String,
-    channelId: String,
+    isSmallRoom: Boolean,
+    isOwner: Boolean,
     senderId: String,
     msgKind: String,
     snippet: String,
     msgTimeMs: Long,
+    source: String,
+    isCatchUp: Boolean,
   ): Boolean = synchronized(msgDedupeLock) {
-    val cleanChannel = channelId.trim().ifBlank { serverId.trim() }
-    val cleanSender = senderId.trim().ifBlank { serverId.trim() }
-    val cleanKind = normalizeSemanticKind(msgKind, snippet)
-    val cleanPreview = normalizeSemanticPreview(snippet)
-    if (cleanChannel.isEmpty() || cleanPreview.isEmpty()) return true
-    val now = System.currentTimeMillis()
-    val effectiveTime = if (msgTimeMs > 0L) msgTimeMs else now
-    val bucket = effectiveTime / SEMANTIC_BUCKET_MS
-    val baseKey = "$cleanChannel|$cleanSender|$cleanKind|$cleanPreview"
-    val key = "$baseKey|$bucket"
-    val prev = recentSemanticKeys[key]
-    if (prev != null && now - prev.recordedAtMs <= SEMANTIC_DEDUPE_WINDOW_MS) {
-      return false
-    }
-    for (adjBucket in longArrayOf(bucket - 1L, bucket + 1L)) {
-      val adj = recentSemanticKeys["$baseKey|$adjBucket"] ?: continue
-      if (
-        now - adj.recordedAtMs <= SEMANTIC_DEDUPE_WINDOW_MS &&
-        kotlin.math.abs(effectiveTime - adj.msgTimeMs) <= SEMANTIC_ADJACENT_BUCKET_SKEW_MS
-      ) {
-        return false
-      }
-    }
-    recentSemanticKeys.remove(key)
-    recentSemanticKeys[key] = SemanticEntry(recordedAtMs = now, msgTimeMs = effectiveTime)
-    while (recentSemanticKeys.size > MAX_SEMANTIC_KEYS) {
-      val first = recentSemanticKeys.entries.iterator().next().key
-      recentSemanticKeys.remove(first)
-    }
-    true
+    deduplicator.shouldNotifyRoomMessage(
+      serverId = serverId,
+      isSmallRoom = isSmallRoom,
+      isOwner = isOwner,
+      senderId = senderId,
+      msgKind = msgKind,
+      snippet = snippet,
+      msgTimeMs = msgTimeMs,
+      source = source,
+      isCatchUp = isCatchUp,
+    )
   }
 
   private fun isInQuietHours(config: PushConfig): Boolean = Companion.isInQuietHours(config)

@@ -244,8 +244,10 @@ const TabCell = React.memo(function TabCell({
         </Reanimated.View>
         <Text
           numberOfLines={1}
-          adjustsFontSizeToFit
+          ellipsizeMode="tail"
+          adjustsFontSizeToFit={Platform.OS === 'ios'}
           minimumFontScale={0.8}
+          maxFontSizeMultiplier={1.15}
           style={[
             typography.caption2,
             styles.cellLabel,
@@ -270,8 +272,10 @@ const TabCell = React.memo(function TabCell({
         </Reanimated.View>
         <Text
           numberOfLines={1}
-          adjustsFontSizeToFit
+          ellipsizeMode="tail"
+          adjustsFontSizeToFit={Platform.OS === 'ios'}
           minimumFontScale={0.8}
+          maxFontSizeMultiplier={1.15}
           style={[
             typography.caption2,
             styles.cellLabel,
@@ -930,9 +934,9 @@ const styles = StyleSheet.create({
   },
   cellIcon: { alignItems: 'center', justifyContent: 'center' },
   cellStack: {
+    width: '100%',
     alignItems: 'center',
     justifyContent: 'center',
-    maxWidth: '100%',
   },
   cellStackOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -942,9 +946,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   cellLabel: {
+    width: '100%',
+    textAlign: 'center',
     includeFontPadding: false,
     marginTop: 2.5,
-    letterSpacing: 0.1,
+    fontSize: 11,
+    lineHeight: 14,
+    letterSpacing: 0,
   },
   badgeDot: {
     position: 'absolute',
