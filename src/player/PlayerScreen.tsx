@@ -21,7 +21,7 @@ import { PlayerScreenProps } from './types';
 import { logInfo } from '../utils/runtimeLog';
 import { setPipAspect, setPipAspectLive, setPipMediaPlaying, setPipPlaying } from '../utils/pip';
 import { setRealtimePushActiveLive } from '../services/realtimePush';
-import { setIosKeepScreenAwake } from '../native/LivePlayer';
+import { setKeepScreenAwake } from '../native/LivePlayer';
 import { isSharePageUrl, resolveSharePageUrl } from './resolve/sharePage';
 import { computeRotatedMediaBox } from './utils/rotationLayout';
 
@@ -255,13 +255,19 @@ export function PlayerScreen({
   }, [sourceUrl, activeLiveId, activeLiveMemberId]);
 
   const isKeepAwakeActive =
+    !inPip &&
     Boolean(sourceUrl) &&
     (dbgState === 'playing' || dbgState === 'loading' || (dbgState as string) === 'buffering');
   useEffect(() => {
-    if (Platform.OS !== 'ios') return () => {};
-    setIosKeepScreenAwake(isKeepAwakeActive);
+    const syncAwake = (nextAppState?: string) => {
+      const state = typeof nextAppState === 'string' ? nextAppState : AppState.currentState;
+      setKeepScreenAwake(isKeepAwakeActive && state === 'active');
+    };
+    syncAwake();
+    const sub = AppState.addEventListener('change', syncAwake);
     return () => {
-      setIosKeepScreenAwake(false);
+      sub.remove();
+      setKeepScreenAwake(false);
     };
   }, [isKeepAwakeActive]);
 

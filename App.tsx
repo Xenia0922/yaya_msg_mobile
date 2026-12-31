@@ -1847,6 +1847,7 @@ export default function App() {
         void setExcludeFromRecents(Boolean(settingsRes.value.yaya_exclude_from_recents));
         if (mounted) setSettingsLoaded(true);
       }
+      useSettingsStore.getState().setHydrated(true);
       if (mounted) setSettingsReady(true);
 
       const cachedMembers =

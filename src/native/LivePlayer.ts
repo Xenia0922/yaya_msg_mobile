@@ -205,6 +205,19 @@ export function setIosKeepScreenAwake(enabled: boolean): void {
   } catch {}
 }
 
+export function setKeepScreenAwake(enabled: boolean): void {
+  if (Platform.OS === 'ios') {
+    setIosKeepScreenAwake(enabled);
+    return;
+  }
+  if (Platform.OS !== 'android') return;
+  const mod = LivePlayerModule?.setKeepScreenOn ? LivePlayerModule : LivePlayer;
+  if (!mod?.setKeepScreenOn) return;
+  try {
+    mod.setKeepScreenOn(!!enabled);
+  } catch {}
+}
+
 export async function getScreenBrightness(): Promise<number> {
   if (Platform.OS === 'ios') return getIosScreenBrightness();
   if (Platform.OS !== 'android') return 0.5;

@@ -21,12 +21,16 @@ export { localTodayKey, parseUpdateCache, isNewerVersion, isSameVersion };
 
 interface SettingsState {
   settings: AppSettings;
+  hydrated: boolean;
   setSettings: (patch: Partial<AppSettings>) => void;
+  setHydrated: (hydrated: boolean) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
   settings: { ...DEFAULT_SETTINGS },
+  hydrated: false,
   setSettings: (patch) => set((state) => ({ settings: { ...state.settings, ...patch } })),
+  setHydrated: (hydrated) => set({ hydrated }),
 }));
 
 interface MemberState {

@@ -37,6 +37,11 @@ import {
 } from '@react-navigation/native';
 import { TabParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore, useMemberStore } from '../store';
+import {
+  normalizeMediaDefaultScope,
+  normalizeMediaLastGroupId,
+  saveSettings,
+} from '../services/settings';
 import { useDiscoveredLivesStore } from '../store/discoveredLivesStore';
 import {
   deriveVodFavoriteAccountKey,
@@ -262,6 +267,14 @@ export default function MediaScreen() {
   }
   const [favMediaType, setFavMediaType] = useState<VodFavoriteMediaType>('all');
   const token = useSettingsStore((s) => s.settings.p48Token);
+  const settingsHydrated = useSettingsStore((s) => s.hydrated);
+  const mediaDefaultScope = useSettingsStore((s) =>
+    normalizeMediaDefaultScope(s.settings.yaya_media_default_scope),
+  );
+  const mediaLastGroupId = useSettingsStore((s) =>
+    normalizeMediaLastGroupId(s.settings.yaya_media_last_group_id),
+  );
+  const setSettings = useSettingsStore((s) => s.setSettings);
   const favAccountKey = useMemo(() => deriveVodFavoriteAccountKey(token), [token]);
   const vodFavorites = useVodFavoritesStore((s) => s.items);
   const vodFavoriteIds = useVodFavoritesStore((s) => s.favoriteIds);
@@ -674,9 +687,27 @@ export default function MediaScreen() {
   const fetchSeqRef = useRef(0);
   const playingRef = useRef<typeof playing>(null);
 
-  const [groupId, setGroupId] = useState(0);
+  const [groupId, setGroupId] = useState(() => {
+    const store = useSettingsStore.getState();
+    if (!store.hydrated) return 0;
+    const scope = normalizeMediaDefaultScope(store.settings.yaya_media_default_scope);
+    const trimmed = String(store.settings.p48Token || '').trim();
+    if (scope === 'all') return 0;
+    if (scope === 'remember') {
+      const saved = normalizeMediaLastGroupId(store.settings.yaya_media_last_group_id);
+      if (saved === -1) {
+        return trimmed && peekFollowedIdsShared(trimmed).size > 0 ? -1 : 0;
+      }
+      return saved;
+    }
+    return trimmed && peekFollowedIdsShared(trimmed).size > 0 ? -1 : 0;
+  });
   const groupIdRef = useRef(groupId);
   groupIdRef.current = groupId;
+  const userPickedGroupRef = useRef(false);
+  const defaultScopeAppliedRef = useRef(false);
+  const prevScopePrefRef = useRef(mediaDefaultScope);
+  const prevTokenForGroupRef = useRef(token);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   useEffect(() => {
@@ -746,12 +777,19 @@ export default function MediaScreen() {
     ],
     [t],
   );
-  const handleGroupChange = useCallback((k: string) => {
-    if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
-    const nextGroup = Number(k);
-    setGroupId(nextGroup);
-    if (selectedMemberRef.current) setSelectedMember(null);
-  }, []);
+  const handleGroupChange = useCallback(
+    (k: string) => {
+      if (showSearchRef.current || Keyboard.isVisible()) Keyboard.dismiss();
+      const nextGroup = normalizeMediaLastGroupId(Number(k));
+      userPickedGroupRef.current = true;
+      defaultScopeAppliedRef.current = true;
+      setGroupId(nextGroup);
+      setSettings({ yaya_media_last_group_id: nextGroup });
+      void saveSettings({ yaya_media_last_group_id: nextGroup }).catch(() => {});
+      if (selectedMemberRef.current) setSelectedMember(null);
+    },
+    [setSettings],
+  );
   const groupChips = useMemo(() => [{ label: t('关注'), id: -1, match: '' }, ...MEDIA_GROUPS], [t]);
   const filterOptions = useMemo(
     () => groupChips.map((item) => ({ key: String(item.id), label: t(item.label) })),
@@ -1582,11 +1620,72 @@ export default function MediaScreen() {
   }, [navigation, token]);
 
   useEffect(() => {
+    const trimmed = String(token || '').trim();
+    const peeked = peekFollowedIdsShared(trimmed);
     followLoadingRef.current = false;
     setFollowFetching(false);
-    setFollowedIds(peekFollowedIdsShared(token));
-    setFollowedIdsReady(!String(token || '').trim());
+    setFollowedIds(peeked);
+    setFollowedIdsReady(!trimmed || peeked.size > 0);
+    if (prevTokenForGroupRef.current !== token) {
+      prevTokenForGroupRef.current = token;
+      userPickedGroupRef.current = false;
+      defaultScopeAppliedRef.current = false;
+      if (!trimmed && groupIdRef.current === -1) {
+        setGroupId(0);
+      }
+    }
   }, [token]);
+
+  useEffect(() => {
+    if (prevScopePrefRef.current !== mediaDefaultScope) {
+      prevScopePrefRef.current = mediaDefaultScope;
+      userPickedGroupRef.current = false;
+      defaultScopeAppliedRef.current = false;
+    }
+  }, [mediaDefaultScope]);
+
+  useEffect(() => {
+    if (!settingsHydrated || userPickedGroupRef.current || defaultScopeAppliedRef.current) return;
+    const trimmedToken = String(token || '').trim();
+    if (mediaDefaultScope === 'all') {
+      defaultScopeAppliedRef.current = true;
+      if (groupIdRef.current !== 0) setGroupId(0);
+      return;
+    }
+    if (mediaDefaultScope === 'remember') {
+      if (mediaLastGroupId === -1) {
+        if (!trimmedToken) {
+          defaultScopeAppliedRef.current = true;
+          if (groupIdRef.current !== 0) setGroupId(0);
+          return;
+        }
+        if (!followedIdsReady) return;
+        defaultScopeAppliedRef.current = true;
+        const target = followedIds.size > 0 ? -1 : 0;
+        if (groupIdRef.current !== target) setGroupId(target);
+        return;
+      }
+      defaultScopeAppliedRef.current = true;
+      if (groupIdRef.current !== mediaLastGroupId) setGroupId(mediaLastGroupId);
+      return;
+    }
+    if (!trimmedToken) {
+      defaultScopeAppliedRef.current = true;
+      if (groupIdRef.current !== 0) setGroupId(0);
+      return;
+    }
+    if (!followedIdsReady) return;
+    defaultScopeAppliedRef.current = true;
+    const target = followedIds.size > 0 ? -1 : 0;
+    if (groupIdRef.current !== target) setGroupId(target);
+  }, [
+    followedIds.size,
+    followedIdsReady,
+    mediaDefaultScope,
+    mediaLastGroupId,
+    settingsHydrated,
+    token,
+  ]);
 
   useEffect(() => {
     if (tab !== 'live' || playing) return;

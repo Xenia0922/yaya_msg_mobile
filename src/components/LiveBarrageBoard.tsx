@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   FlatList,
   Keyboard,
@@ -11,13 +19,33 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+import Reanimated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { GlassSurface } from './GlassSurface';
 import { ScalePressable } from './Motion';
+import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
 import { useLiveBarrage, type UseLiveBarrageResult } from '../hooks/useLiveBarrage';
 import { BarrageItem } from '../services/pocketNim/types';
 import { useI18n } from '../i18n';
 import { usePalette, fontFamily } from '../theme';
+import { APPLE_SPRING_BOUNCY } from '../theme/motion';
+
+export interface PocketBarrageBarHost {
+  onExpandChange: (expanded: boolean) => void;
+  buttonSize: number;
+  gap: number;
+}
+
+export const PocketBarrageBarContext = createContext<PocketBarrageBarHost | null>(null);
 
 const BARRAGE_ROW_MIN_HEIGHT = 21;
 
@@ -70,6 +98,7 @@ export interface LiveBarrageBoardProps {
   inputOnly?: boolean;
 
   hideInput?: boolean;
+  onInputExpandChange?: (expanded: boolean) => void;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -82,17 +111,153 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
     compact = false,
     inputOnly = false,
     hideInput = false,
+    onInputExpandChange,
     style,
   } = props;
   const { items, status, error, ready, send, retry } = source;
   const { t } = useI18n();
   const palette = usePalette();
+  const { reduceMotion } = useAccessibilityPrefs();
+  const host = useContext(PocketBarrageBarContext);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [hint, setHint] = useState('');
+  const inputRef = useRef<TextInput>(null);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressingSendRef = useRef(false);
 
   const plain = variant !== 'glass';
   const pocket = variant === 'pocket';
+  const expanded = pocket && ready && (focused || sending);
+  const canSend = ready && draft.trim().length > 0 && !sending;
+  const showSendBtn = pocket ? expanded : ready && (draft.trim().length > 0 || sending);
+  const sendBtnSize = pocket ? (host?.buttonSize ?? 44) : 34;
+  const sendBtnGap = pocket ? (host?.gap ?? 8) : 8;
+
+  const sendProgressSV = useSharedValue(showSendBtn ? 1 : 0);
+  const sendPopSV = useSharedValue(1);
+  const sendBtnSizeSV = useSharedValue(sendBtnSize);
+  const sendBtnGapSV = useSharedValue(sendBtnGap);
+  const prevCanSendRef = useRef(canSend);
+
+  const onExpandChangeRef = useRef(onInputExpandChange);
+  onExpandChangeRef.current = onInputExpandChange;
+  const hostExpandChangeRef = useRef(host?.onExpandChange);
+  hostExpandChangeRef.current = host?.onExpandChange;
+
+  const clearBlurTimer = useCallback(() => {
+    if (blurTimerRef.current) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleBlurCollapse = useCallback(() => {
+    clearBlurTimer();
+    blurTimerRef.current = setTimeout(() => {
+      blurTimerRef.current = null;
+      if (!pressingSendRef.current) {
+        setFocused(false);
+      }
+    }, 120);
+  }, [clearBlurTimer]);
+
+  useEffect(() => {
+    sendBtnSizeSV.value = sendBtnSize;
+    sendBtnGapSV.value = sendBtnGap;
+  }, [sendBtnSize, sendBtnGap, sendBtnSizeSV, sendBtnGapSV]);
+
+  useEffect(() => {
+    if (!pocket) return;
+    hostExpandChangeRef.current?.(expanded);
+    onExpandChangeRef.current?.(expanded);
+  }, [pocket, expanded]);
+
+  useEffect(() => {
+    if (!pocket) return;
+    return () => {
+      hostExpandChangeRef.current?.(false);
+      onExpandChangeRef.current?.(false);
+    };
+  }, [pocket]);
+
+  useEffect(() => {
+    if (!ready && focused) {
+      clearBlurTimer();
+      setFocused(false);
+    }
+  }, [ready, focused, clearBlurTimer]);
+
+  useEffect(() => {
+    if (!pocket || !focused) return;
+    const sub = Keyboard.addListener('keyboardDidHide', () => {
+      clearBlurTimer();
+      inputRef.current?.blur();
+      setFocused(false);
+    });
+    return () => sub.remove();
+  }, [pocket, focused, clearBlurTimer]);
+
+  useEffect(
+    () => () => {
+      clearBlurTimer();
+      cancelAnimation(sendProgressSV);
+      cancelAnimation(sendPopSV);
+    },
+    [clearBlurTimer, sendProgressSV, sendPopSV],
+  );
+
+  useEffect(() => {
+    const target = showSendBtn ? 1 : 0;
+    cancelAnimation(sendProgressSV);
+    if (reduceMotion) {
+      sendProgressSV.value = target;
+      return;
+    }
+    if (showSendBtn) {
+      const spring = withSpring(
+        1,
+        pocket
+          ? { damping: 20, stiffness: 360, mass: 0.68, overshootClamping: false }
+          : { damping: 22, stiffness: 360, mass: 0.7, overshootClamping: false },
+      );
+      sendProgressSV.value = pocket ? withDelay(50, spring) : spring;
+    } else {
+      sendProgressSV.value = withSpring(0, {
+        damping: 28,
+        stiffness: 400,
+        mass: 0.68,
+        overshootClamping: true,
+      });
+    }
+  }, [showSendBtn, pocket, reduceMotion, sendProgressSV]);
+
+  useEffect(() => {
+    const justEnabled = canSend && !prevCanSendRef.current;
+    prevCanSendRef.current = canSend;
+    if (justEnabled && !reduceMotion) {
+      cancelAnimation(sendPopSV);
+      sendPopSV.value = withSequence(
+        withTiming(1.06, { duration: 90, easing: Easing.out(Easing.quad) }),
+        withSpring(1, APPLE_SPRING_BOUNCY),
+      );
+    } else if (!canSend && sendPopSV.value !== 1) {
+      cancelAnimation(sendPopSV);
+      sendPopSV.value = 1;
+    }
+  }, [canSend, reduceMotion, sendPopSV]);
+
+  const sendSlotAnimStyle = useAnimatedStyle(() => {
+    const p = sendProgressSV.value;
+    const clamped = Math.max(0, Math.min(1, p));
+    return {
+      width: sendBtnSizeSV.value * clamped,
+      marginLeft: sendBtnGapSV.value * clamped,
+      opacity: clamped,
+      transform: [{ translateX: -16 * (1 - p) }, { scale: (0.55 + 0.45 * p) * sendPopSV.value }],
+    };
+  });
 
   const tone = useMemo(
     () => ({
@@ -137,18 +302,25 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
   const handleSend = useCallback(async () => {
     const text = draft.trim();
     if (!text || sending) return;
+    clearBlurTimer();
     setSending(true);
     setHint('');
+    let succeeded = false;
     try {
       await send(text);
       setDraft('');
+      succeeded = true;
       Keyboard.dismiss();
     } catch (e: any) {
       setHint(String(e?.message || t('发送失败')));
     } finally {
       setSending(false);
+      if (succeeded || !inputRef.current?.isFocused?.()) {
+        inputRef.current?.blur();
+        setFocused(false);
+      }
     }
-  }, [draft, sending, send, t]);
+  }, [draft, sending, send, t, clearBlurTimer]);
 
   const listRef = useRef<FlatList<BarrageItem>>(null);
   const followLatestRef = useRef(true);
@@ -216,6 +388,21 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
     [itemColor, palette.tint, palette.tintSoft, plain, starDropLabel],
   );
 
+  const showCounter = !sending && draft.length >= 45;
+  const sendActive = canSend || sending;
+  const sendBgColor = sendActive
+    ? palette.tint
+    : pocket
+      ? 'rgba(255,255,255,0.16)'
+      : plain
+        ? 'rgba(255,255,255,0.16)'
+        : palette.hairline;
+  const sendIconColor = sendActive
+    ? palette.onTint
+    : pocket
+      ? 'rgba(255,255,255,0.45)'
+      : tone.tertiary;
+
   const inputRow = (
     <View style={[styles.inputRow, pocket && styles.pocketInputRow]}>
       <View style={styles.inputBoxWrap}>
@@ -247,6 +434,7 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
         ) : (
           <>
             <TextInput
+              ref={inputRef}
               style={[
                 styles.input,
                 {
@@ -255,18 +443,26 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
                   borderColor: tone.fieldBorder,
                 },
                 pocket && styles.pocketInput,
-                draft || sending ? styles.inputWithAccessory : null,
+                showCounter ? styles.inputWithAccessory : null,
               ]}
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={(text) => setDraft(text.replace(/[\r\n]+/g, ' '))}
+              onFocus={() => {
+                clearBlurTimer();
+                setFocused(true);
+              }}
+              onBlur={() => {
+                scheduleBlurCollapse();
+              }}
               placeholder={t(pocket ? '对成员说...' : '发条弹幕...')}
               placeholderTextColor={tone.tertiary}
               keyboardAppearance={plain || pocket ? 'dark' : palette.name}
               editable={!sending}
               multiline={false}
-              numberOfLines={1}
               maxLength={60}
               returnKeyType="send"
+              enterKeyHint="send"
+              submitBehavior="submit"
               enablesReturnKeyAutomatically
               onSubmitEditing={() => {
                 if (draft.trim() && !sending) {
@@ -274,14 +470,68 @@ export function LiveBarrageBoard(props: LiveBarrageBoardProps) {
                 }
               }}
             />
-            {sending ? (
-              <Text style={[styles.inlineBadge, { color: tone.secondary }]}>··</Text>
-            ) : draft ? (
-              <Text style={[styles.inlineBadge, { color: tone.tertiary }]}>{draft.length}/60</Text>
+            {showCounter ? (
+              <Text
+                style={[
+                  styles.inlineBadge,
+                  pocket && styles.pocketInlineBadge,
+                  { color: tone.tertiary },
+                ]}
+              >
+                {draft.length}/60
+              </Text>
             ) : null}
           </>
         )}
       </View>
+      {ready ? (
+        <Reanimated.View
+          pointerEvents={showSendBtn ? 'auto' : 'none'}
+          accessibilityElementsHidden={!showSendBtn}
+          importantForAccessibility={showSendBtn ? 'auto' : 'no-hide-descendants'}
+          style={[styles.sendSlot, sendSlotAnimStyle]}
+        >
+          <ScalePressable
+            onPressIn={() => {
+              pressingSendRef.current = true;
+              clearBlurTimer();
+            }}
+            onPressOut={() => {
+              pressingSendRef.current = false;
+              if (!sending && !inputRef.current?.isFocused?.()) {
+                scheduleBlurCollapse();
+              }
+            }}
+            onPress={() => {
+              if (canSend) {
+                void handleSend();
+              }
+            }}
+            disabled={!canSend}
+            hitSlop={styles.hit}
+            activeOpacity={0.78}
+            accessibilityRole="button"
+            accessibilityLabel={t('发送')}
+            accessibilityState={{ disabled: !canSend, busy: sending }}
+            style={[
+              styles.sendBtn,
+              {
+                width: sendBtnSize,
+                height: sendBtnSize,
+                borderRadius: sendBtnSize / 2,
+                backgroundColor: sendBgColor,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name={sending ? 'dots-horizontal' : 'send'}
+              size={pocket ? 18 : 16}
+              color={sendIconColor}
+              style={!sending ? styles.sendIconOffset : undefined}
+            />
+          </ScalePressable>
+        </Reanimated.View>
+      ) : null}
     </View>
   );
 
@@ -474,7 +724,8 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderWidth: 0,
     backgroundColor: 'rgba(20,20,24,0.48)',
-    paddingHorizontal: 16,
+    paddingLeft: 16,
+    paddingRight: 16,
     fontSize: 16,
     fontFamily: fontFamily.system,
   },
@@ -530,7 +781,7 @@ const styles = StyleSheet.create({
   empty: { fontSize: 11, textAlign: 'center', paddingVertical: 12 },
   hint: { fontSize: 11, paddingHorizontal: 2, paddingTop: 4 },
   inputRow: { flexDirection: 'row', alignItems: 'center', paddingTop: 6 },
-  inputBoxWrap: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  inputBoxWrap: { flex: 1, minWidth: 0, justifyContent: 'center', zIndex: 2 },
   input: {
     flex: 1,
     minHeight: 34,
@@ -538,7 +789,8 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
+    paddingLeft: 14,
+    paddingRight: 14,
     paddingVertical: 6,
     fontSize: 13.5,
     fontFamily: fontFamily.system,
@@ -546,7 +798,24 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   inputWithAccessory: {
-    paddingRight: 46,
+    paddingRight: 58,
+  },
+  sendSlot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    flexShrink: 0,
+    overflow: 'visible',
+    zIndex: 1,
+  },
+  sendBtn: {
+    flexShrink: 0,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendIconOffset: {
+    marginLeft: 2,
   },
   inputPlaceholderBox: {
     minHeight: 34,
@@ -580,6 +849,9 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  pocketInlineBadge: {
+    right: 14,
   },
   hit: { top: 6, bottom: 6, left: 6, right: 6 },
 });

@@ -6,8 +6,10 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -17,8 +19,13 @@ import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
 import java.lang.ref.WeakReference;
+import java.util.HashSet;
+import java.util.Set;
 
 public class LivePlayerModule extends ReactContextBaseJavaModule {
+  private static final String JS_KEEP_SCREEN_ON_HOLDER = "player-screen";
+  private static final Set<String> sKeepScreenOnHolders = new HashSet<>();
+  private static WeakReference<Activity> sLastKeepScreenActivityRef;
   private static WeakReference<ReactApplicationContext> contextRef;
 
   public LivePlayerModule(ReactApplicationContext reactContext) {
@@ -34,11 +41,68 @@ public class LivePlayerModule extends ReactContextBaseJavaModule {
 
   @Override
   public void invalidate() {
+    Activity activity = getCurrentActivity();
+    if (activity != null) {
+      setKeepScreenOnHolder(activity, JS_KEEP_SCREEN_ON_HOLDER, false);
+    } else {
+      synchronized (sKeepScreenOnHolders) {
+        sKeepScreenOnHolders.remove(JS_KEEP_SCREEN_ON_HOLDER);
+      }
+    }
     ReactApplicationContext ref = contextRef == null ? null : contextRef.get();
     if (ref == null || ref == getReactApplicationContext()) {
       contextRef = null;
     }
     super.invalidate();
+  }
+
+  public static void setKeepScreenOnHolder(
+      @Nullable Activity activity, @NonNull String holder, boolean enabled) {
+    final boolean shouldKeep;
+    Activity target = activity;
+    synchronized (sKeepScreenOnHolders) {
+      if (enabled) {
+        sKeepScreenOnHolders.add(holder);
+        if (target != null && !target.isFinishing() && !target.isDestroyed()) {
+          sLastKeepScreenActivityRef = new WeakReference<>(target);
+        }
+      } else {
+        sKeepScreenOnHolders.remove(holder);
+        if (target == null && sLastKeepScreenActivityRef != null) {
+          target = sLastKeepScreenActivityRef.get();
+        }
+      }
+      shouldKeep = !sKeepScreenOnHolders.isEmpty();
+      if (!shouldKeep) {
+        sLastKeepScreenActivityRef = null;
+      }
+    }
+    if (target == null) {
+      target = PipModule.getAppActivity();
+    }
+    final Activity resolvedActivity = target;
+    if (resolvedActivity == null || resolvedActivity.isFinishing() || resolvedActivity.isDestroyed()) {
+      return;
+    }
+    resolvedActivity.runOnUiThread(() -> {
+      if (resolvedActivity.isFinishing() || resolvedActivity.isDestroyed()) return;
+      try {
+        Window window = resolvedActivity.getWindow();
+        if (window == null) return;
+        if (shouldKeep) {
+          window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+          window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+      } catch (Throwable ignored) {
+      }
+    });
+  }
+
+  @ReactMethod
+  public void setKeepScreenOn(boolean enabled) {
+    Activity activity = getCurrentActivity();
+    setKeepScreenOnHolder(activity, JS_KEEP_SCREEN_ON_HOLDER, enabled);
   }
 
   public static void emitLiveSize(String url, int width, int height) {

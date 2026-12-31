@@ -39,6 +39,7 @@ import {
   View,
 } from 'react-native';
 import { useSettingsStore, useUiStore, useUpdateStore } from '../store';
+import { normalizeStartupTab } from '../services/settings';
 import { IS_PLUS_BUILD } from '../constants/channel';
 import { setPipEnabled, setPipMediaPlaying, listenPipToggle, listenPipDenied } from '../utils/pip';
 import { Palettes } from '../theme/colors';
@@ -530,6 +531,9 @@ function MainTabBar({
 function MainTabs() {
   const hiddenByRoute = useUiStore((state) => state.tabBarHiddenByRoute);
   const mainFocused = useIsFocused();
+  const initialStartupTab = useRef(
+    normalizeStartupTab(useSettingsStore.getState().settings.yaya_startup_tab),
+  ).current;
   const renderTabBar = useCallback(
     (props: BottomTabBarProps) => (
       <MainTabBar
@@ -545,7 +549,7 @@ function MainTabs() {
   );
   if (isIosNativeLiquidGlassDockSupported) {
     return (
-      <NativeIosTab.Navigator initialRouteName="Home">
+      <NativeIosTab.Navigator initialRouteName={initialStartupTab}>
         <NativeIosTab.Screen
           name="Home"
           component={HomeTabScreen}
@@ -575,6 +579,7 @@ function MainTabs() {
   }
   return (
     <Tab.Navigator
+      initialRouteName={initialStartupTab}
       detachInactiveScreens={false}
       tabBar={renderTabBar}
       screenOptions={MAIN_TAB_SCREEN_OPTIONS}
@@ -741,9 +746,13 @@ export default function AppNavigator() {
     (state) => state.settings.customBackgroundFile?.trim() || '',
   );
   const pocketToken = useSettingsStore((state) => state.settings.p48Token);
+  const settingsHydrated = useSettingsStore((state) => state.hydrated);
   const realtimePushEnabled = useSettingsStore((state) =>
     Boolean(state.settings.yaya_realtime_push_enabled),
   );
+  const [navReady, setNavReady] = useState(false);
+  const startupTabAppliedRef = useRef(false);
+  const userNavigatedRef = useRef(false);
   const memberBootRef = useRef<Promise<void> | null>(null);
   const pushBootSyncedTokenRef = useRef('');
   const lastPocketTokenRef = useRef<string | undefined>(undefined);
@@ -751,6 +760,8 @@ export default function AppNavigator() {
   const handlePushNavigation = useCallback(
     (payload: PushNavigationPayload | null) => {
       if (!payload || !navRef.isReady()) return;
+      userNavigatedRef.current = true;
+      startupTabAppliedRef.current = true;
       try {
         if (payload.target === 'flip') {
           (navRef as any).navigate('FlipScreen', { mode: 'view' });
@@ -907,6 +918,20 @@ export default function AppNavigator() {
   }, [pocketToken]);
 
   useEffect(() => {
+    if (!navReady || !settingsHydrated || startupTabAppliedRef.current) return;
+    startupTabAppliedRef.current = true;
+    if (userNavigatedRef.current) return;
+    const targetTab = normalizeStartupTab(useSettingsStore.getState().settings.yaya_startup_tab);
+    if (targetTab === 'Home') return;
+    try {
+      if (!navRef.isReady()) return;
+      const curName = navRef.getCurrentRoute()?.name;
+      if (curName && curName !== 'Home') return;
+      (navRef as any).navigate('Main', { screen: targetTab });
+    } catch {}
+  }, [navReady, navRef, settingsHydrated]);
+
+  useEffect(() => {
     let active = true;
     const cleanToken = String(pocketToken || '').trim();
     if (!cleanToken || !realtimePushEnabled) {
@@ -945,6 +970,7 @@ export default function AppNavigator() {
           ref={navRef}
           theme={themed}
           onReady={() => {
+            setNavReady(true);
             try {
               const name = navRef.getCurrentRoute()?.name;
               if (name) {
@@ -960,6 +986,9 @@ export default function AppNavigator() {
             if (Keyboard.isVisible()) Keyboard.dismiss();
             try {
               const name = navRef.getCurrentRoute()?.name;
+              if (name && name !== 'Home' && !startupTabAppliedRef.current) {
+                userNavigatedRef.current = true;
+              }
               if (name && name !== getActiveRouteName()) {
                 notifyTransitionStart('route', 300);
                 setActiveRouteName(name);

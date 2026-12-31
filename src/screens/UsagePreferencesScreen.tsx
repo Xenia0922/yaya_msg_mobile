@@ -1,12 +1,17 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GlassToggle } from '../components/GlassToggle';
+import { GlassSegmented } from '../components/GlassSegmented';
 import { useNavigation } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore } from '../store';
 import { useMusicPlayerStore } from '../store/musicPlayerStore';
-import { saveSettings } from '../services/settings';
+import {
+  normalizeMediaDefaultScope,
+  normalizeStartupTab,
+  saveSettings,
+} from '../services/settings';
 import { setPipEnabled } from '../utils/pip';
 import ScreenHeader, { getScreenHeaderOffset } from '../components/ScreenHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -116,6 +121,26 @@ export default function UsagePreferencesScreen() {
     [setSettings, showToast, t],
   );
 
+  const startupTab = normalizeStartupTab(settings.yaya_startup_tab);
+  const mediaDefaultScope = normalizeMediaDefaultScope(settings.yaya_media_default_scope);
+
+  const startupTabOptions = useMemo(
+    () => [
+      { key: 'Home', label: t('主页') },
+      { key: 'Media', label: t('直播') },
+      { key: 'Rooms', label: t('房间') },
+    ],
+    [t],
+  );
+  const mediaScopeOptions = useMemo(
+    () => [
+      { key: 'followed', label: t('优先关注') },
+      { key: 'all', label: t('全部成员') },
+      { key: 'remember', label: t('记住上次') },
+    ],
+    [t],
+  );
+
   const orderedHomeModules = orderHomeModules(settings.home_modules_order);
   const toggleHomeModule = (key: HomeModuleKey, visible: boolean) => {
     const cur = ((settings.home_modules_hidden || []) as string[]).filter((k) => k !== key);
@@ -142,8 +167,52 @@ export default function UsagePreferencesScreen() {
         showsVerticalScrollIndicator={false}
       >
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>
-          {t('小窗、播放交互与首页模块')}
+          {t('启动页、默认分组、小窗与首页模块')}
         </Text>
+        <Section title={t('启动与默认页')} icon="compass-outline">
+          <View style={styles.segmentBlock}>
+            <Text style={[styles.toggleTitle, { color: palette.label }]}>{t('默认启动页')}</Text>
+            <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>
+              {t('下次打开应用时默认进入的标签页')}
+            </Text>
+            <View style={styles.segmentWrap}>
+              <GlassSegmented
+                options={startupTabOptions}
+                value={startupTab}
+                onChange={(next) => {
+                  const normalized = normalizeStartupTab(next);
+                  if (normalized === startupTab) return;
+                  void update('yaya_startup_tab', normalized);
+                }}
+                height={36}
+                labelFontSize={12.5}
+              />
+            </View>
+          </View>
+          <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+          <View style={styles.segmentBlock}>
+            <Text style={[styles.toggleTitle, { color: palette.label }]}>
+              {t('直播与录播默认分组')}
+            </Text>
+            <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>
+              {t('优先关注会在未登录或暂无关注时自动回退全部')}
+            </Text>
+            <View style={styles.segmentWrap}>
+              <GlassSegmented
+                options={mediaScopeOptions}
+                value={mediaDefaultScope}
+                onChange={(next) => {
+                  const normalized = normalizeMediaDefaultScope(next);
+                  if (normalized === mediaDefaultScope) return;
+                  void update('yaya_media_default_scope', normalized);
+                }}
+                height={36}
+                labelFontSize={12.5}
+              />
+            </View>
+          </View>
+        </Section>
+
         <Section title={t('播放与交互')} icon="tune-variant">
           <ToggleRow
             title={t('切到后台自动弹出系统小窗')}
@@ -340,6 +409,13 @@ const styles = StyleSheet.create({
 
   section: { overflow: 'hidden' },
   innerPad: { padding: 16 },
+  segmentBlock: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  segmentWrap: {
+    marginTop: 10,
+  },
   toggleRow: {
     flexDirection: 'row',
     alignItems: 'center',

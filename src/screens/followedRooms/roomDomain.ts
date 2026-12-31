@@ -161,17 +161,50 @@ export function currentUserIdFrom(res: unknown): string {
   );
 }
 
+export function isSelfRoomMessage(
+  item: RoomMessageWire,
+  room: Member,
+  currentUserId: string,
+  selfAccount = '',
+): boolean {
+  if (!item) return false;
+  const rawUid = String(currentUserId || '').trim();
+  const rawAcc = String(selfAccount || '').trim();
+  const uid = rawUid && rawUid !== '0' ? rawUid : '';
+  const acc = rawAcc && rawAcc !== '0' ? rawAcc : '';
+  if (!uid && !acc) return false;
+  const profile = senderProfile(item, room);
+  const profileId = String(profile.id || '').trim();
+  if (uid && profileId && profileId !== '0' && profileId === uid) return true;
+  const raw = item as WireRecord;
+  if (uid) {
+    const uidCandidates = [raw.senderId, raw.senderUserId, raw.fromUserId];
+    for (let i = 0; i < uidCandidates.length; i += 1) {
+      const val = String(uidCandidates[i] ?? '').trim();
+      if (val && val !== '0' && val === uid) return true;
+    }
+  }
+  if (acc) {
+    const accCandidates = [raw.fromAccount, raw.fromId, raw.senderId, raw.senderUserId];
+    for (let i = 0; i < accCandidates.length; i += 1) {
+      const val = String(accCandidates[i] ?? '').trim();
+      if (val && val !== '0' && val === acc) return true;
+    }
+  }
+  return false;
+}
+
 export function messageRole(
   item: RoomMessageWire,
   room: Member,
   includeFans: boolean,
   currentUserId: string,
   memberIds?: Set<string>,
+  selfAccount = '',
 ): MessageRole {
   if (!item) return 'fan';
+  if (isSelfRoomMessage(item, room, currentUserId, selfAccount)) return 'mine';
   const profile = senderProfile(item, room);
-  if (includeFans && currentUserId && profile.id && String(profile.id) === String(currentUserId))
-    return 'mine';
   if (isIdolMessage(item, room, includeFans, profile)) return 'idol';
 
   if (profile.id && memberIds && memberIds.has(String(profile.id))) return 'idol';

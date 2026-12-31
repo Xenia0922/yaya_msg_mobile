@@ -9,7 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.WindowManager
+import com.yk1z.yayamsg.LivePlayerModule
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -634,15 +634,7 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   }
 
   private fun applyKeepScreenOn(enable: Boolean) {
-    val activity = reactContext.currentActivity ?: return
-    try {
-      if (enable) {
-        activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-      } else {
-        activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-      }
-    } catch (_: Throwable) {
-    }
+    LivePlayerModule.setKeepScreenOnHolder(reactContext.currentActivity, "rtc", enable)
   }
 
   private fun applyCommunicationAudioMode(enable: Boolean) {

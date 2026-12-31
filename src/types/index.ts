@@ -575,5 +575,11 @@ export interface AppSettings {
 
   home_modules_hidden: string[];
 
+  yaya_startup_tab?: 'Home' | 'Media' | 'Rooms';
+
+  yaya_media_default_scope?: 'followed' | 'all' | 'remember';
+
+  yaya_media_last_group_id?: number;
+
   yaya_vod_playback_rate?: number;
 }

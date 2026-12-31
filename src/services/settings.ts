@@ -123,8 +123,25 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   home_modules_order: [],
   home_modules_hidden: [],
+  yaya_startup_tab: 'Home',
+  yaya_media_default_scope: 'followed',
+  yaya_media_last_group_id: 0,
   yaya_vod_playback_rate: 1,
 };
+
+export function normalizeStartupTab(value: unknown): 'Home' | 'Media' | 'Rooms' {
+  return value === 'Media' || value === 'Rooms' ? value : 'Home';
+}
+
+export function normalizeMediaDefaultScope(value: unknown): 'followed' | 'all' | 'remember' {
+  return value === 'all' || value === 'remember' ? value : 'followed';
+}
+
+export function normalizeMediaLastGroupId(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isInteger(n)) return 0;
+  return n === -1 || n === 0 || n === 1 || n === 2 || n === 3 || n === 4 || n === 6 ? n : 0;
+}
 
 export function clampVodPlaybackRate(rate: unknown): number {
   const n = Number(rate);
@@ -146,6 +163,13 @@ export async function loadSettings(): Promise<AppSettings> {
         settings = { ...DEFAULT_SETTINGS, ...rawObj } as AppSettings;
       }
       settings.yaya_vod_playback_rate = clampVodPlaybackRate(settings.yaya_vod_playback_rate);
+      settings.yaya_startup_tab = normalizeStartupTab(settings.yaya_startup_tab);
+      settings.yaya_media_default_scope = normalizeMediaDefaultScope(
+        settings.yaya_media_default_scope,
+      );
+      settings.yaya_media_last_group_id = normalizeMediaLastGroupId(
+        settings.yaya_media_last_group_id,
+      );
       if (settings.language === 'zh-Hant') {
         settings.language = 'zh-TW';
       }
@@ -237,6 +261,9 @@ export async function saveSettings(settings: Partial<AppSettings>): Promise<void
       const current = await loadSettings();
       const merged = { ...current, ...settings };
       merged.yaya_vod_playback_rate = clampVodPlaybackRate(merged.yaya_vod_playback_rate);
+      merged.yaya_startup_tab = normalizeStartupTab(merged.yaya_startup_tab);
+      merged.yaya_media_default_scope = normalizeMediaDefaultScope(merged.yaya_media_default_scope);
+      merged.yaya_media_last_group_id = normalizeMediaLastGroupId(merged.yaya_media_last_group_id);
       if (merged.language === 'zh-Hant') {
         merged.language = 'zh-TW';
       }

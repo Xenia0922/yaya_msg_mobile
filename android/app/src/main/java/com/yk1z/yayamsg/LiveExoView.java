@@ -107,6 +107,7 @@ public class LiveExoView extends FrameLayout {
   private static final long BUFFERING_STALL_MS = 6000L;
 
   private final Handler handler = new Handler(Looper.getMainLooper());
+  private final String keepScreenHolderId = "live-exo-" + System.identityHashCode(this);
   private final TextureView textureView;
   private final TextView statusText;
   private ExoPlayer player;
@@ -241,12 +242,28 @@ public class LiveExoView extends FrameLayout {
   }
 
   private void updateKeepScreenOn() {
-    applyKeepScreenOn(!released && !paused && !audioOnly && !url.isEmpty());
+    applyKeepScreenOn(
+        !released
+            && !paused
+            && !url.isEmpty()
+            && isAttachedToWindow()
+            && getWindowVisibility() == View.VISIBLE
+            && !isInPip());
   }
 
   private void applyKeepScreenOn(boolean keep) {
+    Activity a = getActivity();
+    if (a == null) {
+      a = PipModule.getAppActivity();
+    }
+    LivePlayerModule.setKeepScreenOnHolder(a, keepScreenHolderId, keep);
     if (Looper.myLooper() != Looper.getMainLooper()) {
-      handler.post(() -> applyKeepScreenOn(keep));
+      handler.post(() -> {
+        setKeepScreenOn(keep);
+        if (textureView != null) {
+          textureView.setKeepScreenOn(keep);
+        }
+      });
       return;
     }
     setKeepScreenOn(keep);
@@ -316,10 +333,10 @@ public class LiveExoView extends FrameLayout {
   public void stop() {
     released = true;
     usingHubFeed = false;
-    applyKeepScreenOn(false);
     clearActiveInstance(this);
     OnMicStreamHub.Companion.getShared().removeListener(hubListener);
     handler.removeCallbacksAndMessages(null);
+    applyKeepScreenOn(false);
     releasePlayer();
   }
 
@@ -396,11 +413,12 @@ public class LiveExoView extends FrameLayout {
               handler.postDelayed(bufferingStallRunnable, BUFFERING_STALL_MS);
             }
           } else if (state == Player.STATE_ENDED) {
-            applyKeepScreenOn(false);
             handler.removeCallbacks(bufferingStallRunnable);
             scheduleRetry("Stream ended");
           } else if (state == Player.STATE_IDLE) {
-            applyKeepScreenOn(false);
+            if (released || paused || url.isEmpty()) {
+              applyKeepScreenOn(false);
+            }
           }
         }
 
@@ -555,6 +573,7 @@ public class LiveExoView extends FrameLayout {
         }
       } else if (st != null && inPip != lastInPip) {
         lastInPip = inPip;
+        updateKeepScreenOn();
         requestLayout();
         invalidate();
         textureView.requestLayout();
@@ -613,6 +632,7 @@ public class LiveExoView extends FrameLayout {
       }
     }
     ensurePlayerSurface();
+    updateKeepScreenOn();
   }
 
   @Override
@@ -645,9 +665,11 @@ public class LiveExoView extends FrameLayout {
   protected void onWindowVisibilityChanged(int visibility) {
     super.onWindowVisibilityChanged(visibility);
     if (visibility == View.VISIBLE) {
-
+      updateKeepScreenOn();
       handler.postDelayed(this::ensurePlayerSurface, 80L);
       handler.postDelayed(this::applyAspectTransform, 140L);
+    } else {
+      applyKeepScreenOn(false);
     }
   }
 
@@ -655,6 +677,7 @@ public class LiveExoView extends FrameLayout {
   public void onWindowFocusChanged(boolean hasWindowFocus) {
     super.onWindowFocusChanged(hasWindowFocus);
     if (hasWindowFocus) {
+      updateKeepScreenOn();
       handler.postDelayed(this::ensurePlayerSurface, 80L);
     }
   }
@@ -667,6 +690,7 @@ public class LiveExoView extends FrameLayout {
       ensurePlayerSurface();
       requestLayout();
       applyAspectTransform();
+      updateKeepScreenOn();
     });
   }
 

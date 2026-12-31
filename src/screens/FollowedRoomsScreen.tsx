@@ -100,6 +100,7 @@ import {
   senderProfile,
   resolveMemberDisplayName,
   isIdolMessage,
+  isSelfRoomMessage,
   currentUserIdFrom,
   messageRole,
   buildMemberIdSet,
@@ -1511,22 +1512,20 @@ function resolveRoomMessageRole(
   currentUserId: string,
   memberIds?: Set<string>,
 ): 'mine' | 'idol' | 'fan' {
-  if (includeFans) {
-    const selfAcc = getQChatSelfAccount();
-    if (selfAcc) {
-      const fromAcc = String((item as WireRecord)?.fromAccount || '').trim();
-      const senderId = String(
-        (item as WireRecord)?.senderId || (item as WireRecord)?.senderUserId || '',
-      ).trim();
-      if ((fromAcc && fromAcc === selfAcc) || (senderId && senderId === selfAcc)) {
-        return 'mine';
-      }
-    }
-  }
-  return messageRole(item, room, includeFans, currentUserId, memberIds);
+  const selfAcc = getQChatSelfAccount();
+  return messageRole(item, room, includeFans, currentUserId, memberIds, selfAcc);
 }
 
-function isQChatMemberMessage(msg: RoomMessageWire, room: Member, memberIds: Set<string>): boolean {
+function isQChatMemberMessage(
+  msg: RoomMessageWire,
+  room: Member,
+  memberIds: Set<string>,
+  includeSelf = false,
+  currentUserId = '',
+): boolean {
+  if (includeSelf && isSelfRoomMessage(msg, room, currentUserId, getQChatSelfAccount())) {
+    return true;
+  }
   const ownerIds = [room.id, room.userId, room.memberId, room.accId, room.account]
     .map((v) => String(v || '').trim())
     .filter((v) => v && v !== '0');
@@ -1644,7 +1643,7 @@ const RoomChatRow = React.memo(function RoomChatRow({
   const mine = role === 'mine';
   const idol = role === 'idol';
   const msgProfile = senderProfile(item, room);
-  const isRoomOwner = isIdolMessage(item, room, showFanMessages, msgProfile);
+  const isRoomOwner = !mine && isIdolMessage(item, room, showFanMessages, msgProfile);
 
   const senderId = String(msgProfile.id || '').trim();
   const senderMember = senderId ? memberLookupRef.current.get(senderId) : undefined;
@@ -4639,11 +4638,13 @@ export default function FollowedRoomsScreen() {
               text,
             }
           : null;
+        const selfAcc = getQChatSelfAccount();
         const optimistic: RoomMessageWire = {
           uuid: sentMsgId,
           msgId: sentMsgId,
           msgIdClient: sentMsgId,
           msgidClient: sentMsgId,
+          ...(selfAcc ? { fromAccount: selfAcc } : {}),
           msgTime: sentAt,
           time: sentAt,
           msgType: optimisticMsgType,
@@ -5987,7 +5988,9 @@ export default function FollowedRoomsScreen() {
         for (const id of deletedIdsFound) deletedIdsToRemember.add(id);
         const filtered = includeFans
           ? rawVisible
-          : rawVisible.filter((m) => isQChatMemberMessage(m, room, effectiveMemberIdSet));
+          : rawVisible.filter((m) =>
+              isQChatMemberMessage(m, room, effectiveMemberIdSet, true, currentUserIdRef.current),
+            );
         for (const msg of filtered) {
           const key = messageKey(msg);
           if (seenMsgKeys.has(key)) continue;
@@ -6941,7 +6944,8 @@ export default function FollowedRoomsScreen() {
       for (let i = 0; i < messages.length; i++) {
         const item = messages[i];
         if (!item) continue;
-        if (!includeFans && messageRole(item, room, false, uid, mids) === 'fan') continue;
+        if (!includeFans && resolveRoomMessageRole(item, room, false, uid, mids) === 'fan')
+          continue;
         if (dateFilter !== 'all' && !matchesRoomDateFilter(item, dateFilter)) continue;
         if (typeFilters.length > 0 && !matchesRoomMessageTypeFilters(item, typeFilters)) continue;
         if (
@@ -7388,7 +7392,8 @@ export default function FollowedRoomsScreen() {
             for (let i = 0; i < newItems.length; i += 1) {
               const msgItem = newItems[i];
               if (!msgItem) continue;
-              if (!includeFans && messageRole(msgItem, room, false, uid, mids) === 'fan') continue;
+              if (!includeFans && resolveRoomMessageRole(msgItem, room, false, uid, mids) === 'fan')
+                continue;
               if (dateFilter !== 'all' && !matchesRoomDateFilter(msgItem, dateFilter)) continue;
               if (typeFilters.length > 0 && !matchesRoomMessageTypeFilters(msgItem, typeFilters)) {
                 continue;
@@ -7657,14 +7662,20 @@ export default function FollowedRoomsScreen() {
       const isInRefreshScope = (m: RoomMessage) =>
         !isHiddenControlMessage(m) &&
         (showFanMessages ||
-          isQChatMemberMessage(m, selectedRoom, memberIdSetRef.current) ||
+          isQChatMemberMessage(
+            m,
+            selectedRoom,
+            memberIdSetRef.current,
+            true,
+            currentUserIdRef.current,
+          ) ||
           resolveRoomMessageRole(
             m,
             selectedRoom,
             false,
             currentUserIdRef.current,
             memberIdSetRef.current,
-          ) === 'idol');
+          ) !== 'fan');
       const cachedContiguousMs =
         contiguousSyncedNewestRef.current[cacheKey] ||
         roomMessagesCache.current[cacheKey]?.contiguousNewestMs ||
@@ -8030,7 +8041,14 @@ export default function FollowedRoomsScreen() {
           selectedRoomRef.current &&
           msgCid === String(cid) &&
           !matchesDeletedMessageId(mapped, deletedRoomMsgIdsRef.current) &&
-          (showFanMessagesRef.current || isIdolMessage(mapped, selectedRoomRef.current, true))
+          (showFanMessagesRef.current ||
+            isIdolMessage(mapped, selectedRoomRef.current, true) ||
+            isSelfRoomMessage(
+              mapped,
+              selectedRoomRef.current,
+              currentUserIdRef.current,
+              getQChatSelfAccount(),
+            ))
         ) {
           visibleFresh.push(mapped);
         }
@@ -9104,7 +9122,8 @@ export default function FollowedRoomsScreen() {
     return showFanMessages
       ? clean
       : clean.filter(
-          (item) => messageRole(item, selectedRoom, false, currentUserId, memberIdSet) !== 'fan',
+          (item) =>
+            resolveRoomMessageRole(item, selectedRoom, false, currentUserId, memberIdSet) !== 'fan',
         );
   }, [roomMessages, selectedRoom, showFanMessages, currentUserId, memberIdSet]);
 

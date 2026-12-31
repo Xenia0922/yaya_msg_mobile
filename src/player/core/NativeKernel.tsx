@@ -289,6 +289,7 @@ const NativeKernel = forwardRef<NativeKernelHandle, Props>(function NativeKernel
       automaticallyWaitsToMinimizeStalling={source.kind !== 'live'}
       preferredForwardBufferDuration={source.kind === 'live' ? 1.5 : 4}
       ignoreSilentSwitch="ignore"
+      preventsDisplaySleepDuringVideoPlayback={!paused && !inPip}
       playInBackground
       playWhenInactive
       allowsExternalPlayback={Platform.OS === 'ios'}

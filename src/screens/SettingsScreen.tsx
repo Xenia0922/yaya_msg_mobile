@@ -799,7 +799,7 @@ export default function SettingsScreen() {
             <Row
               icon="play-box-outline"
               title={t('界面与播放偏好')}
-              subtitle={t('小窗 · 迷你播放栏 · 语音连播 · 首页模块')}
+              subtitle={t('启动页 · 直播分组 · 小窗 · 首页模块')}
               onPress={() => navigation.navigate('UsagePreferences')}
             />
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
