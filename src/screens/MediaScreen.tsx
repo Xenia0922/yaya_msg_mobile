@@ -55,9 +55,11 @@ import { setPipPlaying, setPipAspectLive } from '../utils/pip';
 import { useMiniPlayerStore } from '../store/miniPlayerStore';
 import {
   FLOATING_BAR_HEIGHT,
+  FLOATING_SUB_BAR_HEIGHT,
   FloatingHeaderAction,
   FloatingTabHeader,
   getFloatingHeaderOffset,
+  getFloatingTwoTabSegmentWidth,
 } from '../components/FloatingTabHeader';
 import { VODItem, Member } from '../types';
 import { formatTimestamp, formatDuration } from '../utils/format';
@@ -166,6 +168,30 @@ function normalizeFollowName(value: string): string {
     .trim()
     .toLowerCase()
     .replace(/^(?:snh48|gnz48|bej48|ckg48|cgt48)[-_ ]/i, '');
+}
+
+function matchesFollowedMediaItem(
+  item: any,
+  followedIds: Set<string>,
+  followedNames: Set<string>,
+): boolean {
+  if (!item) return false;
+  const owner = String(
+    item.userId ||
+      item.ownerId ||
+      item.memberId ||
+      item.userInfo?.userId ||
+      item.userInfo?.id ||
+      item.user?.userId ||
+      item.owner?.userId ||
+      item.memberInfo?.userId ||
+      item.hostId ||
+      item.account ||
+      '',
+  );
+  if (owner && followedIds.has(owner)) return true;
+  const nick = normalizeFollowName(String(item.nickname || item.nickName || ''));
+  return !!nick && followedNames.has(nick);
 }
 
 function selectedMemberIdOf(member: Member | null | undefined): string {
@@ -700,7 +726,10 @@ export default function MediaScreen() {
       }
       return saved;
     }
-    return trimmed && peekFollowedIdsShared(trimmed).size > 0 ? -1 : 0;
+    if ((route.params?.mode ?? 'live') === 'vod') {
+      return trimmed && peekFollowedIdsShared(trimmed).size > 0 ? -1 : 0;
+    }
+    return 0;
   });
   const groupIdRef = useRef(groupId);
   groupIdRef.current = groupId;
@@ -708,6 +737,7 @@ export default function MediaScreen() {
   const defaultScopeAppliedRef = useRef(false);
   const prevScopePrefRef = useRef(mediaDefaultScope);
   const prevTokenForGroupRef = useRef(token);
+  const prevTabForGroupRef = useRef(tab);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   useEffect(() => {
@@ -803,7 +833,7 @@ export default function MediaScreen() {
             options={filterOptions}
             value={String(groupId)}
             onChange={handleGroupChange}
-            height={38}
+            height={FLOATING_SUB_BAR_HEIGHT}
           />
         </View>
       </View>
@@ -821,6 +851,17 @@ export default function MediaScreen() {
     });
     return names;
   }, [members, followedIds]);
+  const allLiveItems = useMemo(
+    () => (discoveredLives.length ? mergeUniqueLiveItems(liveList, discoveredLives) : liveList),
+    [discoveredLives, liveList],
+  );
+  const hasFollowedLive = useMemo(() => {
+    if (followedIds.size === 0 && followedNames.size === 0) return false;
+    return allLiveItems.some((item: any) =>
+      matchesFollowedMediaItem(item, followedIds, followedNames),
+    );
+  }, [allLiveItems, followedIds, followedNames]);
+
   const list = useMemo(() => {
     if (tab === 'fav') {
       const g = groupId > 0 ? MEDIA_GROUPS.find((x) => x.id === groupId) : undefined;
@@ -842,34 +883,12 @@ export default function MediaScreen() {
       }
       return favItems;
     }
-    let raw =
-      tab === 'live'
-        ? discoveredLives.length
-          ? mergeUniqueLiveItems(liveList, discoveredLives)
-          : liveList
-        : vodList;
+    let raw = tab === 'live' ? allLiveItems : vodList;
 
     if (selectedMember) {
       raw = raw.filter((item: any) => matchesSelectedMember(item, selectedMember));
     } else if (groupId === -1) {
-      raw = raw.filter((item: any) => {
-        const owner = String(
-          item.userId ||
-            item.ownerId ||
-            item.memberId ||
-            item.userInfo?.userId ||
-            item.userInfo?.id ||
-            item.user?.userId ||
-            item.owner?.userId ||
-            item.memberInfo?.userId ||
-            item.hostId ||
-            item.account ||
-            '',
-        );
-        if (owner && followedIds.has(owner)) return true;
-        const nick = normalizeFollowName(String(item.nickname || item.nickName || ''));
-        return !!nick && followedNames.has(nick);
-      });
+      raw = raw.filter((item: any) => matchesFollowedMediaItem(item, followedIds, followedNames));
     } else if (groupId !== 0) {
       const g = MEDIA_GROUPS.find((x) => x.id === groupId);
       if (g && g.match) {
@@ -901,9 +920,8 @@ export default function MediaScreen() {
     tab,
     favMediaType,
     vodFavorites,
-    liveList,
+    allLiveItems,
     vodList,
-    discoveredLives,
     selectedMember,
     debouncedSearch,
     groupId,
@@ -1645,6 +1663,15 @@ export default function MediaScreen() {
   }, [mediaDefaultScope]);
 
   useEffect(() => {
+    if (prevTabForGroupRef.current !== tab) {
+      prevTabForGroupRef.current = tab;
+      if (!userPickedGroupRef.current && mediaDefaultScope === 'followed') {
+        defaultScopeAppliedRef.current = false;
+      }
+    }
+  }, [mediaDefaultScope, tab]);
+
+  useEffect(() => {
     if (!settingsHydrated || userPickedGroupRef.current || defaultScopeAppliedRef.current) return;
     const trimmedToken = String(token || '').trim();
     if (mediaDefaultScope === 'all') {
@@ -1675,15 +1702,34 @@ export default function MediaScreen() {
       return;
     }
     if (!followedIdsReady) return;
+    if (followedIds.size === 0) {
+      defaultScopeAppliedRef.current = true;
+      if (groupIdRef.current !== 0) setGroupId(0);
+      return;
+    }
+    if (tab === 'live') {
+      if (hasFollowedLive) {
+        defaultScopeAppliedRef.current = true;
+        if (groupIdRef.current !== -1) setGroupId(-1);
+        return;
+      }
+      if (!loadedOnce.live || loading) return;
+      defaultScopeAppliedRef.current = true;
+      if (groupIdRef.current !== 0) setGroupId(0);
+      return;
+    }
     defaultScopeAppliedRef.current = true;
-    const target = followedIds.size > 0 ? -1 : 0;
-    if (groupIdRef.current !== target) setGroupId(target);
+    if (groupIdRef.current !== -1) setGroupId(-1);
   }, [
     followedIds.size,
     followedIdsReady,
+    hasFollowedLive,
+    loadedOnce.live,
+    loading,
     mediaDefaultScope,
     mediaLastGroupId,
     settingsHydrated,
+    tab,
     token,
   ]);
 
@@ -2660,10 +2706,7 @@ export default function MediaScreen() {
   const gridCardSize = Math.max(120, Math.floor((gridWidth - 16) / 2) - 8);
   const headerSegStyle = useMemo(
     () => ({
-      width: Math.min(
-        148,
-        Math.max(120, screen.width < 360 ? 120 : screen.width < 390 ? 134 : 148),
-      ),
+      width: getFloatingTwoTabSegmentWidth(screen.width),
       alignSelf: 'auto' as const,
     }),
     [screen.width],

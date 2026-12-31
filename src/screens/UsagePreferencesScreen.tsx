@@ -20,26 +20,36 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { fontFamily, usePalette, getPageBackground } from '../theme';
 import { useI18n } from '../i18n';
 import { GlassSurface } from '../components/GlassSurface';
-import { orderHomeModules, type HomeModuleKey } from './home/modules';
+import { HOME_MODULE_KEYS, orderHomeModules, type HomeModuleKey } from './home/modules';
 import { useDockInset } from '../hooks/useDockInset';
 import { hapticSelection } from '../utils/haptics';
 
 type NavProp = StackNavigationProp<RootStackParamList, 'UsagePreferences'>;
 
+const HOME_MODULE_ICONS: Record<HomeModuleKey, string> = {
+  live: 'broadcast',
+  performances: 'calendar-star',
+  quick: 'view-grid-outline',
+  resume: 'history',
+  tools: 'wrench-outline',
+};
+
 function Section({
   title,
   icon,
+  first = false,
   children,
 }: {
   title: string;
   icon?: string;
+  first?: boolean;
   children: React.ReactNode;
 }) {
   const palette = usePalette();
   return (
     <View>
       {title ? (
-        <View style={styles.sectionTitleRow}>
+        <View style={[styles.sectionTitleRow, first && styles.sectionTitleRowFirst]}>
           {icon ? (
             <View style={[styles.sectionIcon, { backgroundColor: palette.tintSoft }]}>
               <MaterialCommunityIcons name={icon} size={11} color={palette.tint} />
@@ -57,11 +67,13 @@ function Section({
 }
 
 function ToggleRow({
+  icon,
   title,
   note,
   value,
   onValueChange,
 }: {
+  icon: string;
   title: string;
   note?: string;
   value: boolean;
@@ -70,6 +82,9 @@ function ToggleRow({
   const palette = usePalette();
   return (
     <View style={styles.toggleRow}>
+      <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
+        <MaterialCommunityIcons name={icon} size={16} color={palette.tint} />
+      </View>
       <View style={styles.toggleInfo}>
         <Text style={[styles.toggleTitle, { color: palette.label }]}>{title}</Text>
         {note ? (
@@ -142,9 +157,22 @@ export default function UsagePreferencesScreen() {
   );
 
   const orderedHomeModules = orderHomeModules(settings.home_modules_order);
+  const isHomeModulesCustomized = useMemo(() => {
+    const hidden = (settings.home_modules_hidden || []) as string[];
+    if (hidden.length > 0) return true;
+    const keys = orderedHomeModules.map((m) => m.key);
+    return keys.some((k, idx) => k !== HOME_MODULE_KEYS[idx]);
+  }, [orderedHomeModules, settings.home_modules_hidden]);
   const toggleHomeModule = (key: HomeModuleKey, visible: boolean) => {
     const cur = ((settings.home_modules_hidden || []) as string[]).filter((k) => k !== key);
-    void update('home_modules_hidden', (visible ? cur : [...cur, key]) as any);
+    void update(
+      'home_modules_hidden',
+      (visible ? cur : [...cur, key]) as any,
+      {},
+      {
+        silentSuccess: true,
+      },
+    );
   };
   const moveHomeModule = (key: HomeModuleKey, dir: -1 | 1) => {
     const keys = orderHomeModules(settings.home_modules_order).map((m) => m.key);
@@ -152,7 +180,7 @@ export default function UsagePreferencesScreen() {
     const j = i + dir;
     if (i < 0 || j < 0 || j >= keys.length) return;
     [keys[i], keys[j]] = [keys[j], keys[i]];
-    void update('home_modules_order', keys as any);
+    void update('home_modules_order', keys as any, {}, { silentSuccess: true });
   };
 
   return (
@@ -169,12 +197,21 @@ export default function UsagePreferencesScreen() {
         <Text style={[styles.pageSub, { color: palette.labelSecondary }]}>
           {t('启动页、默认分组、小窗与首页模块')}
         </Text>
-        <Section title={t('启动与默认页')} icon="compass-outline">
+        <Section title={t('启动与默认页')} icon="compass-outline" first>
           <View style={styles.segmentBlock}>
-            <Text style={[styles.toggleTitle, { color: palette.label }]}>{t('默认启动页')}</Text>
-            <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>
-              {t('下次打开应用时默认进入的标签页')}
-            </Text>
+            <View style={styles.segmentHeader}>
+              <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
+                <MaterialCommunityIcons name="home-outline" size={16} color={palette.tint} />
+              </View>
+              <View style={styles.toggleInfo}>
+                <Text style={[styles.toggleTitle, { color: palette.label }]}>
+                  {t('默认启动页')}
+                </Text>
+                <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>
+                  {t('下次打开应用时默认进入的标签页')}
+                </Text>
+              </View>
+            </View>
             <View style={styles.segmentWrap}>
               <GlassSegmented
                 options={startupTabOptions}
@@ -182,7 +219,8 @@ export default function UsagePreferencesScreen() {
                 onChange={(next) => {
                   const normalized = normalizeStartupTab(next);
                   if (normalized === startupTab) return;
-                  void update('yaya_startup_tab', normalized);
+                  hapticSelection();
+                  void update('yaya_startup_tab', normalized, {}, { silentSuccess: true });
                 }}
                 height={36}
                 labelFontSize={12.5}
@@ -191,12 +229,19 @@ export default function UsagePreferencesScreen() {
           </View>
           <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
           <View style={styles.segmentBlock}>
-            <Text style={[styles.toggleTitle, { color: palette.label }]}>
-              {t('直播与录播默认分组')}
-            </Text>
-            <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>
-              {t('优先关注会在未登录或暂无关注时自动回退全部')}
-            </Text>
+            <View style={styles.segmentHeader}>
+              <View style={[styles.rowIcon, { backgroundColor: palette.tintSoft }]}>
+                <MaterialCommunityIcons name="video-outline" size={16} color={palette.tint} />
+              </View>
+              <View style={styles.toggleInfo}>
+                <Text style={[styles.toggleTitle, { color: palette.label }]}>
+                  {t('直播与录播默认分组')}
+                </Text>
+                <Text style={[styles.toggleNote, { color: palette.labelSecondary }]}>
+                  {t('未登录、暂无关注或关注成员未开播时自动回退全部')}
+                </Text>
+              </View>
+            </View>
             <View style={styles.segmentWrap}>
               <GlassSegmented
                 options={mediaScopeOptions}
@@ -204,7 +249,8 @@ export default function UsagePreferencesScreen() {
                 onChange={(next) => {
                   const normalized = normalizeMediaDefaultScope(next);
                   if (normalized === mediaDefaultScope) return;
-                  void update('yaya_media_default_scope', normalized);
+                  hapticSelection();
+                  void update('yaya_media_default_scope', normalized, {}, { silentSuccess: true });
                 }}
                 height={36}
                 labelFontSize={12.5}
@@ -213,18 +259,20 @@ export default function UsagePreferencesScreen() {
           </View>
         </Section>
 
-        <Section title={t('播放与交互')} icon="tune-variant">
+        <Section title={t('播放体验')} icon="play-circle-outline">
           <ToggleRow
+            icon="picture-in-picture-bottom-right-outline"
             title={t('切到后台自动弹出系统小窗')}
             note={t('开启后，视频切到后台时自动进入系统小窗')}
             value={Boolean(settings.pip_auto)}
             onValueChange={(v) => {
               setPipEnabled(!!v);
-              void update('pip_auto', v);
+              void update('pip_auto', v, {}, { silentSuccess: true });
             }}
           />
           <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
           <ToggleRow
+            icon="music-box-outline"
             title={t('底部迷你播放栏')}
             note={t(
               '开启后在非首页页面底部显示悬浮播放条；关闭后可从首页「最近播放」或通知栏控制播放',
@@ -232,42 +280,89 @@ export default function UsagePreferencesScreen() {
             value={settings.yaya_music_minibar_enabled !== false}
             onValueChange={(v) => {
               if (v) useMusicPlayerStore.getState().restoreMiniBar();
-              void update('yaya_music_minibar_enabled', v);
+              void update('yaya_music_minibar_enabled', v, {}, { silentSuccess: true });
             }}
           />
           <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
           <ToggleRow
-            title={t('顶栏私信图标显示未读红点')}
-            note={t('关闭后首页不再拉取私信未读数，也不显示红点角标')}
-            value={settings.yaya_pm_unread_badge !== false}
-            onValueChange={(v) => void update('yaya_pm_unread_badge', v)}
-          />
-          <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-          <ToggleRow
-            title={t('房间列表显示消息时间')}
-            note={t('开启后在房间列表行尾展示大、小房间最新一条消息时间')}
-            value={settings.yaya_room_list_time !== false}
-            onValueChange={(v) => void update('yaya_room_list_time', v)}
-          />
-          <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
-          <ToggleRow
+            icon="playlist-play"
             title={t('房间语音自动连播')}
             note={t('在房间中点击一条语音后，播放完毕自动连播同房间的下一条语音')}
             value={Boolean(settings.yaya_voice_autoplay_next)}
-            onValueChange={(v) => void update('yaya_voice_autoplay_next', v)}
+            onValueChange={(v) =>
+              void update('yaya_voice_autoplay_next', v, {}, { silentSuccess: true })
+            }
+          />
+        </Section>
+
+        <Section title={t('消息与列表')} icon="message-badge-outline">
+          <ToggleRow
+            icon="email-outline"
+            title={t('顶栏私信图标显示未读红点')}
+            note={t('关闭后首页不再拉取私信未读数，也不显示红点角标')}
+            value={settings.yaya_pm_unread_badge !== false}
+            onValueChange={(v) =>
+              void update('yaya_pm_unread_badge', v, {}, { silentSuccess: true })
+            }
+          />
+          <View style={[styles.settingsDivider, { backgroundColor: palette.innerStroke }]} />
+          <ToggleRow
+            icon="clock-outline"
+            title={t('房间列表显示消息时间')}
+            note={t('开启后在房间列表行尾展示大、小房间最新一条消息时间')}
+            value={settings.yaya_room_list_time !== false}
+            onValueChange={(v) =>
+              void update('yaya_room_list_time', v, {}, { silentSuccess: true })
+            }
           />
         </Section>
 
         <Section title={t('首页模块')} icon="view-dashboard-outline">
           <View style={styles.innerPad}>
-            <Text
-              style={[
-                styles.inlineNote,
-                { color: palette.labelSecondary, marginTop: 0, marginBottom: 6 },
-              ]}
-            >
-              {t('开关控制显示；↑↓ 调整顺序（立即生效）')}
-            </Text>
+            <View style={styles.moduleHeaderRow}>
+              <Text style={[styles.inlineNote, { color: palette.labelSecondary }]}>
+                {t('开关控制显示；↑↓ 调整顺序（立即生效）')}
+              </Text>
+              <ScalePressable
+                pressedScale={0.95}
+                disabled={!isHomeModulesCustomized}
+                onPress={() => {
+                  hapticSelection();
+                  void update(
+                    'home_modules_order',
+                    [] as any,
+                    { home_modules_hidden: [] as any },
+                    { silentSuccess: true },
+                  ).then((ok) => {
+                    if (ok) showToast(t('已恢复默认首页模块与显示状态'));
+                  });
+                }}
+                activeOpacity={0.7}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={t('恢复默认顺序')}
+                accessibilityState={{ disabled: !isHomeModulesCustomized }}
+                style={[
+                  styles.resetOrderChip,
+                  {
+                    backgroundColor: isHomeModulesCustomized ? palette.tintSoft : palette.fill3,
+                    opacity: isHomeModulesCustomized ? 1 : 0.45,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.resetOrderChipText,
+                    {
+                      color: isHomeModulesCustomized ? palette.tint : palette.labelTertiary,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {t('恢复默认顺序')}
+                </Text>
+              </ScalePressable>
+            </View>
             {orderedHomeModules.map((def, idx) => {
               const visible = !((settings.home_modules_hidden || []) as string[]).includes(def.key);
               return (
@@ -283,7 +378,27 @@ export default function UsagePreferencesScreen() {
                       : null,
                   ]}
                 >
-                  <Text style={[styles.moduleName, { color: palette.label }]} numberOfLines={1}>
+                  <View
+                    style={[
+                      styles.rowIcon,
+                      {
+                        backgroundColor: visible ? palette.tintSoft : palette.fill3,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={HOME_MODULE_ICONS[def.key]}
+                      size={16}
+                      color={visible ? palette.tint : palette.labelTertiary}
+                    />
+                  </View>
+                  <Text
+                    style={[
+                      styles.moduleName,
+                      { color: visible ? palette.label : palette.labelTertiary },
+                    ]}
+                    numberOfLines={1}
+                  >
                     {t(def.titleKey)}
                   </Text>
                   <View style={styles.moduleCtrl}>
@@ -298,11 +413,14 @@ export default function UsagePreferencesScreen() {
                       accessibilityRole="button"
                       accessibilityLabel={`${t('上移')} ${t(def.titleKey)}`}
                       accessibilityState={{ disabled: idx === 0 }}
-                      style={{ opacity: idx === 0 ? 0.25 : 1, padding: 4 }}
+                      style={[
+                        styles.orderArrowBtn,
+                        { backgroundColor: palette.fill3, opacity: idx === 0 ? 0.25 : 1 },
+                      ]}
                     >
                       <MaterialCommunityIcons
                         name="chevron-up"
-                        size={20}
+                        size={18}
                         color={palette.labelSecondary}
                       />
                     </ScalePressable>
@@ -317,14 +435,17 @@ export default function UsagePreferencesScreen() {
                       accessibilityRole="button"
                       accessibilityLabel={`${t('下移')} ${t(def.titleKey)}`}
                       accessibilityState={{ disabled: idx === orderedHomeModules.length - 1 }}
-                      style={{
-                        opacity: idx === orderedHomeModules.length - 1 ? 0.25 : 1,
-                        padding: 4,
-                      }}
+                      style={[
+                        styles.orderArrowBtn,
+                        {
+                          backgroundColor: palette.fill3,
+                          opacity: idx === orderedHomeModules.length - 1 ? 0.25 : 1,
+                        },
+                      ]}
                     >
                       <MaterialCommunityIcons
                         name="chevron-down"
-                        size={20}
+                        size={18}
                         color={palette.labelSecondary}
                       />
                     </ScalePressable>
@@ -337,36 +458,6 @@ export default function UsagePreferencesScreen() {
                 </View>
               );
             })}
-            <ScalePressable
-              pressedScale={0.96}
-              onPress={() => {
-                hapticSelection();
-                void update(
-                  'home_modules_order',
-                  [] as any,
-                  { home_modules_hidden: [] as any },
-                  { silentSuccess: true },
-                ).then((ok) => {
-                  if (ok) showToast(t('已恢复默认首页模块与显示状态'));
-                });
-              }}
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityRole="button"
-              accessibilityLabel={t('恢复默认顺序')}
-              style={styles.resetOrderBtn}
-            >
-              <Text
-                style={{
-                  color: palette.tint,
-                  fontSize: 12.5,
-                  fontFamily: fontFamily.system,
-                  fontWeight: '600',
-                }}
-              >
-                {t('恢复默认顺序')}
-              </Text>
-            </ScalePressable>
           </View>
         </Section>
       </ScrollView>
@@ -384,6 +475,9 @@ const styles = StyleSheet.create({
     marginTop: 20,
     marginBottom: 8,
     paddingHorizontal: 4,
+  },
+  sectionTitleRowFirst: {
+    marginTop: 12,
   },
   sectionIcon: {
     width: 20,
@@ -408,13 +502,27 @@ const styles = StyleSheet.create({
   },
 
   section: { overflow: 'hidden' },
-  innerPad: { padding: 16 },
+  innerPad: { paddingHorizontal: 16, paddingVertical: 14 },
+  rowIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
   segmentBlock: {
     paddingHorizontal: 16,
     paddingVertical: 14,
   },
+  segmentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
   segmentWrap: {
-    marginTop: 10,
+    marginTop: 12,
   },
   toggleRow: {
     flexDirection: 'row',
@@ -422,7 +530,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 13,
   },
   toggleInfo: {
     flex: 1,
@@ -435,20 +543,39 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   toggleNote: {
-    marginTop: 3,
+    marginTop: 2,
     fontSize: 11.5,
     fontFamily: fontFamily.system,
     lineHeight: 16,
   },
-  resetOrderBtn: {
-    marginTop: 8,
-    alignSelf: 'flex-start',
-    paddingVertical: 8,
-    paddingHorizontal: 2,
-  },
   settingsDivider: { height: StyleSheet.hairlineWidth, marginHorizontal: 14 },
-  inlineNote: { marginTop: 8, fontSize: 11, fontFamily: fontFamily.system, lineHeight: 16 },
-  moduleRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10 },
+  moduleHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+  },
+  inlineNote: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    lineHeight: 16,
+  },
+  resetOrderChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    flexShrink: 0,
+  },
+  resetOrderChipText: {
+    fontSize: 11.5,
+    fontFamily: fontFamily.system,
+    fontWeight: '600',
+  },
+  moduleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
   moduleName: {
     flex: 1,
     minWidth: 0,
@@ -456,5 +583,13 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '600',
   },
-  moduleCtrl: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  moduleCtrl: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  orderArrowBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

@@ -168,6 +168,7 @@ export function isSelfRoomMessage(
   selfAccount = '',
 ): boolean {
   if (!item) return false;
+  if ((item as WireRecord).__selfSent === true) return true;
   const rawUid = String(currentUserId || '').trim();
   const rawAcc = String(selfAccount || '').trim();
   const uid = rawUid && rawUid !== '0' ? rawUid : '';

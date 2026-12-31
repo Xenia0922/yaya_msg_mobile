@@ -77,7 +77,6 @@ export const styles = StyleSheet.create({
   liveEndedBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
 
   container: { flex: 1, backgroundColor: 'transparent' },
-  headerSeg: { width: 144, alignSelf: 'auto' },
   filterRow: {
     flexDirection: 'row',
     alignItems: 'center',

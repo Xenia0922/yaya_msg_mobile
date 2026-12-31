@@ -300,7 +300,6 @@ export const styles = StyleSheet.create({
     fontFamily: fontFamily.system,
     fontWeight: '700',
   },
-  headerSeg: { width: 124, alignSelf: 'auto' },
   roomTopBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -644,7 +643,7 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginTop: 5,
+    marginTop: 6,
   },
   lastRowLeft: {
     flex: 1,
@@ -656,8 +655,6 @@ export const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 34,
-    paddingVertical: 6,
     maxWidth: '100%',
   },
   lastTag: {
@@ -1307,8 +1304,8 @@ export const styles = StyleSheet.create({
     minWidth: 0,
   },
   groupManageBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
   },

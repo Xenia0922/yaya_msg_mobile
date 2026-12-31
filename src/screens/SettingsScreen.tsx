@@ -26,7 +26,11 @@ import { NetworkImage } from '../components/NetworkImage';
 import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 import { RootStackParamList, TabParamList } from '../navigation/types';
 import { useSettingsStore, useUiStore, useMemberStore, useUpdateStore } from '../store';
-import { saveSettings } from '../services/settings';
+import {
+  normalizeMediaDefaultScope,
+  normalizeStartupTab,
+  saveSettings,
+} from '../services/settings';
 import { FloatingTabHeader, getTabScrollHeaderOffset } from '../components/FloatingTabHeader';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
 import { usePocketAccountSummary } from '../hooks/usePocketAccountSummary';
@@ -536,6 +540,18 @@ export default function SettingsScreen() {
           ? t('签到已关 · 赞评已开')
           : t('每日自动签到与社区经验');
 
+  const usagePrefsSubtitle = useMemo(() => {
+    const startTab = normalizeStartupTab(settings.yaya_startup_tab);
+    const startLabel =
+      startTab === 'Media' ? t('直播') : startTab === 'Rooms' ? t('房间') : t('主页');
+    const scope = normalizeMediaDefaultScope(settings.yaya_media_default_scope);
+    const scopeLabel =
+      scope === 'all' ? t('全部成员') : scope === 'remember' ? t('记住上次') : t('优先关注');
+    const parts = [startLabel, scopeLabel];
+    if (settings.pip_auto) parts.push(t('小窗已开'));
+    return parts.join(' · ');
+  }, [settings.pip_auto, settings.yaya_media_default_scope, settings.yaya_startup_tab, t]);
+
   const asrSubtitle = (() => {
     if (settings.yaya_asr_mode === 'local') {
       const modelShort = formatAsrModelShortLabel(settings.yaya_asr_local_model);
@@ -698,8 +714,9 @@ export default function SettingsScreen() {
                 <Text
                   style={[styles.accountStatusText, { color: palette.tint }]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit
+                  adjustsFontSizeToFit={Platform.OS === 'ios'}
                   minimumFontScale={0.8}
+                  maxFontSizeMultiplier={1.15}
                 >
                   {settings.p48Token ? t('已登录') : t('未登录')}
                 </Text>
@@ -799,7 +816,7 @@ export default function SettingsScreen() {
             <Row
               icon="play-box-outline"
               title={t('界面与播放偏好')}
-              subtitle={t('启动页 · 直播分组 · 小窗 · 首页模块')}
+              subtitle={usagePrefsSubtitle}
               onPress={() => navigation.navigate('UsagePreferences')}
             />
             <View style={[styles.divider, { backgroundColor: palette.innerStroke }]} />
@@ -879,8 +896,9 @@ export default function SettingsScreen() {
                 <Text
                   style={[styles.syncPillText, { color: palette.tint }]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit
+                  adjustsFontSizeToFit={Platform.OS === 'ios'}
                   minimumFontScale={0.8}
+                  maxFontSizeMultiplier={1.15}
                 >
                   {memberSyncing ? t('更新中…') : t('立即同步')}
                 </Text>
@@ -1071,8 +1089,9 @@ export default function SettingsScreen() {
             <Text
               style={[styles.nameActionText, { color: palette.label }]}
               numberOfLines={1}
-              adjustsFontSizeToFit
+              adjustsFontSizeToFit={Platform.OS === 'ios'}
               minimumFontScale={0.8}
+              maxFontSizeMultiplier={1.15}
             >
               {t('恢复默认')}
             </Text>
@@ -1091,8 +1110,9 @@ export default function SettingsScreen() {
             <Text
               style={[styles.nameActionText, { color: palette.labelSecondary }]}
               numberOfLines={1}
-              adjustsFontSizeToFit
+              adjustsFontSizeToFit={Platform.OS === 'ios'}
               minimumFontScale={0.8}
+              maxFontSizeMultiplier={1.15}
             >
               {t('取消')}
             </Text>
@@ -1111,8 +1131,9 @@ export default function SettingsScreen() {
             <Text
               style={[styles.nameActionText, { color: palette.onTint }]}
               numberOfLines={1}
-              adjustsFontSizeToFit
+              adjustsFontSizeToFit={Platform.OS === 'ios'}
               minimumFontScale={0.8}
+              maxFontSizeMultiplier={1.15}
             >
               {t('保存')}
             </Text>

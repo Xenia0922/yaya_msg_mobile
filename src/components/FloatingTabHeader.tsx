@@ -26,6 +26,12 @@ import { AVATAR_THUMB_WIDTH } from '../utils/imageThumb';
 
 export { FLOATING_BAR_HEIGHT };
 
+export const FLOATING_SUB_BAR_HEIGHT = 36;
+
+export function getFloatingTwoTabSegmentWidth(screenWidth: number): number {
+  return screenWidth < 360 ? 120 : screenWidth < 390 ? 130 : 136;
+}
+
 export function getFloatingHeaderOffset(insetTop: number): number {
   return insetTop + 62;
 }
