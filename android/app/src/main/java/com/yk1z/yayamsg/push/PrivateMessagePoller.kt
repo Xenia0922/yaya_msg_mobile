@@ -209,6 +209,119 @@ object PrivateMessagePoller {
     return parsed.ifBlank { "发来一条新私信" }.take(120)
   }
 
+  private fun extractNewestJsonObject(item: JSONObject): JSONObject? {
+    if (!item.has("newestMessage") || item.isNull("newestMessage")) return null
+    return when (val raw = item.opt("newestMessage")) {
+      is JSONObject -> raw
+      is String -> {
+        val trimmed = raw.trim()
+        if (isPureJsonObjectString(trimmed)) {
+          runCatching { JSONObject(trimmed) }.getOrNull()
+        } else {
+          null
+        }
+      }
+      else -> null
+    }
+  }
+
+  private fun matchesSelfId(candidate: String, selfUserId: String, selfAccountId: String): Boolean {
+    val cleaned = cleanId(candidate)
+    if (cleaned.isEmpty()) return false
+    if (selfUserId.isNotEmpty() && cleaned == selfUserId) return true
+    if (selfAccountId.isNotEmpty() && cleaned == selfAccountId) return true
+    return false
+  }
+
+  internal fun isSelfOrOutgoingFields(
+    senderCandidates: Array<String>,
+    newestTypeRaw: String,
+    newestQuestion: String,
+    newestAnswer: String,
+    newestAnswerContent: String,
+    selfUserId: String,
+    selfAccountId: String,
+  ): Boolean {
+    val selfUid = cleanId(selfUserId)
+    val selfAcc = cleanId(selfAccountId)
+    if (selfUid.isNotEmpty() || selfAcc.isNotEmpty()) {
+      for (candidate in senderCandidates) {
+        if (matchesSelfId(candidate, selfUid, selfAcc)) return true
+      }
+    }
+    if (newestTypeRaw.trim().uppercase(Locale.US).contains("FLIPCARD")) {
+      if (
+        newestQuestion.trim().isNotEmpty() &&
+        newestAnswer.trim().isEmpty() &&
+        newestAnswerContent.trim().isEmpty()
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  internal fun isSelfOrOutgoingMessage(
+    item: JSONObject,
+    selfUserId: String,
+    selfAccountId: String,
+  ): Boolean {
+    val newestObj = extractNewestJsonObject(item)
+    val senderCandidates = arrayOf(
+      item.optString("fromUserId", ""),
+      item.optString("senderUserId", ""),
+      item.optString("senderId", ""),
+      item.optString("msgFromUserId", ""),
+      item.optString("fromAccount", ""),
+      newestObj?.optString("fromUserId", "") ?: "",
+      newestObj?.optString("senderUserId", "") ?: "",
+      newestObj?.optString("senderId", "") ?: "",
+      newestObj?.optString("userId", "") ?: "",
+      newestObj?.optString("fromAccount", "") ?: "",
+    )
+    val typeRaw = if (newestObj != null) {
+      sequenceOf(
+        newestObj.optString("messageType", ""),
+        newestObj.optString("msgType", ""),
+        newestObj.optString("contentType", ""),
+        newestObj.optString("type", ""),
+      ).map { it.trim().uppercase(Locale.US) }.firstOrNull { it.isNotEmpty() }.orEmpty()
+    } else {
+      ""
+    }
+    return isSelfOrOutgoingFields(
+      senderCandidates = senderCandidates,
+      newestTypeRaw = typeRaw,
+      newestQuestion = newestObj?.optString("question", "") ?: "",
+      newestAnswer = newestObj?.optString("answer", "") ?: "",
+      newestAnswerContent = newestObj?.optString("answerContent", "") ?: "",
+      selfUserId = selfUserId,
+      selfAccountId = selfAccountId,
+    )
+  }
+
+  internal fun shouldNotifyPmUpdate(
+    baselineReady: Boolean,
+    prevSeenMs: Long,
+    prevUnreadCount: Int,
+    msgTimeMs: Long,
+    unreadCount: Int,
+    nowMs: Long,
+    baselineSeededAtMs: Long,
+    isSelfOrOutgoing: Boolean,
+  ): Boolean {
+    if (!baselineReady) return false
+    if (unreadCount <= 0) return false
+    if (msgTimeMs <= 0L || msgTimeMs <= prevSeenMs) return false
+    val isStale = (nowMs - msgTimeMs > MAX_PM_NOTIFY_AGE_MS) ||
+      (baselineSeededAtMs > 0L && msgTimeMs < baselineSeededAtMs - BASELINE_CLOCK_SKEW_MS)
+    if (isStale) return false
+    if (isSelfOrOutgoing) return false
+    // 已有旧未读会话被自己发翻牌/发私信顶起时，lastTime 变新但未读数未增加，不误推
+    if (prevUnreadCount > 0 && unreadCount <= prevUnreadCount) return false
+    return true
+  }
+
   fun poll(
     context: Context,
     config: PushConfig,
@@ -281,9 +394,14 @@ object PrivateMessagePoller {
       val baselineReady = PushConfigStore.isPmBaselineReady(context, config)
       val baselineSeededAt = PushConfigStore.getPmBaselineSeededAt(context, config)
       val seenMap = PushConfigStore.getPmLastSeenMap(context)
+      val unreadMap = PushConfigStore.getPmLastUnreadMap(context)
 
       var unreadTotal = 0
       val newlyArrivedMap = LinkedHashMap<String, IncomingPmItem>()
+
+      val recordUnreadState = { userId: String, count: Int ->
+        if (count > 0) unreadMap[userId] = count else unreadMap.remove(userId)
+      }
 
       for (i in 0 until items.length()) {
         val item = items.optJSONObject(i) ?: continue
@@ -301,26 +419,40 @@ object PrivateMessagePoller {
               seenMap[targetUserId] = msgTimeMs
             }
           }
+          recordUnreadState(targetUserId, unreadCount)
           continue
         }
 
         val prevSeen = seenMap[targetUserId] ?: 0L
+        val prevUnread = unreadMap[targetUserId] ?: 0
         if (unreadCount <= 0) {
           if (msgTimeMs > prevSeen) {
             seenMap[targetUserId] = msgTimeMs
           }
+          recordUnreadState(targetUserId, 0)
           continue
         }
 
         if (msgTimeMs <= 0L || msgTimeMs <= prevSeen) {
+          recordUnreadState(targetUserId, unreadCount)
           continue
         }
 
-        val isStale = (now - msgTimeMs > MAX_PM_NOTIFY_AGE_MS) ||
-          (baselineSeededAt > 0L && msgTimeMs < baselineSeededAt - BASELINE_CLOCK_SKEW_MS)
+        val selfOrOutgoing = isSelfOrOutgoingMessage(item, config.selfUserId, config.selfAccountId)
+        val shouldNotify = shouldNotifyPmUpdate(
+          baselineReady = true,
+          prevSeenMs = prevSeen,
+          prevUnreadCount = prevUnread,
+          msgTimeMs = msgTimeMs,
+          unreadCount = unreadCount,
+          nowMs = now,
+          baselineSeededAtMs = baselineSeededAt,
+          isSelfOrOutgoing = selfOrOutgoing,
+        )
 
-        if (isStale) {
+        if (!shouldNotify) {
           seenMap[targetUserId] = msgTimeMs
+          recordUnreadState(targetUserId, unreadCount)
           continue
         }
 
@@ -346,6 +478,7 @@ object PrivateMessagePoller {
         seenMap = seenMap,
         seededAtMs = now,
         expectedFingerprint = startFingerprint,
+        unreadMap = unreadMap,
       )
       if (!saved) {
         Log.w("PrivateMessagePoller", "Account changed during in-flight PM poll; discarding stale result")
@@ -371,7 +504,14 @@ object PrivateMessagePoller {
             if (pm.msgTimeMs > prev) {
               seenMap[pm.targetUserId] = pm.msgTimeMs
             }
-            PushConfigStore.updatePmLastSeen(context, pm.targetUserId, pm.msgTimeMs, startFingerprint)
+            recordUnreadState(pm.targetUserId, pm.unreadCount)
+            PushConfigStore.updatePmLastSeen(
+              context = context,
+              targetUserId = pm.targetUserId,
+              timeMs = pm.msgTimeMs,
+              expectedFingerprint = startFingerprint,
+              unreadCount = pm.unreadCount,
+            )
           }
         }
       }

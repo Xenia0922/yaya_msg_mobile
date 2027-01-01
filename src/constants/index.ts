@@ -18,7 +18,7 @@ export const MEMBERS_URL_SELF_LIST = [
 
 export const MEMBERS_URL = MEMBERS_URL_SELF_LIST[0];
 
-export const APP_VERSION = '2.16';
+export const APP_VERSION = '2.16.1';
 
 export const MEMBER_DATA_SOURCE_URL = 'https://github.com/yk1z/yaya_msg';
 

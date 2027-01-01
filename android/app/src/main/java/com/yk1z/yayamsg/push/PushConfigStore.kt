@@ -104,6 +104,7 @@ object PushConfigStore {
   private const val KEY_PM_BASELINE_ACCOUNT = "pm_baseline_account"
   private const val KEY_PM_BASELINE_SEEDED_AT = "pm_baseline_seeded_at"
   private const val KEY_PM_LAST_SEEN_MAP = "pm_last_seen_map"
+  private const val KEY_PM_LAST_UNREAD_MAP = "pm_last_unread_map"
   private const val KEY_LAST_PM_CHECK_AT = "last_pm_check_at"
   private const val KEY_LAST_PM_ERROR = "last_pm_error"
   private const val KEY_UNREAD_PM_COUNT = "unread_pm_count"
@@ -302,6 +303,7 @@ object PushConfigStore {
         .putString(KEY_PM_BASELINE_ACCOUNT, nextAccount)
         .putLong(KEY_PM_BASELINE_SEEDED_AT, 0L)
         .putString(KEY_PM_LAST_SEEN_MAP, "{}")
+        .putString(KEY_PM_LAST_UNREAD_MAP, "{}")
         .putString(KEY_LAST_PM_ERROR, "")
         .putInt(KEY_UNREAD_PM_COUNT, 0)
     }
@@ -603,6 +605,10 @@ object PushConfigStore {
     readLongMap(prefs(context).getString(KEY_PM_LAST_SEEN_MAP, "{}"))
   }
 
+  fun getPmLastUnreadMap(context: Context): LinkedHashMap<String, Int> = synchronized(storeLock) {
+    readIntMap(prefs(context).getString(KEY_PM_LAST_UNREAD_MAP, "{}"))
+  }
+
   fun savePmBaselineAndMap(
     context: Context,
     config: PushConfig,
@@ -610,6 +616,7 @@ object PushConfigStore {
     seenMap: Map<String, Long>,
     seededAtMs: Long = System.currentTimeMillis(),
     expectedFingerprint: String? = null,
+    unreadMap: Map<String, Int>? = null,
   ): Boolean = synchronized(storeLock) {
     val p = prefs(context)
     val fp = accountFingerprint(config)
@@ -625,12 +632,15 @@ object PushConfigStore {
       prevSeededAt > 0L -> prevSeededAt
       else -> seededAtMs
     }
-    p.edit()
+    val editor = p.edit()
       .putBoolean(KEY_PM_BASELINE_READY, baselineReady)
       .putString(KEY_PM_BASELINE_ACCOUNT, fp)
       .putLong(KEY_PM_BASELINE_SEEDED_AT, effectiveSeededAt)
       .putString(KEY_PM_LAST_SEEN_MAP, writeBoundedLongMap(seenMap, MAX_PM_LAST_SEEN))
-      .apply()
+    if (unreadMap != null) {
+      editor.putString(KEY_PM_LAST_UNREAD_MAP, writeBoundedIntMap(unreadMap, seenMap, MAX_PM_LAST_SEEN))
+    }
+    editor.apply()
     true
   }
 
@@ -639,6 +649,7 @@ object PushConfigStore {
     targetUserId: String,
     timeMs: Long,
     expectedFingerprint: String? = null,
+    unreadCount: Int? = null,
   ) = synchronized(storeLock) {
     val clean = targetUserId.trim()
     if (clean.isEmpty() || timeMs <= 0L) return@synchronized
@@ -648,10 +659,28 @@ object PushConfigStore {
     }
     val map = readLongMap(p.getString(KEY_PM_LAST_SEEN_MAP, "{}"))
     val prev = map[clean] ?: 0L
+    val editor = p.edit()
+    var changed = false
     if (timeMs > prev) {
       map[clean] = timeMs
-      p.edit().putString(KEY_PM_LAST_SEEN_MAP, writeBoundedLongMap(map, MAX_PM_LAST_SEEN)).apply()
+      editor.putString(KEY_PM_LAST_SEEN_MAP, writeBoundedLongMap(map, MAX_PM_LAST_SEEN))
+      changed = true
     }
+    if (unreadCount != null) {
+      val unreadMap = readIntMap(p.getString(KEY_PM_LAST_UNREAD_MAP, "{}"))
+      val safeUnread = unreadCount.coerceAtLeast(0)
+      if (safeUnread > 0) {
+        if (unreadMap[clean] != safeUnread) {
+          unreadMap[clean] = safeUnread
+          editor.putString(KEY_PM_LAST_UNREAD_MAP, writeBoundedIntMap(unreadMap, map, MAX_PM_LAST_SEEN))
+          changed = true
+        }
+      } else if (unreadMap.remove(clean) != null) {
+        editor.putString(KEY_PM_LAST_UNREAD_MAP, writeBoundedIntMap(unreadMap, map, MAX_PM_LAST_SEEN))
+        changed = true
+      }
+    }
+    if (changed) editor.apply()
   }
 
   fun recordPmCheck(
@@ -1034,6 +1063,40 @@ object PushConfigStore {
       .filter { it.key.trim().isNotEmpty() && it.value > 0L }
       .map { it.key.trim() to it.value }
       .sortedByDescending { it.second }
+      .take(maxSize)
+    val obj = JSONObject()
+    for ((k, v) in entries) {
+      obj.put(k, v)
+    }
+    return obj.toString()
+  }
+
+  private fun readIntMap(raw: String?): LinkedHashMap<String, Int> {
+    val out = LinkedHashMap<String, Int>()
+    if (raw.isNullOrBlank()) return out
+    try {
+      val obj = JSONObject(raw)
+      val iter = obj.keys()
+      while (iter.hasNext()) {
+        val k = iter.next().trim()
+        if (k.isEmpty()) continue
+        val v = obj.optInt(k, 0)
+        if (v > 0) out[k] = v
+      }
+    } catch (_: Throwable) {
+    }
+    return out
+  }
+
+  private fun writeBoundedIntMap(
+    map: Map<String, Int>,
+    seenOrder: Map<String, Long>,
+    maxSize: Int,
+  ): String {
+    val entries = map.entries
+      .filter { it.key.trim().isNotEmpty() && it.value > 0 }
+      .map { it.key.trim() to it.value }
+      .sortedByDescending { seenOrder[it.first] ?: 0L }
       .take(maxSize)
     val obj = JSONObject()
     for ((k, v) in entries) {
