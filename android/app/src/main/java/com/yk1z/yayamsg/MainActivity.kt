@@ -21,6 +21,7 @@ class MainActivity : ReactActivity() {
   private var wasInSystemPip = false
   private var pendingPipExpandRestore = false
   private var systemPipTransitionInFlight = false
+  private var pipExitGraceUntilMs = 0L
   private var pendingPipEnterRunnable: Runnable? = null
   private var pendingPipRetryRunnable: Runnable? = null
   private var pendingPipTimeoutRunnable: Runnable? = null
@@ -52,6 +53,7 @@ class MainActivity : ReactActivity() {
 
   private fun isCompactPlayerWindow(): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) return true
+    if (android.os.SystemClock.elapsedRealtime() < pipExitGraceUntilMs) return false
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
     return try {
       val current = windowManager.currentWindowMetrics.bounds
@@ -461,7 +463,9 @@ class MainActivity : ReactActivity() {
     PipModule.notifySystemInsetsChanged(this, null)
 
     val inPipNow = isInPictureInPictureModeNow()
-    val hadCompactOrPip = compactPlayerWindow || pipTransitionActive || pendingPipExpandRestore
+    val inExitGrace = android.os.SystemClock.elapsedRealtime() < pipExitGraceUntilMs
+    val hadCompactOrPip =
+      compactPlayerWindow || pipTransitionActive || pendingPipExpandRestore || inExitGrace
     cancelPendingPipTransitions(clearTransitionFlag = !inPipNow)
     cancelPendingPipRelayouts()
     hostPauseDeferredForPip = false
@@ -484,7 +488,13 @@ class MainActivity : ReactActivity() {
       forceRelayoutTree(window.decorView)
       window.decorView.invalidate()
       if (hadCompactOrPip) {
-        postTrackedDecorRelayout(120L) {
+        postTrackedDecorRelayout(80L) {
+          if (!isInPictureInPictureModeNow()) {
+            forceRelayoutTree(window.decorView)
+            window.decorView.invalidate()
+          }
+        }
+        postTrackedDecorRelayout(260L) {
           if (!isInPictureInPictureModeNow() && !isCompactPlayerWindow()) {
             forceRelayoutTree(window.decorView)
             window.decorView.invalidate()
@@ -788,6 +798,7 @@ class MainActivity : ReactActivity() {
     PipModule.clearPipAttempt()
     pipTransitionActive = isInPictureInPictureMode
     if (isInPictureInPictureMode) {
+      pipExitGraceUntilMs = 0L
       wasInSystemPip = true
       pendingPipExpandRestore = false
       hostPauseDeferredForPip = true
@@ -814,6 +825,7 @@ class MainActivity : ReactActivity() {
         }
       }
     } else {
+      pipExitGraceUntilMs = android.os.SystemClock.elapsedRealtime() + 700L
       val shouldRestore = wasInSystemPip && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
       wasInSystemPip = false
       if (shouldRestore) {
