@@ -500,6 +500,134 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     '500ms 连续点击两次礼物必须保留 2 条',
   );
 
+  // QChat 缺少 userId 但携带非数字 fromAccount（云信 accid）与 HTTP 数字 userId 跨命名空间合并
+  const liveAccOnly = messageUtils.qchatToRoomMessage({
+    uuid: 'live-acc-only',
+    msgIdClient: 'live-acc-only',
+    msgIdServer: 'srv-acc-l',
+    serverId: 10,
+    channelId: 20,
+    fromAccount: '20260917212815_fanacc1',
+    fromNick: '房日兔',
+    time: 1732400800120,
+    text: '',
+    messageType: 'PRESENT_TEXT',
+    attachment: {},
+    ext: {
+      user: { userId: 0, nickName: '房日兔' },
+      giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+    },
+  });
+  const httpCrown = {
+    msgidClient: 'http-crown-1',
+    msgidServer: 'srv-acc-h',
+    msgTime: 1732400800450,
+    msgType: 'GIFT_TEXT',
+    senderUserId: '567890',
+    senderName: '房日兔',
+    bodys: JSON.stringify({ giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 } }),
+  };
+  const crossNamespaceMerged = roomDomain.mergeMessages([liveAccOnly], [httpCrown]);
+  assert.equal(
+    crossNamespaceMerged.length,
+    1,
+    'QChat 仅带云信 fromAccount 与 HTTP 数字 userId 的同一粉丝礼物应去重为 1 条',
+  );
+  assert.equal(crossNamespaceMerged[0].msgidClient, 'http-crown-1');
+
+  // 两个不同数字 userId 的同名粉丝送相同礼物不能误合并
+  const httpOtherFan = {
+    msgidClient: 'http-crown-other',
+    msgidServer: 'srv-other-h',
+    msgTime: 1732400800450,
+    msgType: 'GIFT_TEXT',
+    senderUserId: '999999',
+    senderName: '房日兔',
+    bodys: JSON.stringify({ giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 } }),
+  };
+  assert.equal(
+    roomDomain.mergeMessages([httpCrown], [httpOtherFan]).length,
+    2,
+    '不同数字 userId 的同名粉丝送礼不能误合并',
+  );
+
+  // QChat 实时推送 (__live: true) 与 QChat 历史拉取 ({ live: false }) 的同礼物不同 ID 应去重
+  const qchatLiveGift = messageUtils.qchatToRoomMessage({
+    uuid: 'qc-live-1',
+    msgIdClient: 'qc-live-1',
+    msgIdServer: 'qc-srv-1',
+    serverId: 10,
+    channelId: 20,
+    fromAccount: '20260917212815_fanacc1',
+    fromNick: '房日兔',
+    time: 1732400900100,
+    text: '',
+    messageType: 'PRESENT_TEXT',
+    attachment: {},
+    ext: {
+      user: { userId: 567890, nickName: '房日兔' },
+      giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+    },
+  });
+  const qchatHistGift = messageUtils.qchatToRoomMessage(
+    {
+      uuid: 'qc-hist-1',
+      msgIdClient: 'qc-hist-1',
+      msgIdServer: 'qc-srv-2',
+      serverId: 10,
+      channelId: 20,
+      fromAccount: '20260917212815_fanacc1',
+      fromNick: '房日兔',
+      time: 1732400900350,
+      text: '',
+      messageType: 'PRESENT_TEXT',
+      attachment: {},
+      ext: {
+        user: { userId: 567890, nickName: '房日兔' },
+        giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+      },
+    },
+    { live: false },
+  );
+  assert.equal(qchatHistGift.__live, undefined, 'QChat 历史消息不应带 __live 标记');
+  const qchatLiveVsHist = roomDomain.mergeMessages([qchatLiveGift], [qchatHistGift]);
+  assert.equal(qchatLiveVsHist.length, 1, 'QChat 实时与 QChat 历史同礼物应合并为 1 条');
+  assert.equal(qchatLiveVsHist[0].msgIdClient, 'qc-hist-1');
+
+  // 同源双类型大礼物回声（如 PRESENT_TEXT + PRESENT_GLOBAL）应去重并保留常规礼物消息
+  const qchatGlobalEcho = messageUtils.qchatToRoomMessage(
+    {
+      uuid: 'qc-global-1',
+      msgIdClient: 'qc-global-1',
+      msgIdServer: 'qc-srv-g1',
+      serverId: 10,
+      channelId: 20,
+      fromAccount: '20260917212815_fanacc1',
+      fromNick: '房日兔',
+      time: 1732400900420,
+      text: '',
+      messageType: 'PRESENT_GLOBAL',
+      attachment: {},
+      ext: {
+        user: { userId: 567890, nickName: '房日兔' },
+        giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+      },
+    },
+    { live: false },
+  );
+  const dualTypeMerged = roomDomain.mergeMessages([qchatGlobalEcho], [qchatHistGift]);
+  assert.equal(dualTypeMerged.length, 1, '同源 PRESENT_GLOBAL 与 PRESENT_TEXT 大礼物应折叠为 1 条');
+  assert.equal(dualTypeMerged[0].msgType, 'PRESENT_TEXT');
+
+  // 整秒时间戳（timeMs % 1000 === 0）同源精确回声也应折叠为 1 条
+  const wholeSec1 = makeHttpGift('http-sec-1', 'srv-s1', 1732401000000, '皇冠');
+  const wholeSec2 = makeHttpGift('http-sec-2', 'srv-s2', 1732401000000, '皇冠');
+  assert.equal(
+    roomDomain.mergeMessages([wholeSec1], [wholeSec2]).length,
+    1,
+    '整秒时间戳的同源礼物精确回声应折叠为 1 条',
+  );
+
   // (k) findLastMessage / findSmallLastMessage 过滤粉丝发言与礼物，仅保留偶像/合法兜底预览
   const member77 = { id: '77', userId: '77', channelId: '20', yklzId: '21' };
   const fanTextMsg = {

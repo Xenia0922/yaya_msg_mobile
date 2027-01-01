@@ -98,8 +98,6 @@ export function MiniPlayer() {
   infoRef.current = info;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const playingRef = useRef(playing);
-  playingRef.current = playing;
   const [nativeExoDisabled, setNativeExoDisabled] = useState(() => isNativeExoDisabled());
   useEffect(() => subscribeNativeExoDisabled(setNativeExoDisabled), []);
 
@@ -464,15 +462,36 @@ export function MiniPlayer() {
     });
   }, [visible, info?.url, info?.audioOnly, info?.isLive, applyContentSize]);
 
+  const backToFullRef = useRef(backToFull);
+  backToFullRef.current = backToFull;
+
+  useEffect(() => {
+    if (!visible || info?.audioOnly) {
+      pipCoverSV.value = false;
+      setPipCover(false);
+    }
+  }, [visible, info?.audioOnly, pipCoverSV]);
+
   useEffect(() => {
     const sub = DeviceEventEmitter.addListener('PipEnteredChanged', (entered: boolean) => {
-      const active = visibleRef.current && !!infoRef.current?.url;
-      if (entered && active && playingRef.current) setPipPlaying(true, 'miniplayer');
-
-      setPipCover(entered && active);
+      const active = visibleRef.current && !!infoRef.current?.url && !infoRef.current?.audioOnly;
+      const nextCover = Boolean(entered && active);
+      pipCoverSV.value = nextCover;
+      setPipCover(nextCover);
     });
-    return () => sub.remove();
-  }, []);
+    const restoreSub = DeviceEventEmitter.addListener('PipRestoredToApp', () => {
+      const active = visibleRef.current && !!infoRef.current?.url && !infoRef.current?.audioOnly;
+      pipCoverSV.value = false;
+      setPipCover(false);
+      if (active) {
+        backToFullRef.current();
+      }
+    });
+    return () => {
+      sub.remove();
+      restoreSub.remove();
+    };
+  }, [pipCoverSV]);
 
   const sysToggleSeq = useMiniPlayerStore((s) => s.sysToggleSeq);
   useEffect(() => {
@@ -777,8 +796,10 @@ export function MiniPlayer() {
             left: 0,
             top: 0,
             ...(pipCover
-              ? { right: 0, bottom: 0 }
+              ? { right: 0, bottom: 0, width: undefined, height: undefined }
               : {
+                  right: undefined,
+                  bottom: undefined,
                   width: info.audioOnly ? capsuleW : boxW,
                   height: info.audioOnly ? CAPSULE_H : boxHNow,
                 }),
@@ -1042,11 +1063,22 @@ export function MiniPlayer() {
           style={[
             StyleSheet.absoluteFill,
             pipCover
-              ? { left: 0, top: 0, right: 0, bottom: 0, zIndex: 9999, elevation: 9999 }
+              ? {
+                  left: 0,
+                  top: 0,
+                  right: 0,
+                  bottom: 0,
+                  width: undefined,
+                  height: undefined,
+                  zIndex: 9999,
+                  elevation: 9999,
+                }
               : [
                   {
                     left: 0,
                     top: 0,
+                    right: undefined,
+                    bottom: undefined,
                     width: info.audioOnly ? capsuleW : boxW,
                     height: info.audioOnly ? CAPSULE_H : boxHNow,
                     zIndex: 1002,

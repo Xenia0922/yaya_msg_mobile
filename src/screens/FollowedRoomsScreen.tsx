@@ -5534,7 +5534,7 @@ export default function FollowedRoomsScreen() {
               reverse: false,
             });
             if (!alive) return 0;
-            const mapped = rawList.map((raw) => qchatToRoomMessage(raw));
+            const mapped = rawList.map((raw) => qchatToRoomMessage(raw, { live: false }));
             const { visible } = filterVisibleRoomMessages(mapped as RoomMessage[]);
             const memberMsgs = sortMessagesNewestFirst(
               visible.filter((m) => isQChatMemberMessage(m, target.room!, memberIdSetRef.current)),
@@ -5993,7 +5993,7 @@ export default function FollowedRoomsScreen() {
         pagesRead += 1;
         totalRawCount += rawList.length;
 
-        const mapped = rawList.map((raw) => qchatToRoomMessage(raw));
+        const mapped = rawList.map((raw) => qchatToRoomMessage(raw, { live: false }));
         const { visible: rawVisible, deletedIdsFound } = filterVisibleRoomMessages(
           mapped as RoomMessage[],
           deletedRoomMsgIdsRef.current,
@@ -6583,7 +6583,7 @@ export default function FollowedRoomsScreen() {
                 reverse: false,
               })
                 .then((rawList) => {
-                  const mapped = rawList.map((raw) => qchatToRoomMessage(raw));
+                  const mapped = rawList.map((raw) => qchatToRoomMessage(raw, { live: false }));
                   const { visible } = filterVisibleRoomMessages(
                     mapped as RoomMessage[],
                     deletedRoomMsgIdsRef.current,
@@ -7813,7 +7813,7 @@ export default function FollowedRoomsScreen() {
                 reverse: false,
               })
                 .then((rawList) => {
-                  const mapped = rawList.map((raw) => qchatToRoomMessage(raw));
+                  const mapped = rawList.map((raw) => qchatToRoomMessage(raw, { live: false }));
                   const { visible } = filterVisibleRoomMessages(
                     mapped as RoomMessage[],
                     deletedRoomMsgIdsRef.current,

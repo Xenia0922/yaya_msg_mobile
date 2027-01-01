@@ -53,6 +53,7 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   private static volatile boolean compactWindowMode = false;
   private static volatile boolean internalParamsUpdate = false;
+  private static volatile Runnable pendingManualPipTimeout = null;
 
   private static volatile float pipAspectW = 16f;
   private static volatile float pipAspectH = 9f;
@@ -344,8 +345,17 @@ public class PipModule extends ReactContextBaseJavaModule {
     lastPipAttemptAtMs = SystemClock.elapsedRealtime();
   }
 
+  public static void cancelPendingManualPipTimeout() {
+    Runnable pending = pendingManualPipTimeout;
+    if (pending != null) {
+      pendingManualPipTimeout = null;
+      main.removeCallbacks(pending);
+    }
+  }
+
   public static void clearPipAttempt() {
     lastPipAttemptAtMs = 0L;
+    cancelPendingManualPipTimeout();
   }
 
   public static boolean isWithinPipAttemptWindow() {
@@ -478,6 +488,7 @@ public class PipModule extends ReactContextBaseJavaModule {
         emitPipDenied("appops");
         return;
       }
+      cancelPendingManualPipTimeout();
       markPipAttempt();
       PipOverlayController.setHidden(activity, true);
       emitPipChanged(true);
@@ -486,22 +497,29 @@ public class PipModule extends ReactContextBaseJavaModule {
         internalParamsUpdate = true;
         try {
           if (activity.enterPictureInPictureMode(buildPipParams(false))) {
-            main.postDelayed(() -> {
-              try {
-                if (activity.isDestroyed() || activity.isFinishing()) return;
-                if (!activity.isInPictureInPictureMode() && !isCompactWindowMode()) {
-                  android.util.Log.w(TAG, "manual enterPip 未生效（1.2s 后仍不在 PiP）→ 回滚盖层");
-                  diag("WARN", "manual enterPip 未生效（1.2s 后仍不在 PiP）→ 回滚盖层");
-                  clearPipAttempt();
-                  setCompactWindowMode(false);
-                  PipOverlayController.setHidden(activity, false);
-                  emitPipChanged(false);
-                  emitPipDenied("timeout");
+            final Runnable timeoutTask = new Runnable() {
+              @Override public void run() {
+                if (pendingManualPipTimeout == this) {
+                  pendingManualPipTimeout = null;
                 }
-              } catch (Throwable t) {
-                android.util.Log.w(TAG, "manual enterPip timeout check failed: " + t.getMessage(), t);
+                try {
+                  if (activity.isDestroyed() || activity.isFinishing()) return;
+                  if (!activity.isInPictureInPictureMode() && !isCompactWindowMode()) {
+                    android.util.Log.w(TAG, "manual enterPip 未生效（1.2s 后仍不在 PiP）→ 回滚盖层");
+                    diag("WARN", "manual enterPip 未生效（1.2s 后仍不在 PiP）→ 回滚盖层");
+                    clearPipAttempt();
+                    setCompactWindowMode(false);
+                    PipOverlayController.setHidden(activity, false);
+                    emitPipChanged(false);
+                    emitPipDenied("timeout");
+                  }
+                } catch (Throwable t) {
+                  android.util.Log.w(TAG, "manual enterPip timeout check failed: " + t.getMessage(), t);
+                }
               }
-            }, 1200L);
+            };
+            pendingManualPipTimeout = timeoutTask;
+            main.postDelayed(timeoutTask, 1200L);
             return;
           }
         } finally {
@@ -531,11 +549,13 @@ public class PipModule extends ReactContextBaseJavaModule {
         ReactApplicationContext rc = savedReactContext;
         if (rc == null) return;
         Activity activity = rc.getCurrentActivity();
-        if (activity == null || activity.isDestroyed()) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
           android.util.Log.w(TAG, "refreshPip: activity=" + activity);
           return;
         }
-        PictureInPictureParams p = buildPipParams();
+        boolean allowAutoEnter =
+            videoPlaying && pipEnabled && !netfaceActive && !isWithinPipAttemptWindow();
+        PictureInPictureParams p = buildPipParams(allowAutoEnter);
         internalParamsUpdate = true;
         try {
           activity.setPictureInPictureParams(p);
@@ -617,13 +637,34 @@ public class PipModule extends ReactContextBaseJavaModule {
 
   public static final String EVENT_PIP_CHANGED = "PipEnteredChanged";
 
+  public static final String EVENT_PIP_RESTORED = "PipRestoredToApp";
+
   public static void emitPipChanged(boolean entered) {
+    ReactApplicationContext rc = savedReactContext;
+    if (rc == null) return;
+    Runnable send = () -> {
+      try {
+        ReactApplicationContext cur = savedReactContext;
+        if (cur == null) return;
+        cur.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+            .emit(EVENT_PIP_CHANGED, entered);
+      } catch (Throwable ignored) {}
+    };
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      send.run();
+    } else {
+      main.post(send);
+    }
+  }
+
+  public static void emitPipRestored() {
     if (savedReactContext == null) return;
     main.post(() -> {
       try {
-        savedReactContext
-            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-            .emit(EVENT_PIP_CHANGED, entered);
+        ReactApplicationContext cur = savedReactContext;
+        if (cur == null) return;
+        cur.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+            .emit(EVENT_PIP_RESTORED, true);
       } catch (Throwable ignored) {}
     });
   }
