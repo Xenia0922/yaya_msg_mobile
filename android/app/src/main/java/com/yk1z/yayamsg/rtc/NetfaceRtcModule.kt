@@ -27,15 +27,19 @@ import im.zego.zegoexpress.constants.ZegoDeviceType
 import im.zego.zegoexpress.constants.ZegoPlayerState
 import im.zego.zegoexpress.constants.ZegoPublishChannel
 import im.zego.zegoexpress.constants.ZegoPublisherState
+import im.zego.zegoexpress.constants.ZegoRemoteDeviceState
 import im.zego.zegoexpress.constants.ZegoRoomMode
 import im.zego.zegoexpress.constants.ZegoRoomState
 import im.zego.zegoexpress.constants.ZegoScenario
+import im.zego.zegoexpress.constants.ZegoStreamQualityLevel
+import im.zego.zegoexpress.constants.ZegoTrafficControlMinVideoBitrateMode
+import im.zego.zegoexpress.constants.ZegoTrafficControlProperty
 import im.zego.zegoexpress.constants.ZegoUpdateType
 import im.zego.zegoexpress.constants.ZegoVideoConfigPreset
 import im.zego.zegoexpress.constants.ZegoVideoMirrorMode
 import im.zego.zegoexpress.entity.ZegoAudioConfig
-import im.zego.zegoexpress.entity.ZegoEngineConfig
 import im.zego.zegoexpress.entity.ZegoEngineProfile
+import im.zego.zegoexpress.entity.ZegoPlayStreamQuality
 import im.zego.zegoexpress.entity.ZegoPublisherConfig
 import im.zego.zegoexpress.entity.ZegoRoomConfig
 import im.zego.zegoexpress.entity.ZegoStream
@@ -52,7 +56,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   private val pendingAfterDestroy = mutableListOf<Runnable>()
   private var activeRoomId: String = ""
   private val activePlayingStreams = mutableSetOf<String>()
-  private var savedAudioMode: Int? = null
   private var audioFocusRequest: AudioFocusRequest? = null
   private var audioFocusHeld = false
 
@@ -74,7 +77,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
         Log.i(TAG, "Audio focus regained")
         mainHandler.post {
           val active = engine ?: return@post
-          applyCommunicationAudioMode(true)
           try {
             emit("NetfaceRtc:audioRouteChange", Arguments.createMap().apply {
               putString("route", mapAudioRoute(active.audioRouteType))
@@ -165,6 +167,9 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       errorCode: Int,
       extendedData: JSONObject?,
     ) {
+      if (state == ZegoPlayerState.PLAYING && !streamID.isNullOrBlank()) {
+        NetfaceVideoRegistry.reapplyRemoteAudio(streamID)
+      }
       emit("NetfaceRtc:playerStateUpdate", Arguments.createMap().apply {
         putString("streamId", streamID ?: "")
         putInt("state", state?.value() ?: 0)
@@ -193,6 +198,33 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
     override fun onPlayerRecvVideoFirstFrame(streamID: String?) {
       emit("NetfaceRtc:playerFirstFrame", Arguments.createMap().apply {
         putString("streamId", streamID ?: "")
+      })
+    }
+
+    override fun onPlayerRecvAudioFirstFrame(streamID: String?) {
+      emit("NetfaceRtc:playerAudioFirstFrame", Arguments.createMap().apply {
+        putString("streamId", streamID ?: "")
+      })
+    }
+
+    override fun onRemoteMicStateUpdate(streamID: String?, state: ZegoRemoteDeviceState?) {
+      emit("NetfaceRtc:remoteMicStateUpdate", Arguments.createMap().apply {
+        putString("streamId", streamID ?: "")
+        putInt("state", state?.value() ?: -1)
+      })
+    }
+
+    override fun onPlayerQualityUpdate(streamID: String?, quality: ZegoPlayStreamQuality?) {
+      if (quality == null) return
+      emit("NetfaceRtc:playerQualityUpdate", Arguments.createMap().apply {
+        putString("streamId", streamID ?: "")
+        putDouble("audioRecvFPS", quality.audioRecvFPS)
+        putDouble("audioRenderFPS", quality.audioRenderFPS)
+        putDouble("audioKBPS", quality.audioKBPS)
+        putDouble("audioBreakRate", quality.audioBreakRate)
+        putInt("rtt", quality.rtt)
+        putDouble("packetLostRate", quality.packetLostRate)
+        putInt("level", quality.level?.value() ?: ZegoStreamQualityLevel.UNKNOWN.value())
       })
     }
 
@@ -254,17 +286,8 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
 
   private fun createEngineNow(appId: Long, appSign: String, scenario: Int, promise: Promise) {
     try {
-      applyCommunicationAudioMode(true)
-      // Must be configured before createEngine so multi-room and advanced flags take effect.
+      // 不手动覆写 AudioManager.mode（对齐官方口袋48 与电脑端），避免与 ZEGO 内部蓝牙 SCO/BLE Audio 路由冲突。
       ZegoExpressEngine.setRoomMode(ZegoRoomMode.MULTI_ROOM)
-      val engineConfig = ZegoEngineConfig().apply {
-        advancedConfig["video_encoder_profile"] = "high"
-        advancedConfig["prefer_play_ultra_source"] = "1"
-        advancedConfig["ultra_low_latency"] = "true"
-        advancedConfig["audio_loopback_after_prep"] = "true"
-        advancedConfig["enforce_audio_loopback_in_sync"] = "true"
-      }
-      ZegoExpressEngine.setEngineConfig(engineConfig)
 
       val profile = ZegoEngineProfile().apply {
         this.appID = appId
@@ -274,7 +297,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       }
       val instance = ZegoExpressEngine.createEngine(profile, zegoEventHandler)
         ?: run {
-          applyCommunicationAudioMode(false)
           promise.reject("E_ZEGO_INIT", "初始化音视频引擎失败")
           return
         }
@@ -288,15 +310,27 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       try { instance.enableDebugAssistant(false) } catch (_: Throwable) {}
       try { instance.enableHeadphoneMonitor(false) } catch (_: Throwable) {}
 
-      val videoConfig = ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_720P).apply {
-        captureWidth = 720
-        captureHeight = 1280
-        encodeWidth = 720
-        encodeHeight = 1280
-        fps = 25
-        bitrate = 1500
+      // 移动网络下采用 540p@20fps@900kbps（9:16）+ 自适应流控，避免高码率打满上行导致音频卡顿与 1004020/1002051 断流。
+      val videoConfig = ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_540P).apply {
+        captureWidth = 540
+        captureHeight = 960
+        encodeWidth = 540
+        encodeHeight = 960
+        fps = 20
+        bitrate = 900
       }
       instance.setVideoConfig(videoConfig)
+      try {
+        instance.enableTrafficControl(
+          true,
+          ZegoTrafficControlProperty.ADAPTIVE_FPS.value() or
+            ZegoTrafficControlProperty.ADAPTIVE_RESOLUTION.value(),
+        )
+        instance.setMinVideoBitrateForTrafficControl(
+          200,
+          ZegoTrafficControlMinVideoBitrateMode.ULTRA_LOW_FPS,
+        )
+      } catch (_: Throwable) {}
       val audioConfig = ZegoAudioConfig(ZegoAudioConfigPreset.HIGH_QUALITY).apply {
         codecID = ZegoAudioCodecID.NORMAL2
       }
@@ -305,12 +339,14 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       instance.setVideoMirrorMode(ZegoVideoMirrorMode.ONLY_PREVIEW_MIRROR)
       instance.muteMicrophone(true)
       instance.enableCamera(false)
-      instance.setAudioRouteToSpeaker(true)
+      val currentRoute = try { instance.audioRouteType } catch (_: Throwable) { null }
+      if (currentRoute == null || currentRoute == ZegoAudioRoute.SPEAKER || currentRoute == ZegoAudioRoute.RECEIVER) {
+        instance.setAudioRouteToSpeaker(true)
+      }
       requestAudioFocus()
       promise.resolve(true)
     } catch (t: Throwable) {
       abandonAudioFocus()
-      applyCommunicationAudioMode(false)
       promise.reject("E_ZEGO_INIT", t)
     }
   }
@@ -327,7 +363,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
     if (active == null) {
       NetfaceVideoRegistry.setEngine(null)
       applyKeepScreenOn(false)
-      applyCommunicationAudioMode(false)
       abandonAudioFocus()
       onComplete()
       return
@@ -363,7 +398,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       if (settled) return@Runnable
       settled = true
       destroyInFlight = false
-      applyCommunicationAudioMode(false)
       abandonAudioFocus()
       onComplete()
       val queued = pendingAfterDestroy.toList()
@@ -564,8 +598,35 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   fun mutePlayStreamAudio(streamId: String, mute: Boolean) {
     val cleanId = streamId.trim()
     if (cleanId.isEmpty()) return
+    NetfaceVideoRegistry.setRemoteAudioMuted(cleanId, mute)
+  }
+
+  @ReactMethod
+  fun getAudioOutputDiagnostics(promise: Promise) {
     mainHandler.post {
-      try { engine?.mutePlayStreamAudio(cleanId, mute) } catch (_: Throwable) {}
+      try {
+        val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val voiceVol = am?.getStreamVolume(AudioManager.STREAM_VOICE_CALL) ?: -1
+        val voiceMax = am?.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL) ?: -1
+        val musicVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
+        val musicMax = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
+        val audioMode = am?.mode ?: -1
+        val route = engine?.let {
+          try { mapAudioRoute(it.audioRouteType) } catch (_: Throwable) { "unknown" }
+        } ?: "unknown"
+        promise.resolve(
+          Arguments.createMap().apply {
+            putInt("voiceVolume", voiceVol)
+            putInt("voiceMaxVolume", voiceMax)
+            putInt("mediaVolume", musicVol)
+            putInt("mediaMaxVolume", musicMax)
+            putInt("audioMode", audioMode)
+            putString("route", route)
+          },
+        )
+      } catch (_: Throwable) {
+        promise.resolve(Arguments.createMap())
+      }
     }
   }
 
@@ -635,21 +696,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
 
   private fun applyKeepScreenOn(enable: Boolean) {
     LivePlayerModule.setKeepScreenOnHolder(reactContext.currentActivity, "rtc", enable)
-  }
-
-  private fun applyCommunicationAudioMode(enable: Boolean) {
-    try {
-      val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-      if (enable) {
-        if (savedAudioMode == null) savedAudioMode = am.mode
-        am.mode = AudioManager.MODE_IN_COMMUNICATION
-      } else {
-        val prev = savedAudioMode
-        savedAudioMode = null
-        if (prev != null) am.mode = prev
-      }
-    } catch (_: Throwable) {
-    }
   }
 
   /**

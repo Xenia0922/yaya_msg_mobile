@@ -50,7 +50,14 @@ const {
   computeAudioAudible,
   computeRemainingSeconds,
   isSessionHardExpired,
+  isRemoteMicUnavailable,
+  isNetfaceRoomErrorFatal,
+  isNetfacePlayerTransientError,
+  evaluateMemberAudioHealth,
   NETFACE_PENDING_MAX,
+  NETFACE_AUDIO_STALL_MS,
+  NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN,
+  NETFACE_ZEGO_ERR_PLAYER_NET_INTERRUPT,
 } = stateMod;
 
 const baseEvent = rulesMod.netfaceEvents({
@@ -281,5 +288,221 @@ const ended = applyNetfaceControlSignal(
 assert.equal(ended.applied, true);
 assert.equal(ended.session.finishedReason, '互动已结束');
 assert.equal(computeAudioAudible(ended.session, true, 26000), false);
+
+// 3. ZEGO room & player error classification (1002051 / 1004020 must never kick user out)
+assert.equal(isNetfaceRoomErrorFatal(1, NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN), false);
+assert.equal(isNetfaceRoomErrorFatal(0, NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN), false);
+assert.equal(isNetfaceRoomErrorFatal(1, 1002052), false);
+assert.equal(isNetfaceRoomErrorFatal(0, 1002052), true);
+assert.equal(isNetfaceRoomErrorFatal(0, 1002053), true);
+assert.equal(isNetfaceRoomErrorFatal(0, 0), false);
+
+assert.equal(isNetfacePlayerTransientError(1, NETFACE_ZEGO_ERR_PLAYER_NET_INTERRUPT), true);
+assert.equal(isNetfacePlayerTransientError(0, NETFACE_ZEGO_ERR_PLAYER_NET_INTERRUPT), true);
+assert.equal(isNetfacePlayerTransientError(1, 1004002), true);
+assert.equal(isNetfacePlayerTransientError(0, 1004002), false);
+assert.equal(isNetfacePlayerTransientError(2, 0), false);
+
+// 4. Member audio health diagnostics & recovery triggers
+assert.equal(isRemoteMicUnavailable(null), false);
+assert.equal(isRemoteMicUnavailable(-1), false);
+assert.equal(isRemoteMicUnavailable(0), false);
+assert.equal(isRemoteMicUnavailable(15), false);
+assert.equal(isRemoteMicUnavailable(9), true);
+assert.equal(isRemoteMicUnavailable(10), true);
+
+const joinedWaiting = { ...initSession, joined: true };
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: joinedWaiting,
+    signalHealthy: true,
+    now: 5000,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 0,
+    audibleSince: 0,
+    remoteMicState: null,
+    quality: null,
+    outputVolumeZero: false,
+  }).status,
+  'waiting_start',
+);
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: initSession,
+    signalHealthy: true,
+    now: 5000,
+    starStreamActive: false,
+    playerState: 0,
+    audioFirstFrameAt: 0,
+    audibleSince: 0,
+    remoteMicState: null,
+    quality: null,
+    outputVolumeZero: false,
+  }).severity,
+  'none',
+);
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: cur,
+    signalHealthy: false,
+    now: 21000,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 10000,
+    audibleSince: 20000,
+    remoteMicState: 0,
+    quality: null,
+    outputVolumeZero: false,
+  }).status,
+  'signal_degraded',
+);
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: { ...cur, paused: true },
+    signalHealthy: true,
+    now: 21000,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 10000,
+    audibleSince: 0,
+    remoteMicState: 0,
+    quality: null,
+    outputVolumeZero: false,
+  }).status,
+  'paused',
+);
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: cur,
+    signalHealthy: true,
+    now: 25000,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 10000,
+    audibleSince: 20000,
+    remoteMicState: 0,
+    quality: null,
+    outputVolumeZero: true,
+  }).status,
+  'local_volume_zero',
+);
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: cur,
+    signalHealthy: true,
+    now: 25000,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 0,
+    audibleSince: 20000,
+    remoteMicState: 10,
+    quality: null,
+    outputVolumeZero: false,
+  }).status,
+  'remote_mic_off',
+);
+
+// Audio stalled: before threshold is ok, after threshold triggers auto-recover
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: cur,
+    signalHealthy: true,
+    now: 20000 + NETFACE_AUDIO_STALL_MS - 100,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 0,
+    audibleSince: 20000,
+    remoteMicState: 0,
+    quality: null,
+    outputVolumeZero: false,
+  }).status,
+  'ok',
+);
+const stalledHealth = evaluateMemberAudioHealth({
+  session: cur,
+  signalHealthy: true,
+  now: 20000 + NETFACE_AUDIO_STALL_MS,
+  starStreamActive: true,
+  playerState: 2,
+  audioFirstFrameAt: 0,
+  audibleSince: 20000,
+  remoteMicState: 0,
+  quality: null,
+  outputVolumeZero: false,
+});
+assert.equal(stalledHealth.status, 'audio_stalled');
+assert.equal(stalledHealth.canRecover, true);
+assert.equal(stalledHealth.shouldAutoRecover, true);
+
+// Network poor via high RTT/loss or playerNetInterrupted
+const poorHealth = evaluateMemberAudioHealth({
+  session: cur,
+  signalHealthy: true,
+  now: 25000,
+  starStreamActive: true,
+  playerState: 2,
+  audioFirstFrameAt: 10000,
+  audibleSince: 20000,
+  remoteMicState: 0,
+  quality: {
+    audioRecvFPS: 45,
+    audioRenderFPS: 45,
+    audioKBPS: 48,
+    audioBreakRate: 0,
+    rtt: 520,
+    packetLostRate: 0.22,
+    level: 3,
+    updatedAt: 24500,
+  },
+  outputVolumeZero: false,
+});
+assert.equal(poorHealth.status, 'network_poor');
+assert.equal(poorHealth.rtt, 520);
+assert.equal(poorHealth.lossPct, 22);
+assert.equal(poorHealth.canRecover, true);
+assert.equal(poorHealth.shouldAutoRecover, false);
+
+const interruptedHealth = evaluateMemberAudioHealth({
+  session: cur,
+  signalHealthy: true,
+  now: 25000,
+  starStreamActive: true,
+  playerState: 1,
+  audioFirstFrameAt: 10000,
+  audibleSince: 20000,
+  remoteMicState: 0,
+  quality: null,
+  outputVolumeZero: false,
+  playerNetInterrupted: true,
+});
+assert.equal(interruptedHealth.status, 'network_poor');
+assert.equal(interruptedHealth.canRecover, true);
+
+// Healthy active call
+assert.equal(
+  evaluateMemberAudioHealth({
+    session: cur,
+    signalHealthy: true,
+    now: 25000,
+    starStreamActive: true,
+    playerState: 2,
+    audioFirstFrameAt: 10000,
+    audibleSince: 20000,
+    remoteMicState: 0,
+    quality: {
+      audioRecvFPS: 50,
+      audioRenderFPS: 50,
+      audioKBPS: 48,
+      audioBreakRate: 0,
+      rtt: 45,
+      packetLostRate: 0,
+      level: 0,
+      updatedAt: 24800,
+    },
+    outputVolumeZero: false,
+  }).status,
+  'ok',
+);
 
 console.log('云握手实时信令与会话状态机测试通过');

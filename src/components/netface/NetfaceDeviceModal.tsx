@@ -196,11 +196,12 @@ export default function NetfaceDeviceModal({
       await startNetfacePreview(true);
       if (gen !== sessionGenRef.current) return;
       setSpeakerOn(true);
-      setNetfaceSpeakerRoute(true);
-      if (gen !== sessionGenRef.current) return;
       const route = await getNetfaceAudioRoute();
       if (gen !== sessionGenRef.current) return;
       setAudioRoute(route);
+      if (route === 'speaker' || route === 'receiver' || route === 'unknown') {
+        setNetfaceSpeakerRoute(true);
+      }
       setInitState('ready');
     } catch (err: any) {
       if (gen !== sessionGenRef.current) return;

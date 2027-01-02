@@ -11,6 +11,7 @@
 - (void)setActiveRoomId:(NSString *)roomId;
 - (void)setPreviewWanted:(BOOL)wanted;
 - (void)setPlayingStream:(NSString *)streamId wanted:(BOOL)wanted;
+- (void)setRemoteAudioMuted:(NSString *)streamId muted:(BOOL)muted;
 - (void)registerLocalView:(UIView *)view mode:(ZegoViewMode)mode;
 - (void)unregisterLocalView:(UIView *)view;
 - (void)registerRemoteView:(UIView *)view streamId:(NSString *)streamId mode:(ZegoViewMode)mode;
@@ -32,6 +33,7 @@
   NSMutableDictionary<NSString *, NSNumber *> *_boundRemoteModes;
   NSMutableSet<NSString *> *_playingStreams;
   NSMutableSet<NSString *> *_remotePlaying;
+  NSMutableDictionary<NSString *, NSNumber *> *_remoteAudioMuted;
 }
 
 + (instancetype)shared {
@@ -54,6 +56,7 @@
     _boundRemoteModes = [NSMutableDictionary dictionary];
     _playingStreams = [NSMutableSet set];
     _remotePlaying = [NSMutableSet set];
+    _remoteAudioMuted = [NSMutableDictionary dictionary];
   }
   return self;
 }
@@ -79,6 +82,7 @@
     [_remoteViews removeAllObjects];
     [_remoteModes removeAllObjects];
     [_playingStreams removeAllObjects];
+    [_remoteAudioMuted removeAllObjects];
     return;
   }
   [self syncLocal];
@@ -107,8 +111,31 @@
     [_remotePlaying removeObject:cleanId];
     [_boundRemoteViews removeObjectForKey:cleanId];
     [_boundRemoteModes removeObjectForKey:cleanId];
+    [_remoteAudioMuted removeObjectForKey:cleanId];
     [_engine stopPlayingStream:cleanId];
   }
+}
+
+- (void)setRemoteAudioMuted:(NSString *)streamId muted:(BOOL)muted {
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
+  _remoteAudioMuted[cleanId] = @(muted);
+  [self applyRemoteAudio:cleanId];
+}
+
+- (void)reapplyRemoteAudio:(NSString *)streamId {
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
+  [self applyRemoteAudio:cleanId];
+}
+
+- (void)applyRemoteAudio:(NSString *)streamId {
+  ZegoExpressEngine *eng = _engine;
+  if (!eng) return;
+  NSNumber *desiredMute = _remoteAudioMuted[streamId];
+  if (desiredMute == nil) return;
+  [eng mutePlayStreamAudio:NO streamID:streamId];
+  [eng setPlayVolume:(desiredMute.boolValue ? 0 : 100) streamID:streamId];
 }
 
 - (void)registerLocalView:(UIView *)view mode:(ZegoViewMode)mode {
@@ -216,6 +243,7 @@
   } else {
     [eng startPlayingStream:streamId canvas:canvas];
   }
+  [self applyRemoteAudio:streamId];
   if (view) {
     [_boundRemoteViews setObject:view forKey:streamId];
   } else {
@@ -487,6 +515,9 @@ RCT_EXPORT_MODULE(NetfaceRtc)
     @"NetfaceRtc:audioRouteChange",
     @"NetfaceRtc:publisherFirstFrame",
     @"NetfaceRtc:playerFirstFrame",
+    @"NetfaceRtc:playerAudioFirstFrame",
+    @"NetfaceRtc:remoteMicStateUpdate",
+    @"NetfaceRtc:playerQualityUpdate",
     @"NetfaceRtc:videoSizeChanged",
     @"NetfaceRtc:localDeviceException",
   ];
@@ -589,6 +620,9 @@ RCT_EXPORT_MODULE(NetfaceRtc)
 }
 
 - (void)onPlayerStateUpdate:(ZegoPlayerState)state errorCode:(int)errorCode extendedData:(nullable NSDictionary *)extendedData streamID:(NSString *)streamID {
+  if (state == ZegoPlayerStatePlaying && streamID.length > 0) {
+    [[YayaNetfaceVideoRegistry shared] reapplyRemoteAudio:streamID];
+  }
   [self emitEvent:@"NetfaceRtc:playerStateUpdate" body:@{
     @"streamId": streamID ?: @"",
     @"state": @((NSInteger)state),
@@ -617,6 +651,33 @@ RCT_EXPORT_MODULE(NetfaceRtc)
 - (void)onPlayerRecvVideoFirstFrame:(NSString *)streamID {
   [self emitEvent:@"NetfaceRtc:playerFirstFrame" body:@{
     @"streamId": streamID ?: @"",
+  }];
+}
+
+- (void)onPlayerRecvAudioFirstFrame:(NSString *)streamID {
+  [self emitEvent:@"NetfaceRtc:playerAudioFirstFrame" body:@{
+    @"streamId": streamID ?: @"",
+  }];
+}
+
+- (void)onRemoteMicStateUpdate:(ZegoRemoteDeviceState)state streamID:(NSString *)streamID {
+  [self emitEvent:@"NetfaceRtc:remoteMicStateUpdate" body:@{
+    @"streamId": streamID ?: @"",
+    @"state": @((NSInteger)state),
+  }];
+}
+
+- (void)onPlayerQualityUpdate:(ZegoPlayStreamQuality *)quality streamID:(NSString *)streamID {
+  if (!quality) return;
+  [self emitEvent:@"NetfaceRtc:playerQualityUpdate" body:@{
+    @"streamId": streamID ?: @"",
+    @"audioRecvFPS": @(quality.audioRecvFPS),
+    @"audioRenderFPS": @(quality.audioRenderFPS),
+    @"audioKBPS": @(quality.audioKBPS),
+    @"audioBreakRate": @(quality.audioBreakRate),
+    @"rtt": @((NSInteger)quality.rtt),
+    @"packetLostRate": @(quality.packetLostRate),
+    @"level": @((NSInteger)quality.level),
   }];
 }
 
@@ -686,17 +747,7 @@ RCT_EXPORT_METHOD(requestPermissions:(RCTPromiseResolveBlock)resolve rejecter:(R
 
 - (void)createEngineNow:(double)appId appSign:(NSString *)appSign scenario:(NSInteger)scenario resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject {
   [self configureAudioSessionActive:YES];
-  // Must be set before createEngineWithProfile so multi-room and advanced flags take effect.
   [ZegoExpressEngine setRoomMode:ZegoRoomModeMultiRoom];
-  ZegoEngineConfig *engineConfig = [[ZegoEngineConfig alloc] init];
-  engineConfig.advancedConfig = @{
-    @"video_encoder_profile": @"high",
-    @"prefer_play_ultra_source": @"1",
-    @"ultra_low_latency": @"true",
-    @"audio_loopback_after_prep": @"true",
-    @"enforce_audio_loopback_in_sync": @"true",
-  };
-  [ZegoExpressEngine setEngineConfig:engineConfig];
 
   ZegoEngineProfile *profile = [[ZegoEngineProfile alloc] init];
   profile.appID = (unsigned int)appId;
@@ -724,12 +775,19 @@ RCT_EXPORT_METHOD(requestPermissions:(RCTPromiseResolveBlock)resolve rejecter:(R
     [inst enableHeadphoneMonitor:NO];
   }
 
-  ZegoVideoConfig *cfg = [ZegoVideoConfig configWithPreset:ZegoVideoConfigPreset720P];
-  cfg.captureResolution = CGSizeMake(720, 1280);
-  cfg.encodeResolution = CGSizeMake(720, 1280);
-  cfg.fps = 25;
-  cfg.bitrate = 1500;
+  ZegoVideoConfig *cfg = [ZegoVideoConfig configWithPreset:ZegoVideoConfigPreset540P];
+  cfg.captureResolution = CGSizeMake(540, 960);
+  cfg.encodeResolution = CGSizeMake(540, 960);
+  cfg.fps = 20;
+  cfg.bitrate = 900;
   [inst setVideoConfig:cfg];
+
+  if ([inst respondsToSelector:@selector(enableTrafficControl:property:)]) {
+    [inst enableTrafficControl:YES property:(ZegoTrafficControlPropertyAdaptiveFPS | ZegoTrafficControlPropertyAdaptiveResolution)];
+  }
+  if ([inst respondsToSelector:@selector(setMinVideoBitrateForTrafficControl:mode:)]) {
+    [inst setMinVideoBitrateForTrafficControl:200 mode:ZegoTrafficControlMinVideoBitrateModeUltraLowFPS];
+  }
 
   ZegoAudioConfig *audioCfg = [ZegoAudioConfig configWithPreset:ZegoAudioConfigPresetHighQuality];
   audioCfg.codecID = ZegoAudioCodecIDNormal2;
@@ -739,7 +797,10 @@ RCT_EXPORT_METHOD(requestPermissions:(RCTPromiseResolveBlock)resolve rejecter:(R
   [inst setVideoMirrorMode:ZegoVideoMirrorModeOnlyPreviewMirror];
   [inst muteMicrophone:YES];
   [inst enableCamera:NO];
-  [inst setAudioRouteToSpeaker:YES];
+  ZegoAudioRoute currentRoute = [inst getAudioRouteType];
+  if (currentRoute == ZegoAudioRouteSpeaker || currentRoute == ZegoAudioRouteReceiver) {
+    [inst setAudioRouteToSpeaker:YES];
+  }
   resolve(@(YES));
 }
 
@@ -966,7 +1027,26 @@ RCT_EXPORT_METHOD(muteMicrophone:(BOOL)mute) {
 RCT_EXPORT_METHOD(mutePlayStreamAudio:(NSString *)streamId mute:(BOOL)mute) {
   NSString *cleanId = [self trimStreamId:streamId];
   if (cleanId.length == 0) return;
-  dispatch_async(dispatch_get_main_queue(), ^{ [self->_engine mutePlayStreamAudio:mute streamID:cleanId]; });
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [[YayaNetfaceVideoRegistry shared] setRemoteAudioMuted:cleanId muted:mute];
+  });
+}
+
+RCT_EXPORT_METHOD(getAudioOutputDiagnostics:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    float vol = session.outputVolume;
+    NSInteger scaled = (NSInteger)lroundf(vol * 100.0f);
+    NSString *route = self->_engine ? [self mapAudioRoute:[self->_engine getAudioRouteType]] : @"unknown";
+    resolve(@{
+      @"voiceVolume": @(scaled),
+      @"voiceMaxVolume": @(100),
+      @"mediaVolume": @(scaled),
+      @"mediaMaxVolume": @(100),
+      @"audioMode": @(0),
+      @"route": route ?: @"unknown",
+    });
+  });
 }
 
 RCT_EXPORT_METHOD(enableCamera:(BOOL)enable) {

@@ -31,6 +31,7 @@ object NetfaceVideoRegistry {
   private val remoteBoundViewRefs = ConcurrentHashMap<String, WeakReference<TextureView>>()
   private val remoteBoundModes = ConcurrentHashMap<String, ZegoViewMode>()
   private val remotePlaying = ConcurrentHashMap.newKeySet<String>()
+  private val remoteAudioMuted = ConcurrentHashMap<String, Boolean>()
 
   private fun runOnMain(task: () -> Unit) {
     if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -56,6 +57,7 @@ object NetfaceVideoRegistry {
         previewWanted = false
         activeRoomId = ""
         playingStreams.clear()
+        remoteAudioMuted.clear()
         localViewRef = null
         remoteViewRefs.clear()
         remoteViewModes.clear()
@@ -105,11 +107,47 @@ object NetfaceVideoRegistry {
         remotePlaying.remove(cleanId)
         remoteBoundViewRefs.remove(cleanId)
         remoteBoundModes.remove(cleanId)
+        remoteAudioMuted.remove(cleanId)
         try {
           engine?.stopPlayingStream(cleanId)
         } catch (_: Throwable) {
         }
       }
+    }
+  }
+
+  fun setRemoteAudioMuted(streamId: String, muted: Boolean) {
+    val cleanId = streamId.trim()
+    if (cleanId.isEmpty()) return
+    runOnMain {
+      remoteAudioMuted[cleanId] = muted
+      applyRemoteAudioLocked(cleanId)
+    }
+  }
+
+  fun reapplyRemoteAudio(streamId: String) {
+    val cleanId = streamId.trim()
+    if (cleanId.isEmpty()) return
+    runOnMain {
+      applyRemoteAudioLocked(cleanId)
+    }
+  }
+
+  /**
+   * 远端静音采用「保持音频订阅 + 本地播放音量归零（setPlayVolume=0）」而非服务端停拉音频：
+   * - 开麦前/暂停时本地绝对静音，零声音泄露；
+   * - 收到 NETFACE_START / NETFACE_CONTINUE 时本地 0ms 瞬时恢复声音，避免弱网下服务端重新订阅音频超时无声。
+   */
+  private fun applyRemoteAudioLocked(streamId: String) {
+    val activeEngine = engine ?: return
+    val muted = remoteAudioMuted[streamId] ?: return
+    try {
+      activeEngine.mutePlayStreamAudio(streamId, false)
+    } catch (_: Throwable) {
+    }
+    try {
+      activeEngine.setPlayVolume(streamId, if (muted) 0 else 100)
+    } catch (_: Throwable) {
     }
   }
 
@@ -239,6 +277,7 @@ object NetfaceVideoRegistry {
       } else {
         activeEngine.startPlayingStream(streamId, canvas)
       }
+      applyRemoteAudioLocked(streamId)
       if (view != null) {
         remoteBoundViewRefs[streamId] = WeakReference(view)
       } else {

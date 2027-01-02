@@ -405,3 +405,231 @@ export function isSessionHardExpired(
   if (!session.started || session.paused || session.finishedReason) return false;
   return session.deadline > 0 && now >= session.deadline + NETFACE_HARD_EXPIRY_GRACE_MS;
 }
+
+export interface NetfacePlayerAudioQuality {
+  audioRecvFPS: number;
+  audioRenderFPS: number;
+  audioKBPS: number;
+  audioBreakRate: number;
+  rtt: number;
+  packetLostRate: number;
+  level: number;
+  updatedAt: number;
+}
+
+export type NetfaceMemberAudioStatus =
+  | 'ok'
+  | 'waiting_start'
+  | 'paused'
+  | 'signal_degraded'
+  | 'local_volume_zero'
+  | 'remote_mic_off'
+  | 'network_poor'
+  | 'audio_stalled';
+
+export interface NetfaceMemberAudioHealth {
+  status: NetfaceMemberAudioStatus;
+  severity: 'none' | 'info' | 'warn' | 'error';
+  canRecover: boolean;
+  shouldAutoRecover: boolean;
+  rtt: number;
+  lossPct: number;
+}
+
+export const NETFACE_AUDIO_STALL_MS = 2_500;
+export const NETFACE_QUALITY_FRESH_MS = 10_000;
+export const NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN = 1002051;
+export const NETFACE_ZEGO_ERR_PLAYER_NET_INTERRUPT = 1004020;
+
+/**
+ * ZEGO onRoomStateUpdate:
+ * - state=1 (CONNECTING) 或 errorCode=1002051 (RoomConnectTemporaryBroken) 表示 SDK 正在自动重连，严禁直接踢出房间；
+ * - 仅 state=0 (DISCONNECTED) 且非 1002051 的非零错误码（如 1002052 断线 / 1002053 重试超时 / 1002050 踢线）为致命错误。
+ */
+export function isNetfaceRoomErrorFatal(state: number, errorCode: number): boolean {
+  if (!errorCode) return false;
+  if (errorCode === NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN) return false;
+  return state === 0;
+}
+
+/**
+ * ZEGO onPlayerStateUpdate: 1004020 (PlayerErrorNetworkInterrupt) 或 state=1 (PLAY_REQUESTING) 属于弱网自动重试。
+ */
+export function isNetfacePlayerTransientError(state: number, errorCode: number): boolean {
+  if (!errorCode) return false;
+  return errorCode === NETFACE_ZEGO_ERR_PLAYER_NET_INTERRUPT || state === 1;
+}
+
+/**
+ * ZEGO ZegoRemoteDeviceState: 0=OPEN, 15=NOT_SUPPORT；其余非负值均表示远端麦克风关闭/静音/异常。
+ */
+export function isRemoteMicUnavailable(state: number | null | undefined): boolean {
+  if (state === null || state === undefined || state < 0) return false;
+  return state !== 0 && state !== 15;
+}
+
+export function evaluateMemberAudioHealth(params: {
+  session: NetfaceCallSession | null;
+  signalHealthy: boolean;
+  now?: number;
+  starStreamActive: boolean;
+  playerState: number;
+  audioFirstFrameAt: number;
+  audibleSince: number;
+  remoteMicState: number | null;
+  quality: NetfacePlayerAudioQuality | null;
+  outputVolumeZero: boolean;
+  playerNetInterrupted?: boolean;
+}): NetfaceMemberAudioHealth {
+  const {
+    session,
+    signalHealthy,
+    starStreamActive,
+    playerState,
+    audioFirstFrameAt,
+    audibleSince,
+    remoteMicState,
+    quality,
+    outputVolumeZero,
+    playerNetInterrupted = false,
+  } = params;
+  const now = params.now ?? Date.now();
+  const qFresh = Boolean(quality && now - quality.updatedAt <= NETFACE_QUALITY_FRESH_MS);
+  const rtt = qFresh && quality ? Math.max(0, Math.round(quality.rtt || 0)) : 0;
+  const lossPct =
+    qFresh && quality
+      ? Math.max(0, Math.min(100, Math.round((Number(quality.packetLostRate) || 0) * 100)))
+      : 0;
+
+  if (!session || session.ending || session.finishedReason) {
+    return {
+      status: 'ok',
+      severity: 'none',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  if (!signalHealthy) {
+    return {
+      status: 'signal_degraded',
+      severity: 'warn',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  if (!session.started) {
+    return {
+      status: 'waiting_start',
+      severity: session.joined ? 'info' : 'none',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  if (session.paused) {
+    return {
+      status: 'paused',
+      severity: 'info',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  const audible = computeAudioAudible(session, signalHealthy, now);
+  if (!audible) {
+    return {
+      status: 'ok',
+      severity: 'none',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  if (outputVolumeZero) {
+    return {
+      status: 'local_volume_zero',
+      severity: 'warn',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  if (isRemoteMicUnavailable(remoteMicState)) {
+    return {
+      status: 'remote_mic_off',
+      severity: 'warn',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  const audibleElapsedMs = audibleSince > 0 ? Math.max(0, now - audibleSince) : 0;
+  const zeroAudioFlow = Boolean(
+    qFresh &&
+    quality &&
+    (Number(quality.audioRecvFPS) || 0) < 0.5 &&
+    (Number(quality.audioKBPS) || 0) < 0.5,
+  );
+  const poorNetwork = Boolean(
+    playerNetInterrupted ||
+    (qFresh &&
+      quality &&
+      (quality.level === 3 ||
+        quality.level === 4 ||
+        rtt >= 400 ||
+        lossPct >= 15 ||
+        (Number(quality.audioBreakRate) || 0) >= 2)),
+  );
+  const missingAudioFrames =
+    starStreamActive &&
+    audibleElapsedMs >= NETFACE_AUDIO_STALL_MS &&
+    (audioFirstFrameAt <= 0 || zeroAudioFlow);
+
+  if (missingAudioFrames) {
+    const canAuto = playerState === 2 || starStreamActive;
+    return {
+      status: poorNetwork ? 'network_poor' : 'audio_stalled',
+      severity: poorNetwork ? 'warn' : 'error',
+      canRecover: true,
+      shouldAutoRecover: canAuto,
+      rtt,
+      lossPct,
+    };
+  }
+
+  if (poorNetwork) {
+    return {
+      status: 'network_poor',
+      severity: 'warn',
+      canRecover: true,
+      shouldAutoRecover: false,
+      rtt,
+      lossPct,
+    };
+  }
+
+  return {
+    status: 'ok',
+    severity: 'none',
+    canRecover: false,
+    shouldAutoRecover: false,
+    rtt,
+    lossPct,
+  };
+}

@@ -7,7 +7,7 @@ import {
   type NetfaceAudioRoute,
   type NetfaceViewMode,
 } from '../../native/NetfaceRtc';
-import type { NetfaceCallSession } from '../../utils/netfaceStateMachine';
+import type { NetfaceCallSession, NetfaceMemberAudioHealth } from '../../utils/netfaceStateMachine';
 import { NetworkImage } from '../NetworkImage';
 import { ScalePressable } from '../Motion';
 import { AVATAR_THUMB_WIDTH } from '../../utils/imageThumb';
@@ -26,7 +26,10 @@ interface Props {
   fitMode: NetfaceViewMode;
   localLargeCorner: boolean;
   adminAudioEnabled: boolean;
+  audioHealth?: NetfaceMemberAudioHealth;
+  audioRecovering?: boolean;
   endingBusy: boolean;
+  onRecoverAudio?: () => void;
   onToggleAdminAudio: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
@@ -48,7 +51,10 @@ export default function NetfaceCallView({
   fitMode,
   localLargeCorner,
   adminAudioEnabled,
+  audioHealth,
+  audioRecovering = false,
   endingBusy,
+  onRecoverAudio,
   onToggleAdminAudio,
   onToggleMic,
   onToggleCamera,
@@ -97,6 +103,62 @@ export default function NetfaceCallView({
       ? t('工作人员已暂停 · 剩余 {s} 秒', { s: remainingSeconds })
       : t('互动中 · 剩余 {s} 秒', { s: remainingSeconds })
     : t(session.rtcStatus);
+
+  const audioBanner = (() => {
+    if (!audioHealth || audioHealth.severity === 'none') return null;
+    switch (audioHealth.status) {
+      case 'waiting_start':
+        return {
+          icon: 'volume-off' as const,
+          text: t('等待工作人员开始 · 成员声音暂静音'),
+          bg: 'rgba(14, 15, 22, 0.72)',
+        };
+      case 'paused':
+        return {
+          icon: 'pause-circle-outline' as const,
+          text: t('互动已暂停 · 成员声音暂静音'),
+          bg: 'rgba(14, 15, 22, 0.72)',
+        };
+      case 'signal_degraded':
+        return {
+          icon: 'wifi-alert' as const,
+          text: t('通知连接重连中 · 成员声音暂静音'),
+          bg: 'rgba(217, 119, 6, 0.84)',
+        };
+      case 'local_volume_zero':
+        return {
+          icon: 'volume-mute' as const,
+          text: t('通话音量为 0，请按音量键调高'),
+          bg: 'rgba(217, 119, 6, 0.88)',
+        };
+      case 'remote_mic_off':
+        return {
+          icon: 'microphone-off' as const,
+          text: t('成员端麦克风未开启或已静音'),
+          bg: 'rgba(217, 119, 6, 0.84)',
+        };
+      case 'network_poor':
+        return {
+          icon: 'wifi-strength-1-alert' as const,
+          text:
+            audioHealth.rtt > 0 || audioHealth.lossPct > 0
+              ? t('网络波动，成员声音可能卡顿（延迟 {rtt}ms · 丢包 {loss}%）', {
+                  rtt: audioHealth.rtt,
+                  loss: audioHealth.lossPct,
+                })
+              : t('网络波动，成员声音可能卡顿或中断'),
+          bg: 'rgba(217, 119, 6, 0.86)',
+        };
+      case 'audio_stalled':
+        return {
+          icon: 'volume-variant-off' as const,
+          text: t('未检测到成员声音，可点击恢复'),
+          bg: 'rgba(220, 38, 38, 0.86)',
+        };
+      default:
+        return null;
+    }
+  })();
 
   return (
     <View style={styles.root}>
@@ -179,6 +241,28 @@ export default function NetfaceCallView({
             </ScalePressable>
           ) : null}
         </View>
+
+        {audioBanner ? (
+          <View style={[styles.audioBanner, { backgroundColor: audioBanner.bg }]}>
+            <MaterialCommunityIcons name={audioBanner.icon} size={14} color="#FFFFFF" />
+            <Text style={styles.audioBannerText}>{audioBanner.text}</Text>
+            {audioHealth?.canRecover && onRecoverAudio ? (
+              <ScalePressable
+                style={styles.audioRecoverBtn}
+                onPress={onRecoverAudio}
+                disabled={endingBusy || audioRecovering}
+                accessibilityRole="button"
+                accessibilityLabel={t('恢复声音')}
+              >
+                {audioRecovering ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.audioRecoverText}>{t('恢复声音')}</Text>
+                )}
+              </ScalePressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {session.staffMessage ? (
           <View
@@ -425,6 +509,27 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
   },
   staffText: { color: '#FFFFFF', fontSize: 12, flex: 1, lineHeight: 17 },
+  audioBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderCurve: 'continuous',
+  },
+  audioBannerText: { color: '#FFFFFF', fontSize: 12, flex: 1, lineHeight: 17, fontWeight: '600' },
+  audioRecoverBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    minWidth: 64,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  audioRecoverText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   localPip: {
     position: 'absolute',
     right: 14,

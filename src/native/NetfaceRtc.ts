@@ -31,6 +31,7 @@ interface NetfaceRtcNative {
   useFrontCamera(front: boolean): void;
   setAudioRouteToSpeaker(speaker: boolean): void;
   getAudioRoute(): Promise<NetfaceAudioRoute>;
+  getAudioOutputDiagnostics?(): Promise<NetfaceAudioOutputDiagnostics>;
   startSoundLevelMonitor(intervalMs: number): void;
   stopSoundLevelMonitor(): void;
   setKeepScreenOn(enable: boolean): void;
@@ -155,6 +156,33 @@ export async function getNetfaceAudioRoute(): Promise<NetfaceAudioRoute> {
     return await native.getAudioRoute();
   } catch {
     return 'unknown';
+  }
+}
+
+export interface NetfaceAudioOutputDiagnostics {
+  voiceVolume: number;
+  voiceMaxVolume: number;
+  mediaVolume: number;
+  mediaMaxVolume: number;
+  audioMode: number;
+  route: NetfaceAudioRoute;
+}
+
+export async function getNetfaceAudioOutputDiagnostics(): Promise<NetfaceAudioOutputDiagnostics | null> {
+  if (!native?.getAudioOutputDiagnostics) return null;
+  try {
+    const raw = await native.getAudioOutputDiagnostics();
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      voiceVolume: Number(raw.voiceVolume ?? -1),
+      voiceMaxVolume: Number(raw.voiceMaxVolume ?? -1),
+      mediaVolume: Number(raw.mediaVolume ?? -1),
+      mediaMaxVolume: Number(raw.mediaMaxVolume ?? -1),
+      audioMode: Number(raw.audioMode ?? -1),
+      route: String(raw.route || 'unknown') as NetfaceAudioRoute,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -327,6 +355,52 @@ export function onNetfaceFirstFrame(
     subPub.remove();
     subPlay.remove();
   };
+}
+
+export interface NetfacePlayerQuality {
+  streamId: string;
+  audioRecvFPS: number;
+  audioRenderFPS: number;
+  audioKBPS: number;
+  audioBreakRate: number;
+  rtt: number;
+  packetLostRate: number;
+  level: number;
+}
+
+export function onNetfaceAudioFirstFrame(listener: (e: { streamId: string }) => void): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:playerAudioFirstFrame', (raw: any) => {
+    listener({ streamId: String(raw?.streamId || '') });
+  });
+  return () => sub.remove();
+}
+
+export function onNetfaceRemoteMicState(
+  listener: (e: { streamId: string; state: number }) => void,
+): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:remoteMicStateUpdate', (raw: any) => {
+    listener({
+      streamId: String(raw?.streamId || ''),
+      state: Number(raw?.state ?? -1),
+    });
+  });
+  return () => sub.remove();
+}
+
+export function onNetfacePlayerQuality(listener: (e: NetfacePlayerQuality) => void): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:playerQualityUpdate', (raw: any) => {
+    listener({
+      streamId: String(raw?.streamId || ''),
+      audioRecvFPS: Number(raw?.audioRecvFPS ?? 0),
+      audioRenderFPS: Number(raw?.audioRenderFPS ?? 0),
+      audioKBPS: Number(raw?.audioKBPS ?? 0),
+      audioBreakRate: Number(raw?.audioBreakRate ?? 0),
+      rtt: Number(raw?.rtt ?? 0),
+      packetLostRate: Number(raw?.packetLostRate ?? 0),
+      level: Number(raw?.level ?? 5),
+    });
+  });
+  return () => sub.remove();
 }
 
 export function onNetfaceDeviceException(

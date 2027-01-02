@@ -42,17 +42,21 @@ import {
   createNetfaceEngine,
   destroyNetfaceEngine,
   enableNetfaceCamera,
+  getNetfaceAudioOutputDiagnostics,
   getNetfaceAudioRoute,
   isNetfaceRtcAvailable,
   loginNetfaceRoom,
   logoutNetfaceRoom,
   muteNetfaceMicrophone,
   muteNetfaceRemoteAudio,
+  onNetfaceAudioFirstFrame,
   onNetfaceAudioRouteChange,
   onNetfaceDeviceException,
   onNetfaceFirstFrame,
+  onNetfacePlayerQuality,
   onNetfacePlayerState,
   onNetfacePublisherState,
+  onNetfaceRemoteMicState,
   onNetfaceRoomState,
   onNetfaceRoomStreams,
   requestNetfacePermissions,
@@ -97,14 +101,19 @@ import {
   computeRemainingSeconds,
   createCallSession,
   enqueuePendingSignal,
+  evaluateMemberAudioHealth,
   expireEntryCalls,
+  isNetfacePlayerTransientError,
+  isNetfaceRoomErrorFatal,
   isSessionHardExpired,
   receiveEntryCall,
   reconcileEntryCallsAfterRefresh,
   replayPendingSignals,
   type NetfaceCallSession,
   type NetfaceEntryCall,
+  type NetfaceMemberAudioHealth,
   type NetfacePendingSignal,
+  type NetfacePlayerAudioQuality,
 } from '../utils/netfaceStateMachine';
 import { fontFamily, usePalette } from '../theme';
 import { useI18n } from '../i18n';
@@ -278,12 +287,38 @@ export default function NetfaceScreen() {
   const [remoteFirstFrame, setRemoteFirstFrame] = useState(false);
   const [frontCamera, setFrontCamera] = useState(true);
   const [speakerOn, setSpeakerOn] = useState(true);
+  const speakerOnRef = useRef(true);
+  speakerOnRef.current = speakerOn;
   const [audioRoute, setAudioRoute] = useState<NetfaceAudioRoute>('speaker');
+  const audioRouteRef = useRef<NetfaceAudioRoute>('speaker');
+  audioRouteRef.current = audioRoute;
   const [fitMode, setFitMode] = useState<NetfaceViewMode>('fit');
   const [localLargeCorner, setLocalLargeCorner] = useState(false);
   const [adminAudioEnabled, setAdminAudioEnabled] = useState(true);
   const adminAudioEnabledRef = useRef(true);
   adminAudioEnabledRef.current = adminAudioEnabled;
+  const [audioRecovering, setAudioRecovering] = useState(false);
+  const [memberAudioHealth, setMemberAudioHealth] = useState<NetfaceMemberAudioHealth>({
+    status: 'ok',
+    severity: 'none',
+    canRecover: false,
+    shouldAutoRecover: false,
+    rtt: 0,
+    lossPct: 0,
+  });
+  const starStreamActiveRef = useRef(false);
+  const starPlayerStateRef = useRef(0);
+  const starAudioFirstFrameAtRef = useRef(0);
+  const starAudibleSinceRef = useRef(0);
+  const starRemoteMicStateRef = useRef<number | null>(null);
+  const starQualityRef = useRef<NetfacePlayerAudioQuality | null>(null);
+  const outputVolumeZeroRef = useRef(false);
+  const lastAudioDiagCheckAtRef = useRef(0);
+  const lastAudioHealthStatusRef = useRef<string>('ok');
+  const audioAutoRecoverCountRef = useRef(0);
+  const lastAudioRecoverAtRef = useRef(0);
+  const audioRecoverBusyRef = useRef(false);
+  const starPlayerNetInterruptedAtRef = useRef(0);
   const adminAudioUserTouchedRef = useRef(false);
   const [endingBusy, setEndingBusy] = useState(false);
   const [midnightSecs, setMidnightSecs] = useState<number | null>(null);
@@ -428,10 +463,41 @@ export default function NetfaceScreen() {
     });
   }, []);
 
+  const resetMemberAudioDiag = useCallback(() => {
+    starStreamActiveRef.current = false;
+    starPlayerStateRef.current = 0;
+    starAudioFirstFrameAtRef.current = 0;
+    starAudibleSinceRef.current = 0;
+    starRemoteMicStateRef.current = null;
+    starQualityRef.current = null;
+    outputVolumeZeroRef.current = false;
+    lastAudioDiagCheckAtRef.current = 0;
+    lastAudioHealthStatusRef.current = 'ok';
+    audioAutoRecoverCountRef.current = 0;
+    lastAudioRecoverAtRef.current = 0;
+    audioRecoverBusyRef.current = false;
+    starPlayerNetInterruptedAtRef.current = 0;
+    setAudioRecovering(false);
+    setMemberAudioHealth({
+      status: 'ok',
+      severity: 'none',
+      canRecover: false,
+      shouldAutoRecover: false,
+      rtt: 0,
+      lossPct: 0,
+    });
+  }, []);
+
   const syncAudioNow = useCallback((targetSession?: NetfaceCallSession | null) => {
     const cur = targetSession !== undefined ? targetSession : sessionRef.current;
     if (!cur || !rtcReadyRef.current) return;
-    const audible = computeAudioAudible(cur, signalHealthyRef.current, Date.now());
+    const now = Date.now();
+    const audible = computeAudioAudible(cur, signalHealthyRef.current, now);
+    if (audible) {
+      if (starAudibleSinceRef.current <= 0) starAudibleSinceRef.current = now;
+    } else {
+      starAudibleSinceRef.current = 0;
+    }
     muteNetfaceMicrophone(cur.muted || !audible || appBackgroundedRef.current);
     muteNetfaceRemoteAudio(cur.starStreamId, !audible);
     if (cur.adminStreamId) {
@@ -443,6 +509,117 @@ export default function NetfaceScreen() {
       muteNetfaceRemoteAudio(cur.adminStreamId, !adminAudible);
     }
   }, []);
+
+  const recoverMemberAudio = useCallback(
+    async (mode: 'reassert' | 'restart', manual = false) => {
+      const cur = sessionRef.current;
+      if (!cur || cur.ending || cur.finishedReason || !rtcReadyRef.current) return;
+      if (audioRecoverBusyRef.current) return;
+      audioRecoverBusyRef.current = true;
+      lastAudioRecoverAtRef.current = Date.now();
+      if (manual) setAudioRecovering(true);
+      const q = starQualityRef.current;
+      logWarn(
+        `[netface.audio] recover(${mode}, manual=${manual}) stream=${cur.starStreamId} started=${cur.started} paused=${cur.paused} playerState=${starPlayerStateRef.current} audioFF=${starAudioFirstFrameAtRef.current > 0} mic=${String(starRemoteMicStateRef.current)} fps=${q ? q.audioRecvFPS.toFixed(1) : '-'} kbps=${q ? q.audioKBPS.toFixed(1) : '-'} rtt=${q ? q.rtt : '-'} loss=${q ? Math.round(q.packetLostRate * 100) : '-'}% route=${audioRouteRef.current}`,
+        'netface',
+      );
+      try {
+        if (mode === 'restart' && cur.starStreamId) {
+          starAudioFirstFrameAtRef.current = 0;
+          await stopNetfacePlaying(cur.starStreamId).catch(() => {});
+          if (sessionRef.current?.starStreamId === cur.starStreamId && rtcReadyRef.current) {
+            await startNetfacePlaying(cur.starStreamId);
+          }
+        }
+        const route = audioRouteRef.current;
+        if (route === 'speaker' || route === 'receiver' || route === 'unknown') {
+          setNetfaceSpeakerRoute(speakerOnRef.current);
+        }
+        syncAudioNow(sessionRef.current);
+        if (manual) {
+          showToast(t('已重新拉取成员声音'));
+        }
+      } catch (err) {
+        logWarn(`[netface.audio] recover failed: ${errorMessage(err)}`, 'netface');
+        if (manual) {
+          showToast(t('声音恢复失败，请检查网络后重试'));
+        }
+      } finally {
+        audioRecoverBusyRef.current = false;
+        if (mountedRef.current) setAudioRecovering(false);
+      }
+    },
+    [showToast, syncAudioNow, t],
+  );
+
+  const evaluateAudioHealthTick = useCallback(
+    (cur: NetfaceCallSession, now: number) => {
+      if (now - lastAudioDiagCheckAtRef.current >= 3000) {
+        lastAudioDiagCheckAtRef.current = now;
+        void getNetfaceAudioOutputDiagnostics().then((diag) => {
+          if (!diag) return;
+          // Android audioMode: 0=MODE_NORMAL(走媒体音量), 2=IN_CALL / 3=IN_COMMUNICATION(走通话音量); iOS 为 -1(走系统输出音量)
+          const useMediaVol = diag.audioMode === 0 && diag.mediaMaxVolume > 0;
+          outputVolumeZeroRef.current = useMediaVol
+            ? diag.mediaVolume === 0
+            : diag.voiceMaxVolume > 0 && diag.voiceVolume === 0;
+          if (diag.route && diag.route !== 'unknown' && mountedRef.current) {
+            setAudioRoute((prev) => (prev === diag.route ? prev : diag.route));
+          }
+        });
+      }
+
+      const nextHealth = evaluateMemberAudioHealth({
+        session: cur,
+        signalHealthy: signalHealthyRef.current,
+        now,
+        starStreamActive: starStreamActiveRef.current,
+        playerState: starPlayerStateRef.current,
+        audioFirstFrameAt: starAudioFirstFrameAtRef.current,
+        audibleSince: starAudibleSinceRef.current,
+        remoteMicState: starRemoteMicStateRef.current,
+        quality: starQualityRef.current,
+        outputVolumeZero: outputVolumeZeroRef.current,
+        playerNetInterrupted:
+          starPlayerNetInterruptedAtRef.current > 0 &&
+          now - starPlayerNetInterruptedAtRef.current <= 8000,
+      });
+
+      if (lastAudioHealthStatusRef.current !== nextHealth.status) {
+        const prevStatus = lastAudioHealthStatusRef.current;
+        lastAudioHealthStatusRef.current = nextHealth.status;
+        const q = starQualityRef.current;
+        const detail = `status=${prevStatus}->${nextHealth.status} started=${cur.started} paused=${cur.paused} streamActive=${starStreamActiveRef.current} playerState=${starPlayerStateRef.current} audioFF=${starAudioFirstFrameAtRef.current > 0} mic=${String(starRemoteMicStateRef.current)} fps=${q ? q.audioRecvFPS.toFixed(1) : '-'} kbps=${q ? q.audioKBPS.toFixed(1) : '-'} rtt=${nextHealth.rtt} loss=${nextHealth.lossPct}% volZero=${outputVolumeZeroRef.current} route=${audioRouteRef.current}`;
+        if (nextHealth.severity === 'error' || nextHealth.severity === 'warn') {
+          logWarn(`[netface.audio] ${detail}`, 'netface');
+        } else {
+          logInfo(`[netface.audio] ${detail}`, 'netface');
+        }
+      }
+
+      setMemberAudioHealth((prev) =>
+        prev.status === nextHealth.status &&
+        prev.severity === nextHealth.severity &&
+        prev.canRecover === nextHealth.canRecover &&
+        prev.rtt === nextHealth.rtt &&
+        prev.lossPct === nextHealth.lossPct
+          ? prev
+          : nextHealth,
+      );
+
+      if (
+        nextHealth.shouldAutoRecover &&
+        !audioRecoverBusyRef.current &&
+        audioAutoRecoverCountRef.current < 2 &&
+        now - lastAudioRecoverAtRef.current >= 8000
+      ) {
+        audioAutoRecoverCountRef.current += 1;
+        const mode = audioAutoRecoverCountRef.current === 1 ? 'reassert' : 'restart';
+        void recoverMemberAudio(mode, false);
+      }
+    },
+    [recoverMemberAudio],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -478,7 +655,8 @@ export default function NetfaceScreen() {
           await startNetfacePublishing(cur.streamId);
           if (publishingTokenRef.current !== token) return;
           publishingRef.current = true;
-          syncAudioNow(cur);
+          // 必须读取最新 sessionRef.current，避免等待推流期间收到 NETFACE_START 后被旧闭包反静音。
+          syncAudioNow(sessionRef.current);
         } catch (err) {
           logWarn(`[netface] restart publish failed: ${errorMessage(err)}`, 'netface');
         } finally {
@@ -559,7 +737,8 @@ export default function NetfaceScreen() {
       .catch(() => {})
       .then(() => releaseEngineNow(roomId, streams));
     setRemoteFirstFrame(false);
-  }, [releaseEngineNow]);
+    resetMemberAudioDiag();
+  }, [releaseEngineNow, resetMemberAudioDiag]);
 
   const finishInteractionRef = useRef<(reason: string, releaseQuota?: boolean) => void>(() => {});
   const loadLobbyRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
@@ -1185,6 +1364,7 @@ export default function NetfaceScreen() {
         if (cur.started && !cur.paused && rem === 0) {
           syncAudioNow(cur);
         }
+        evaluateAudioHealthTick(cur, now);
       }
     };
 
@@ -1227,7 +1407,7 @@ export default function NetfaceScreen() {
       offBlur();
       appSub.remove();
     };
-  }, [navigation, syncAudioNow, t]);
+  }, [evaluateAudioHealthTick, navigation, syncAudioNow, t]);
 
   // AppState 切后台临时停推本地摄像头保护隐私 + 回前台自动恢复 & 注册 AudioFocus
   useEffect(() => {
@@ -1731,7 +1911,6 @@ export default function NetfaceScreen() {
         setFrontCamera(true);
         frontCameraRef.current = true;
         setSpeakerOn(true);
-        setNetfaceSpeakerRoute(true);
         const detectedRoute = await getNetfaceAudioRoute();
         if (isStaleAttempt()) {
           if (attemptId === joinAttemptIdRef.current) {
@@ -1741,6 +1920,13 @@ export default function NetfaceScreen() {
           return;
         }
         setAudioRoute(detectedRoute);
+        if (
+          detectedRoute === 'speaker' ||
+          detectedRoute === 'receiver' ||
+          detectedRoute === 'unknown'
+        ) {
+          setNetfaceSpeakerRoute(true);
+        }
 
         if (!signalControllerRef.current?.healthy || signalOverflowRef.current) {
           throw new Error(t('工作人员通知连接中断，请重新入场'));
@@ -1808,7 +1994,11 @@ export default function NetfaceScreen() {
           onNetfaceRoomState((e) => {
             const cur = sessionRef.current;
             if (!cur || (e.roomId && e.roomId !== cur.roomId)) return;
-            if (e.errorCode) {
+            if (isNetfaceRoomErrorFatal(e.state, e.errorCode)) {
+              logWarn(
+                `[netface] fatal room state state=${e.state} errorCode=${e.errorCode} roomId=${e.roomId}`,
+                'netface',
+              );
               finishInteractionRef.current(
                 t('音视频连接失败 ({code})，已停止音视频，请重新进入房间', { code: e.errorCode }),
                 false,
@@ -1823,6 +2013,20 @@ export default function NetfaceScreen() {
               }
               // 首次进房与断线重连都要重新拉起预览/推流；ensurePublishing 内部去重。
               ensurePublishing(cur);
+              // 断线重连恢复房间后，若成员流仍在线但处于停拉态，自动补拉成员流。
+              if (
+                cur.joined &&
+                starStreamActiveRef.current &&
+                starPlayerStateRef.current === 0 &&
+                cur.starStreamId
+              ) {
+                syncAudioNow(sessionRef.current);
+                void startNetfacePlaying(cur.starStreamId)
+                  .then(() => {
+                    syncAudioNow(sessionRef.current);
+                  })
+                  .catch(() => {});
+              }
               const updated: NetfaceCallSession = {
                 ...cur,
                 joined: true,
@@ -1836,7 +2040,14 @@ export default function NetfaceScreen() {
               setSession(updated);
               syncAudioNow(updated);
             } else {
-              // 连接断开/重连中：允许下一次 state=2 重新启动推流。
+              // 1002051 (RoomConnectTemporaryBroken) 等临时断网时 ZEGO SDK 会自动重连，
+              // 保留会话并提示「音视频重连中」，不再直接踢出房间。
+              if (e.errorCode) {
+                logWarn(
+                  `[netface] room reconnecting state=${e.state} errorCode=${e.errorCode} roomId=${e.roomId}`,
+                  'netface',
+                );
+              }
               publishingTokenRef.current += 1;
               publishingRef.current = false;
               const updated: NetfaceCallSession = {
@@ -1853,6 +2064,12 @@ export default function NetfaceScreen() {
             for (const s of e.streamList) {
               if (s.streamId === cur.starStreamId) {
                 if (e.updateType === 0) {
+                  starStreamActiveRef.current = true;
+                  starAudioFirstFrameAtRef.current = 0;
+                  starRemoteMicStateRef.current = null;
+                  starPlayerNetInterruptedAtRef.current = 0;
+                  // 先登记当前应静音/放音状态，再拉流，确保 startPlayingStream 后立刻以 setPlayVolume=0/100 生效。
+                  syncAudioNow(cur);
                   void startNetfacePlaying(s.streamId)
                     .then(() => {
                       syncAudioNow();
@@ -1863,8 +2080,11 @@ export default function NetfaceScreen() {
                         'netface',
                       );
                     });
-                  syncAudioNow(cur);
                 } else {
+                  starStreamActiveRef.current = false;
+                  starPlayerStateRef.current = 0;
+                  starAudioFirstFrameAtRef.current = 0;
+                  starPlayerNetInterruptedAtRef.current = 0;
                   void stopNetfacePlaying(s.streamId).catch(() => {});
                   setRemoteFirstFrame(false);
                 }
@@ -1872,6 +2092,7 @@ export default function NetfaceScreen() {
               }
               if (cur.adminStreamId && s.streamId === cur.adminStreamId) {
                 if (e.updateType === 0) {
+                  syncAudioNow(cur);
                   void startNetfacePlaying(s.streamId)
                     .then(() => {
                       syncAudioNow();
@@ -1882,7 +2103,6 @@ export default function NetfaceScreen() {
                         'netface',
                       );
                     });
-                  syncAudioNow(cur);
                 } else {
                   void stopNetfacePlaying(s.streamId).catch(() => {});
                 }
@@ -1901,6 +2121,32 @@ export default function NetfaceScreen() {
               setRemoteFirstFrame(true);
             }
           }),
+          onNetfaceAudioFirstFrame((e) => {
+            const cur = sessionRef.current;
+            if (!cur || e.streamId !== cur.starStreamId) return;
+            starAudioFirstFrameAtRef.current = Date.now();
+            logInfo(`[netface.audio] star audio first frame received (${e.streamId})`, 'netface');
+          }),
+          onNetfaceRemoteMicState((e) => {
+            const cur = sessionRef.current;
+            if (!cur || e.streamId !== cur.starStreamId) return;
+            starRemoteMicStateRef.current = e.state;
+            logInfo(`[netface.audio] remote mic state=${e.state} stream=${e.streamId}`, 'netface');
+          }),
+          onNetfacePlayerQuality((q) => {
+            const cur = sessionRef.current;
+            if (!cur || q.streamId !== cur.starStreamId) return;
+            starQualityRef.current = {
+              audioRecvFPS: q.audioRecvFPS,
+              audioRenderFPS: q.audioRenderFPS,
+              audioKBPS: q.audioKBPS,
+              audioBreakRate: q.audioBreakRate,
+              rtt: q.rtt,
+              packetLostRate: q.packetLostRate,
+              level: q.level,
+              updatedAt: Date.now(),
+            };
+          }),
           onNetfaceAudioRouteChange((r) => {
             if (mountedRef.current) setAudioRoute(r);
           }),
@@ -1910,8 +2156,27 @@ export default function NetfaceScreen() {
             }
           }),
           onNetfacePlayerState((e) => {
-            if (e.errorCode && sessionRef.current) {
-              showToast(t('成员画面连接失败 ({code})，请检查网络', { code: e.errorCode }));
+            const cur = sessionRef.current;
+            if (!cur) return;
+            if (e.streamId === cur.starStreamId) {
+              starPlayerStateRef.current = e.state;
+              if (e.state === 2 && !e.errorCode) {
+                starPlayerNetInterruptedAtRef.current = 0;
+                syncAudioNow(sessionRef.current);
+              }
+            }
+            if (e.errorCode) {
+              if (isNetfacePlayerTransientError(e.state, e.errorCode)) {
+                if (e.streamId === cur.starStreamId) {
+                  starPlayerNetInterruptedAtRef.current = Date.now();
+                }
+                logWarn(
+                  `[netface] player transient retry stream=${e.streamId} state=${e.state} errorCode=${e.errorCode}`,
+                  'netface',
+                );
+              } else {
+                showToast(t('成员画面连接失败 ({code})，请检查网络', { code: e.errorCode }));
+              }
             }
           }),
           onNetfaceDeviceException(() => {
@@ -2500,7 +2765,12 @@ export default function NetfaceScreen() {
         fitMode={fitMode}
         localLargeCorner={localLargeCorner}
         adminAudioEnabled={adminAudioEnabled}
+        audioHealth={memberAudioHealth}
+        audioRecovering={audioRecovering}
         endingBusy={endingBusy}
+        onRecoverAudio={() => {
+          void recoverMemberAudio('restart', true);
+        }}
         onToggleAdminAudio={() => {
           adminAudioUserTouchedRef.current = true;
           const next = !adminAudioEnabledRef.current;
