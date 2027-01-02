@@ -26,7 +26,7 @@ const DISMISS_VELOCITY_X = 650;
 const ERROR_TONE_RE =
   /失败|错误|异常|超时|无法|拒绝|不足|未找到|failed|error|timeout|unable|invalid|expired|失敗|エラー|실패|오류/i;
 const SUCCESS_TONE_RE =
-  /成功|已更新|已保存|已复制|已完成|下载完成|已加入下载|已是最新|已连接|已发送|已删除|已登录|已退出|success|saved|copied|updated|completed|connected|sent|deleted|成功|保存|コピー|성공|저장/i;
+  /成功|已更新|已保存|已复制|已导出|已清空|已完成|下载完成|已加入下载|已是最新|已连接|已发送|已删除|已登录|已退出|success|saved|copied|exported|cleared|updated|completed|connected|sent|deleted|成功|保存|コピー|성공|저장/i;
 
 type ToastTone = 'success' | 'error' | 'info';
 
@@ -307,7 +307,7 @@ export default function AppToast({ passive = false }: { passive?: boolean } = {}
       op.value = withTiming(1, { duration: 150, easing: Easing.out(Easing.cubic) });
     }
 
-    const duration = toastDurationMs(message) + (toastAction && !passive ? 800 : 0);
+    const duration = toastDurationMs(message) + (toastAction ? 800 : 0);
     exitTimerRef.current = setTimeout(() => {
       exitTimerRef.current = null;
       if (dismissedToastIdRef.current === toastId) return;
@@ -440,6 +440,10 @@ const styles = StyleSheet.create({
     right: 16,
     zIndex: 9999,
     alignItems: 'center',
+    ...Platform.select({
+      android: { elevation: 24 },
+      default: null,
+    }),
   },
   banner: {
     alignSelf: 'center',

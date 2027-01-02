@@ -219,7 +219,16 @@ export function qchatToRoomMessage(
   const nickName = String(user.nickName || user.nickname || msg.fromNick || '');
   const clientId = String(msg.msgIdClient || msg.uuid || '').trim();
   const serverIdVal = String(msg.msgIdServer || '').trim();
-  const resolvedUserId = Number(user.userId || msg.attachment?.user?.userId || 0) || 0;
+  const resolvedUserId =
+    Number(
+      user.userId ||
+        user.id ||
+        msg.attachment?.user?.userId ||
+        msg.attachment?.user?.id ||
+        msg.attachment?.giftInfo?.userId ||
+        0,
+    ) || 0;
+  const effectiveNick = nickName || String(msg.attachment?.giftInfo?.userName || '').trim();
   const fromAccountStr = String(msg.fromAccount || '').trim();
   const isLive = options?.live !== false;
   return {
@@ -237,7 +246,7 @@ export function qchatToRoomMessage(
       messageType: msg.messageType,
       user: {
         ...(resolvedUserId > 0 ? { userId: resolvedUserId } : {}),
-        nickName,
+        nickName: effectiveNick,
         avatar: String(user.avatar || ''),
         roleId: Number(user.roleId || 0),
       },
@@ -245,8 +254,8 @@ export function qchatToRoomMessage(
     extInfo: msg.ext,
     ...(resolvedUserId > 0 ? { fromUserId: resolvedUserId, senderUserId: resolvedUserId } : {}),
     ...(fromAccountStr ? { fromAccount: fromAccountStr } : {}),
-    senderName: nickName,
-    nickName,
+    senderName: effectiveNick,
+    nickName: effectiveNick,
     userAvatar: String(user.avatar || ''),
     channelId: msg.channelId,
     serverId: msg.serverId,

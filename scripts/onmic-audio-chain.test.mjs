@@ -879,6 +879,11 @@ const roomGate = loadTs('../src/utils/roomGate.ts', {
   const uiMod = loadTs('../src/store/index.ts', {
     zustand: { create: createZustand },
     '../utils/json': { parseMaybeJson: (/** @type {any} */ s) => JSON.parse(s) },
+    '../utils/network': {
+      fetchWithTimeout: async () => {
+        throw new Error('unused');
+      },
+    },
     '@react-native-async-storage/async-storage': {
       __esModule: true,
       default: {
@@ -988,6 +993,26 @@ const roomGate = loadTs('../src/utils/roomGate.ts', {
     /\bseqRef\b/.test(appToastSrc),
     false,
     'AppToast must not capture React seqRef inside worklet closure',
+  );
+
+  // Modal overlays (AppleBottomSheet / AppleModalCard / AppDialogHost) must mirror passive AppToast
+  const appleSheetSrc = readFileSync(
+    new URL('../src/components/AppleSheet.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    (appleSheetSrc.match(/<AppToast\s+passive\s*\/>/g) || []).length >= 2,
+    true,
+    'AppleBottomSheet and AppleModalCard must both render <AppToast passive /> inside their Modal',
+  );
+  const appDialogSrc = readFileSync(
+    new URL('../src/components/AppDialog.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    /<AppToast\s+passive\s*\/>/.test(appDialogSrc),
+    true,
+    'AppDialogHost must render <AppToast passive /> inside its Modal',
   );
 
   // =======================================================================

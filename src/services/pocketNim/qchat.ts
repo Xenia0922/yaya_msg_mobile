@@ -1008,7 +1008,10 @@ function normalizeQChatMessage(message: QChatNativeMessage, fallbackTime: number
       if (
         parsed &&
         typeof parsed === 'object' &&
-        (parsed.replyInfo || String(parsed.messageType || '').toUpperCase() === 'REPLY')
+        (parsed.replyInfo ||
+          parsed.giftInfo ||
+          parsed.messageType ||
+          String(parsed.messageType || '').toUpperCase() === 'REPLY')
       ) {
         parsedReplyBody = parsed;
         attachment = { ...parsed, ...attachment };

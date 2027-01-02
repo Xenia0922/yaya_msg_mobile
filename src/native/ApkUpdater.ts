@@ -3,6 +3,7 @@ import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 export interface ApkProgress {
   received: number;
   total: number;
+  stage?: 'downloading' | 'verifying';
 }
 
 type NativeApkUpdater = {
@@ -19,9 +20,22 @@ const native: NativeApkUpdater | undefined =
 
 export const isApkUpdaterAvailable = !!native;
 
+let cachedDeviceAbi: string | null = null;
+
+export function getCachedDeviceAbi(): string {
+  return cachedDeviceAbi ?? '';
+}
+
 export function getDeviceAbi(): Promise<string> {
   if (!native) return Promise.resolve('');
-  return native.getDeviceAbi().catch(() => '');
+  if (cachedDeviceAbi !== null) return Promise.resolve(cachedDeviceAbi);
+  return native
+    .getDeviceAbi()
+    .then((abi) => {
+      cachedDeviceAbi = abi || '';
+      return cachedDeviceAbi;
+    })
+    .catch(() => '');
 }
 
 export function canInstallApk(): Promise<boolean> {

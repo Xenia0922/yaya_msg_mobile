@@ -983,10 +983,8 @@ export const MusicEngine = {
         logWarn(`[lyrics] no match for ${title} group=${rawGroup}`, 'music');
       }
     } catch (e: any) {
-      const msg = String(e?.message || e || '');
-      if (e?.name === 'AbortError' || msg.includes('AbortError') || msg.includes('Aborted')) {
-        return;
-      }
+      // 仅在切歌后才静默陈旧曲目的歌词请求错误；当前播放曲目的真实 10s 超时/网络异常必须照常记录。
+      if (seq !== this._playSeq) return;
       logWarn(`[lyrics] fetch failed ${title} ${String(e)}`, 'music');
     }
   },

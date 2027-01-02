@@ -105,13 +105,12 @@ function trim(arr: LogEntry[]): LogEntry[] {
 function redactSensitive(value: string): string {
   return value
     .replace(/\bBearer\s+[^\s,;"']+/gi, 'Bearer [REDACTED]')
-
+    .replace(/("(?:Set-)?Cookie"|"bilibiliCookie")(\s*:\s*")([^"]*)(")/gi, '$1$2[REDACTED]$4')
     .replace(/\b(?:Set-)?Cookie\b\s*[:=]\s*[^\r\n]+/gi, 'Cookie: [REDACTED]')
     .replace(
-      /\b(SESSDATA|bili_jct|DedeUserID__ckMd5|bilibiliCookie|p48Token|access[_-]?token|refresh[_-]?token|authorization|cookie|ticket|token)\b(["']?\s*(?:=|:|%3D)\s*["']?)([^&;\s"',}]+)/gi,
+      /\b(SESSDATA|bili_jct|DedeUserID__ckMd5|DedeUserID|ac_time_value|bilibiliCookie|p48Token|access[_-]?token|refresh[_-]?token|authorization|cookie|ticket|token|appSign|appSecret|yaya_asr_cloud_api_key|x-api-key|api[_-]?key|mobilePwd|password|pwd|wsSecret|wSecret|wsTime)\b(["']?\s*(?:=|:|%3D)\s*["']?)([^&;\s"',}]+)/gi,
       '$1$2[REDACTED]',
     )
-
     .replace(
       /\b(accid|nimToken|imToken|nimPwd)\b(["']?\s*(?:=|:|%3D)\s*["']?)([^&;\s"',}]+)/gi,
       '$1$2[REDACTED]',

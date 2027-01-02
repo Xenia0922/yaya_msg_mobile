@@ -628,6 +628,119 @@ assert.equal(giftPayload.giftReplyInfo.voiceUrl, '/voice/2026/11/16/zwd_flower.m
     '整秒时间戳的同源礼物精确回声应折叠为 1 条',
   );
 
+  // 同毫秒 PRESENT_GLOBAL 先到 + PRESENT_TEXT 后到，应保留 PRESENT_TEXT
+  const qchatGlobalSameMs = messageUtils.qchatToRoomMessage(
+    {
+      uuid: 'qc-global-same-ms',
+      msgIdClient: 'qc-global-same-ms',
+      msgIdServer: 'qc-srv-gsm',
+      serverId: 10,
+      channelId: 20,
+      fromAccount: '20260917212815_fanacc1',
+      fromNick: '房日兔',
+      time: 1732400900350,
+      text: '',
+      messageType: 'PRESENT_GLOBAL',
+      attachment: {},
+      ext: {
+        user: { userId: 567890, nickName: '房日兔' },
+        giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+      },
+    },
+    { live: false },
+  );
+  const dualSameMs = roomDomain.mergeMessages([qchatGlobalSameMs], [qchatHistGift]);
+  assert.equal(dualSameMs.length, 1, '同毫秒 PRESENT_GLOBAL 与 PRESENT_TEXT 应折叠为 1 条');
+  assert.equal(dualSameMs[0].msgType, 'PRESENT_TEXT', '同毫秒双类型回声应保留 PRESENT_TEXT');
+
+  // 口袋48 大礼物在 QChat 历史/实时中会同时发出 GIFT_TEXT + PRESENT_FULLSCREEN / PRESENT_FULLSCREEN_TWO / PRESENT_NORMAL / PRESENT_GLOBAL，
+  // 即使时间戳相差 2 秒以上或三包并发，特效触发包必须全部过滤，仅保留 1 条正式 GIFT_TEXT 气泡
+  const qchatGiftBubble = messageUtils.qchatToRoomMessage(
+    {
+      uuid: 'qc-big-bubble',
+      msgIdClient: 'qc-big-bubble',
+      msgIdServer: 'qc-srv-bubble',
+      serverId: 10,
+      channelId: 20,
+      fromAccount: '20260917212815_fanacc1',
+      fromNick: '房日兔',
+      time: 1732400950000,
+      text: '',
+      messageType: 'GIFT_TEXT',
+      attachment: {},
+      ext: {
+        user: { userId: 567890, nickName: '房日兔' },
+        giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+      },
+    },
+    { live: false },
+  );
+  const effectTypes = [
+    'PRESENT',
+    'PRESENT_NORMAL',
+    'PRESENT_FULLSCREEN',
+    'PRESENT_FULLSCREEN_TWO',
+    'PRESENT_EMOTION',
+    'PRESENT_GLOBAL',
+    'PRESENT_GLOBAL_V2',
+  ];
+  const effectMessages = effectTypes.map((tp, idx) =>
+    messageUtils.qchatToRoomMessage(
+      {
+        uuid: `qc-effect-${idx}`,
+        msgIdClient: `qc-effect-${idx}`,
+        msgIdServer: `qc-srv-effect-${idx}`,
+        serverId: 10,
+        channelId: 20,
+        fromAccount: 'pocket48_gift_bot',
+        fromNick: '房日兔',
+        time: 1732400950000 + (idx + 1) * 1800,
+        text: '',
+        messageType: tp,
+        attachment: {},
+        ext: {
+          user: { id: 567890, nickName: '房日兔' },
+          giftInfo: { giftName: '皇冠 ', giftNum: 1, money: 5000 },
+        },
+      },
+      { live: false },
+    ),
+  );
+  const bigGiftMerged = roomDomain.mergeMessages(effectMessages, [qchatGiftBubble]);
+  assert.equal(
+    bigGiftMerged.length,
+    1,
+    '所有房间礼物特效触发包（PRESENT_FULLSCREEN / PRESENT_NORMAL / PRESENT_GLOBAL 等）均应被过滤，仅留 1 条 GIFT_TEXT',
+  );
+  assert.equal(bigGiftMerged[0].msgType, 'GIFT_TEXT');
+
+  // 历史礼物 3 秒后用户再次送出同名实时礼物，不应被误当成跨源重复吞掉
+  const laterLiveGift = messageUtils.qchatToRoomMessage(
+    {
+      uuid: 'qc-live-later',
+      msgIdClient: 'qc-live-later',
+      msgIdServer: 'qc-srv-later',
+      serverId: 10,
+      channelId: 20,
+      fromAccount: '20260917212815_fanacc1',
+      fromNick: '房日兔',
+      time: 1732400903350,
+      text: '',
+      messageType: 'PRESENT_TEXT',
+      attachment: {},
+      ext: {
+        user: { userId: 567890, nickName: '房日兔' },
+        giftInfo: { giftName: '皇冠', giftNum: 1, money: 5000 },
+      },
+    },
+    { live: true },
+  );
+  assert.equal(
+    roomDomain.mergeMessages([qchatHistGift], [laterLiveGift]).length,
+    2,
+    '历史礼物 3 秒后的新实时礼物应保留为 2 条',
+  );
+
   // (k) findLastMessage / findSmallLastMessage 过滤粉丝发言与礼物，仅保留偶像/合法兜底预览
   const member77 = { id: '77', userId: '77', channelId: '20', yklzId: '21' };
   const fanTextMsg = {

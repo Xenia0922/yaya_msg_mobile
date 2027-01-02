@@ -241,6 +241,7 @@ object PrivateMessagePoller {
     newestAnswerContent: String,
     selfUserId: String,
     selfAccountId: String,
+    hasReplyPayload: Boolean = false,
   ): Boolean {
     val selfUid = cleanId(selfUserId)
     val selfAcc = cleanId(selfAccountId)
@@ -249,11 +250,20 @@ object PrivateMessagePoller {
         if (matchesSelfId(candidate, selfUid, selfAcc)) return true
       }
     }
-    if (newestTypeRaw.trim().uppercase(Locale.US).contains("FLIPCARD")) {
+    val typeUpper = newestTypeRaw.trim().uppercase(Locale.US)
+    if (typeUpper.contains("FLIPCARD")) {
+      // 成员翻牌回复（含新格式 FLIPCARD_ANSWER / FLIPCARD_AUDIO / FLIPCARD_VIDEO）绝不能误判为粉丝自发
+      if (typeUpper.contains("ANSWER") || typeUpper.contains("AUDIO") || typeUpper.contains("VIDEO")) {
+        return false
+      }
+      if (typeUpper.contains("QUESTION")) {
+        return true
+      }
       if (
         newestQuestion.trim().isNotEmpty() &&
         newestAnswer.trim().isEmpty() &&
-        newestAnswerContent.trim().isEmpty()
+        newestAnswerContent.trim().isEmpty() &&
+        !hasReplyPayload
       ) {
         return true
       }
@@ -289,14 +299,25 @@ object PrivateMessagePoller {
     } else {
       ""
     }
+    val question = newestObj?.optString("question", "") ?: ""
+    val text = newestObj?.optString("text", "")?.trim().orEmpty()
+    val hasReplyPayload = newestObj != null && (
+      (text.isNotEmpty() && text != question.trim()) ||
+      newestObj.optString("answerText", "").trim().isNotEmpty() ||
+      newestObj.optString("replyText", "").trim().isNotEmpty() ||
+      newestObj.opt("flipCardVideoInfo") != null ||
+      newestObj.opt("flipCardAudioInfo") != null ||
+      newestObj.opt("flipCardInfo") != null
+    )
     return isSelfOrOutgoingFields(
       senderCandidates = senderCandidates,
       newestTypeRaw = typeRaw,
-      newestQuestion = newestObj?.optString("question", "") ?: "",
+      newestQuestion = question,
       newestAnswer = newestObj?.optString("answer", "") ?: "",
       newestAnswerContent = newestObj?.optString("answerContent", "") ?: "",
       selfUserId = selfUserId,
       selfAccountId = selfAccountId,
+      hasReplyPayload = hasReplyPayload,
     )
   }
 

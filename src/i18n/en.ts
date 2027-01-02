@@ -3233,4 +3233,6 @@ export const en: Record<string, string> = {
     '② Enable Auto-start and background running in your system manager, and lock the card in Recent Apps',
   '已内置 3 分钟精确防休眠探活、Doze 唤醒自动补拉与 15 分钟系统持久化守护。':
     'Includes a built-in 3-minute exact keepalive check, Doze wakeup catch-up sync, and 15-minute system persistence guard.',
+  '正在解析下载地址…': 'Resolving download URL…',
+  '正在校验安装包…': 'Verifying package…',
 };

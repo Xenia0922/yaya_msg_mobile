@@ -115,5 +115,29 @@ class PrivateMessagePollerTest {
         selfAccountId = "acc_self",
       ),
     )
+    // New-format member FLIPCARD_ANSWER (text or video stored outside answer/answerContent) must NOT be suppressed
+    assertFalse(
+      PrivateMessagePoller.isSelfOrOutgoingFields(
+        senderCandidates = emptyArray(),
+        newestTypeRaw = "FLIPCARD_ANSWER",
+        newestQuestion = "新年快乐呀",
+        newestAnswer = "",
+        newestAnswerContent = "",
+        selfUserId = "888888",
+        selfAccountId = "acc_self",
+      ),
+    )
+    assertFalse(
+      PrivateMessagePoller.isSelfOrOutgoingFields(
+        senderCandidates = emptyArray(),
+        newestTypeRaw = "FLIPCARD",
+        newestQuestion = "新年快乐呀",
+        newestAnswer = "",
+        newestAnswerContent = "",
+        selfUserId = "888888",
+        selfAccountId = "acc_self",
+        hasReplyPayload = true,
+      ),
+    )
   }
 }

@@ -289,9 +289,9 @@ assert.equal(ended.applied, true);
 assert.equal(ended.session.finishedReason, '互动已结束');
 assert.equal(computeAudioAudible(ended.session, true, 26000), false);
 
-// 3. ZEGO room & player error classification (1002051 / 1004020 must never kick user out)
+// 3. ZEGO room & player error classification (1002051 while CONNECTING / 1004020 must never kick user out)
 assert.equal(isNetfaceRoomErrorFatal(1, NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN), false);
-assert.equal(isNetfaceRoomErrorFatal(0, NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN), false);
+assert.equal(isNetfaceRoomErrorFatal(0, NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN), true);
 assert.equal(isNetfaceRoomErrorFatal(1, 1002052), false);
 assert.equal(isNetfaceRoomErrorFatal(0, 1002052), true);
 assert.equal(isNetfaceRoomErrorFatal(0, 1002053), true);
@@ -479,6 +479,24 @@ const interruptedHealth = evaluateMemberAudioHealth({
 assert.equal(interruptedHealth.status, 'network_poor');
 assert.equal(interruptedHealth.canRecover, true);
 
+// Room stuck in 1002051 reconnect after 10s quality expiry still surfaces network_poor + recover
+const stuckReconnectHealth = evaluateMemberAudioHealth({
+  session: cur,
+  signalHealthy: true,
+  now: 35000,
+  starStreamActive: true,
+  playerState: 0,
+  audioFirstFrameAt: 10000,
+  audibleSince: 20000,
+  remoteMicState: 0,
+  quality: null,
+  outputVolumeZero: false,
+  roomReconnecting: true,
+});
+assert.equal(stuckReconnectHealth.status, 'network_poor');
+assert.equal(stuckReconnectHealth.canRecover, true);
+assert.equal(stuckReconnectHealth.shouldAutoRecover, false);
+
 // Healthy active call
 assert.equal(
   evaluateMemberAudioHealth({
@@ -504,5 +522,34 @@ assert.equal(
   }).status,
   'ok',
 );
+
+// Skewed NETFACE_ADMIN_MSG must NOT advance lastSignalTime and drop a subsequent NETFACE_START
+const skewedAdminRes = applyNetfaceControlSignal(
+  initSession,
+  {
+    messageType: 'NETFACE_ADMIN_MSG',
+    eventId: '101',
+    targetId: '0',
+    text: '请准备开始',
+    signTime: 9999999,
+  },
+  50000,
+);
+assert.equal(skewedAdminRes.applied, true);
+assert.equal(skewedAdminRes.session.lastSignalTime, initSession.lastSignalTime);
+const startAfterAdmin = applyNetfaceControlSignal(
+  skewedAdminRes.session,
+  {
+    messageType: 'NETFACE_START',
+    eventId: '101',
+    targetId: '800',
+    reservationId: '9001',
+    duration: 60,
+    signTime: 5000,
+  },
+  51000,
+);
+assert.equal(startAfterAdmin.applied, true, '广播工作人员提示不应阻塞后续 NETFACE_START');
+assert.equal(startAfterAdmin.session.started, true);
 
 console.log('云握手实时信令与会话状态机测试通过');

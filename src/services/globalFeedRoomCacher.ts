@@ -259,6 +259,7 @@ async function syncSingleFollowedRoom(
 
   if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
   const fetchedNewestMs = sorted.length ? getMessageTime(sorted[0]) : 0;
+  let mutated = false;
   await mutateCachedRoomMessages(token, channelId, 'idol', limitMb, (existing) => {
     const existingMsgs = (existing?.messages || []) as RoomMessageWire[];
     if (!existingMsgs.length && !sorted.length) return null;
@@ -276,6 +277,7 @@ async function syncSingleFollowedRoom(
       },
     );
     if (!merged.length && !deletedIdsFound.size) return null;
+    mutated = true;
     const nextTime = !sorted.length
       ? Number(existing?.nextTime || 0)
       : !hasGap && existing?.nextTime && existing.nextTime > 0
@@ -346,7 +348,7 @@ async function syncSingleFollowedRoom(
       }
     }
   }
-  return true;
+  return mutated;
 }
 
 async function drainQueue(): Promise<void> {

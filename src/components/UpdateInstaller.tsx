@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Reanimated, {
   Easing,
@@ -17,6 +17,7 @@ import {
   cancelApkDownload,
   canInstallApk,
   downloadApk,
+  getCachedDeviceAbi,
   getDeviceAbi,
   installDownloadedApk,
   onApkProgress,
@@ -26,11 +27,40 @@ import { buildApkAsset, resolveApkDownloadUrls } from '../utils/appUpdate';
 import { formatReleaseNotesForDisplay } from '../utils/updateCache';
 import { IS_PLUS_BUILD } from '../constants/channel';
 
-type Phase = 'checking' | 'ready' | 'perm' | 'downloading' | 'installing' | 'error';
+type Phase =
+  | 'checking'
+  | 'ready'
+  | 'perm'
+  | 'resolving'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'error';
+
+interface DownloadProgress {
+  received: number;
+  total: number;
+  percent: number;
+  speedBps: number;
+}
+
+const INITIAL_PROGRESS: DownloadProgress = {
+  received: 0,
+  total: 0,
+  percent: 0,
+  speedBps: 0,
+};
+
+function formatSpeed(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '';
+  if (bps >= 1024 * 1024) return `${(bps / 1024 / 1024).toFixed(1)} MB/s`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)} KB/s`;
+  return '';
+}
 
 const NOOP = () => {};
 
-export default function UpdateInstaller({
+const UpdateInstaller = React.memo(function UpdateInstaller({
   visible,
   version,
   notes,
@@ -44,46 +74,58 @@ export default function UpdateInstaller({
   const palette = usePalette();
   const { t } = useI18n();
   const { reduceMotion } = useAccessibilityPrefs();
-  const [phase, setPhase] = useState<Phase>('checking');
-  const [percent, setPercent] = useState(0);
-  const [received, setReceived] = useState(0);
-  const [total, setTotal] = useState(0);
+  const initialAbi = getCachedDeviceAbi();
+  const [phase, setPhase] = useState<Phase>(initialAbi ? 'ready' : 'checking');
+  const [progress, setProgress] = useState<DownloadProgress>(INITIAL_PROGRESS);
   const [error, setError] = useState('');
-  const [granted, setGranted] = useState(false);
+  const [granted, setGranted] = useState(true);
+  const [abi, setAbi] = useState(initialAbi);
   const apkPathRef = useRef('');
-  const abiRef = useRef('');
+  const abiRef = useRef(initialAbi);
   const unsubRef = useRef<(() => void) | null>(null);
+  const speedSampleRef = useRef<{ at: number; bytes: number }>({ at: 0, bytes: 0 });
+  const lastUiProgressRef = useRef<{ pct: number; mbTenths: number; speedKey: string }>({
+    pct: -1,
+    mbTenths: -1,
+    speedKey: '',
+  });
   const progressSV = useSharedValue(0);
 
   const downloadInFlightRef = useRef(false);
 
-  const phaseRef = useRef<Phase>('checking');
+  const phaseRef = useRef<Phase>(phase);
   phaseRef.current = phase;
 
+  const animateProgressTo = useCallback(
+    (target: number, duration = 200) => {
+      const clamped = Math.max(0, Math.min(1, target));
+      progressSV.value = reduceMotion
+        ? clamped
+        : withTiming(clamped, { duration, easing: Easing.out(Easing.quad) });
+    },
+    [progressSV, reduceMotion],
+  );
+
   useEffect(() => {
-    const target =
-      phase === 'installing'
-        ? 1
-        : phase === 'downloading'
-          ? Math.max(0.02, Math.min(1, percent / 100))
-          : 0;
-    progressSV.value = reduceMotion
-      ? target
-      : withTiming(target, { duration: 180, easing: Easing.out(Easing.cubic) });
-  }, [percent, phase, progressSV, reduceMotion]);
+    if (phase === 'verifying' || phase === 'installing') {
+      animateProgressTo(1, 160);
+    } else if (phase !== 'downloading') {
+      animateProgressTo(0, 140);
+    }
+  }, [animateProgressTo, phase]);
 
   const progressFillStyle = useAnimatedStyle(() => ({
     transform: [{ scaleX: progressSV.value }],
   }));
 
-  let asset: ReturnType<typeof buildApkAsset> | null = null;
-  if (version) {
+  const asset = useMemo(() => {
+    if (!version) return null;
     try {
-      asset = buildApkAsset(version, abiRef.current, IS_PLUS_BUILD ? 'plus' : 'public');
+      return buildApkAsset(version, abi, IS_PLUS_BUILD ? 'plus' : 'public');
     } catch {
-      asset = null;
+      return null;
     }
-  }
+  }, [abi, version]);
 
   const cleanup = useCallback(() => {
     unsubRef.current?.();
@@ -94,27 +136,26 @@ export default function UpdateInstaller({
     if (!visible) return;
     const current = phaseRef.current;
     if (
+      current === 'resolving' ||
       current === 'downloading' ||
+      current === 'verifying' ||
       current === 'installing' ||
       current === 'perm' ||
       current === 'error'
     )
       return;
     let alive = true;
-    setPhase('checking');
-    setPercent(0);
-    setReceived(0);
-    setTotal(0);
+    if (!abiRef.current) setPhase('checking');
+    setProgress(INITIAL_PROGRESS);
     setError('');
     apkPathRef.current = '';
-    (async () => {
-      const abi = await getDeviceAbi();
-      const ok = await canInstallApk();
+    void Promise.all([getDeviceAbi(), canInstallApk()]).then(([nextAbi, ok]) => {
       if (!alive) return;
-      abiRef.current = abi;
+      abiRef.current = nextAbi;
+      setAbi(nextAbi);
       setGranted(ok);
       setPhase('ready');
-    })();
+    });
     return () => {
       alive = false;
     };
@@ -128,7 +169,7 @@ export default function UpdateInstaller({
       if (state !== 'active') return;
       const ok = await canInstallApk();
       setGranted(ok);
-      if (ok && phase === 'perm' && apkPathRef.current) {
+      if (ok && phaseRef.current === 'perm' && apkPathRef.current) {
         try {
           await installDownloadedApk(apkPathRef.current);
           setPhase('installing');
@@ -136,32 +177,68 @@ export default function UpdateInstaller({
           setError(e?.message || String(e));
           setPhase('error');
         }
-      } else if (ok && phase === 'perm') {
+      } else if (ok && phaseRef.current === 'perm') {
         setPhase('ready');
       }
     });
     return () => sub.remove();
-  }, [visible, phase]);
+  }, [visible]);
 
   const startDownload = useCallback(async () => {
     if (downloadInFlightRef.current) return;
     downloadInFlightRef.current = true;
     try {
-      setPhase('checking');
+      setPhase('resolving');
       const flavor = IS_PLUS_BUILD ? 'plus' : 'public';
-      const a = buildApkAsset(version, abiRef.current, flavor);
+      const resolvedAbi = abiRef.current || (await getDeviceAbi());
+      abiRef.current = resolvedAbi;
+      const a = buildApkAsset(version, resolvedAbi, flavor);
       const { primaryUrl, fallbackUrl } = await resolveApkDownloadUrls(a, version, flavor);
       setPhase('downloading');
-      setPercent(0);
-      setReceived(0);
-      setTotal(0);
+      setProgress(INITIAL_PROGRESS);
+      speedSampleRef.current = { at: Date.now(), bytes: 0 };
+      lastUiProgressRef.current = { pct: -1, mbTenths: -1, speedKey: '' };
+      animateProgressTo(0.02, 160);
       cleanup();
       unsubRef.current = onApkProgress((p) => {
+        if (p?.stage === 'verifying') {
+          setPhase('verifying');
+          return;
+        }
         const tot = Number(p?.total) || 0;
         const rec = Number(p?.received) || 0;
-        setReceived(rec);
-        setTotal(tot);
-        setPercent(tot > 0 ? Math.min(100, Math.round((rec / tot) * 100)) : 0);
+        const pct = tot > 0 ? Math.min(100, Math.round((rec / tot) * 100)) : 0;
+        if (tot > 0) {
+          animateProgressTo(Math.max(0.02, rec / tot), 220);
+        }
+        const now = Date.now();
+        const sample = speedSampleRef.current;
+        const dtMs = now - sample.at;
+        let nextSpeed = 0;
+        if (dtMs >= 600 && rec >= sample.bytes) {
+          nextSpeed = ((rec - sample.bytes) * 1000) / dtMs;
+          speedSampleRef.current = { at: now, bytes: rec };
+        }
+        const mbTenths = Math.floor((rec / 1024 / 1024) * 10);
+        const speedText = nextSpeed > 0 ? formatSpeed(nextSpeed) : '';
+        const prev = lastUiProgressRef.current;
+        if (
+          pct !== prev.pct ||
+          mbTenths !== prev.mbTenths ||
+          (speedText && speedText !== prev.speedKey)
+        ) {
+          lastUiProgressRef.current = {
+            pct,
+            mbTenths,
+            speedKey: speedText || prev.speedKey,
+          };
+          setProgress((cur) => ({
+            received: rec,
+            total: tot,
+            percent: pct,
+            speedBps: nextSpeed > 0 ? nextSpeed : cur.speedBps,
+          }));
+        }
       });
       const path = await downloadApk(primaryUrl, fallbackUrl, a.fileName);
       apkPathRef.current = path;
@@ -188,7 +265,7 @@ export default function UpdateInstaller({
     } finally {
       downloadInFlightRef.current = false;
     }
-  }, [version, cleanup]);
+  }, [animateProgressTo, version, cleanup]);
 
   const onPrimary = useCallback(async () => {
     if (phase === 'downloading') {
@@ -226,17 +303,26 @@ export default function UpdateInstaller({
             ? t('重试')
             : t('立即更新');
 
-  const busy = phase === 'downloading' || phase === 'installing' || phase === 'checking';
+  const busy =
+    phase === 'downloading' ||
+    phase === 'verifying' ||
+    phase === 'installing' ||
+    phase === 'resolving' ||
+    phase === 'checking';
+  const { received, total, percent, speedBps } = progress;
+  const speedText = formatSpeed(speedBps);
   const sizeText =
     total > 0
-      ? `${(received / 1024 / 1024).toFixed(1)} MB / ${(total / 1024 / 1024).toFixed(1)} MB`
+      ? `${(received / 1024 / 1024).toFixed(1)} / ${(total / 1024 / 1024).toFixed(1)} MB`
       : received > 0
         ? `${(received / 1024 / 1024).toFixed(1)} MB`
         : '';
 
-  const trimmedNotes = formatReleaseNotesForDisplay(notes || '');
-  const showNotes = !!trimmedNotes && (phase === 'ready' || phase === 'checking');
-  const showProgressTrack = phase === 'downloading' || phase === 'installing';
+  const trimmedNotes = useMemo(() => formatReleaseNotesForDisplay(notes || ''), [notes]);
+  const showNotes =
+    !!trimmedNotes && (phase === 'ready' || phase === 'checking' || phase === 'resolving');
+  const showProgressTrack =
+    phase === 'downloading' || phase === 'verifying' || phase === 'installing';
 
   return (
     <AppleModalCard
@@ -297,15 +383,19 @@ export default function UpdateInstaller({
         ]}
         numberOfLines={1}
       >
-        {phase === 'downloading'
-          ? `${t('下载中')}${percent > 0 ? ` · ${percent}%` : ''}${sizeText ? ` · ${sizeText}` : ''}`
-          : phase === 'installing'
-            ? t('已下载完成，请在系统弹窗里点「安装」')
-            : phase === 'perm'
-              ? t('需要「安装未知应用」权限才能安装')
-              : phase === 'error'
-                ? error || t('下载失败')
-                : t('APK 会安装到当前应用，数据不会丢失')}
+        {phase === 'resolving'
+          ? t('正在解析下载地址…')
+          : phase === 'downloading'
+            ? `${t('下载中')}${percent > 0 ? ` · ${percent}%` : ''}${sizeText ? ` · ${sizeText}` : ''}${speedText ? ` · ${speedText}` : ''}`
+            : phase === 'verifying'
+              ? t('正在校验安装包…')
+              : phase === 'installing'
+                ? t('已下载完成，请在系统弹窗里点「安装」')
+                : phase === 'perm'
+                  ? t('需要「安装未知应用」权限才能安装')
+                  : phase === 'error'
+                    ? error || t('下载失败')
+                    : t('APK 会安装到当前应用，数据不会丢失')}
       </Text>
 
       {phase === 'perm' && !granted ? (
@@ -334,9 +424,14 @@ export default function UpdateInstaller({
           style={[styles.btn, styles.btnPrimary, { backgroundColor: palette.tint }]}
           onPress={onPrimary}
           activeOpacity={0.85}
-          disabled={phase === 'checking' || phase === 'installing'}
+          disabled={
+            phase === 'checking' ||
+            phase === 'resolving' ||
+            phase === 'verifying' ||
+            phase === 'installing'
+          }
         >
-          {phase === 'checking' ? (
+          {phase === 'checking' || phase === 'resolving' || phase === 'verifying' ? (
             <ActivityIndicator size="small" color={palette.onTint} />
           ) : (
             <Text style={[styles.btnText, { color: palette.onTint }]}>{primaryLabel}</Text>
@@ -351,7 +446,9 @@ export default function UpdateInstaller({
       ) : null}
     </AppleModalCard>
   );
-}
+});
+
+export default UpdateInstaller;
 
 const styles = StyleSheet.create({
   card: {

@@ -92,7 +92,10 @@ export function parseLatestManifest(raw: unknown): LatestUpdateManifest | null {
   return { version, notes, packages };
 }
 
-/** 优先从 Cloudflare R2（及同源 Pages API）获取最新版本清单。 */
+const MANIFEST_HEDGE_DELAY_MS = 700;
+
+/** 优先从 Cloudflare R2（及同源 Pages API）获取最新版本清单。
+ * 采用对冲竞速：主源先发，若主源失败或 700ms 未响应则并行补发备源，任意源先返回有效清单即立刻收敛。 */
 export async function fetchLatestUpdateManifest(
   timeoutMs = 5000,
   options: { bypassCache?: boolean } = {},
@@ -104,25 +107,103 @@ export async function fetchLatestUpdateManifest(
   ) {
     return manifestCache.data;
   }
-  for (const url of R2_MANIFEST_URLS) {
+
+  const urls: readonly string[] = R2_MANIFEST_URLS;
+  if (urls.length === 0) return null;
+
+  const controllers = urls.map(() =>
+    typeof AbortController === 'function' ? new AbortController() : null,
+  );
+  const abortAll = (keepIndex = -1) => {
+    for (let i = 0; i < controllers.length; i++) {
+      if (i === keepIndex) continue;
+      try {
+        controllers[i]?.abort();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const fetchOne = async (index: number): Promise<LatestUpdateManifest | null> => {
     try {
       const res = await fetchWithTimeout(
-        url,
-        { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } },
+        urls[index],
+        {
+          headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+          signal: controllers[index]?.signal,
+        },
         timeoutMs,
       );
       const body = await res.text().catch(() => '');
-      if (!res.ok || !body) continue;
-      const parsed = parseLatestManifest(body);
-      if (parsed) {
-        manifestCache = { at: Date.now(), data: parsed };
-        return parsed;
-      }
+      if (!res.ok || !body) return null;
+      return parseLatestManifest(body);
     } catch {
-      // 继续尝试下一个镜像清单源
+      return null;
     }
+  };
+
+  if (urls.length === 1) {
+    const single = await fetchOne(0);
+    if (single) manifestCache = { at: Date.now(), data: single };
+    return single;
   }
-  return null;
+
+  return new Promise<LatestUpdateManifest | null>((resolve) => {
+    let settled = false;
+    let secondaryStarted = false;
+    let completed = 0;
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (result: LatestUpdateManifest | null, winnerIndex = -1) => {
+      if (settled) return;
+      settled = true;
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+      abortAll(winnerIndex);
+      if (result) {
+        manifestCache = { at: Date.now(), data: result };
+      }
+      resolve(result);
+    };
+
+    const startSecondary = () => {
+      if (settled || secondaryStarted) return;
+      secondaryStarted = true;
+      if (hedgeTimer) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+      void fetchOne(1).then((parsed) => {
+        completed += 1;
+        if (parsed) {
+          finish(parsed, 1);
+          return;
+        }
+        if (completed >= 2) finish(null);
+      });
+    };
+
+    hedgeTimer = setTimeout(startSecondary, Math.min(MANIFEST_HEDGE_DELAY_MS, timeoutMs));
+    if (typeof (hedgeTimer as any)?.unref === 'function') {
+      (hedgeTimer as any).unref();
+    }
+
+    void fetchOne(0).then((parsed) => {
+      completed += 1;
+      if (parsed) {
+        finish(parsed, 0);
+        return;
+      }
+      if (!secondaryStarted) {
+        startSecondary();
+      } else if (completed >= 2) {
+        finish(null);
+      }
+    });
+  });
 }
 
 export function buildApkAsset(

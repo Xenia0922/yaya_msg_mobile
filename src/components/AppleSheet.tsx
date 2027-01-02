@@ -25,6 +25,7 @@ import { useI18n } from '../i18n';
 import { usePalette } from '../theme';
 import { APPLE_SPRING_SHEET, APPLE_SPRING_STANDARD } from '../theme/motion';
 import { hapticSelection } from '../utils/haptics';
+import AppToast from './AppToast';
 import { IOS_MODAL_KB_DONE_ID, IosKeyboardDoneAccessory } from './IosKeyboardDoneAccessory';
 
 const SHEET_ENTER_OFFSET = 420;
@@ -381,6 +382,7 @@ export const AppleBottomSheet = React.memo(function AppleBottomSheet({
           ) : null}
           {children}
         </Reanimated.View>
+        <AppToast passive />
       </GestureHandlerRootView>
       {visible && Platform.OS === 'ios' ? (
         <IosKeyboardDoneAccessory nativeID={IOS_MODAL_KB_DONE_ID} />
@@ -568,6 +570,7 @@ export const AppleModalCard = React.memo(function AppleModalCard({
         >
           {children}
         </Reanimated.View>
+        <AppToast passive />
       </View>
       {visible && Platform.OS === 'ios' ? (
         <IosKeyboardDoneAccessory nativeID={IOS_MODAL_KB_DONE_ID} />

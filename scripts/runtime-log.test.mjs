@@ -49,8 +49,12 @@ vm.runInNewContext(compiled, {
 });
 const api = moduleObject.exports;
 await api.initRuntimeLog();
-api.logWarn('ticket=MOCK_TICKET&token=MOCK_TOKEN Authorization: Bearer MOCK_BEARER');
-fakeConsole.log('{"p48Token":"MOCK_JSON_TOKEN"}');
+api.logWarn(
+  'ticket=MOCK_TICKET&token=MOCK_TOKEN appSign=MOCK_APPSIGN apiKey=MOCK_APIKEY Authorization: Bearer MOCK_BEARER',
+);
+fakeConsole.log(
+  '{"p48Token":"MOCK_JSON_TOKEN","wsSecret":"MOCK_WS_SECRET","bilibiliCookie":"SESSDATA=MOCK_BILI_SESS; DedeUserID=99887766; ac_time_value=MOCK_AC_TIME"}',
+);
 fakeConsole.warn('InteractionManager has been deprecated and will be removed in a future release.');
 fakeConsole.warn('InteractionManager has been deprecated and will be removed in a future release.');
 fakeConsole.warn('real warning should remain warn');
@@ -60,10 +64,16 @@ for (const secret of [
   'MOCK_OLD_COOKIE',
   'MOCK_TICKET',
   'MOCK_TOKEN',
+  'MOCK_APPSIGN',
+  'MOCK_APIKEY',
   'MOCK_BEARER',
   'MOCK_JSON_TOKEN',
+  'MOCK_WS_SECRET',
+  'MOCK_BILI_SESS',
+  '99887766',
+  'MOCK_AC_TIME',
 ]) {
-  assert.equal(text.includes(secret), false, '导出日志包含测试凭证');
+  assert.equal(text.includes(secret), false, `导出日志包含测试凭证: ${secret}`);
 }
 const entries = api.getLogEntries();
 assert.equal(
@@ -73,8 +83,7 @@ assert.equal(
 const deprecationEntries = entries.filter((entry) =>
   entry.msg.includes('InteractionManager has been deprecated'),
 );
-assert.equal(deprecationEntries.length, 1, '重复的 InteractionManager 弃用提示应去重');
-assert.equal(deprecationEntries[0].level, 'info', 'InteractionManager 弃用提示应降级为 info');
+assert.equal(deprecationEntries.length, 0, '良性 InteractionManager 弃用提示应被静默忽略');
 assert.ok(
   entries.some(
     (entry) => entry.level === 'warn' && entry.msg.includes('real warning should remain warn'),

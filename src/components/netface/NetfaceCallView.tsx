@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from '../../hooks/useSafeAreaInsets';
@@ -71,6 +71,7 @@ export default function NetfaceCallView({
   // 320dp 窄屏：5×52 + 56 = 316dp 会把控制栏挤出屏幕，改为 5×44 + 48。
   const compactControls = windowWidth < 360;
   const starAvatar = normalizeUrl(session.starAvatar);
+  const [topHudHeight, setTopHudHeight] = useState(0);
 
   const audioIcon =
     audioRoute === 'bluetooth'
@@ -98,11 +99,14 @@ export default function NetfaceCallView({
               ? t('外放')
               : t('听筒');
 
-  const statusText = session.started
-    ? session.paused
-      ? t('工作人员已暂停 · 剩余 {s} 秒', { s: remainingSeconds })
-      : t('互动中 · 剩余 {s} 秒', { s: remainingSeconds })
-    : t(session.rtcStatus);
+  const statusText =
+    session.rtcStatus === '音视频重连中'
+      ? t(session.rtcStatus)
+      : session.started
+        ? session.paused
+          ? t('工作人员已暂停 · 剩余 {s} 秒', { s: remainingSeconds })
+          : t('互动中 · 剩余 {s} 秒', { s: remainingSeconds })
+        : t(session.rtcStatus);
 
   const audioBanner = (() => {
     if (!audioHealth || audioHealth.severity === 'none') return null;
@@ -205,7 +209,13 @@ export default function NetfaceCallView({
       ) : null}
 
       {/* 顶部 HUD */}
-      <View style={[styles.topHud, { paddingTop: insets.top + 10 }]}>
+      <View
+        style={[styles.topHud, { paddingTop: insets.top + 10 }]}
+        onLayout={(e) => {
+          const next = Math.ceil(e.nativeEvent.layout.height);
+          if (next !== topHudHeight) setTopHudHeight(next);
+        }}
+      >
         <View style={styles.hudRow}>
           <View style={styles.hudPill}>
             <View
@@ -288,7 +298,7 @@ export default function NetfaceCallView({
         style={[
           styles.localPip,
           {
-            top: insets.top + 66,
+            top: Math.max(insets.top + 66, topHudHeight + 8),
             width: localLargeCorner ? 132 : 96,
             height: localLargeCorner ? 196 : 144,
           },

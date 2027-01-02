@@ -275,11 +275,11 @@ export function applyNetfaceControlSignal(
   }
 
   if (signal.messageType === 'NETFACE_ADMIN_MSG') {
+    // 对齐电脑端：广播/工作人员提示消息不推进 lastSignalTime，防止时间偏移误丢后续控制信令。
     return {
       applied: true,
       session: {
         ...session,
-        lastSignalTime: signalTime || session.lastSignalTime,
         staffMessage: String(signal.text || ''),
         staffIsError: false,
       },
@@ -443,12 +443,11 @@ export const NETFACE_ZEGO_ERR_PLAYER_NET_INTERRUPT = 1004020;
 
 /**
  * ZEGO onRoomStateUpdate:
- * - state=1 (CONNECTING) 或 errorCode=1002051 (RoomConnectTemporaryBroken) 表示 SDK 正在自动重连，严禁直接踢出房间；
- * - 仅 state=0 (DISCONNECTED) 且非 1002051 的非零错误码（如 1002052 断线 / 1002053 重试超时 / 1002050 踢线）为致命错误。
+ * - state=1 (CONNECTING) 表示 SDK 正在自动重连（含 1002051 RoomConnectTemporaryBroken），严禁直接踢出房间；
+ * - state=0 (DISCONNECTED) 且 errorCode != 0 表示 SDK 已放弃重连或被踢线（1002052/1002053/1002050 等），为致命错误。
  */
 export function isNetfaceRoomErrorFatal(state: number, errorCode: number): boolean {
   if (!errorCode) return false;
-  if (errorCode === NETFACE_ZEGO_ERR_ROOM_TEMP_BROKEN) return false;
   return state === 0;
 }
 
@@ -480,6 +479,7 @@ export function evaluateMemberAudioHealth(params: {
   quality: NetfacePlayerAudioQuality | null;
   outputVolumeZero: boolean;
   playerNetInterrupted?: boolean;
+  roomReconnecting?: boolean;
 }): NetfaceMemberAudioHealth {
   const {
     session,
@@ -492,6 +492,7 @@ export function evaluateMemberAudioHealth(params: {
     quality,
     outputVolumeZero,
     playerNetInterrupted = false,
+    roomReconnecting = false,
   } = params;
   const now = params.now ?? Date.now();
   const qFresh = Boolean(quality && now - quality.updatedAt <= NETFACE_QUALITY_FRESH_MS);
@@ -587,7 +588,9 @@ export function evaluateMemberAudioHealth(params: {
     (Number(quality.audioKBPS) || 0) < 0.5,
   );
   const poorNetwork = Boolean(
+    roomReconnecting ||
     playerNetInterrupted ||
+    (starStreamActive && playerState !== 2 && audibleElapsedMs >= NETFACE_AUDIO_STALL_MS) ||
     (qFresh &&
       quality &&
       (quality.level === 3 ||
@@ -599,10 +602,12 @@ export function evaluateMemberAudioHealth(params: {
   const missingAudioFrames =
     starStreamActive &&
     audibleElapsedMs >= NETFACE_AUDIO_STALL_MS &&
-    (audioFirstFrameAt <= 0 || zeroAudioFlow);
+    (audioFirstFrameAt <= 0 || zeroAudioFlow || playerState === 0);
 
   if (missingAudioFrames) {
-    const canAuto = playerState === 2 || starStreamActive;
+    // playerState === 1 (PLAY_REQUESTING) 表示 ZEGO 正在自动拉流，不立即打断重试；
+    // 仅 PLAYING 无音频流或已跌落 NO_PLAY 时触发自动恢复。
+    const canAuto = !roomReconnecting && (playerState === 2 || playerState === 0);
     return {
       status: poorNetwork ? 'network_poor' : 'audio_stalled',
       severity: poorNetwork ? 'warn' : 'error',

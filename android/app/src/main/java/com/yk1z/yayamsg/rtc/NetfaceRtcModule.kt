@@ -2,13 +2,9 @@ package com.yk1z.yayamsg.rtc
 
 import android.app.Application
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import com.yk1z.yayamsg.LivePlayerModule
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -56,37 +52,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   private val pendingAfterDestroy = mutableListOf<Runnable>()
   private var activeRoomId: String = ""
   private val activePlayingStreams = mutableSetOf<String>()
-  private var audioFocusRequest: AudioFocusRequest? = null
-  private var audioFocusHeld = false
-
-  private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-    when (focusChange) {
-      AudioManager.AUDIOFOCUS_LOSS -> {
-        audioFocusHeld = false
-        Log.w(TAG, "Audio focus lost")
-      }
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-        audioFocusHeld = false
-        Log.i(TAG, "Audio focus lost transiently")
-      }
-      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-        Log.d(TAG, "Audio focus duck requested")
-      }
-      AudioManager.AUDIOFOCUS_GAIN -> {
-        audioFocusHeld = true
-        Log.i(TAG, "Audio focus regained")
-        mainHandler.post {
-          val active = engine ?: return@post
-          try {
-            emit("NetfaceRtc:audioRouteChange", Arguments.createMap().apply {
-              putString("route", mapAudioRoute(active.audioRouteType))
-            })
-          } catch (_: Throwable) {
-          }
-        }
-      }
-    }
-  }
 
   override fun getName(): String = "NetfaceRtc"
 
@@ -167,8 +132,12 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       errorCode: Int,
       extendedData: JSONObject?,
     ) {
-      if (state == ZegoPlayerState.PLAYING && !streamID.isNullOrBlank()) {
-        NetfaceVideoRegistry.reapplyRemoteAudio(streamID)
+      if (!streamID.isNullOrBlank()) {
+        if (state == ZegoPlayerState.PLAYING) {
+          NetfaceVideoRegistry.reapplyRemoteAudio(streamID)
+        } else if (state == ZegoPlayerState.NO_PLAY) {
+          NetfaceVideoRegistry.markRemoteStopped(streamID)
+        }
       }
       emit("NetfaceRtc:playerStateUpdate", Arguments.createMap().apply {
         putString("streamId", streamID ?: "")
@@ -343,10 +312,9 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       if (currentRoute == null || currentRoute == ZegoAudioRoute.SPEAKER || currentRoute == ZegoAudioRoute.RECEIVER) {
         instance.setAudioRouteToSpeaker(true)
       }
-      requestAudioFocus()
+      // 不额外申请第二套 AudioFocus（ZEGO 内部 AudioEventMonitor 已申请 AUDIOFOCUS_GAIN，重复监听会驱逐 ZEGO 自身焦点）。
       promise.resolve(true)
     } catch (t: Throwable) {
-      abandonAudioFocus()
       promise.reject("E_ZEGO_INIT", t)
     }
   }
@@ -363,7 +331,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
     if (active == null) {
       NetfaceVideoRegistry.setEngine(null)
       applyKeepScreenOn(false)
-      abandonAudioFocus()
       onComplete()
       return
     }
@@ -398,7 +365,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       if (settled) return@Runnable
       settled = true
       destroyInFlight = false
-      abandonAudioFocus()
       onComplete()
       val queued = pendingAfterDestroy.toList()
       pendingAfterDestroy.clear()
@@ -475,7 +441,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
           isUserStatusNotify = true
         }
         active.loginRoom(cleanRoomId, user, config)
-        requestAudioFocus()
         promise.resolve(true)
       } catch (t: Throwable) {
         activeRoomId = prevRoomId
@@ -598,7 +563,9 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   fun mutePlayStreamAudio(streamId: String, mute: Boolean) {
     val cleanId = streamId.trim()
     if (cleanId.isEmpty()) return
-    NetfaceVideoRegistry.setRemoteAudioMuted(cleanId, mute)
+    runWhenEngineIdle(Runnable {
+      NetfaceVideoRegistry.setRemoteAudioMuted(cleanId, mute)
+    })
   }
 
   @ReactMethod
@@ -698,65 +665,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
     LivePlayerModule.setKeepScreenOnHolder(reactContext.currentActivity, "rtc", enable)
   }
 
-  /**
-   * 通话期间申请系统音频焦点：让音乐/视频等其它应用让路，和 JS 侧 audioFocus 服务的‘netface’ owner 对应。
-   * API 26+ 使用 AudioFocusRequest，低版本回退到旧接口；全部包 try/catch，抢不到焦点也不影响通话。
-   */
-  @Suppress("DEPRECATION")
-  private fun requestAudioFocus() {
-    if (audioFocusHeld) return
-    try {
-      val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-      val result: Int
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-          .setAudioAttributes(
-            AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-              .build(),
-          )
-          .setAcceptsDelayedFocusGain(false)
-          .setOnAudioFocusChangeListener(audioFocusChangeListener)
-          .build()
-          .also { audioFocusRequest = it }
-        result = am.requestAudioFocus(request)
-      } else {
-        result = am.requestAudioFocus(
-          audioFocusChangeListener,
-          AudioManager.STREAM_VOICE_CALL,
-          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
-        )
-      }
-      audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    } catch (_: Throwable) {
-    }
-  }
-
-  @Suppress("DEPRECATION")
-  private fun abandonAudioFocus() {
-    val wasHeld = audioFocusHeld
-    audioFocusHeld = false
-    try {
-      val am = reactContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-      if (am != null && wasHeld) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          val request = audioFocusRequest
-          if (request != null) {
-            am.abandonAudioFocusRequest(request)
-          } else {
-            am.abandonAudioFocus(audioFocusChangeListener)
-          }
-        } else {
-          am.abandonAudioFocus(audioFocusChangeListener)
-        }
-      }
-    } catch (_: Throwable) {
-    } finally {
-      audioFocusRequest = null
-    }
-  }
-
   override fun invalidate() {
     PipModule.netfaceActive = false
     mainHandler.post {
@@ -766,7 +674,6 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   }
 
   companion object {
-    private const val TAG = "NetfaceRtc"
     private const val DESTROY_TIMEOUT_MS = 4_000L
     private const val FAN_STREAM_EXTRA_INFO = "{\"curRole\":3}"
 
@@ -774,9 +681,11 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       0, 3 -> ZegoScenario.DEFAULT
       4 -> ZegoScenario.STANDARD_VIDEO_CALL
       5 -> ZegoScenario.HIGH_QUALITY_VIDEO_CALL
-      6 -> ZegoScenario.HIGH_QUALITY_CHATROOM
-      7 -> ZegoScenario.BROADCAST
-      8 -> ZegoScenario.KARAOKE
+      6 -> ZegoScenario.STANDARD_CHATROOM
+      7 -> ZegoScenario.HIGH_QUALITY_CHATROOM
+      8 -> ZegoScenario.BROADCAST
+      9 -> ZegoScenario.KARAOKE
+      10 -> ZegoScenario.STANDARD_VOICE_CALL
       else -> ZegoScenario.DEFAULT
     }
 

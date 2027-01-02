@@ -452,29 +452,69 @@ function extractGiftDedupSig(item: RoomMessageWire): GiftDedupSig | null {
   const profile = senderProfile(item, {} as Member);
   const body = messageBody(item);
   const ext = extraInfo(item);
+  const rawGiftInfo = (body.giftInfo || ext.giftInfo || item.giftInfo || {}) as WireRecord;
+  const explicitUserId = String(
+    (ext?.user as WireRecord | undefined)?.userId ||
+      (ext?.user as WireRecord | undefined)?.id ||
+      (body.user as WireRecord | undefined)?.userId ||
+      (body.user as WireRecord | undefined)?.id ||
+      (item as WireRecord)?.senderUserId ||
+      (item as WireRecord)?.senderId ||
+      (item as WireRecord)?.fromUserId ||
+      rawGiftInfo.userId ||
+      '',
+  ).trim();
   const rawProfileId = String(profile.id || '').trim();
-  const userId = NUMERIC_ID_RE.test(rawProfileId) ? rawProfileId : '';
+  const fromAccountRaw = String((item as WireRecord)?.fromAccount || '').trim();
+  const userId = NUMERIC_ID_RE.test(explicitUserId)
+    ? explicitUserId
+    : NUMERIC_ID_RE.test(rawProfileId) && rawProfileId !== fromAccountRaw
+      ? rawProfileId
+      : '';
   const explicitAccount = String(
-    (item as WireRecord)?.fromAccount ||
+    fromAccountRaw ||
       (ext?.user as WireRecord | undefined)?.accId ||
       (ext?.user as WireRecord | undefined)?.accid ||
       '',
-  ).trim();
+  )
+    .trim()
+    .toLowerCase();
   const accountId =
     explicitAccount && explicitAccount !== '0'
       ? explicitAccount
       : rawProfileId && !NUMERIC_ID_RE.test(rawProfileId)
-        ? rawProfileId
+        ? rawProfileId.toLowerCase()
         : '';
-  const senderName = cleanGiftSenderName(profile.name);
+  const senderName =
+    cleanGiftSenderName(profile.name) || cleanGiftSenderName(String(rawGiftInfo.userName || ''));
   const timeMs = getMessageTime(item);
   if ((!userId && !accountId && !senderName) || !timeMs) return null;
-  const msgType = String(
-    item.msgType || item.extMsgType || body.msgType || body.extMsgType || body.messageType || '',
-  )
-    .trim()
-    .toUpperCase();
-  return { userId, accountId, senderName, giftName: gift.name, giftNum: gift.num, timeMs, msgType };
+  const typeCandidates = [
+    body.messageType,
+    body.msgType,
+    body.extMsgType,
+    item.msgType,
+    item.extMsgType,
+  ]
+    .map((v) =>
+      String(v || '')
+        .trim()
+        .toUpperCase(),
+    )
+    .filter(Boolean);
+  const msgType =
+    typeCandidates.find((tp) => tp !== 'TEXT' && tp !== 'CUSTOM' && tp !== '100') ||
+    typeCandidates[0] ||
+    '';
+  return {
+    userId,
+    accountId,
+    senderName,
+    giftName: gift.name.trim(),
+    giftNum: gift.num,
+    timeMs,
+    msgType,
+  };
 }
 
 export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMessageWire[]): T[] {
@@ -570,20 +610,29 @@ export function mergeMessages<T extends RoomMessageWire>(prev: T[], next: RoomMe
           continue;
         }
         const diff = Math.abs(meta.sig.timeMs - sig.timeMs);
+        // 跨源配对：历史包替换已有实时推送（!incomingLive && meta.isLive）可容忍 8s；
+        // 反之已有历史记录后又来了更新的实时推送，仅在时间差 <= 1500ms（乱序到达）时配对，避免误吞粉丝 2-8s 内的连续真送礼。
         const crossSourceMatch =
-          !meta.paired && meta.isLive !== incomingLive && diff <= GIFT_LIVE_MATCH_WINDOW_MS;
+          !meta.paired &&
+          meta.isLive !== incomingLive &&
+          (incomingLive
+            ? sig.timeMs <= meta.sig.timeMs + 1500 && diff <= GIFT_LIVE_MATCH_WINDOW_MS
+            : diff <= GIFT_LIVE_MATCH_WINDOW_MS);
+        const isGlobalPair =
+          meta.sig.msgType === 'PRESENT_GLOBAL' || sig.msgType === 'PRESENT_GLOBAL';
         const dualTypeSameSourceEcho =
           !meta.dualTypePaired &&
           meta.isLive === incomingLive &&
           Boolean(meta.sig.msgType && sig.msgType && meta.sig.msgType !== sig.msgType) &&
-          diff <= GIFT_LIVE_MATCH_WINDOW_MS;
+          (isGlobalPair ? diff <= GIFT_LIVE_MATCH_WINDOW_MS : diff <= 1500);
         const exactSameSourceEcho = meta.isLive === incomingLive && diff === 0;
         if (!crossSourceMatch && !dualTypeSameSourceEcho && !exactSameSourceEcho) continue;
+        // dualType 优先于 exact，保证 diff===0 时 PRESENT_GLOBAL + PRESENT_TEXT 仍被识别为双类型回声并优先保留 PRESENT_TEXT。
         const kind: 'cross' | 'dual' | 'exact' = crossSourceMatch
           ? 'cross'
-          : exactSameSourceEcho
-            ? 'exact'
-            : 'dual';
+          : dualTypeSameSourceEcho
+            ? 'dual'
+            : 'exact';
         const score = diff + (kind === 'cross' ? 0 : kind === 'exact' ? 0.25 : 0.5);
         if (score < bestScore) {
           bestScore = score;
@@ -674,7 +723,7 @@ export function roomGiftInfo(
   if (!giftInfo && !msgType.includes('GIFT')) return null;
   if (msgType.includes('LIVE') && !giftInfo) return null;
   const name =
-    firstTextFrom([giftInfo, replyGiftInfo, giftReplyInfo, body], ['giftName', 'name']) ||
+    firstTextFrom([giftInfo, replyGiftInfo, giftReplyInfo, body], ['giftName', 'name']).trim() ||
     t('礼物');
   const num =
     Number(

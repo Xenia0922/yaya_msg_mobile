@@ -365,6 +365,7 @@ class MainActivity : ReactActivity() {
     if (PipModule.netfaceActive) return false
     if (isInPictureInPictureModeNow()) return true
     if (pipTransitionActive) return true
+    if (PipModule.isWithinPipAttemptWindow()) return true
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && PipModule.videoPlaying && PipModule.pipEnabled && !hasWindowFocus()) {
       return true
     }
@@ -731,7 +732,12 @@ class MainActivity : ReactActivity() {
         val enterLegacy = object : Runnable {
           override fun run() {
             if (pendingPipEnterRunnable === this) pendingPipEnterRunnable = null
-            if (!canStillEnterPipFromLeave(seq)) return
+            if (!canStillEnterPipFromLeave(seq)) {
+              if (seq == pipLeaveSeq && pipTransitionActive && !isInPictureInPictureModeNow()) {
+                rollbackFailedPipTransition(null)
+              }
+              return
+            }
             try {
               if (!isInPictureInPictureMode) {
                 val ok = enterPipSafely(PipModule.buildPipParams())
@@ -880,7 +886,11 @@ class MainActivity : ReactActivity() {
         PipOverlayController.setHidden(this, true)
         PipModule.emitPipChanged(true)
       } else if (!isInPictureInPictureModeNow()) {
+        val wasInFlight = systemPipTransitionInFlight
         systemPipTransitionInFlight = false
+        if (wasInFlight && !isCompactPlayerWindow()) {
+          rollbackFailedPipTransition(null)
+        }
       }
     }
   }

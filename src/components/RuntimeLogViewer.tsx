@@ -75,9 +75,28 @@ function fmtLogFilename(): string {
   return `yaya-log-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.txt`;
 }
 
+const LOG_EXPORT_SUBDIR = 'log-exports/';
+
 async function writeLogTempFile(text: string): Promise<{ uri: string; filename: string }> {
-  const dir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
-  if (!dir) throw new Error('no writable directory');
+  const baseDir = FileSystem.cacheDirectory;
+  if (!baseDir) throw new Error('no writable cache directory');
+  const dir = `${baseDir}${LOG_EXPORT_SUBDIR}`;
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+  try {
+    const existing = (await FileSystem.readDirectoryAsync(dir))
+      .filter((name) => name.startsWith('yaya-log-') && name.endsWith('.txt'))
+      .sort();
+    if (existing.length > 2) {
+      const stale = existing.slice(0, existing.length - 2);
+      await Promise.all(
+        stale.map((name) =>
+          FileSystem.deleteAsync(`${dir}${name}`, { idempotent: true }).catch(() => {}),
+        ),
+      );
+    }
+  } catch {
+    // 清理旧缓存失败不影响当前导出。
+  }
   const filename = fmtLogFilename();
   const uri = `${dir}${filename}`;
   await FileSystem.writeAsStringAsync(uri, text, {
@@ -184,6 +203,10 @@ export default function RuntimeLogViewer({
   };
 
   const onCopy = () => {
+    if (!filtered.length) {
+      showToast(t('暂无记录'));
+      return;
+    }
     const text = exportLogText(filtered);
     Clipboard.setString(text);
     hapticSuccess();
@@ -239,9 +262,14 @@ export default function RuntimeLogViewer({
   const onShare = async () => {
     if (exporting) return;
     hapticSelection();
-    const text = exportLogText(filtered);
+    if (!filtered.length) {
+      showToast(t('暂无可导出的日志'));
+      return;
+    }
+    setExporting(true);
     try {
-      if (filtered.length > 0 && (await Sharing.isAvailableAsync().catch(() => false))) {
+      const text = exportLogText(filtered);
+      if (await Sharing.isAvailableAsync().catch(() => false)) {
         const { uri } = await writeLogTempFile(text);
         await Sharing.shareAsync(uri, {
           mimeType: 'text/plain',
@@ -255,6 +283,8 @@ export default function RuntimeLogViewer({
       hapticSuccess();
     } catch {
       showToast(t('分享失败'));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -321,14 +351,19 @@ export default function RuntimeLogViewer({
           },
         ]}
       >
-        <Text style={[typography.title3, { color: palette.label }]}>{t('运行日志')}</Text>
+        <Text
+          style={[typography.title3, styles.headerTitle, { color: palette.label }]}
+          numberOfLines={1}
+        >
+          {t('运行日志')}
+        </Text>
         <View style={styles.headerActions}>
           <ScalePressable
             pressedScale={0.94}
             onPress={refresh}
             style={[styles.refreshBtn, { backgroundColor: palette.fill2 }]}
             activeOpacity={0.7}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 4 }}
             accessibilityRole="button"
             accessibilityLabel={t('刷新')}
           >
@@ -342,7 +377,7 @@ export default function RuntimeLogViewer({
             }}
             style={styles.closeBtn}
             activeOpacity={0.6}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            hitSlop={{ top: 10, bottom: 10, left: 4, right: 10 }}
             accessibilityRole="button"
             accessibilityLabel={t('关闭')}
           >
@@ -411,12 +446,15 @@ export default function RuntimeLogViewer({
           style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
           onPress={onCopy}
           activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={t('复制')}
         >
           <Text
             style={[styles.toolText, { color: palette.label }]}
             numberOfLines={1}
             adjustsFontSizeToFit
-            minimumFontScale={0.8}
+            minimumFontScale={0.72}
+            maxFontSizeMultiplier={1.2}
           >
             {t('复制')}
           </Text>
@@ -427,6 +465,9 @@ export default function RuntimeLogViewer({
           onPress={() => void onExport()}
           disabled={exporting}
           activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={t('导出')}
+          accessibilityState={{ disabled: exporting }}
         >
           {exporting ? (
             <ActivityIndicator size="small" color={palette.onTint} />
@@ -435,7 +476,8 @@ export default function RuntimeLogViewer({
               style={[styles.toolText, { color: palette.onTint }]}
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              minimumFontScale={0.72}
+              maxFontSizeMultiplier={1.2}
             >
               {t('导出')}
             </Text>
@@ -443,16 +485,24 @@ export default function RuntimeLogViewer({
         </ScalePressable>
         <ScalePressable
           pressedScale={0.96}
-          style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
+          style={[
+            styles.toolBtn,
+            { backgroundColor: palette.fill2 },
+            exporting && styles.toolBtnDisabled,
+          ]}
           onPress={() => void onShare()}
           disabled={exporting}
           activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={t('分享')}
+          accessibilityState={{ disabled: exporting }}
         >
           <Text
             style={[styles.toolText, { color: palette.label }]}
             numberOfLines={1}
             adjustsFontSizeToFit
-            minimumFontScale={0.8}
+            minimumFontScale={0.72}
+            maxFontSizeMultiplier={1.2}
           >
             {t('分享')}
           </Text>
@@ -462,12 +512,15 @@ export default function RuntimeLogViewer({
           style={[styles.toolBtn, { backgroundColor: palette.tintSoft }]}
           onPress={onClear}
           activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={t('清空')}
         >
           <Text
             style={[styles.toolText, { color: palette.danger }]}
             numberOfLines={1}
             adjustsFontSizeToFit
-            minimumFontScale={0.8}
+            minimumFontScale={0.72}
+            maxFontSizeMultiplier={1.2}
           >
             {t('清空')}
           </Text>
@@ -491,10 +544,14 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  headerTitle: {
+    flexShrink: 1,
+    marginRight: spacing.xs,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 12,
   },
   refreshBtn: {
     width: 30,
@@ -542,17 +599,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingTop: 10,
     paddingHorizontal: 12,
-    gap: spacing.xs,
+    gap: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   toolBtn: {
     flex: 1,
     minHeight: 42,
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  toolBtnDisabled: {
+    opacity: 0.5,
   },
   toolText: { fontWeight: '800', fontSize: 13, fontFamily: fontFamily.system },
 });

@@ -12,6 +12,8 @@
 - (void)setPreviewWanted:(BOOL)wanted;
 - (void)setPlayingStream:(NSString *)streamId wanted:(BOOL)wanted;
 - (void)setRemoteAudioMuted:(NSString *)streamId muted:(BOOL)muted;
+- (void)reapplyRemoteAudio:(NSString *)streamId;
+- (void)markRemoteStopped:(NSString *)streamId;
 - (void)registerLocalView:(UIView *)view mode:(ZegoViewMode)mode;
 - (void)unregisterLocalView:(UIView *)view;
 - (void)registerRemoteView:(UIView *)view streamId:(NSString *)streamId mode:(ZegoViewMode)mode;
@@ -127,6 +129,14 @@
   NSString *cleanId = [self trimStreamId:streamId];
   if (cleanId.length == 0) return;
   [self applyRemoteAudio:cleanId];
+}
+
+- (void)markRemoteStopped:(NSString *)streamId {
+  NSString *cleanId = [self trimStreamId:streamId];
+  if (cleanId.length == 0) return;
+  [_remotePlaying removeObject:cleanId];
+  [_boundRemoteViews removeObjectForKey:cleanId];
+  [_boundRemoteModes removeObjectForKey:cleanId];
 }
 
 - (void)applyRemoteAudio:(NSString *)streamId {
@@ -475,6 +485,9 @@ RCT_EXPORT_MODULE(NetfaceRtc)
       dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_engine) {
           [self configureAudioSessionActive:YES];
+          [self emitEvent:@"NetfaceRtc:audioRouteChange" body:@{
+            @"route": [self mapAudioRoute:[self->_engine getAudioRouteType]],
+          }];
         }
       });
     }
@@ -620,8 +633,15 @@ RCT_EXPORT_MODULE(NetfaceRtc)
 }
 
 - (void)onPlayerStateUpdate:(ZegoPlayerState)state errorCode:(int)errorCode extendedData:(nullable NSDictionary *)extendedData streamID:(NSString *)streamID {
-  if (state == ZegoPlayerStatePlaying && streamID.length > 0) {
-    [[YayaNetfaceVideoRegistry shared] reapplyRemoteAudio:streamID];
+  if (streamID.length > 0 && (state == ZegoPlayerStatePlaying || state == ZegoPlayerStateNoPlay)) {
+    NSString *sid = [streamID copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (state == ZegoPlayerStatePlaying) {
+        [[YayaNetfaceVideoRegistry shared] reapplyRemoteAudio:sid];
+      } else if (state == ZegoPlayerStateNoPlay) {
+        [[YayaNetfaceVideoRegistry shared] markRemoteStopped:sid];
+      }
+    });
   }
   [self emitEvent:@"NetfaceRtc:playerStateUpdate" body:@{
     @"streamId": streamID ?: @"",
@@ -928,7 +948,9 @@ RCT_EXPORT_METHOD(loginRoom:(NSString *)roomId userId:(NSString *)userId userNam
     }
     self->_activeRoomId = [cleanRoomId copy];
     [[YayaNetfaceVideoRegistry shared] setActiveRoomId:cleanRoomId];
-    [self configureAudioSessionActive:YES];
+    if (!self->_audioSessionActive) {
+      [self configureAudioSessionActive:YES];
+    }
     ZegoUser *user = [ZegoUser userWithUserID:cleanUserId userName:(userName.length > 0 ? userName : cleanUserId)];
     ZegoRoomConfig *cfg = [ZegoRoomConfig defaultConfig];
     cfg.isUserStatusNotify = YES;
@@ -1043,7 +1065,7 @@ RCT_EXPORT_METHOD(getAudioOutputDiagnostics:(RCTPromiseResolveBlock)resolve reje
       @"voiceMaxVolume": @(100),
       @"mediaVolume": @(scaled),
       @"mediaMaxVolume": @(100),
-      @"audioMode": @(0),
+      @"audioMode": @(-1),
       @"route": route ?: @"unknown",
     });
   });

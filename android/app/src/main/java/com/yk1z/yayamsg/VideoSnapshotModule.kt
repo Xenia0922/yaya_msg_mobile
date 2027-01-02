@@ -137,9 +137,7 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
             }
             val matrix = buildVideoSnapshotMatrix(target.surfaceView, targetView, 0)
             val rawBmp = Bitmap.createBitmap(rawOutW, rawOutH, Bitmap.Config.ARGB_8888)
-            val copyThread = HandlerThread("yaya-video-snapshot-copy")
-            copyThread.start()
-            val copyHandler = Handler(copyThread.looper)
+            val copyHandler = getPixelCopyHandler()
             try {
               asyncInFlight = true
               PixelCopy.request(
@@ -158,7 +156,6 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
                     try { rawBmp.recycle() } catch (_: Throwable) {}
                     state.error = t.message ?: "视频截图失败"
                   } finally {
-                    copyThread.quitSafely()
                     state.latch.countDown()
                   }
                 },
@@ -167,7 +164,6 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
             } catch (t: Throwable) {
               asyncInFlight = false
               try { rawBmp.recycle() } catch (_: Throwable) {}
-              copyThread.quitSafely()
               throw t
             }
           }
@@ -400,8 +396,22 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
 
   private fun getPlayerViewVideoMeta(playerView: View): PlayerVideoMeta {
     return try {
-      val player = playerView.javaClass.getMethod("getPlayer").invoke(playerView) ?: return PlayerVideoMeta(0, 0, 0, 1f)
-      val size = player.javaClass.getMethod("getVideoSize").invoke(player) ?: return PlayerVideoMeta(0, 0, 0, 1f)
+      val player = playerView.javaClass.getMethod("getPlayer").invoke(playerView)
+        ?: return PlayerVideoMeta(0, 0, 0, 1f)
+      // ExoPlayerImpl 是包私有类，直接对 player.javaClass 反射 getVideoSize 会抛 IllegalAccessException；
+      // 通过公开接口 androidx.media3.common.Player 直读 videoSize。
+      val mediaPlayer = player as? androidx.media3.common.Player
+      if (mediaPlayer != null) {
+        val size = mediaPlayer.videoSize
+        return PlayerVideoMeta(
+          size.width,
+          size.height,
+          normalizeDegrees(size.unappliedRotationDegrees),
+          size.pixelWidthHeightRatio,
+        )
+      }
+      val method = androidx.media3.common.Player::class.java.getMethod("getVideoSize")
+      val size = method.invoke(player) ?: return PlayerVideoMeta(0, 0, 0, 1f)
       val cls = size.javaClass
       val w = (cls.getField("width").get(size) as? Number)?.toInt() ?: 0
       val h = (cls.getField("height").get(size) as? Number)?.toInt() ?: 0
@@ -439,7 +449,15 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
   }
 
   private fun isSurfaceViewReady(sv: SurfaceView): Boolean {
-    if (sv.visibility != View.VISIBLE || sv.width <= 0 || sv.height <= 0) return false
+    if (
+      !sv.isAttachedToWindow ||
+      sv.windowVisibility != View.VISIBLE ||
+      sv.visibility != View.VISIBLE ||
+      sv.width <= 0 ||
+      sv.height <= 0
+    ) {
+      return false
+    }
     val valid = try {
       sv.holder?.surface?.isValid == true
     } catch (_: Throwable) {
@@ -1094,6 +1112,20 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
         }
       }
       return visW to visH
+    }
+
+    @Volatile
+    private var sharedPixelCopyHandler: Handler? = null
+
+    private fun getPixelCopyHandler(): Handler {
+      sharedPixelCopyHandler?.let { return it }
+      synchronized(this) {
+        sharedPixelCopyHandler?.let { return it }
+        val thread = HandlerThread("yaya-video-snapshot-copy").apply { start() }
+        val handler = Handler(thread.looper)
+        sharedPixelCopyHandler = handler
+        return handler
+      }
     }
 
     fun sanitizeHint(raw: String?): String {

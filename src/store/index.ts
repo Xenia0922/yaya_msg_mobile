@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { parseMaybeJson } from '../utils/json';
+import { fetchWithTimeout } from '../utils/network';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppSettings, Member } from '../types';
 import { APP_VERSION } from '../constants';
@@ -298,7 +299,8 @@ const GITHUB_RELEASES_URL =
 
 const GITHUB_RELEASES_PAGE = 'https://github.com/Xenia0922/yaya_msg_mobile/releases/latest';
 
-const UPDATE_TIMEOUT = 8000;
+const UPDATE_TIMEOUT = 4500;
+const UPDATE_STALE_R2_GH_TIMEOUT = 3500;
 
 const UPDATE_LAST_CHECK_KEY = 'yaya_update_last_check';
 const UPDATE_PROMPT_DATE_KEY = 'yaya_update_prompt_date';
@@ -435,7 +437,7 @@ export const useUpdateStore = create<UpdateState>((set) => ({
     try {
       let tag = '';
       let notes = '';
-      const r2Manifest = await fetchLatestUpdateManifest(6000, { bypassCache: force });
+      const r2Manifest = await fetchLatestUpdateManifest(4500, { bypassCache: force });
       if (r2Manifest?.version) {
         tag = r2Manifest.version;
         notes = r2Manifest.notes;
@@ -443,38 +445,41 @@ export const useUpdateStore = create<UpdateState>((set) => ({
 
       const r2HasNewer = !!tag && isNewerVersion(tag, APP_VERSION);
       const r2Aligned = !!tag && isSameVersion(tag, APP_VERSION);
-      // 优先走 R2 清单实现国内直连秒开；R2 拉取失败、R2 版本落后于本机、或手动检查时再回退 GitHub。
-      if (!r2HasNewer && (!tag || force || !r2Aligned)) {
+      // 优先走 R2 清单实现国内直连秒开；仅当 R2 拉取失败或 R2 版本落后于本机时才回退 GitHub，
+      // 避免手动点「检查更新」已是最新版时再阻塞等待 18 秒 GitHub 超时。
+      if (!r2HasNewer && (!tag || !r2Aligned)) {
         try {
           let ghTag = '';
           let ghNotes = '';
+          const apiTimeout = tag ? UPDATE_STALE_R2_GH_TIMEOUT : UPDATE_TIMEOUT;
           try {
-            const res = await Promise.race([
-              fetch(GITHUB_RELEASES_URL, {
+            const res = await fetchWithTimeout(
+              GITHUB_RELEASES_URL,
+              {
                 headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'yaya-msg-mobile' },
-              }),
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('timeout')), UPDATE_TIMEOUT),
-              ),
-            ]);
+              },
+              apiTimeout,
+            );
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data: any = parseMaybeJson(await res.text());
             ghTag = String(data.tag_name || data.name || '');
             ghNotes = typeof data.body === 'string' ? data.body.trim() : '';
           } catch {
-            const UA =
-              'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36';
-            const page = await Promise.race([
-              fetch(GITHUB_RELEASES_PAGE, { headers: { 'User-Agent': UA } }),
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('timeout')), UPDATE_TIMEOUT + 2000),
-              ),
-            ]);
-            if (!page.ok) throw new Error(`HTTP ${page.status}`);
-            const finalUrl = page.url || GITHUB_RELEASES_PAGE;
-            const tagMatch = finalUrl.match(/\/releases\/tag\/([^/?#]+)/);
-            ghTag = tagMatch ? decodeURIComponent(tagMatch[1]) : '';
-            if (!ghTag) throw new Error('page missing tag');
+            // 仅在 R2 也完全失败时才回退 GitHub HTML 页，避免双次超时拖慢响应。
+            if (!tag) {
+              const UA =
+                'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36';
+              const page = await fetchWithTimeout(
+                GITHUB_RELEASES_PAGE,
+                { headers: { 'User-Agent': UA } },
+                UPDATE_TIMEOUT,
+              );
+              if (!page.ok) throw new Error(`HTTP ${page.status}`);
+              const finalUrl = page.url || GITHUB_RELEASES_PAGE;
+              const tagMatch = finalUrl.match(/\/releases\/tag\/([^/?#]+)/);
+              ghTag = tagMatch ? decodeURIComponent(tagMatch[1]) : '';
+              if (!ghTag) throw new Error('page missing tag');
+            }
           }
           if (ghTag && (!tag || isNewerVersion(ghTag, tag))) {
             tag = ghTag;

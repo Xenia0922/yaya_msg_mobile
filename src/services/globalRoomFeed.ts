@@ -971,7 +971,7 @@ async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown 
     }
     return { ok: true };
   } catch (e: any) {
-    if (epoch !== getNimSessionEpoch() || seq !== connectSeq || status !== 'connected') {
+    if (epoch !== getNimSessionEpoch() || seq !== connectSeq) {
       return { ok: true };
     }
     const msg = e?.message || String(e);
@@ -991,13 +991,18 @@ async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown 
         seedRetryTimer = timer;
         (timer as { unref?: () => void }).unref?.();
       });
-      if (epoch !== getNimSessionEpoch() || seq !== connectSeq || status !== 'connected') {
+      if (epoch !== getNimSessionEpoch() || seq !== connectSeq) {
         return { ok: true };
+      }
+      if (status !== 'connected') {
+        return { ok: false, error: e };
       }
       return seedHistory(1);
     }
-    if (isTimeout || isTransientDisconnect) {
+    if (isTimeout) {
       logInfo(`[globalRoomFeed] 13/9 历史预热超时（不影响实时推送）：${msg}`, 'nim');
+    } else if (isTransientDisconnect) {
+      logInfo(`[globalRoomFeed] 13/9 历史预热中断（等待通道恢复）：${msg}`, 'nim');
     } else {
       logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${msg}`, 'nim');
     }

@@ -48,6 +48,8 @@ export class NetfaceSignalController {
   private unsubs: Array<() => void> = [];
   private releaseKeepAlive: (() => void) | null = null;
   private switching = false;
+  private switchSeq = 0;
+  private currentRoomId = '';
 
   constructor(callbacks: NetfaceSignalCallbacks) {
     this.callbacks = callbacks;
@@ -84,13 +86,18 @@ export class NetfaceSignalController {
       throw new Error('当前设备不支持原生云信信令通道');
     }
 
-    // 通道已经健康时直接热切房间，避免 disconnect + connect 并发抢同一通道导致卡在「通知连接中」。
+    // 通道已经健康时：同房间直接复用；不同房间热切，避免 disconnect + connect 并发抢同一通道导致卡在「通知连接中」。
     if (this.healthy) {
+      if (this.currentRoomId === cleanRoom) {
+        return true;
+      }
+      const preGen = this.generation;
       try {
         await this.switchRoom(cleanRoom);
         return true;
       } catch {
-        // 热切失败再走完整重建流程。
+        // 若热切期间已被外部 disconnect()/新 connect() 接管，严禁复活僵尸连接。
+        if (this.generation !== preGen) return false;
       }
     }
 
@@ -99,6 +106,7 @@ export class NetfaceSignalController {
     this.nimReady = false;
     this.chatroomReady = false;
     this.switching = false;
+    this.currentRoomId = '';
     this.emitStatus('connecting');
     this.releaseKeepAlive = acquireQChatKeepAlive('netface');
 
@@ -231,6 +239,7 @@ export class NetfaceSignalController {
             : '';
         throw new Error(crErr ? `云握手聊天室连接未就绪（${crErr}）` : '云握手聊天室连接未就绪');
       }
+      this.currentRoomId = cleanRoom;
       this.emitStatus('connected');
       return true;
     } catch (err: any) {
@@ -254,14 +263,22 @@ export class NetfaceSignalController {
     if (!/^\d{1,32}$/.test(cleanRoom)) {
       throw new Error('口袋入场响应没有返回有效的成员聊天室');
     }
+    if (this.healthy && this.currentRoomId === cleanRoom) {
+      return;
+    }
     const gen = this.generation;
+    const mySwitch = ++this.switchSeq;
     const creds = this.creds || (await loadNimCredentials());
-    if (gen !== this.generation) throw new Error('云握手通知连接已重置');
+    if (gen !== this.generation || mySwitch !== this.switchSeq) {
+      throw new Error('云握手通知连接已重置');
+    }
     if (!creds) throw new Error('未取到云信登录凭证，请重新登录口袋48账号');
 
     if (!this.nimReady) {
       const ok = await ensureQChatNimConnected({ requireNim: true });
-      if (gen !== this.generation) throw new Error('云握手通知连接已重置');
+      if (gen !== this.generation || mySwitch !== this.switchSeq) {
+        throw new Error('云握手通知连接已重置');
+      }
       const nimSt = await qchatStatus().catch(() => null);
       if (!ok || !nimSt?.nimConnected) {
         const detail = getLastQChatConnectError();
@@ -284,18 +301,22 @@ export class NetfaceSignalController {
         creds.token,
         cleanRoom,
       );
-      if (gen !== this.generation) throw new Error('成员聊天室连接已取消');
+      if (gen !== this.generation || mySwitch !== this.switchSeq) {
+        throw new Error('成员聊天室连接已取消');
+      }
       this.chatroomReady = true;
+      this.currentRoomId = cleanRoom;
       if (!this.nimReady) throw new Error('云信自定义通知连接已中断');
       this.emitStatus('connected');
       logInfo(`[netface.signal] switchRoom success roomId=${cleanRoom}`, 'netface');
     } catch (err: any) {
-      if (gen === this.generation) {
+      if (gen === this.generation && mySwitch === this.switchSeq) {
         const crSt = await chatroomChannelStatus(NETFACE_CHATROOM_CHANNEL).catch(() => ({
           connected: false,
         }));
         // 切换失败后以底层真实 channelStatus 为准，避免 healthy 与 UI 状态不一致。
         this.chatroomReady = !!crSt.connected;
+        if (!this.chatroomReady) this.currentRoomId = '';
         const msg = String(err?.message || err || '成员聊天室切换失败');
         logWarn(`[netface.signal] switchRoom failed: ${msg}`, 'netface');
         if (this.nimReady && this.chatroomReady) {
@@ -306,7 +327,9 @@ export class NetfaceSignalController {
       }
       throw err;
     } finally {
-      this.switching = false;
+      if (gen === this.generation && mySwitch === this.switchSeq) {
+        this.switching = false;
+      }
     }
   }
 
@@ -332,9 +355,11 @@ export class NetfaceSignalController {
 
   disconnect(silent = false): void {
     this.generation += 1;
+    this.switchSeq += 1;
     this.nimReady = false;
     this.chatroomReady = false;
     this.switching = false;
+    this.currentRoomId = '';
     this.creds = null;
     this.cleanupTransports();
     if (!silent) this.emitStatus('disconnected');

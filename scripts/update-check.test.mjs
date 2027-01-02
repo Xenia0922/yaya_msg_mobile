@@ -33,6 +33,9 @@ let mockFetchWithTimeout = async () => {
 vm.runInNewContext(appUpdateCode, {
   module: appUpdateMod,
   exports: appUpdateMod.exports,
+  AbortController,
+  setTimeout,
+  clearTimeout,
   require: (id) => {
     if (id === './json') {
       return {
@@ -287,5 +290,21 @@ assert.equal(fetchCalls, 1);
 const forcedManifest = await fetchLatestUpdateManifest(1000, { bypassCache: true });
 assert.equal(forcedManifest?.version, 'v2.12', 'bypassCache: true 必须跳过缓存拉取最新清单');
 assert.equal(fetchCalls, 2);
+
+// 7. 主源失败时立刻切换备源并返回有效清单（不等待主源超时）
+let primaryFailedCalls = 0;
+mockFetchWithTimeout = async (url) => {
+  primaryFailedCalls += 1;
+  if (String(url).includes('dl.seine48.com')) {
+    throw new Error('network error');
+  }
+  return {
+    ok: true,
+    text: async () => JSON.stringify({ version: 'v2.13', packages: [] }),
+  };
+};
+const fallbackManifest = await fetchLatestUpdateManifest(1000, { bypassCache: true });
+assert.equal(fallbackManifest?.version, 'v2.13', '主源失败时应由备源接管返回最新清单');
+assert.equal(primaryFailedCalls, 2);
 
 console.log('每日更新检测与弹窗频控测试通过');

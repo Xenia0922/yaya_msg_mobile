@@ -134,6 +134,20 @@ object NetfaceVideoRegistry {
   }
 
   /**
+   * 弱网/断流导致 ZEGO 播放器跌落到 NO_PLAY 时清除已绑状态（保留 playingStreams 与静音期望），
+   * 确保断线重连后再次调用 startPlayingStream 时不会被去重早退吞掉。
+   */
+  fun markRemoteStopped(streamId: String) {
+    val cleanId = streamId.trim()
+    if (cleanId.isEmpty()) return
+    runOnMain {
+      remotePlaying.remove(cleanId)
+      remoteBoundViewRefs.remove(cleanId)
+      remoteBoundModes.remove(cleanId)
+    }
+  }
+
+  /**
    * 远端静音采用「保持音频订阅 + 本地播放音量归零（setPlayVolume=0）」而非服务端停拉音频：
    * - 开麦前/暂停时本地绝对静音，零声音泄露；
    * - 收到 NETFACE_START / NETFACE_CONTINUE 时本地 0ms 瞬时恢复声音，避免弱网下服务端重新订阅音频超时无声。
@@ -267,15 +281,20 @@ object NetfaceVideoRegistry {
           backgroundColor = 0x000000
         }
       }
-      val playerCfg = if (activeRoomId.isNotEmpty()) {
-        ZegoPlayerConfig().apply { roomID = activeRoomId }
+      if (remotePlaying.contains(streamId)) {
+        // 已在拉流时仅切换/挂载渲染画布，避免二次 startPlayingStream 扰动音频管线。
+        activeEngine.updatePlayingCanvas(streamId, canvas)
       } else {
-        null
-      }
-      if (playerCfg != null) {
-        activeEngine.startPlayingStream(streamId, canvas, playerCfg)
-      } else {
-        activeEngine.startPlayingStream(streamId, canvas)
+        val playerCfg = if (activeRoomId.isNotEmpty()) {
+          ZegoPlayerConfig().apply { roomID = activeRoomId }
+        } else {
+          null
+        }
+        if (playerCfg != null) {
+          activeEngine.startPlayingStream(streamId, canvas, playerCfg)
+        } else {
+          activeEngine.startPlayingStream(streamId, canvas)
+        }
       }
       applyRemoteAudioLocked(streamId)
       if (view != null) {

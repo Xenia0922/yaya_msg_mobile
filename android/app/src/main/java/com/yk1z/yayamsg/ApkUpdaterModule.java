@@ -19,9 +19,11 @@ import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -36,6 +38,38 @@ import java.util.concurrent.atomic.AtomicReference;
 public class ApkUpdaterModule extends ReactContextBaseJavaModule {
   private static final String NAME = "ApkUpdater";
   private static final String EVENT = "ApkUpdaterProgress";
+  private static final long REUSE_VERIFIED_APK_TTL_MS = 30L * 60L * 1000L;
+
+  private static final class VerifiedApk {
+    final String canonicalPath;
+    final long length;
+    final long lastModified;
+
+    VerifiedApk(String canonicalPath, long length, long lastModified) {
+      this.canonicalPath = canonicalPath;
+      this.length = length;
+      this.lastModified = lastModified;
+    }
+
+    boolean matches(String path, File file) {
+      return canonicalPath.equals(path)
+          && file.exists()
+          && file.isFile()
+          && file.length() == length
+          && file.lastModified() == lastModified;
+    }
+  }
+
+  private static final class VerifyFailureException extends Exception {
+    final String code;
+
+    VerifyFailureException(String code, String message) {
+      super(message);
+      this.code = code;
+    }
+  }
+
+  private volatile VerifiedApk lastVerified = null;
 
   private static final class DownloadTask {
     final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -155,6 +189,38 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
       io.execute(() -> {
         boolean promoted = false;
         try {
+          cleanupStaleUpdates(dir, safeName);
+
+          // 30 分钟内已下载并校验通过的同文件名安装包直接复用，避免授权返回或重开弹窗重复下载 80MB+。
+          if (out.exists()
+              && out.isFile()
+              && out.length() > 0
+              && (System.currentTimeMillis() - out.lastModified()) < REUSE_VERIFIED_APK_TTL_MS) {
+            try {
+              String outCanonical = out.getCanonicalPath();
+              VerifiedApk cached = lastVerified;
+              if (cached == null || !cached.matches(outCanonical, out)) {
+                emitProgress(out.length(), out.length(), "verifying");
+                verifyApkSinglePass(ctx, out);
+                lastVerified = new VerifiedApk(outCanonical, out.length(), out.lastModified());
+              } else {
+                emitProgress(out.length(), out.length(), "verifying");
+              }
+              if (task.cancelled.get() || activeDownload.get() != task) {
+                promise.reject("ECANCEL", "已取消下载");
+                return;
+              }
+              promise.resolve(out.getAbsolutePath());
+              return;
+            } catch (Throwable ignored) {
+              try {
+                out.delete();
+              } catch (Throwable ignored2) {
+              }
+              lastVerified = null;
+            }
+          }
+
           boolean ok = false;
           Exception last = null;
           try {
@@ -178,22 +244,15 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
             throw last != null ? last : new Exception("下载失败");
           }
 
-          PackageManager pm = ctx.getPackageManager();
-          PackageInfo info = pm.getPackageArchiveInfo(tempOut.getAbsolutePath(), 0);
-          if (info == null || !ctx.getPackageName().equals(info.packageName)) {
-            promise.reject("EBADAPK", "安装包校验失败（不是本应用的安装包）");
+          long apkBytes = tempOut.length();
+          emitProgress(apkBytes, apkBytes, "verifying");
+          try {
+            verifyApkSinglePass(ctx, tempOut);
+          } catch (VerifyFailureException vfe) {
+            promise.reject(vfe.code, vfe.getMessage());
             return;
           }
 
-          if (isDowngradeApk(pm, ctx.getPackageName(), info)) {
-            promise.reject("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
-            return;
-          }
-
-          if (!verifyApkSigner(ctx, tempOut)) {
-            promise.reject("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
-            return;
-          }
           if (task.cancelled.get() || activeDownload.get() != task) {
             promise.reject("ECANCEL", "已取消下载");
             return;
@@ -203,6 +262,11 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
             throw new Exception("保存安装包失败");
           }
           promoted = true;
+          try {
+            lastVerified = new VerifiedApk(out.getCanonicalPath(), out.length(), out.lastModified());
+          } catch (Throwable ignored) {
+            lastVerified = null;
+          }
           promise.resolve(out.getAbsolutePath());
         } catch (Exception e) {
           if (task.cancelled.get()) {
@@ -249,19 +313,15 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
             return;
           }
 
-          PackageManager pm = ctx.getPackageManager();
-          PackageInfo info = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0);
-          if (info == null || !ctx.getPackageName().equals(info.packageName)) {
-            promise.reject("EBADAPK", "安装包校验失败（不是本应用的安装包）");
-            return;
-          }
-          if (isDowngradeApk(pm, ctx.getPackageName(), info)) {
-            promise.reject("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
-            return;
-          }
-          if (!verifyApkSigner(ctx, f)) {
-            promise.reject("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
-            return;
+          VerifiedApk cached = lastVerified;
+          if (cached == null || !cached.matches(targetCanonical, f)) {
+            try {
+              verifyApkSinglePass(ctx, f);
+            } catch (VerifyFailureException vfe) {
+              promise.reject(vfe.code, vfe.getMessage());
+              return;
+            }
+            lastVerified = new VerifiedApk(targetCanonical, f.length(), f.lastModified());
           }
           install(ctx, f);
           promise.resolve(true);
@@ -298,24 +358,22 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
     return out;
   }
 
-  private static Set<String> apkSignerDigests(PackageManager pm, String apkPath) {
+  private static Set<String> signerDigestsFromInfo(PackageInfo pi) {
     Set<String> out = new HashSet<>();
+    if (pi == null) return out;
     try {
-      PackageInfo pi;
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        pi = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES);
-        if (pi == null || pi.signingInfo == null) return out;
+        if (pi.signingInfo == null) return out;
         Signature[] sigs = pi.signingInfo.hasMultipleSigners()
             ? pi.signingInfo.getApkContentsSigners()
             : pi.signingInfo.getSigningCertificateHistory();
         if (sigs != null) for (Signature s : sigs) out.add(sha256Hex(s.toByteArray()));
       } else {
-        pi = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES);
-        if (pi == null || pi.signatures == null) return out;
+        if (pi.signatures == null) return out;
         for (Signature s : pi.signatures) out.add(sha256Hex(s.toByteArray()));
       }
     } catch (Throwable t) {
-      Log.w("ApkUpdaterModule", "读取 APK 签名失败 path=" + apkPath, t);
+      Log.w("ApkUpdaterModule", "解析 APK 签名证书失败", t);
     }
     return out;
   }
@@ -336,21 +394,48 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
     }
   }
 
-  private boolean verifyApkSigner(ReactApplicationContext ctx, File apk) {
+  /** 单次解析 APK（包名 + 版本号 + 签名证书），避免多次整包扫描造成下载完成后卡顿数秒。 */
+  private void verifyApkSinglePass(ReactApplicationContext ctx, File apk)
+      throws VerifyFailureException {
     PackageManager pm = ctx.getPackageManager();
+    int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        ? PackageManager.GET_SIGNING_CERTIFICATES
+        : PackageManager.GET_SIGNATURES;
+    PackageInfo info = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+    if (info == null || !ctx.getPackageName().equals(info.packageName)) {
+      throw new VerifyFailureException("EBADAPK", "安装包校验失败（不是本应用的安装包）");
+    }
+    if (isDowngradeApk(pm, ctx.getPackageName(), info)) {
+      throw new VerifyFailureException("EDOWNGRADE", "安装包版本低于当前版本，已拒绝降级安装");
+    }
     Set<String> mine = installedSignerDigests(pm, ctx.getPackageName());
-    Set<String> theirs = apkSignerDigests(pm, apk.getAbsolutePath());
-    if (mine.isEmpty() || theirs.isEmpty()) {
-
-      Log.w("ApkUpdaterModule", "签名校验失败：证书集合为空 installed=" + mine.size() + " apk=" + theirs.size());
-      return false;
+    Set<String> theirs = signerDigestsFromInfo(info);
+    if (mine.isEmpty() || theirs.isEmpty() || !mine.equals(theirs)) {
+      Log.w(
+          "ApkUpdaterModule",
+          "签名校验失败：installed=" + mine.size() + " apk=" + theirs.size());
+      throw new VerifyFailureException("EBADSIGN", "安装包签名校验失败（签名与本应用不一致，已拒绝安装）");
     }
-    if (!mine.equals(theirs)) {
+  }
 
-      Log.w("ApkUpdaterModule", "签名校验失败：证书集合不一致 installed=" + mine.size() + " apk=" + theirs.size());
-      return false;
+  private static void cleanupStaleUpdates(File dir, String keepName) {
+    try {
+      File[] files = dir.listFiles();
+      if (files == null) return;
+      long now = System.currentTimeMillis();
+      for (File f : files) {
+        if (!f.isFile()) continue;
+        String name = f.getName();
+        if (name.equals(keepName)) continue;
+        if (name.endsWith(".apk") || (name.contains(".tmp.") && now - f.lastModified() > 10 * 60 * 1000L)) {
+          try {
+            f.delete();
+          } catch (Throwable ignored) {
+          }
+        }
+      }
+    } catch (Throwable ignored) {
     }
-    return true;
   }
 
   private static String safeUpdateFileName(String raw) {
@@ -381,7 +466,7 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
   private boolean downloadToFile(String url, File out, DownloadTask task) throws Exception {
     HttpURLConnection conn = null;
     InputStream in = null;
-    FileOutputStream fos = null;
+    OutputStream fos = null;
     try {
       String current = url;
       for (int hop = 0; hop < 5; hop++) {
@@ -396,10 +481,11 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
           throw new Exception("已取消下载");
         }
         conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(60000);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(20000);
         conn.setRequestProperty("User-Agent", "yaya-msg-updater");
         conn.setRequestProperty("Accept", "application/octet-stream");
+        conn.setRequestProperty("Accept-Encoding", "identity");
         conn.connect();
         int code = conn.getResponseCode();
         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -418,8 +504,8 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
 
       long total = conn.getContentLengthLong();
       in = conn.getInputStream();
-      fos = new FileOutputStream(out);
-      byte[] buf = new byte[64 * 1024];
+      fos = new BufferedOutputStream(new FileOutputStream(out), 256 * 1024);
+      byte[] buf = new byte[128 * 1024];
       long received = 0;
       long lastEmit = 0;
       int n;
@@ -428,13 +514,13 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
         fos.write(buf, 0, n);
         received += n;
         long now = System.currentTimeMillis();
-        if (now - lastEmit > 200) {
+        if (now - lastEmit >= 200) {
           lastEmit = now;
-          emitProgress(received, total);
+          emitProgress(received, total, "downloading");
         }
       }
       fos.flush();
-      emitProgress(received, total > 0 ? total : received);
+      emitProgress(received, total > 0 ? total : received, "downloading");
       return received > 0;
     } finally {
       if (conn != null) task.connection.compareAndSet(conn, null);
@@ -444,13 +530,14 @@ public class ApkUpdaterModule extends ReactContextBaseJavaModule {
     }
   }
 
-  private void emitProgress(long received, long total) {
+  private void emitProgress(long received, long total, String stage) {
     ReactApplicationContext ctx = getReactApplicationContext();
     try {
       if (!ctx.hasActiveReactInstance()) return;
       WritableMap payload = Arguments.createMap();
       payload.putDouble("received", received);
       payload.putDouble("total", total);
+      payload.putString("stage", stage);
       ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit(EVENT, payload);
     } catch (Throwable ignored) {
     }

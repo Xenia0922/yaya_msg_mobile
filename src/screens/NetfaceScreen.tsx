@@ -319,6 +319,9 @@ export default function NetfaceScreen() {
   const lastAudioRecoverAtRef = useRef(0);
   const audioRecoverBusyRef = useRef(false);
   const starPlayerNetInterruptedAtRef = useRef(0);
+  const roomReconnectingRef = useRef(false);
+  const adminStreamActiveRef = useRef(false);
+  const lastSyncAudioKeyRef = useRef('');
   const adminAudioUserTouchedRef = useRef(false);
   const [endingBusy, setEndingBusy] = useState(false);
   const [midnightSecs, setMidnightSecs] = useState<number | null>(null);
@@ -477,6 +480,9 @@ export default function NetfaceScreen() {
     lastAudioRecoverAtRef.current = 0;
     audioRecoverBusyRef.current = false;
     starPlayerNetInterruptedAtRef.current = 0;
+    roomReconnectingRef.current = false;
+    adminStreamActiveRef.current = false;
+    lastSyncAudioKeyRef.current = '';
     setAudioRecovering(false);
     setMemberAudioHealth({
       status: 'ok',
@@ -498,14 +504,25 @@ export default function NetfaceScreen() {
     } else {
       starAudibleSinceRef.current = 0;
     }
-    muteNetfaceMicrophone(cur.muted || !audible || appBackgroundedRef.current);
-    muteNetfaceRemoteAudio(cur.starStreamId, !audible);
-    if (cur.adminStreamId) {
-      const adminAudible =
-        !cur.ending &&
+    const micMuted = cur.muted || !audible || appBackgroundedRef.current;
+    const starMuted = !audible;
+    const adminAudible = cur.adminStreamId
+      ? !cur.ending &&
         !cur.finishedReason &&
         signalHealthyRef.current &&
-        adminAudioEnabledRef.current;
+        adminAudioEnabledRef.current
+      : false;
+    const syncKey = `${cur.starStreamId}:${starMuted ? 1 : 0}|${cur.adminStreamId || '-'}:${adminAudible ? 0 : 1}|mic:${micMuted ? 1 : 0}|s:${cur.started ? 1 : 0}|p:${cur.paused ? 1 : 0}|sig:${signalHealthyRef.current ? 1 : 0}`;
+    if (syncKey !== lastSyncAudioKeyRef.current) {
+      lastSyncAudioKeyRef.current = syncKey;
+      logInfo(
+        `[netface.audio] sync starMuted=${starMuted} adminMuted=${!adminAudible} micMuted=${micMuted} started=${cur.started} paused=${cur.paused} signal=${signalHealthyRef.current}`,
+        'netface',
+      );
+    }
+    muteNetfaceMicrophone(micMuted);
+    muteNetfaceRemoteAudio(cur.starStreamId, starMuted);
+    if (cur.adminStreamId) {
       muteNetfaceRemoteAudio(cur.adminStreamId, !adminAudible);
     }
   }, []);
@@ -526,8 +543,14 @@ export default function NetfaceScreen() {
       try {
         if (mode === 'restart' && cur.starStreamId) {
           starAudioFirstFrameAtRef.current = 0;
+          starQualityRef.current = null;
+          if (starAudibleSinceRef.current > 0) {
+            starAudibleSinceRef.current = Date.now();
+          }
           await stopNetfacePlaying(cur.starStreamId).catch(() => {});
           if (sessionRef.current?.starStreamId === cur.starStreamId && rtcReadyRef.current) {
+            // 先重申静音/音量期望再拉流，避免 stopPlayingStream 清掉 mute 表后拉流瞬间短漏声。
+            syncAudioNow(sessionRef.current);
             await startNetfacePlaying(cur.starStreamId);
           }
         }
@@ -557,13 +580,13 @@ export default function NetfaceScreen() {
       if (now - lastAudioDiagCheckAtRef.current >= 3000) {
         lastAudioDiagCheckAtRef.current = now;
         void getNetfaceAudioOutputDiagnostics().then((diag) => {
-          if (!diag) return;
+          if (!diag || !mountedRef.current || sessionRef.current !== cur) return;
           // Android audioMode: 0=MODE_NORMAL(走媒体音量), 2=IN_CALL / 3=IN_COMMUNICATION(走通话音量); iOS 为 -1(走系统输出音量)
           const useMediaVol = diag.audioMode === 0 && diag.mediaMaxVolume > 0;
           outputVolumeZeroRef.current = useMediaVol
             ? diag.mediaVolume === 0
             : diag.voiceMaxVolume > 0 && diag.voiceVolume === 0;
-          if (diag.route && diag.route !== 'unknown' && mountedRef.current) {
+          if (diag.route && diag.route !== 'unknown') {
             setAudioRoute((prev) => (prev === diag.route ? prev : diag.route));
           }
         });
@@ -583,6 +606,7 @@ export default function NetfaceScreen() {
         playerNetInterrupted:
           starPlayerNetInterruptedAtRef.current > 0 &&
           now - starPlayerNetInterruptedAtRef.current <= 8000,
+        roomReconnecting: roomReconnectingRef.current,
       });
 
       if (lastAudioHealthStatusRef.current !== nextHealth.status) {
@@ -981,22 +1005,8 @@ export default function NetfaceScreen() {
       showToast(reasonKey ? t(reasonKey) : reason);
 
       if (lobbyChatRoomIdRef.current) {
-        const lobbyRoom = lobbyChatRoomIdRef.current;
-        const ctrl = signalControllerRef.current;
-        if (ctrl?.healthy) {
-          signalRoomIdRef.current = lobbyRoom;
-          void ctrl.switchRoom(lobbyRoom).catch(() => {
-            if (
-              mountedRef.current &&
-              !sessionRef.current &&
-              lobbyChatRoomIdRef.current === lobbyRoom
-            ) {
-              void connectLobbySignalsRef.current(lobbyRoom);
-            }
-          });
-        } else {
-          void connectLobbySignalsRef.current(lobbyRoom);
-        }
+        // 统一经 connectLobbySignalsRef 串行化（内部已对健康通道自动 switchRoom 热切，避免并发 E_BUSY）。
+        void connectLobbySignalsRef.current(lobbyChatRoomIdRef.current);
       }
 
       if (releaseQuota) {
@@ -2003,12 +2013,29 @@ export default function NetfaceScreen() {
         enableNetfaceCamera(true);
         setNetfaceFrontCamera(true);
         rtcReadyRef.current = true;
+        logInfo(
+          `[netface.rtc] join room=${room.roomId} imRoom=${imRoomId} star=${room.starStreamId} admin=${room.adminStreamId || '-'} started=${nextSession.started} paused=${nextSession.paused} rem=${computeRemainingSeconds(nextSession, Date.now())}s`,
+          'netface',
+        );
+        void getNetfaceAudioOutputDiagnostics()
+          .then((diag) => {
+            if (!diag || !mountedRef.current || sessionRef.current !== nextSession) return;
+            logInfo(
+              `[netface.audio] init diag route=${diag.route} mode=${diag.audioMode} voice=${diag.voiceVolume}/${diag.voiceMaxVolume} media=${diag.mediaVolume}/${diag.mediaMaxVolume}`,
+              'netface',
+            );
+          })
+          .catch(() => {});
 
         clearRtcListeners();
         rtcUnsubsRef.current.push(
           onNetfaceRoomState((e) => {
             const cur = sessionRef.current;
             if (!cur || (e.roomId && e.roomId !== cur.roomId)) return;
+            logInfo(
+              `[netface.rtc] roomState state=${e.state} err=${e.errorCode} room=${e.roomId} joined=${cur.joined}`,
+              'netface',
+            );
             if (isNetfaceRoomErrorFatal(e.state, e.errorCode)) {
               logWarn(
                 `[netface] fatal room state state=${e.state} errorCode=${e.errorCode} roomId=${e.roomId}`,
@@ -2022,13 +2049,14 @@ export default function NetfaceScreen() {
             }
             if (cur.ending) return;
             if (e.state === 2) {
+              roomReconnectingRef.current = false;
               if (!signalHealthyRef.current && !signalGraceTimerRef.current) {
                 finishInteractionRef.current(t('实时通知中断，已停止音视频，请重新进入房间'), true);
                 return;
               }
               // 首次进房与断线重连都要重新拉起预览/推流；ensurePublishing 内部去重。
               ensurePublishing(cur);
-              // 断线重连恢复房间后，若成员流仍在线但处于停拉态，自动补拉成员流。
+              // 断线重连恢复房间后，若成员流/工作人员流仍在线但处于停拉态，自动补拉。
               if (
                 cur.joined &&
                 starStreamActiveRef.current &&
@@ -2037,6 +2065,14 @@ export default function NetfaceScreen() {
               ) {
                 syncAudioNow(sessionRef.current);
                 void startNetfacePlaying(cur.starStreamId)
+                  .then(() => {
+                    syncAudioNow(sessionRef.current);
+                  })
+                  .catch(() => {});
+              }
+              if (cur.joined && adminStreamActiveRef.current && cur.adminStreamId) {
+                syncAudioNow(sessionRef.current);
+                void startNetfacePlaying(cur.adminStreamId)
                   .then(() => {
                     syncAudioNow(sessionRef.current);
                   })
@@ -2057,6 +2093,8 @@ export default function NetfaceScreen() {
             } else {
               // 1002051 (RoomConnectTemporaryBroken) 等临时断网时 ZEGO SDK 会自动重连，
               // 保留会话并提示「音视频重连中」，不再直接踢出房间。
+              const isReconnect = cur.joined || Boolean(e.errorCode);
+              roomReconnectingRef.current = isReconnect;
               if (e.errorCode) {
                 logWarn(
                   `[netface] room reconnecting state=${e.state} errorCode=${e.errorCode} roomId=${e.roomId}`,
@@ -2065,9 +2103,10 @@ export default function NetfaceScreen() {
               }
               publishingTokenRef.current += 1;
               publishingRef.current = false;
+              publishingPromiseRef.current = null;
               const updated: NetfaceCallSession = {
                 ...cur,
-                rtcStatus: '音视频重连中',
+                rtcStatus: isReconnect ? '音视频重连中' : '正在连接音视频',
               };
               sessionRef.current = updated;
               setSession(updated);
@@ -2078,11 +2117,19 @@ export default function NetfaceScreen() {
             if (!cur || cur.ending || (e.roomId && e.roomId !== cur.roomId)) return;
             for (const s of e.streamList) {
               if (s.streamId === cur.starStreamId) {
+                logInfo(
+                  `[netface.rtc] stream star ${e.updateType === 0 ? 'ADD' : 'DEL'} id=${s.streamId}`,
+                  'netface',
+                );
                 if (e.updateType === 0) {
                   starStreamActiveRef.current = true;
                   starAudioFirstFrameAtRef.current = 0;
                   starRemoteMicStateRef.current = null;
+                  starQualityRef.current = null;
                   starPlayerNetInterruptedAtRef.current = 0;
+                  if (starAudibleSinceRef.current > 0) {
+                    starAudibleSinceRef.current = Date.now();
+                  }
                   // 先登记当前应静音/放音状态，再拉流，确保 startPlayingStream 后立刻以 setPlayVolume=0/100 生效。
                   syncAudioNow(cur);
                   void startNetfacePlaying(s.streamId)
@@ -2099,6 +2146,7 @@ export default function NetfaceScreen() {
                   starStreamActiveRef.current = false;
                   starPlayerStateRef.current = 0;
                   starAudioFirstFrameAtRef.current = 0;
+                  starQualityRef.current = null;
                   starPlayerNetInterruptedAtRef.current = 0;
                   void stopNetfacePlaying(s.streamId).catch(() => {});
                   setRemoteFirstFrame(false);
@@ -2106,7 +2154,12 @@ export default function NetfaceScreen() {
                 continue;
               }
               if (cur.adminStreamId && s.streamId === cur.adminStreamId) {
+                logInfo(
+                  `[netface.rtc] stream admin ${e.updateType === 0 ? 'ADD' : 'DEL'} id=${s.streamId}`,
+                  'netface',
+                );
                 if (e.updateType === 0) {
+                  adminStreamActiveRef.current = true;
                   syncAudioNow(cur);
                   void startNetfacePlaying(s.streamId)
                     .then(() => {
@@ -2119,6 +2172,7 @@ export default function NetfaceScreen() {
                       );
                     });
                 } else {
+                  adminStreamActiveRef.current = false;
                   void stopNetfacePlaying(s.streamId).catch(() => {});
                 }
                 continue;
@@ -2133,14 +2187,22 @@ export default function NetfaceScreen() {
             const cur = sessionRef.current;
             if (!cur) return;
             if (e.role === 'remote' && e.streamId === cur.starStreamId) {
+              logInfo(`[netface.rtc] star video first frame (${e.streamId})`, 'netface');
               setRemoteFirstFrame(true);
             }
           }),
           onNetfaceAudioFirstFrame((e) => {
             const cur = sessionRef.current;
-            if (!cur || e.streamId !== cur.starStreamId) return;
-            starAudioFirstFrameAtRef.current = Date.now();
-            logInfo(`[netface.audio] star audio first frame received (${e.streamId})`, 'netface');
+            if (!cur) return;
+            if (e.streamId === cur.starStreamId) {
+              starAudioFirstFrameAtRef.current = Date.now();
+              logInfo(`[netface.audio] star audio first frame received (${e.streamId})`, 'netface');
+            } else if (cur.adminStreamId && e.streamId === cur.adminStreamId) {
+              logInfo(
+                `[netface.audio] admin audio first frame received (${e.streamId})`,
+                'netface',
+              );
+            }
           }),
           onNetfaceRemoteMicState((e) => {
             const cur = sessionRef.current;
@@ -2163,9 +2225,14 @@ export default function NetfaceScreen() {
             };
           }),
           onNetfaceAudioRouteChange((r) => {
+            logInfo(`[netface.audio] route=${r}`, 'netface');
             if (mountedRef.current) setAudioRoute(r);
           }),
           onNetfacePublisherState((e) => {
+            logInfo(
+              `[netface.rtc] publisherState state=${e.state} err=${e.errorCode} stream=${e.streamId}`,
+              'netface',
+            );
             if (e.errorCode && sessionRef.current) {
               showToast(t('音视频发送失败 ({code})，请检查网络', { code: e.errorCode }));
             }
@@ -2173,6 +2240,10 @@ export default function NetfaceScreen() {
           onNetfacePlayerState((e) => {
             const cur = sessionRef.current;
             if (!cur) return;
+            logInfo(
+              `[netface.rtc] playerState stream=${e.streamId} state=${e.state} err=${e.errorCode}`,
+              'netface',
+            );
             if (e.streamId === cur.starStreamId) {
               starPlayerStateRef.current = e.state;
               if (e.state === 2 && !e.errorCode) {

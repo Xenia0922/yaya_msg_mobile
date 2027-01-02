@@ -13,6 +13,7 @@ import { fontFamily, usePalette } from '../theme';
 import { APPLE_SPRING_STANDARD } from '../theme/motion';
 import { translate, useI18n } from '../i18n';
 import { hapticError, hapticLight, hapticSelection } from '../utils/haptics';
+import AppToast from './AppToast';
 import { SquircleView } from './SquircleView';
 
 const EXIT_DURATION_MS = 140;
@@ -375,6 +376,7 @@ export function AppDialogHost() {
             </SquircleView>
           </Reanimated.View>
         </View>
+        <AppToast passive />
       </View>
     </Modal>
   );
