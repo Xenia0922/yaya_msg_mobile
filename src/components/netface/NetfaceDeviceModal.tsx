@@ -16,23 +16,30 @@ import {
   enableNetfaceCamera,
   getNetfaceAudioRoute,
   isNetfaceRtcAvailable,
+  isNetfaceSpeedTestSupported,
   muteNetfaceMicrophone,
   NetfaceVideoView,
   onNetfaceAudioRouteChange,
   onNetfaceCapturedSoundLevel,
   onNetfaceDeviceException,
   onNetfaceFirstFrame,
+  onNetfaceNetworkSpeedTestError,
+  onNetfaceNetworkSpeedTestQuality,
   requestNetfacePermissions,
   setNetfaceSpeakerRoute,
+  startNetfaceNetworkSpeedTest,
   startNetfacePreview,
   startNetfaceSoundLevel,
+  stopNetfaceNetworkSpeedTest,
   stopNetfacePreview,
   stopNetfaceSoundLevel,
   setNetfaceFrontCamera,
   type NetfaceAudioRoute,
+  type NetfaceSpeedTestQuality,
 } from '../../native/NetfaceRtc';
 import { claimAudioFocus, releaseAudioFocus } from '../../services/audioFocus';
 import { setNetfacePipSuppressed } from '../../utils/pip';
+import { logInfo, logWarn } from '../../utils/runtimeLog';
 import { hapticSelection } from '../../utils/haptics';
 import { fontFamily, usePalette } from '../../theme';
 import { useI18n } from '../../i18n';
@@ -50,6 +57,14 @@ interface Props {
 }
 
 const SOUND_BARS = 18;
+const SPEED_TEST_DURATION_MS = 8000;
+const SPEED_TEST_UPLINK_KBPS = 900;
+const SPEED_TEST_DOWNLINK_KBPS = 1500;
+
+function qualityRank(level: number): number {
+  if (level >= 0 && level <= 4) return level;
+  return -1;
+}
 
 export default function NetfaceDeviceModal({
   visible,
@@ -76,6 +91,10 @@ export default function NetfaceDeviceModal({
   const [speakerOn, setSpeakerOn] = useState(true);
   const [audioRoute, setAudioRoute] = useState<NetfaceAudioRoute>('speaker');
   const [btHint, setBtHint] = useState('');
+  const [speedState, setSpeedState] = useState<'idle' | 'testing' | 'done' | 'error'>('idle');
+  const [speedError, setSpeedError] = useState('');
+  const [uplinkQuality, setUplinkQuality] = useState<NetfaceSpeedTestQuality | null>(null);
+  const [downlinkQuality, setDownlinkQuality] = useState<NetfaceSpeedTestQuality | null>(null);
 
   const sessionGenRef = useRef(0);
   const wasVisibleRef = useRef(false);
@@ -87,6 +106,11 @@ export default function NetfaceDeviceModal({
   frontCameraRef.current = frontCamera;
   const micTestingRef = useRef(micTesting);
   micTestingRef.current = micTesting;
+  const speedStateRef = useRef(speedState);
+  speedStateRef.current = speedState;
+  const speedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const uplinkRef = useRef<NetfaceSpeedTestQuality | null>(null);
+  const downlinkRef = useRef<NetfaceSpeedTestQuality | null>(null);
   const previewSuspendedRef = useRef(false);
   const busyRef = useRef(false);
   const onBusyChangeRef = useRef(onBusyChange);
@@ -120,9 +144,31 @@ export default function NetfaceDeviceModal({
     [t],
   );
 
+  const clearSpeedTimer = useCallback(() => {
+    if (speedTimerRef.current) {
+      clearTimeout(speedTimerRef.current);
+      speedTimerRef.current = null;
+    }
+  }, []);
+
+  const stopSpeedTest = useCallback(
+    (nextState: 'idle' | 'done' | 'error' = 'done') => {
+      clearSpeedTimer();
+      try {
+        stopNetfaceNetworkSpeedTest();
+      } catch {}
+      setSpeedState((prev) => (prev === 'testing' ? nextState : prev));
+    },
+    [clearSpeedTimer],
+  );
+
   const cleanup = useCallback(
     async (expectedGen?: number) => {
       previewSuspendedRef.current = false;
+      clearSpeedTimer();
+      try {
+        stopNetfaceNetworkSpeedTest();
+      } catch {}
       try {
         stopNetfaceSoundLevel();
       } catch {}
@@ -144,7 +190,7 @@ export default function NetfaceDeviceModal({
         notifyBusy(false);
       }
     },
-    [notifyBusy],
+    [clearSpeedTimer, notifyBusy],
   );
 
   const setup = useCallback(async () => {
@@ -156,6 +202,13 @@ export default function NetfaceDeviceModal({
     setMicTesting(false);
     setSoundLevel(0);
     setBtHint('');
+    clearSpeedTimer();
+    setSpeedState('idle');
+    setSpeedError('');
+    setUplinkQuality(null);
+    setDownlinkQuality(null);
+    uplinkRef.current = null;
+    downlinkRef.current = null;
 
     claimAudioFocus('netface');
     setNetfacePipSuppressed(true);
@@ -209,7 +262,7 @@ export default function NetfaceDeviceModal({
       setErrorText(String(err?.message || err || t('设备检查失败')));
       await cleanup(gen);
     }
-  }, [cleanup, notifyBusy, t]);
+  }, [cleanup, clearSpeedTimer, notifyBusy, t]);
 
   useEffect(() => {
     if (!visible) {
@@ -235,6 +288,20 @@ export default function NetfaceDeviceModal({
       setInitState('error');
       setErrorText(t('设备采集异常，请检查系统相机/麦克风占用或权限'));
     });
+    const offSpeedQuality = onNetfaceNetworkSpeedTestQuality((q) => {
+      if (q.type === 'downlink') {
+        downlinkRef.current = q;
+        setDownlinkQuality(q);
+      } else {
+        uplinkRef.current = q;
+        setUplinkQuality(q);
+      }
+    });
+    const offSpeedErr = onNetfaceNetworkSpeedTestError((e) => {
+      logWarn(`[netface.speed] error type=${e.type} code=${e.errorCode}`, 'netface');
+      setSpeedError(t('测速中断 ({code})，请检查网络连接', { code: e.errorCode }));
+      stopSpeedTest('error');
+    });
 
     const sessionGen = sessionGenRef;
     void setup();
@@ -244,6 +311,8 @@ export default function NetfaceDeviceModal({
       offSound();
       offRoute();
       offDevErr();
+      offSpeedQuality();
+      offSpeedErr();
       const closeGen = sessionGen.current + 1;
       sessionGen.current = closeGen;
       if (wasVisibleRef.current) {
@@ -251,7 +320,7 @@ export default function NetfaceDeviceModal({
         void cleanup(closeGen);
       }
     };
-  }, [cleanup, setup, t, visible]);
+  }, [cleanup, setup, stopSpeedTest, t, visible]);
 
   // 后台关闭摄像头预览（隐私/省电），回前台且弹窗仍可见且引擎就绪时恢复。
   useEffect(() => {
@@ -272,6 +341,9 @@ export default function NetfaceDeviceModal({
             stopNetfaceSoundLevel();
           } catch {}
         }
+        if (speedStateRef.current === 'testing') {
+          stopSpeedTest(uplinkRef.current || downlinkRef.current ? 'done' : 'idle');
+        }
         return;
       }
       if (
@@ -288,7 +360,7 @@ export default function NetfaceDeviceModal({
       }
     });
     return () => sub.remove();
-  }, []);
+  }, [stopSpeedTest]);
 
   const toggleMicTest = () => {
     if (initState !== 'ready') return;
@@ -320,6 +392,103 @@ export default function NetfaceDeviceModal({
     setSpeakerOn(next);
     setNetfaceSpeakerRoute(next);
   };
+
+  const toggleSpeedTest = () => {
+    if (initState !== 'ready' || !isNetfaceSpeedTestSupported()) return;
+    hapticSelection();
+    if (speedState === 'testing') {
+      stopSpeedTest(uplinkRef.current || downlinkRef.current ? 'done' : 'idle');
+      return;
+    }
+    clearSpeedTimer();
+    setSpeedError('');
+    setUplinkQuality(null);
+    setDownlinkQuality(null);
+    uplinkRef.current = null;
+    downlinkRef.current = null;
+    setSpeedState('testing');
+    void startNetfaceNetworkSpeedTest(SPEED_TEST_UPLINK_KBPS, SPEED_TEST_DOWNLINK_KBPS, 1500)
+      .then(() => {
+        if (!visibleRef.current || speedStateRef.current !== 'testing') return;
+        speedTimerRef.current = setTimeout(() => {
+          speedTimerRef.current = null;
+          const up = uplinkRef.current;
+          const dn = downlinkRef.current;
+          logInfo(
+            `[netface.speed] done up=${up ? `${up.rtt}ms/${(up.packetLostRate * 100).toFixed(1)}%/q${up.quality}` : '-'} dn=${dn ? `${dn.rtt}ms/${(dn.packetLostRate * 100).toFixed(1)}%/q${dn.quality}` : '-'}`,
+            'netface',
+          );
+          if (!up && !dn) {
+            setSpeedError(t('未收到测速响应，请检查当前网络'));
+            stopSpeedTest('error');
+          } else {
+            stopSpeedTest('done');
+          }
+        }, SPEED_TEST_DURATION_MS);
+      })
+      .catch((err: any) => {
+        logWarn(`[netface.speed] start failed: ${String(err?.message || err)}`, 'netface');
+        setSpeedError(t('测速启动失败，请稍后重试'));
+        stopSpeedTest('error');
+      });
+  };
+
+  const qualityBadge = (q: NetfaceSpeedTestQuality | null) => {
+    if (!q)
+      return {
+        label: speedState === 'testing' ? t('测试中…') : '--',
+        color: palette.labelTertiary,
+      };
+    switch (q.quality) {
+      case 0:
+        return { label: t('流畅'), color: palette.success };
+      case 1:
+        return { label: t('良好'), color: palette.success };
+      case 2:
+        return { label: t('一般'), color: palette.warning };
+      case 3:
+      case 4:
+        return { label: t('较差'), color: palette.danger };
+      default:
+        return { label: t('检测中'), color: palette.labelSecondary };
+    }
+  };
+
+  const speedVerdict = (() => {
+    if (speedState === 'error') {
+      return {
+        text: speedError || t('当前网络波动较大，通话可能卡顿或断声，建议切换网络'),
+        color: palette.danger,
+      };
+    }
+    const ranks = [uplinkQuality, downlinkQuality]
+      .map((item) => (item ? qualityRank(item.quality) : -1))
+      .filter((r) => r >= 0);
+    if (!ranks.length) {
+      if (speedState === 'testing') {
+        return {
+          text: t('正在向云握节点测试上/下行延迟与丢包（约 8 秒）…'),
+          color: palette.labelTertiary,
+        };
+      }
+      return {
+        text: t('直接测试本机到云握音视频节点的上/下行稳定性'),
+        color: palette.labelTertiary,
+      };
+    }
+    const worst = Math.max(...ranks);
+    if (worst <= 1) {
+      return { text: t('网络状态良好，适合 1v1 云握通话'), color: palette.success };
+    }
+    if (worst === 2) {
+      return { text: t('网络一般，建议靠近路由器或切换 5G 信号'), color: palette.warning };
+    }
+    return { text: t('当前网络波动较大，通话可能卡顿或断声，建议切换网络'), color: palette.danger };
+  })();
+
+  const speedSupported = isNetfaceSpeedTestSupported();
+  const upBadge = qualityBadge(uplinkQuality);
+  const dnBadge = qualityBadge(downlinkQuality);
 
   const activeBars = micTesting ? Math.round((soundLevel / 100) * SOUND_BARS) : 0;
   const cardWidth = Math.min(windowWidth - 36, 420);
@@ -463,6 +632,83 @@ export default function NetfaceDeviceModal({
           </View>
         </View>
 
+        {speedSupported ? (
+          <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
+            <View style={styles.sectionTopRow}>
+              <View style={styles.sectionTitleRow}>
+                {speedState === 'testing' ? (
+                  <View style={[styles.activeDot, { backgroundColor: palette.tint }]} />
+                ) : null}
+                <Text style={[styles.sectionTitle, { color: palette.label }]}>
+                  {t('云握网速检测')}
+                </Text>
+              </View>
+              <ScalePressable
+                style={[
+                  styles.smallAction,
+                  {
+                    backgroundColor: speedState === 'testing' ? palette.danger : palette.tint,
+                    opacity: initState === 'ready' ? 1 : 0.45,
+                  },
+                ]}
+                disabled={initState !== 'ready'}
+                onPress={toggleSpeedTest}
+              >
+                <Text style={{ color: palette.onTint, fontSize: 12, fontWeight: '800' }}>
+                  {speedState === 'testing'
+                    ? t('停止测速')
+                    : speedState === 'done' || speedState === 'error'
+                      ? t('重新测速')
+                      : t('开始测速')}
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {speedState !== 'idle' || uplinkQuality || downlinkQuality ? (
+              <View style={styles.speedGrid}>
+                <View style={[styles.speedCell, { backgroundColor: palette.surfaceElevated }]}>
+                  <View style={styles.speedCellHead}>
+                    <Text style={[styles.speedCellTitle, { color: palette.labelSecondary }]}>
+                      {t('上行（发往成员）')}
+                    </Text>
+                    <Text style={[styles.speedBadge, { color: upBadge.color }]}>
+                      {upBadge.label}
+                    </Text>
+                  </View>
+                  <Text style={[styles.speedMetric, { color: palette.label }]} numberOfLines={1}>
+                    {uplinkQuality
+                      ? `${uplinkQuality.rtt}ms · ${t('丢包')} ${(uplinkQuality.packetLostRate * 100).toFixed(1)}%`
+                      : speedState === 'testing'
+                        ? t('采样中…')
+                        : '--'}
+                  </Text>
+                </View>
+                <View style={[styles.speedCell, { backgroundColor: palette.surfaceElevated }]}>
+                  <View style={styles.speedCellHead}>
+                    <Text style={[styles.speedCellTitle, { color: palette.labelSecondary }]}>
+                      {t('下行（成员音画）')}
+                    </Text>
+                    <Text style={[styles.speedBadge, { color: dnBadge.color }]}>
+                      {dnBadge.label}
+                    </Text>
+                  </View>
+                  <Text style={[styles.speedMetric, { color: palette.label }]} numberOfLines={1}>
+                    {downlinkQuality
+                      ? `${downlinkQuality.rtt}ms · ${t('丢包')} ${(downlinkQuality.packetLostRate * 100).toFixed(1)}%`
+                      : speedState === 'testing'
+                        ? t('采样中…')
+                        : '--'}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
+            <Text style={[styles.sectionHint, { color: speedVerdict.color }]}>
+              {speedVerdict.text}
+            </Text>
+          </View>
+        ) : null}
+
         {onToggleAdminAudio ? (
           <View style={[styles.sectionBox, { backgroundColor: palette.fill2 }]}>
             <View style={styles.sectionTopRow}>
@@ -580,6 +826,28 @@ const styles = StyleSheet.create({
   },
   meterRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 10, height: 18 },
   meterBar: { flex: 1, height: 12, borderRadius: 4, borderCurve: 'continuous' },
+  speedGrid: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  speedCell: {
+    flex: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderCurve: 'continuous',
+  },
+  speedCellHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  speedCellTitle: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '600', flexShrink: 1 },
+  speedBadge: { fontSize: 11, fontFamily: fontFamily.system, fontWeight: '800' },
+  speedMetric: {
+    fontSize: 12,
+    fontFamily: fontFamily.system,
+    fontWeight: '700',
+    marginTop: 4,
+  },
   btWarning: { fontSize: 11, marginTop: 8, lineHeight: 16 },
   footerRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 14 },
   btnSecondary: {

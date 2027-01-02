@@ -533,6 +533,8 @@ RCT_EXPORT_MODULE(NetfaceRtc)
     @"NetfaceRtc:playerQualityUpdate",
     @"NetfaceRtc:videoSizeChanged",
     @"NetfaceRtc:localDeviceException",
+    @"NetfaceRtc:networkSpeedTestQuality",
+    @"NetfaceRtc:networkSpeedTestError",
   ];
 }
 
@@ -727,6 +729,24 @@ RCT_EXPORT_MODULE(NetfaceRtc)
   }];
 }
 
+- (void)onNetworkSpeedTestQualityUpdate:(ZegoNetworkSpeedTestQuality *)quality type:(ZegoNetworkSpeedTestType)type {
+  if (!quality) return;
+  [self emitEvent:@"NetfaceRtc:networkSpeedTestQuality" body:@{
+    @"type": type == ZegoNetworkSpeedTestTypeDownlink ? @"downlink" : @"uplink",
+    @"connectCost": @((NSInteger)quality.connectCost),
+    @"rtt": @((NSInteger)quality.rtt),
+    @"packetLostRate": @(quality.packetLostRate),
+    @"quality": @((NSInteger)quality.quality),
+  }];
+}
+
+- (void)onNetworkSpeedTestError:(int)errorCode type:(ZegoNetworkSpeedTestType)type {
+  [self emitEvent:@"NetfaceRtc:networkSpeedTestError" body:@{
+    @"errorCode": @(errorCode),
+    @"type": type == ZegoNetworkSpeedTestTypeDownlink ? @"downlink" : @"uplink",
+  }];
+}
+
 #pragma mark - React Methods
 
 - (void)ensurePermissionForMediaType:(AVMediaType)mediaType completion:(void (^)(BOOL granted))completion {
@@ -847,6 +867,7 @@ RCT_EXPORT_METHOD(requestPermissions:(RCTPromiseResolveBlock)resolve rejecter:(R
   [UIApplication sharedApplication].idleTimerDisabled = NO;
 
   [eng stopSoundLevelMonitor];
+  [eng stopNetworkSpeedTest];
   [eng muteMicrophone:YES];
   [eng enableCamera:NO];
   [eng stopPublishingStream];
@@ -946,6 +967,7 @@ RCT_EXPORT_METHOD(loginRoom:(NSString *)roomId userId:(NSString *)userId userNam
       reject(@"E_PARAM", @"缺少有效的房间或用户标识", nil);
       return;
     }
+    [self->_engine stopNetworkSpeedTest];
     self->_activeRoomId = [cleanRoomId copy];
     [[YayaNetfaceVideoRegistry shared] setActiveRoomId:cleanRoomId];
     if (!self->_audioSessionActive) {
@@ -1103,6 +1125,32 @@ RCT_EXPORT_METHOD(startSoundLevelMonitor:(NSInteger)intervalMs) {
 
 RCT_EXPORT_METHOD(stopSoundLevelMonitor) {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_engine stopSoundLevelMonitor]; });
+}
+
+RCT_EXPORT_METHOD(startNetworkSpeedTest:(NSInteger)expectedUplinkKbps
+                  expectedDownlinkKbps:(NSInteger)expectedDownlinkKbps
+                  intervalMs:(NSInteger)intervalMs
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject) {
+  [self runWhenEngineIdle:^{
+    ZegoExpressEngine *active = self->_engine;
+    if (!active) {
+      reject(@"E_STATE", @"音视频引擎未初始化", nil);
+      return;
+    }
+    ZegoNetworkSpeedTestConfig *cfg = [[ZegoNetworkSpeedTestConfig alloc] init];
+    cfg.testUplink = expectedUplinkKbps > 0;
+    cfg.expectedUplinkBitrate = (int)MAX(0, expectedUplinkKbps);
+    cfg.testDownlink = expectedDownlinkKbps > 0;
+    cfg.expectedDownlinkBitrate = (int)MAX(0, expectedDownlinkKbps);
+    unsigned int ms = (unsigned int)MIN(10000, MAX(500, intervalMs));
+    [active startNetworkSpeedTest:cfg interval:ms];
+    resolve(@(YES));
+  }];
+}
+
+RCT_EXPORT_METHOD(stopNetworkSpeedTest) {
+  dispatch_async(dispatch_get_main_queue(), ^{ [self->_engine stopNetworkSpeedTest]; });
 }
 
 RCT_EXPORT_METHOD(setKeepScreenOn:(BOOL)enable) {

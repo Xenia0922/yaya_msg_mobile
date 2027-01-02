@@ -34,6 +34,12 @@ interface NetfaceRtcNative {
   getAudioOutputDiagnostics?(): Promise<NetfaceAudioOutputDiagnostics>;
   startSoundLevelMonitor(intervalMs: number): void;
   stopSoundLevelMonitor(): void;
+  startNetworkSpeedTest?(
+    expectedUplinkKbps: number,
+    expectedDownlinkKbps: number,
+    intervalMs: number,
+  ): Promise<boolean>;
+  stopNetworkSpeedTest?(): void;
   setKeepScreenOn(enable: boolean): void;
   requestPermissions?(): Promise<NetfacePermissionResult>;
 }
@@ -192,6 +198,38 @@ export function startNetfaceSoundLevel(intervalMs = 100): void {
 
 export function stopNetfaceSoundLevel(): void {
   native?.stopSoundLevelMonitor?.();
+}
+
+export interface NetfaceSpeedTestQuality {
+  type: 'uplink' | 'downlink';
+  connectCost: number;
+  rtt: number;
+  packetLostRate: number;
+  quality: number;
+}
+
+export interface NetfaceSpeedTestError {
+  type: 'uplink' | 'downlink';
+  errorCode: number;
+}
+
+export function isNetfaceSpeedTestSupported(): boolean {
+  return typeof native?.startNetworkSpeedTest === 'function';
+}
+
+export async function startNetfaceNetworkSpeedTest(
+  expectedUplinkKbps = 900,
+  expectedDownlinkKbps = 1500,
+  intervalMs = 1500,
+): Promise<void> {
+  if (!native?.startNetworkSpeedTest) {
+    throw new Error('当前构建暂不支持云握测速');
+  }
+  await native.startNetworkSpeedTest(expectedUplinkKbps, expectedDownlinkKbps, intervalMs);
+}
+
+export function stopNetfaceNetworkSpeedTest(): void {
+  native?.stopNetworkSpeedTest?.();
 }
 
 export function setNetfaceKeepScreenOn(enable: boolean): void {
@@ -443,6 +481,33 @@ export function onNetfaceVideoSizeChanged(
       streamId: String(raw?.streamId || ''),
       width: Number(raw?.width ?? 0),
       height: Number(raw?.height ?? 0),
+    });
+  });
+  return () => sub.remove();
+}
+
+export function onNetfaceNetworkSpeedTestQuality(
+  listener: (e: NetfaceSpeedTestQuality) => void,
+): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:networkSpeedTestQuality', (raw: any) => {
+    listener({
+      type: raw?.type === 'downlink' ? 'downlink' : 'uplink',
+      connectCost: Number(raw?.connectCost ?? 0),
+      rtt: Number(raw?.rtt ?? 0),
+      packetLostRate: Number(raw?.packetLostRate ?? 0),
+      quality: Number(raw?.quality ?? 5),
+    });
+  });
+  return () => sub.remove();
+}
+
+export function onNetfaceNetworkSpeedTestError(
+  listener: (e: NetfaceSpeedTestError) => void,
+): () => void {
+  const sub = getNetfaceEmitter().addListener('NetfaceRtc:networkSpeedTestError', (raw: any) => {
+    listener({
+      type: raw?.type === 'downlink' ? 'downlink' : 'uplink',
+      errorCode: Number(raw?.errorCode ?? 0),
     });
   });
   return () => sub.remove();

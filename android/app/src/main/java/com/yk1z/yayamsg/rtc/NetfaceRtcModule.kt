@@ -20,6 +20,7 @@ import im.zego.zegoexpress.constants.ZegoAudioConfigPreset
 import im.zego.zegoexpress.constants.ZegoAudioRoute
 import im.zego.zegoexpress.constants.ZegoDeviceExceptionType
 import im.zego.zegoexpress.constants.ZegoDeviceType
+import im.zego.zegoexpress.constants.ZegoNetworkSpeedTestType
 import im.zego.zegoexpress.constants.ZegoPlayerState
 import im.zego.zegoexpress.constants.ZegoPublishChannel
 import im.zego.zegoexpress.constants.ZegoPublisherState
@@ -35,6 +36,8 @@ import im.zego.zegoexpress.constants.ZegoVideoConfigPreset
 import im.zego.zegoexpress.constants.ZegoVideoMirrorMode
 import im.zego.zegoexpress.entity.ZegoAudioConfig
 import im.zego.zegoexpress.entity.ZegoEngineProfile
+import im.zego.zegoexpress.entity.ZegoNetworkSpeedTestConfig
+import im.zego.zegoexpress.entity.ZegoNetworkSpeedTestQuality
 import im.zego.zegoexpress.entity.ZegoPlayStreamQuality
 import im.zego.zegoexpress.entity.ZegoPublisherConfig
 import im.zego.zegoexpress.entity.ZegoRoomConfig
@@ -226,6 +229,27 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
         putString("deviceId", deviceID ?: "")
       })
     }
+
+    override fun onNetworkSpeedTestQualityUpdate(
+      quality: ZegoNetworkSpeedTestQuality?,
+      type: ZegoNetworkSpeedTestType?,
+    ) {
+      if (quality == null) return
+      emit("NetfaceRtc:networkSpeedTestQuality", Arguments.createMap().apply {
+        putString("type", if (type == ZegoNetworkSpeedTestType.DOWNLINK) "downlink" else "uplink")
+        putInt("connectCost", quality.connectCost)
+        putInt("rtt", quality.rtt)
+        putDouble("packetLostRate", quality.packetLostRate)
+        putInt("quality", quality.quality?.value() ?: ZegoStreamQualityLevel.UNKNOWN.value())
+      })
+    }
+
+    override fun onNetworkSpeedTestError(errorCode: Int, type: ZegoNetworkSpeedTestType?) {
+      emit("NetfaceRtc:networkSpeedTestError", Arguments.createMap().apply {
+        putInt("errorCode", errorCode)
+        putString("type", if (type == ZegoNetworkSpeedTestType.DOWNLINK) "downlink" else "uplink")
+      })
+    }
   }
 
   private fun runWhenEngineIdle(task: Runnable) {
@@ -347,6 +371,7 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
     NetfaceVideoRegistry.setEngine(null)
     applyKeepScreenOn(false)
 
+    try { active.stopNetworkSpeedTest() } catch (_: Throwable) {}
     try { active.stopSoundLevelMonitor() } catch (_: Throwable) {}
     try { active.muteMicrophone(true) } catch (_: Throwable) {}
     try { active.enableCamera(false) } catch (_: Throwable) {}
@@ -434,6 +459,7 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
       }
       val prevRoomId = activeRoomId
       try {
+        try { active.stopNetworkSpeedTest() } catch (_: Throwable) {}
         activeRoomId = cleanRoomId
         NetfaceVideoRegistry.setActiveRoomId(cleanRoomId)
         val user = ZegoUser(cleanUserId, userName.ifBlank { cleanUserId })
@@ -653,6 +679,41 @@ class NetfaceRtcModule(private val reactContext: ReactApplicationContext) :
   fun stopSoundLevelMonitor() {
     mainHandler.post {
       try { engine?.stopSoundLevelMonitor() } catch (_: Throwable) {}
+    }
+  }
+
+  @ReactMethod
+  fun startNetworkSpeedTest(
+    expectedUplinkKbps: Int,
+    expectedDownlinkKbps: Int,
+    intervalMs: Int,
+    promise: Promise,
+  ) {
+    runWhenEngineIdle(Runnable {
+      val active = engine
+      if (active == null) {
+        promise.reject("E_STATE", "音视频引擎未初始化")
+        return@Runnable
+      }
+      try {
+        val cfg = ZegoNetworkSpeedTestConfig().apply {
+          testUplink = expectedUplinkKbps > 0
+          expectedUplinkBitrate = expectedUplinkKbps.coerceAtLeast(0)
+          testDownlink = expectedDownlinkKbps > 0
+          expectedDownlinkBitrate = expectedDownlinkKbps.coerceAtLeast(0)
+        }
+        active.startNetworkSpeedTest(cfg, intervalMs.coerceIn(500, 10000))
+        promise.resolve(true)
+      } catch (t: Throwable) {
+        promise.reject("E_ZEGO_SPEED", t)
+      }
+    })
+  }
+
+  @ReactMethod
+  fun stopNetworkSpeedTest() {
+    mainHandler.post {
+      try { engine?.stopNetworkSpeedTest() } catch (_: Throwable) {}
     }
   }
 
