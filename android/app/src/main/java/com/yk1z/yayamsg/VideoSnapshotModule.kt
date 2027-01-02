@@ -13,8 +13,12 @@ import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.MediaStore
 import android.util.Size
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -45,7 +49,7 @@ import kotlin.math.roundToInt
 
 /**
  * 纯净视频截图 + 视图快照导出模块。
- * - 视频截图直接抓取 TextureView 解码层，不含弹幕、控制栏与黑边。
+ * - 视频截图直接抓取 TextureView 解码层或 SurfaceView（PixelCopy）视频层，不含弹幕、控制栏与黑边。
  * - 视图快照用于翻牌隐私打码分享图等 View -> PNG 导出。
  */
 class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
@@ -97,52 +101,83 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
     val state = SnapshotCaptureState()
 
     UiThreadUtil.runOnUiThread {
+      var asyncInFlight = false
       try {
         val targetView = resolveReactView(viewTag)
-        val target = resolveTextureTarget(targetView)
+        val target = resolveCaptureTarget(targetView)
         if (target == null) {
           state.error = "未找到可用的视频画面（请确认正在播放视频画面）"
           return@runOnUiThread
         }
-        val (tv, rawSrcW, rawSrcH, unappliedRotation) = target
-        val (rawOutW, rawOutH) = clampDimensions(rawSrcW, rawSrcH, MAX_EDGE_PX)
-        if (rawOutW <= 0 || rawOutH <= 0) {
-          state.error = "视频尺寸无效"
-          return@runOnUiThread
-        }
-        val rawBmp = tv.getBitmap(rawOutW, rawOutH)
-        if (rawBmp == null) {
-          state.error = "当前视频帧暂不可捕获，请稍后重试"
-          return@runOnUiThread
-        }
-        val matrix = buildVideoSnapshotMatrix(tv, targetView, unappliedRotation)
-        val finalBmp = if (matrix.isIdentity) {
-          rawBmp
-        } else {
-          try {
-            val transformed = Bitmap.createBitmap(
-              rawBmp,
-              0,
-              0,
-              rawBmp.width,
-              rawBmp.height,
-              matrix,
-              true,
-            )
-            if (transformed !== rawBmp) {
-              rawBmp.recycle()
+        when (target) {
+          is CaptureTarget.Texture -> {
+            val (rawOutW, rawOutH) = clampDimensions(target.rawWidth, target.rawHeight, MAX_EDGE_PX)
+            if (rawOutW <= 0 || rawOutH <= 0) {
+              state.error = "视频尺寸无效"
+              return@runOnUiThread
             }
-            transformed
-          } catch (t: Throwable) {
-            try { rawBmp.recycle() } catch (_: Throwable) {}
-            throw t
+            val rawBmp = target.textureView.getBitmap(rawOutW, rawOutH)
+            if (rawBmp == null) {
+              state.error = "当前视频帧暂不可捕获，请稍后重试"
+              return@runOnUiThread
+            }
+            val matrix = buildVideoSnapshotMatrix(target.textureView, targetView, target.unappliedRotation)
+            val finalBmp = applySnapshotMatrix(rawBmp, matrix)
+            publishCapturedBitmap(state, finalBmp)
+          }
+          is CaptureTarget.Surface -> {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+              state.error = "当前系统版本不支持 SurfaceView 纯净截图"
+              return@runOnUiThread
+            }
+            val (rawOutW, rawOutH) = clampDimensions(target.rawWidth, target.rawHeight, MAX_EDGE_PX)
+            if (rawOutW <= 0 || rawOutH <= 0) {
+              state.error = "视频尺寸无效"
+              return@runOnUiThread
+            }
+            val matrix = buildVideoSnapshotMatrix(target.surfaceView, targetView, 0)
+            val rawBmp = Bitmap.createBitmap(rawOutW, rawOutH, Bitmap.Config.ARGB_8888)
+            val copyThread = HandlerThread("yaya-video-snapshot-copy")
+            copyThread.start()
+            val copyHandler = Handler(copyThread.looper)
+            try {
+              asyncInFlight = true
+              PixelCopy.request(
+                target.surfaceView,
+                rawBmp,
+                { copyResult ->
+                  try {
+                    if (copyResult == PixelCopy.SUCCESS) {
+                      val finalBmp = applySnapshotMatrix(rawBmp, matrix)
+                      publishCapturedBitmap(state, finalBmp)
+                    } else {
+                      try { rawBmp.recycle() } catch (_: Throwable) {}
+                      state.error = "当前视频帧暂不可捕获（PixelCopy=$copyResult），请稍后重试"
+                    }
+                  } catch (t: Throwable) {
+                    try { rawBmp.recycle() } catch (_: Throwable) {}
+                    state.error = t.message ?: "视频截图失败"
+                  } finally {
+                    copyThread.quitSafely()
+                    state.latch.countDown()
+                  }
+                },
+                copyHandler,
+              )
+            } catch (t: Throwable) {
+              asyncInFlight = false
+              try { rawBmp.recycle() } catch (_: Throwable) {}
+              copyThread.quitSafely()
+              throw t
+            }
           }
         }
-        publishCapturedBitmap(state, finalBmp)
       } catch (t: Throwable) {
         state.error = t.message ?: "视频截图失败"
       } finally {
-        state.latch.countDown()
+        if (!asyncInFlight) {
+          state.latch.countDown()
+        }
       }
     }
 
@@ -254,27 +289,46 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
     }
   }
 
-  private data class TextureTarget(
-    val textureView: TextureView,
-    val rawWidth: Int,
-    val rawHeight: Int,
-    val unappliedRotation: Int,
-  )
+  private fun applySnapshotMatrix(rawBmp: Bitmap, matrix: Matrix): Bitmap {
+    if (matrix.isIdentity) return rawBmp
+    return try {
+      val transformed = Bitmap.createBitmap(
+        rawBmp,
+        0,
+        0,
+        rawBmp.width,
+        rawBmp.height,
+        matrix,
+        true,
+      )
+      if (transformed !== rawBmp) {
+        rawBmp.recycle()
+      }
+      transformed
+    } catch (t: Throwable) {
+      try { rawBmp.recycle() } catch (_: Throwable) {}
+      throw t
+    }
+  }
 
-  private fun resolveTextureTarget(root: View?): TextureTarget? {
+  private sealed class CaptureTarget {
+    data class Texture(
+      val textureView: TextureView,
+      val rawWidth: Int,
+      val rawHeight: Int,
+      val unappliedRotation: Int,
+    ) : CaptureTarget()
+
+    data class Surface(
+      val surfaceView: SurfaceView,
+      val rawWidth: Int,
+      val rawHeight: Int,
+    ) : CaptureTarget()
+  }
+
+  private fun resolveCaptureTarget(root: View?): CaptureTarget? {
     if (root != null) {
-      val liveExo = findLiveExoView(root)
-      if (liveExo != null && !liveExo.isAudioOnlyMode) {
-        val tv = liveExo.textureView
-        if (tv != null && tv.isAvailable && tv.visibility == View.VISIBLE && tv.width > 0 && tv.height > 0) {
-          val (rawW, rawH) = computeRawLiveDimensions(liveExo, tv)
-          return TextureTarget(tv, rawW, rawH, normalizeDegrees(liveExo.videoUnappliedRotation))
-        }
-      }
-      val foundTv = findAvailableTextureView(root)
-      if (foundTv != null) {
-        return TextureTarget(foundTv, foundTv.width, foundTv.height, 0)
-      }
+      resolveCaptureTargetInTree(root)?.let { return it }
     }
 
     val activeLive = LiveExoView.getActiveInstance()
@@ -282,10 +336,116 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
       val tv = activeLive.textureView
       if (tv != null && tv.isAvailable && tv.visibility == View.VISIBLE && tv.width > 0 && tv.height > 0) {
         val (rawW, rawH) = computeRawLiveDimensions(activeLive, tv)
-        return TextureTarget(tv, rawW, rawH, normalizeDegrees(activeLive.videoUnappliedRotation))
+        return CaptureTarget.Texture(tv, rawW, rawH, normalizeDegrees(activeLive.videoUnappliedRotation))
+      }
+    }
+
+    val decor = reactApplicationContext.currentActivity?.window?.decorView
+    if (decor != null && decor !== root) {
+      resolveCaptureTargetInTree(decor)?.let { return it }
+    }
+    return null
+  }
+
+  private fun resolveCaptureTargetInTree(root: View): CaptureTarget? {
+    val liveExo = findLiveExoView(root)
+    if (liveExo != null && !liveExo.isAudioOnlyMode) {
+      val tv = liveExo.textureView
+      if (tv != null && tv.isAvailable && tv.visibility == View.VISIBLE && tv.width > 0 && tv.height > 0) {
+        val (rawW, rawH) = computeRawLiveDimensions(liveExo, tv)
+        return CaptureTarget.Texture(tv, rawW, rawH, normalizeDegrees(liveExo.videoUnappliedRotation))
+      }
+    }
+
+    val playerView = findActivePlayerView(root)
+    if (playerView != null) {
+      resolvePlayerViewTarget(playerView)?.let { return it }
+    }
+
+    val foundTv = findAvailableTextureView(root)
+    if (foundTv != null) {
+      return CaptureTarget.Texture(foundTv, foundTv.width, foundTv.height, 0)
+    }
+
+    val foundSv = findAvailableSurfaceView(root)
+    if (foundSv != null) {
+      return CaptureTarget.Surface(foundSv, foundSv.width, foundSv.height)
+    }
+    return null
+  }
+
+  private data class PlayerVideoMeta(
+    val width: Int,
+    val height: Int,
+    val unappliedRotation: Int,
+    val pixelWidthHeightRatio: Float,
+  )
+
+  private fun isMedia3PlayerView(view: View): Boolean {
+    var cls: Class<*>? = view.javaClass
+    while (cls != null && cls != View::class.java && cls != Object::class.java) {
+      if (cls.name == "androidx.media3.ui.PlayerView") return true
+      cls = cls.superclass
+    }
+    return false
+  }
+
+  private fun getPlayerViewVideoSurface(playerView: View): View? {
+    return try {
+      playerView.javaClass.getMethod("getVideoSurfaceView").invoke(playerView) as? View
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun getPlayerViewVideoMeta(playerView: View): PlayerVideoMeta {
+    return try {
+      val player = playerView.javaClass.getMethod("getPlayer").invoke(playerView) ?: return PlayerVideoMeta(0, 0, 0, 1f)
+      val size = player.javaClass.getMethod("getVideoSize").invoke(player) ?: return PlayerVideoMeta(0, 0, 0, 1f)
+      val cls = size.javaClass
+      val w = (cls.getField("width").get(size) as? Number)?.toInt() ?: 0
+      val h = (cls.getField("height").get(size) as? Number)?.toInt() ?: 0
+      val rot = (cls.getField("unappliedRotationDegrees").get(size) as? Number)?.toInt() ?: 0
+      val par = (cls.getField("pixelWidthHeightRatio").get(size) as? Number)?.toFloat() ?: 1f
+      PlayerVideoMeta(w, h, normalizeDegrees(rot), par)
+    } catch (_: Throwable) {
+      PlayerVideoMeta(0, 0, 0, 1f)
+    }
+  }
+
+  private fun resolvePlayerViewTarget(playerView: View): CaptureTarget? {
+    val surface = getPlayerViewVideoSurface(playerView)
+    val meta = getPlayerViewVideoMeta(playerView)
+
+    if (surface is TextureView) {
+      if (surface.isAvailable && surface.visibility == View.VISIBLE && surface.width > 0 && surface.height > 0) {
+        val (w, h) = if (meta.width > 0 && meta.height > 0) meta.width to meta.height else surface.width to surface.height
+        return CaptureTarget.Texture(surface, w, h, meta.unappliedRotation)
+      }
+    } else if (surface is SurfaceView) {
+      if (isSurfaceViewReady(surface)) {
+        val (w, h) = resolveSurfaceCaptureDimensions(
+          videoWidth = meta.width,
+          videoHeight = meta.height,
+          unappliedRotation = meta.unappliedRotation,
+          pixelWidthHeightRatio = meta.pixelWidthHeightRatio,
+          viewWidth = surface.width,
+          viewHeight = surface.height,
+        )
+        return CaptureTarget.Surface(surface, w, h)
       }
     }
     return null
+  }
+
+  private fun isSurfaceViewReady(sv: SurfaceView): Boolean {
+    if (sv.visibility != View.VISIBLE || sv.width <= 0 || sv.height <= 0) return false
+    val valid = try {
+      sv.holder?.surface?.isValid == true
+    } catch (_: Throwable) {
+      false
+    }
+    return valid
   }
 
   private fun computeRawLiveDimensions(liveExo: LiveExoView, tv: TextureView): Pair<Int, Int> {
@@ -299,10 +459,10 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
 
   private fun normalizeDegrees(deg: Int): Int = ((deg % 360) + 360) % 360
 
-  private fun collectViewChain(tv: TextureView, targetView: View?): List<View> {
+  private fun collectViewChain(targetChild: View, targetView: View?): List<View> {
     if (targetView != null) {
       val chain = ArrayList<View>()
-      var cur: View? = tv
+      var cur: View? = targetChild
       while (cur != null) {
         chain.add(cur)
         if (cur === targetView) return chain
@@ -310,7 +470,7 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
       }
     }
     val fallbackChain = ArrayList<View>()
-    var cur: View? = tv
+    var cur: View? = targetChild
     var hops = 0
     while (cur != null && cur.id != android.R.id.content && hops < 32) {
       fallbackChain.add(cur)
@@ -321,7 +481,7 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
   }
 
   private fun buildVideoSnapshotMatrix(
-    tv: TextureView,
+    targetChild: View,
     targetView: View?,
     unappliedRotation: Int,
   ): Matrix {
@@ -329,7 +489,7 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
     if (unappliedRotation != 0) {
       matrix.postRotate(unappliedRotation.toFloat())
     }
-    val chain = collectViewChain(tv, targetView)
+    val chain = collectViewChain(targetChild, targetView)
     for (v in chain) {
       val sx = if (v.scaleX < 0f) -1f else 1f
       val sy = if (v.scaleY < 0f) -1f else 1f
@@ -356,6 +516,25 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
     return null
   }
 
+  private fun findActivePlayerView(view: View): View? {
+    if (isMedia3PlayerView(view) && view.visibility == View.VISIBLE && view.width > 0 && view.height > 0) {
+      val sv = getPlayerViewVideoSurface(view)
+      if (
+        (sv is SurfaceView && isSurfaceViewReady(sv)) ||
+        (sv is TextureView && sv.isAvailable && sv.visibility == View.VISIBLE && sv.width > 0 && sv.height > 0)
+      ) {
+        return view
+      }
+    }
+    if (view is ViewGroup) {
+      for (i in 0 until view.childCount) {
+        val hit = findActivePlayerView(view.getChildAt(i))
+        if (hit != null) return hit
+      }
+    }
+    return null
+  }
+
   private fun findAvailableTextureView(view: View): TextureView? {
     if (view is TextureView) {
       if (view.isAvailable && view.visibility == View.VISIBLE && view.width > 0 && view.height > 0) {
@@ -368,6 +547,26 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
         val hit = findAvailableTextureView(view.getChildAt(i))
         if (hit != null) return hit
       }
+    }
+    return null
+  }
+
+  private fun findAvailableSurfaceView(view: View): SurfaceView? {
+    if (view is SurfaceView) {
+      return if (isSurfaceViewReady(view)) view else null
+    }
+    if (view is ViewGroup) {
+      var best: SurfaceView? = null
+      var bestArea = 0L
+      for (i in 0 until view.childCount) {
+        val hit = findAvailableSurfaceView(view.getChildAt(i)) ?: continue
+        val area = hit.width.toLong() * hit.height.toLong()
+        if (area > bestArea) {
+          best = hit
+          bestArea = area
+        }
+      }
+      return best
     }
     return null
   }
@@ -855,6 +1054,46 @@ class VideoSnapshotModule(context: ReactApplicationContext) : ReactContextBaseJa
       val outW = max(1, (width * ratio).roundToInt())
       val outH = max(1, (height * ratio).roundToInt())
       return outW to outH
+    }
+
+    /**
+     * 计算 SurfaceView PixelCopy 的目标宽高：
+     * - 优先使用视频真实视觉分辨率（考虑 pixelWidthHeightRatio 与 90/270° unappliedRotationDegrees），
+     *   以保留源片清晰度而非受限于屏幕布局尺寸；
+     * - 若视频分辨率与 SurfaceView 当前布局宽高比偏差超过 18%（例如异常元数据或流切换瞬态），
+     *   则回退使用 SurfaceView 布局宽高，避免 PixelCopy 拉伸变形。
+     */
+    internal fun resolveSurfaceCaptureDimensions(
+      videoWidth: Int,
+      videoHeight: Int,
+      unappliedRotation: Int,
+      pixelWidthHeightRatio: Float,
+      viewWidth: Int,
+      viewHeight: Int,
+    ): Pair<Int, Int> {
+      if (videoWidth <= 0 || videoHeight <= 0) {
+        return viewWidth.coerceAtLeast(0) to viewHeight.coerceAtLeast(0)
+      }
+      val par = if (pixelWidthHeightRatio.isFinite() && pixelWidthHeightRatio > 0f) {
+        pixelWidthHeightRatio.toDouble()
+      } else {
+        1.0
+      }
+      val scaledW = max(1, (videoWidth * par).roundToInt())
+      val scaledH = max(1, videoHeight)
+      val deg = ((unappliedRotation % 360) + 360) % 360
+      val visW = if (deg == 90 || deg == 270) scaledH else scaledW
+      val visH = if (deg == 90 || deg == 270) scaledW else scaledH
+
+      if (viewWidth > 0 && viewHeight > 0) {
+        val videoAspect = visW.toDouble() / visH.toDouble()
+        val viewAspect = viewWidth.toDouble() / viewHeight.toDouble()
+        val relDiff = kotlin.math.abs(videoAspect - viewAspect) / max(videoAspect, viewAspect)
+        if (relDiff > 0.18) {
+          return viewWidth to viewHeight
+        }
+      }
+      return visW to visH
     }
 
     fun sanitizeHint(raw: String?): String {
