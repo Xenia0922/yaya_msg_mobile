@@ -121,10 +121,10 @@ function tagChannel(list: RoomMessage[], channelId: string): RoomMessage[] {
 async function syncSingleFollowedRoom(
   job: GlobalFeedRoomCacheJob,
   startGen: number,
-): Promise<void> {
+): Promise<boolean> {
   const { token, limitMb, channelId, serverId, memberId } = job;
-  if (!token || !channelId || limitMb <= 0) return;
-  if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+  if (!token || !channelId || limitMb <= 0) return false;
+  if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
 
   const memberState = useMemberStore.getState();
   const members = memberState.members;
@@ -139,7 +139,7 @@ async function syncSingleFollowedRoom(
   let rawWindowOldestMs = 0;
 
   const existingSnapshot = await readCachedRoomMessages(token, channelId, 'idol').catch(() => null);
-  if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+  if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
   const cachedContiguousMs = Number(existingSnapshot?.contiguousNewestMs || 0);
 
   // 后台缓存固定只缓存成员本人消息（scope='idol'），优先走口袋官方 /homeowner 服务端直滤接口，
@@ -151,7 +151,7 @@ async function syncSingleFollowedRoom(
       nextTime: 0,
       fetchAll: false,
     });
-    if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+    if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
     const list = unwrapList(res, [
       'content.messageList',
       'content.message',
@@ -188,9 +188,9 @@ async function syncSingleFollowedRoom(
         limit: 40,
         reverse: false,
       });
-      if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+      if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
       if (!rawList.length) {
-        if (!deletedIdsFound.size) return;
+        if (!deletedIdsFound.size) return false;
       } else {
         const mapped = rawList.map((raw) =>
           qchatToRoomMessage(raw, { live: false }),
@@ -251,13 +251,13 @@ async function syncSingleFollowedRoom(
         }
       }
     } catch {
-      if (!deletedIdsFound.size) return;
+      if (!deletedIdsFound.size) return false;
     }
   }
 
-  if (!sorted.length && !deletedIdsFound.size) return;
+  if (!sorted.length && !deletedIdsFound.size) return false;
 
-  if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+  if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
   const fetchedNewestMs = sorted.length ? getMessageTime(sorted[0]) : 0;
   await mutateCachedRoomMessages(token, channelId, 'idol', limitMb, (existing) => {
     const existingMsgs = (existing?.messages || []) as RoomMessageWire[];
@@ -303,7 +303,7 @@ async function syncSingleFollowedRoom(
     };
   });
 
-  if (queueGeneration !== startGen || readCurrentToken() !== token) return;
+  if (queueGeneration !== startGen || readCurrentToken() !== token) return false;
   lastSyncedAt.set(cacheJobKey(token, channelId), Date.now());
   if (sorted.length > 0) {
     emitRoomCached({
@@ -346,17 +346,14 @@ async function syncSingleFollowedRoom(
       }
     }
   }
-
-  logInfo(
-    `[globalFeedCache] 已自动缓存关注房间 channelId=${channelId} 条数=${sorted.length} source=${usedQChat ? 'qchat' : 'http'}`,
-    'room.cache',
-  );
+  return true;
 }
 
 async function drainQueue(): Promise<void> {
   if (draining) return;
   draining = true;
   const loopGen = queueGeneration;
+  let syncedCount = 0;
   try {
     while (queuedJobs.size > 0) {
       if (queueGeneration !== loopGen) break;
@@ -369,7 +366,8 @@ async function drainQueue(): Promise<void> {
       const last = lastSyncedAt.get(cacheJobKey(job.token, job.channelId)) || 0;
       if (Date.now() - last < PER_CHANNEL_COOLDOWN_MS) continue;
       try {
-        await syncSingleFollowedRoom(job, loopGen);
+        const synced = await syncSingleFollowedRoom(job, loopGen);
+        if (synced) syncedCount += 1;
       } catch {
         // Silent best-effort background cache; never disturb GlobalFeed UX
       }
@@ -377,6 +375,9 @@ async function drainQueue(): Promise<void> {
       if (queuedJobs.size > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, QUEUE_PACE_MS));
       }
+    }
+    if (syncedCount > 0) {
+      logInfo(`[globalFeedCache] 本轮自动缓存关注房间 ${syncedCount} 个`, 'room.cache');
     }
   } finally {
     draining = false;

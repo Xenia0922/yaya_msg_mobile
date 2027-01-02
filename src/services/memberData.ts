@@ -268,30 +268,6 @@ export interface MemberUpdateResult {
   detail: string;
 }
 
-function sampleKeys(list: any[], label: string) {
-  const first = list.find((i: any) => i && typeof i === 'object');
-  if (!first) return;
-  const keys = Object.keys(first);
-  logInfo(
-    `[memberData] ${label} 成功：数量=${list.length} 字段数=${keys.length} 样例字段=${keys.slice(0, 40).join(',')}`,
-    'memberData',
-  );
-  logInfo(
-    `[memberData] ${label} 首条=${JSON.stringify({
-      id: first.id ?? first.memberId ?? first.userId ?? first.starId,
-      ownerName:
-        first.ownerName ?? first.starName ?? first.name ?? first.realName ?? first.nickname,
-      channelId: first.channelId ?? first.roomId,
-      serverId: first.serverId ?? first.serverID,
-      yklzId: first.yklzId ?? first.smallRoomId,
-      team: first.team ?? first.teamName,
-      groupName: first.groupName,
-      pinyin: first.pinyin,
-    })}`,
-    'memberData',
-  );
-}
-
 async function fetchSelfMemberDb(): Promise<{ members: Member[]; updatedAt: number }> {
   const sources = MEMBERS_URL_SELF_LIST.filter(Boolean);
   let previousUpdatedAt = (await getMemberDataMeta())?.sourceUpdatedAt || 0;
@@ -401,17 +377,11 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
       `[memberData] yk1z 成员库拉取失败（房间映射缺失，大小房间可能不可用）：${dbSettled.reason?.message || String(dbSettled.reason)}`,
       'memberData',
     );
-  } else {
-    logInfo(`[memberData] yk1z 成员库：${dbMembers.length} 位（成员库底座）`, 'memberData');
   }
 
   let catalogRes: any = null;
   if (catalogSettled.status === 'fulfilled') {
     catalogRes = catalogSettled.value;
-    logInfo(
-      `[memberData] getGroupTeamStar 请求成功 status=${catalogRes?.status ?? '?'} success=${catalogRes?.success ?? '?'} code=${catalogRes?.code ?? '?'}`,
-      'memberData',
-    );
   } else {
     logWarn(
       `[memberData] getGroupTeamStar 失败（降级为仅 yk1z 库）：${catalogSettled.reason?.message || String(catalogSettled.reason)}`,
@@ -420,7 +390,6 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
   }
   const content = catalogRes?.content || catalogRes?.data || {};
   const starInfo = Array.isArray(content.starInfo) ? content.starInfo : [];
-  const officialInfo = content.officialInfo;
 
   const officialTeamLogoById = new Map<string, string>();
   const officialTeamLogoByName = new Map<string, string>();
@@ -437,31 +406,18 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
       if (tname && !officialTeamLogoByName.has(tname)) officialTeamLogoByName.set(tname, logo);
     }
   }
-  logInfo(
-    `[memberData] group_team_star keys=${Object.keys(content).join(',')} starInfo=${starInfo.length} officialInfo=${Array.isArray(officialInfo) ? officialInfo.length : '?'}`,
-    'memberData',
-  );
-  if (starInfo.length) sampleKeys(starInfo, 'group_team_star starInfo');
 
   const userServerMap = new Map<string, string>();
   if (mapSettled.status === 'fulfilled') {
     const mapRes = mapSettled.value;
     const cont = mapRes?.content || mapRes?.data || {};
-    logInfo(
-      `[memberData] getStarServerMap 成功 status=${mapRes?.status ?? '?'} content keys=${Object.keys(cont).join(',')}`,
-      'memberData',
-    );
     if (cont.userServerMap && typeof cont.userServerMap === 'object') {
       for (const [k, v] of Object.entries(cont.userServerMap)) {
         if (k && v && k !== '0' && String(v) !== '0') userServerMap.set(String(k), String(v));
       }
-      logInfo(
-        `[memberData] userServerMap 字典解析：userId->serverId ${userServerMap.size} 条`,
-        'memberData',
-      );
     } else {
-      logInfo(
-        `[memberData] getStarServerMap 原始样例=${JSON.stringify(cont).slice(0, 500)}`,
+      logWarn(
+        `[memberData] getStarServerMap 异常响应=${JSON.stringify(cont).slice(0, 300)}`,
         'memberData',
       );
     }
@@ -540,12 +496,7 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
 
       return m;
     });
-    const before = members.length;
     members = appendOfficialGroupMembers(members, starInfo);
-    logInfo(
-      `[memberData] 双源合并完成：${members.length} 位（新增官方成员 ${members.length - before} 位）`,
-      'memberData',
-    );
   } else {
     members = starInfo
       .map((raw: any) => normalizeMember(raw))
@@ -554,22 +505,16 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
   }
 
   if (userServerMap.size) {
-    let patched = 0;
     for (const m of members) {
       if (!m.serverId || m.serverId === '0') {
         const sid = userServerMap.get(String(m.id));
-        if (sid) {
-          m.serverId = sid;
-          patched += 1;
-        }
+        if (sid) m.serverId = sid;
       }
     }
-    logInfo(`[memberData] userServerMap 补齐 serverId：${patched} 位`, 'memberData');
   }
 
   if (starListSettled.status === 'fulfilled') {
     const visuals = extractStarMemberVisuals(starListSettled.value);
-    let colored = 0;
     for (const m of members) {
       const tid = String(m.teamId || '').trim();
       const tname = String(m.team || '')
@@ -580,28 +525,19 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
         (tid ? visuals.byTeamId.get(tid) : undefined) ||
         (tname ? visuals.byTeamName.get(tname) : undefined);
       if (!meta) continue;
-      if (meta.teamColor) {
-        m.teamColor = meta.teamColor;
-        colored += 1;
-      }
+      if (meta.teamColor) m.teamColor = meta.teamColor;
       if (meta.groupColor) m.groupColor = meta.groupColor;
       if (meta.seineTeamLogo) m.seineTeamLogo = meta.seineTeamLogo;
       if (!m.teamLogo && meta.teamLogo) m.teamLogo = meta.teamLogo;
     }
-    logInfo(`[memberData] star/member/list 注入官方应援色：${colored} 位`, 'memberData');
   }
 
   if (accidSettled.status === 'fulfilled' && accidSettled.value.size) {
     const accMap = accidSettled.value;
-    let matchedAcc = 0;
     for (const m of members) {
       const acc = accMap.get(String(m.id)) || (m.userId ? accMap.get(String(m.userId)) : undefined);
-      if (acc) {
-        m.accId = acc;
-        matchedAcc += 1;
-      }
+      if (acc) m.accId = acc;
     }
-    logInfo(`[memberData] allstaraccid 匹配云信 accId：${matchedAcc} 位`, 'memberData');
   }
 
   try {
@@ -615,10 +551,6 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
       }
     }
     if (!idsArr.length && Array.isArray(followedRes)) idsArr = followedRes.map(String);
-    logInfo(
-      `[memberData] 关注成员 ${idsArr.length} 位，尝试用最新消息反推 channelId`,
-      'memberData',
-    );
     if (idsArr.length) {
       const serverIds = idsArr
         .map((id: string) => {
@@ -641,8 +573,6 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
         const lastList = Array.isArray(lastRes?.content?.lastMsgList)
           ? lastRes.content.lastMsgList
           : [];
-        if (i === 0)
-          logInfo(`[memberData] lastMessage 首批返回 ${lastList.length} 条`, 'memberData');
         for (const msg of lastList) {
           const sid = String(msg?.serverId || '');
           const cid = String(msg?.channelId || '');
@@ -662,45 +592,14 @@ async function fetchOfficialMembersInternal(): Promise<FetchOfficialMembersResul
             }
           }
         }
-        logInfo(`[memberData] lastMessage 反推 channelId：${patched} 位`, 'memberData');
+        if (patched > 0) {
+          logInfo(`[memberData] lastMessage 反推 channelId：${patched} 位`, 'memberData');
+        }
       }
     }
   } catch (e: any) {
     logWarn(
       `[memberData] 关注 members/反推 channelId 失败（不阻断）：${e?.message || String(e)}`,
-      'memberData',
-    );
-  }
-
-  const withServer = members.filter((m) => m.serverId && m.serverId !== '0').length;
-  const withChannel = members.filter((m) => m.channelId && m.channelId !== '0').length;
-  const withYklz = members.filter((m) => m.yklzId && m.yklzId !== '0').length;
-  logInfo(
-    `[memberData] 目录规范化后：${members.length} 位，serverId 覆盖 ${withServer} / channelId ${withChannel} / yklzId ${withYklz}`,
-    'memberData',
-  );
-
-  const stateCounts: Record<string, number> = {};
-  for (const m of members) {
-    const s = m.state || 'unknown';
-    stateCounts[s] = (stateCounts[s] || 0) + 1;
-  }
-  logInfo(
-    `[memberData] 状态分类：${Object.entries(stateCounts)
-      .map(([k, v]) => `${k}=${v}`)
-      .join(' / ')}`,
-    'memberData',
-  );
-
-  const idftOfficial = new Map<string, any>();
-  for (const raw of starInfo) idftOfficial.set(String(raw?.userId ?? raw?.id ?? raw?.starId), raw);
-  const idft = members.filter((m) =>
-    String(idftOfficial.get(String(m.id))?.teamName || '').includes('IDFT'),
-  );
-  if (idft.length) {
-    const activeIdft = idft.filter((m) => m.state === 'active');
-    logInfo(
-      `[memberData] 官方 IDFT 标的 ${idft.length} 位，其中库判在团 ${activeIdft.length} 位：${activeIdft.map((m) => `${m.ownerName}(id=${m.id})`).join(' ')}${activeIdft.length ? '' : '（无）'}`,
       'memberData',
     );
   }
@@ -813,7 +712,6 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
 
   try {
     await hydrateRoomMap();
-    let overlayPatched = 0;
     for (const m of members) {
       const e = getRoomMapEntry(String(m.id));
       if (!e) continue;
@@ -830,24 +728,18 @@ async function runMemberDataUpdate(): Promise<MemberUpdateResult> {
         m.channelId = e.channelId;
         m.serverId = e.serverId;
         if (e.yklzId && !remoteIsNewerSmall) m.yklzId = e.yklzId;
-        overlayPatched += 1;
         continue;
       }
       if (!m.channelId && e.channelId) {
         m.channelId = e.channelId;
-        overlayPatched += 1;
       }
       if (!m.yklzId && e.yklzId) {
         m.yklzId = e.yklzId;
-        overlayPatched += 1;
       }
       if (!m.serverId && e.serverId) {
         m.serverId = e.serverId;
-        overlayPatched += 1;
       }
     }
-    if (overlayPatched)
-      logInfo(`[memberData] 本地 overlay 固化房间映射 ${overlayPatched} 处`, 'memberData');
     seedRoomMapFromMembers(members);
   } catch (overlayErr: any) {
     logWarn(
@@ -892,9 +784,7 @@ export async function ensureMemberData(): Promise<void> {
 
   const currentMembers = (useMemberStore.getState() as { members?: unknown[] }).members;
   const alreadyHydrated = Array.isArray(currentMembers) && currentMembers.length > 0;
-  if (alreadyHydrated) {
-    logInfo('[memberData] 启动阶段已载入成员库，跳过重复缓存解析', 'memberData');
-  } else {
+  if (!alreadyHydrated) {
     try {
       const cached = await loadCachedMemberData();
       if (

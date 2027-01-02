@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  NativeModules,
+  Platform,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import Clipboard from '@react-native-clipboard/clipboard';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from '../hooks/useSafeAreaInsets';
@@ -56,6 +67,23 @@ function fmtTime(t: number): string {
   const d = new Date(t);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function fmtLogFilename(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `yaya-log-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.txt`;
+}
+
+async function writeLogTempFile(text: string): Promise<{ uri: string; filename: string }> {
+  const dir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+  if (!dir) throw new Error('no writable directory');
+  const filename = fmtLogFilename();
+  const uri = `${dir}${filename}`;
+  await FileSystem.writeAsStringAsync(uri, text, {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+  return { uri, filename };
 }
 
 const logKeyExtractor = (item: LogEntry) => item.id;
@@ -120,6 +148,7 @@ export default function RuntimeLogViewer({
   const showToast = useUiStore((s) => s.showToast);
   const [entries, setEntries] = useState(getLogEntries());
   const [filter, setFilter] = useState<FilterKey>('all');
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (!visible) return;
@@ -161,14 +190,72 @@ export default function RuntimeLogViewer({
     showToast(t('已复制 {count} 条日志', { count: filtered.length }));
   };
 
-  const onShare = () => {
+  const onExport = async () => {
+    if (exporting) return;
+    hapticSelection();
+    if (!filtered.length) {
+      showToast(t('暂无可导出的日志'));
+      return;
+    }
+    setExporting(true);
+    try {
+      const text = exportLogText(filtered);
+      const { uri, filename } = await writeLogTempFile(text);
+      const nativeDownloads = NativeModules.PublicDownloads as
+        | { saveToDownloads?: (src: string, name: string, mime: string) => Promise<string> }
+        | undefined;
+      if (nativeDownloads?.saveToDownloads) {
+        try {
+          await nativeDownloads.saveToDownloads(uri, filename, 'text/plain');
+          hapticSuccess();
+          showToast(
+            Platform.OS === 'ios'
+              ? t('已导出日志到「文件」（{file}）', { file: filename })
+              : t('已导出日志到下载目录（{file}）', { file: filename }),
+          );
+          await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+          return;
+        } catch {
+          // Android < 10 等不支持 MediaStore.Downloads 时回退到系统文件分享面板。
+        }
+      }
+      if (await Sharing.isAvailableAsync().catch(() => false)) {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'text/plain',
+          UTI: 'public.plain-text',
+          dialogTitle: t('牙牙消息运行日志'),
+        });
+        hapticSuccess();
+        return;
+      }
+      throw new Error('export unavailable');
+    } catch {
+      showToast(t('导出失败'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const onShare = async () => {
+    if (exporting) return;
     hapticSelection();
     const text = exportLogText(filtered);
-    Share.share({ title: t('牙牙消息运行日志'), message: text })
-      .then(() => {
+    try {
+      if (filtered.length > 0 && (await Sharing.isAvailableAsync().catch(() => false))) {
+        const { uri } = await writeLogTempFile(text);
+        await Sharing.shareAsync(uri, {
+          mimeType: 'text/plain',
+          UTI: 'public.plain-text',
+          dialogTitle: t('牙牙消息运行日志'),
+        });
         hapticSuccess();
-      })
-      .catch(() => showToast(t('分享失败')));
+        return;
+      }
+      await Share.share({ title: t('牙牙消息运行日志'), message: text });
+      hapticSuccess();
+    } catch {
+      showToast(t('分享失败'));
+    }
   };
 
   const onCopyEntry = useCallback(
@@ -235,22 +322,35 @@ export default function RuntimeLogViewer({
         ]}
       >
         <Text style={[typography.title3, { color: palette.label }]}>{t('运行日志')}</Text>
-        <ScalePressable
-          pressedScale={0.95}
-          onPress={() => {
-            hapticSelection();
-            onClose();
-          }}
-          style={styles.closeBtn}
-          activeOpacity={0.6}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityRole="button"
-          accessibilityLabel={t('关闭')}
-        >
-          <Text style={[typography.subhead, { color: palette.tint, fontWeight: '700' }]}>
-            {t('关闭')}
-          </Text>
-        </ScalePressable>
+        <View style={styles.headerActions}>
+          <ScalePressable
+            pressedScale={0.94}
+            onPress={refresh}
+            style={[styles.refreshBtn, { backgroundColor: palette.fill2 }]}
+            activeOpacity={0.7}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel={t('刷新')}
+          >
+            <MaterialCommunityIcons name="refresh" size={16} color={palette.labelSecondary} />
+          </ScalePressable>
+          <ScalePressable
+            pressedScale={0.95}
+            onPress={() => {
+              hapticSelection();
+              onClose();
+            }}
+            style={styles.closeBtn}
+            activeOpacity={0.6}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel={t('关闭')}
+          >
+            <Text style={[typography.subhead, { color: palette.tint, fontWeight: '700' }]}>
+              {t('关闭')}
+            </Text>
+          </ScalePressable>
+        </View>
       </View>
 
       <View
@@ -309,26 +409,53 @@ export default function RuntimeLogViewer({
         <ScalePressable
           pressedScale={0.96}
           style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
-          onPress={refresh}
-          activeOpacity={0.7}
-        >
-          <Text style={[styles.toolText, { color: palette.label }]}>{t('刷新')}</Text>
-        </ScalePressable>
-        <ScalePressable
-          pressedScale={0.96}
-          style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
           onPress={onCopy}
           activeOpacity={0.7}
         >
-          <Text style={[styles.toolText, { color: palette.label }]}>{t('复制')}</Text>
+          <Text
+            style={[styles.toolText, { color: palette.label }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+          >
+            {t('复制')}
+          </Text>
+        </ScalePressable>
+        <ScalePressable
+          pressedScale={0.96}
+          style={[styles.toolBtn, { backgroundColor: palette.tint }]}
+          onPress={() => void onExport()}
+          disabled={exporting}
+          activeOpacity={0.75}
+        >
+          {exporting ? (
+            <ActivityIndicator size="small" color={palette.onTint} />
+          ) : (
+            <Text
+              style={[styles.toolText, { color: palette.onTint }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {t('导出')}
+            </Text>
+          )}
         </ScalePressable>
         <ScalePressable
           pressedScale={0.96}
           style={[styles.toolBtn, { backgroundColor: palette.fill2 }]}
-          onPress={onShare}
+          onPress={() => void onShare()}
+          disabled={exporting}
           activeOpacity={0.7}
         >
-          <Text style={[styles.toolText, { color: palette.label }]}>{t('分享')}</Text>
+          <Text
+            style={[styles.toolText, { color: palette.label }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+          >
+            {t('分享')}
+          </Text>
         </ScalePressable>
         <ScalePressable
           pressedScale={0.96}
@@ -336,7 +463,14 @@ export default function RuntimeLogViewer({
           onPress={onClear}
           activeOpacity={0.7}
         >
-          <Text style={[styles.toolText, { color: palette.danger }]}>{t('清空')}</Text>
+          <Text
+            style={[styles.toolText, { color: palette.danger }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+          >
+            {t('清空')}
+          </Text>
         </ScalePressable>
       </View>
     </AppleBottomSheet>
@@ -356,6 +490,19 @@ const styles = StyleSheet.create({
     paddingTop: 2,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  refreshBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   closeBtn: { paddingHorizontal: 10, paddingVertical: 6 },
   filterBar: {
@@ -401,6 +548,7 @@ const styles = StyleSheet.create({
   toolBtn: {
     flex: 1,
     minHeight: 42,
+    paddingHorizontal: 6,
     borderRadius: radii.pill,
     borderCurve: 'continuous',
     alignItems: 'center',

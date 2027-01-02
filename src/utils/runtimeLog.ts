@@ -343,14 +343,7 @@ function installConsoleCapture() {
     if (benignKey) {
       if (seenBenignConsoleWarns.has(benignKey)) return;
       seenBenignConsoleWarns.add(benignKey);
-      origWarn(...safeArgs);
-      write({
-        id: genId(),
-        t: Date.now(),
-        level: 'info',
-        msg: text,
-        ctx: 'console',
-      });
+      if (typeof __DEV__ !== 'undefined' && __DEV__) origWarn(...safeArgs);
       return;
     }
     origWarn(...safeArgs);

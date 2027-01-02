@@ -408,7 +408,6 @@ export const useOnMicStore = create<OnMicState>((set, get) => ({
       }
 
       let cursor = 0;
-      let sampleLogged = false;
       let pendingDone = 0;
       let lastFlush = Date.now();
       let bgTasksUsed = 0;
@@ -473,13 +472,6 @@ export const useOnMicStore = create<OnMicState>((set, get) => ({
               channelId: t.channelId,
               serverId: t.serverId,
             });
-            if (!sampleLogged) {
-              sampleLogged = true;
-              logInfo(
-                `[onMic] voice/operate 返回结构（${t.name} ch=${t.channelId} srv=${t.serverId}）：${JSON.stringify(res).slice(0, 700)}`,
-                'onMic',
-              );
-            }
             const parsed = parseVoiceOperateHit(res);
             st.done += 1;
             if (parsed.onAir) {

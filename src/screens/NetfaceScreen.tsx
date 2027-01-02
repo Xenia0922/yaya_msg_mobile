@@ -981,7 +981,22 @@ export default function NetfaceScreen() {
       showToast(reasonKey ? t(reasonKey) : reason);
 
       if (lobbyChatRoomIdRef.current) {
-        void connectLobbySignalsRef.current(lobbyChatRoomIdRef.current);
+        const lobbyRoom = lobbyChatRoomIdRef.current;
+        const ctrl = signalControllerRef.current;
+        if (ctrl?.healthy) {
+          signalRoomIdRef.current = lobbyRoom;
+          void ctrl.switchRoom(lobbyRoom).catch(() => {
+            if (
+              mountedRef.current &&
+              !sessionRef.current &&
+              lobbyChatRoomIdRef.current === lobbyRoom
+            ) {
+              void connectLobbySignalsRef.current(lobbyRoom);
+            }
+          });
+        } else {
+          void connectLobbySignalsRef.current(lobbyRoom);
+        }
       }
 
       if (releaseQuota) {

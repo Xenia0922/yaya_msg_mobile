@@ -982,7 +982,11 @@ export const MusicEngine = {
       } else {
         logWarn(`[lyrics] no match for ${title} group=${rawGroup}`, 'music');
       }
-    } catch (e) {
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      if (e?.name === 'AbortError' || msg.includes('AbortError') || msg.includes('Aborted')) {
+        return;
+      }
       logWarn(`[lyrics] fetch failed ${title} ${String(e)}`, 'music');
     }
   },

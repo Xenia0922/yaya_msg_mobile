@@ -84,6 +84,16 @@ export class NetfaceSignalController {
       throw new Error('当前设备不支持原生云信信令通道');
     }
 
+    // 通道已经健康时直接热切房间，避免 disconnect + connect 并发抢同一通道导致卡在「通知连接中」。
+    if (this.healthy) {
+      try {
+        await this.switchRoom(cleanRoom);
+        return true;
+      } catch {
+        // 热切失败再走完整重建流程。
+      }
+    }
+
     this.disconnect(true);
     const gen = ++this.generation;
     this.nimReady = false;

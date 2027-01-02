@@ -971,14 +971,16 @@ async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown 
     }
     return { ok: true };
   } catch (e: any) {
-    if (epoch !== getNimSessionEpoch()) return { ok: true };
+    if (epoch !== getNimSessionEpoch() || seq !== connectSeq || status !== 'connected') {
+      return { ok: true };
+    }
     const msg = e?.message || String(e);
     const isTransientDisconnect =
       msg.includes('聊天室尚未连接') || msg.includes('聊天室连接已断开');
     const isTimeout = msg.includes('超时');
     if (attempt === 0 && (isTransientDisconnect || isTimeout)) {
       clearSeedRetryTimer();
-      const retryDelayMs = isTimeout ? 1_200 : 800;
+      const retryDelayMs = isTimeout ? 2_500 : 1_000;
       await new Promise<void>((resolve) => {
         seedRetryResolve = resolve;
         const timer = setTimeout(() => {
@@ -994,7 +996,7 @@ async function seedHistory(attempt = 0): Promise<{ ok: boolean; error?: unknown 
       }
       return seedHistory(1);
     }
-    if (isTimeout) {
+    if (isTimeout || isTransientDisconnect) {
       logInfo(`[globalRoomFeed] 13/9 历史预热超时（不影响实时推送）：${msg}`, 'nim');
     } else {
       logWarn(`[globalRoomFeed] 13/9 历史拉取失败：${msg}`, 'nim');
